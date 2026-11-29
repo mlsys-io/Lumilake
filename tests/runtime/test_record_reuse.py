@@ -330,32 +330,43 @@ async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_non_one_to_one_reader_keys_its_records_from_its_own_output() -> None:
-    """A reader that does not map each input row to one output row keys its own
-    records from its output, so the plan does not read the declared path off
-    its served input: it probes the input's own keys and misses."""
+async def test_an_aligned_reader_hits_but_a_list_reader_misses_its_own_records() -> (
+    None
+):
+    """An aligned step is one value per input row, so on an unchanged
+    resubmission it hits at the declared path; a list step's record count is not
+    fixed until it runs, so it misses naming that reason rather than probing keys
+    its writer never stored."""
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
-    items = ", ".join(json.dumps(json.dumps(r)) for r in rows)
-    workflow = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
-    workflow["ops"][1] |= {
+    items = ", ".join(json.dumps(json.dumps(row)) for row in rows)
+    final = {
+        "id": "Final",
+        "op": "LambdaOp",
+        "inputs": ["Ask"],
+        "mode": "row",
+        "fn_name": "final",
+        "code": "lambda c: [r['tag'] for r in c[0]]",
+    }
+    aligned = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
+    aligned["ops"][1] |= {
         "mode": "aligned",
         "code": "lambda c: [dict(r) for r in c[0]]",
     }
-    workflow["ops"].append(
-        {
-            "id": "Final",
-            "op": "LambdaOp",
-            "inputs": ["Ask"],
-            "mode": "row",
-            "fn_name": "final",
-            "code": "lambda c: [r['tag'] for r in c[0]]",
-        }
-    )
-    workflow["outputs"] = [{"name": "o", "ref": "Final"}]
+    aligned["ops"].append(final)
+    aligned["outputs"] = [{"name": "o", "ref": "Final"}]
     storage = InMemoryJobStorage()
-    await _run(storage, workflow, {"Notes": rows, "Ask": rows}, "req-1")
-    plan, _ = _planned(storage, _runtime_graph(workflow))
-    assert _decisions(plan)["Ask"] == ("miss", "no entry"), _decisions(plan)
+    await _run(storage, aligned, {"Notes": rows, "Ask": rows}, "req-1")
+    assert _decisions(_planned(storage, _runtime_graph(aligned))[0])["Ask"] == (
+        "hit",
+        None,
+    )
+    listed = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
+    listed["ops"][1] |= {"mode": "list", "code": "lambda c: [r['tag'] for r in c[0]]"}
+    listed["ops"].append(final)
+    listed["outputs"] = [{"name": "o", "ref": "Final"}]
+    await _run(storage, listed, {"Notes": rows}, "req-2")
+    plan, _ = _planned(storage, _runtime_graph(listed), job_id="req-3")
+    assert _decisions(plan)["Ask"] == ("miss", "records decided at run time")
 
 
 class _CountingStorage(InMemoryJobStorage):

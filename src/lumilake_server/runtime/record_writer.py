@@ -732,10 +732,12 @@ def key_path(
 
 
 def _one_to_one(op: RuntimeOp) -> bool:
-    """Whether the op maps each input row to exactly one output row."""
+    """Whether the op maps each input row to exactly one output row: a lambda
+    whose ``row``, ``parse``, ``aligned`` or default mode returns one value per
+    input row, and any model op but a list, reduce, pairs or regroup one."""
     mode = data_spec_dict(op).get("mode")
     if op.task_type == _LAMBDA_TASK_TYPE:
-        return mode in (None, "row", "parse")
+        return mode in (None, "row", "parse", "aligned")
     return mode not in {"list", "reduce", "pairs", "regroup"}
 
 
