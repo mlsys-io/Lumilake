@@ -328,25 +328,37 @@ class RecordWriter:
         batch of the job at a time."""
         async with _INDEX_LOCKS.setdefault(job_id, asyncio.Lock()):
             known = await asyncio.to_thread(read_index, self._storage, job_id)
-            listed: dict[tuple[str, str | None, int], str] = (
+            listed: dict[tuple[str, str | None, int, str | None], str] = (
                 {
-                    (known_entry.op, known_entry.record, known_entry.round): (
-                        known_entry.digest
-                    )
+                    (
+                        known_entry.op,
+                        known_entry.record,
+                        known_entry.round,
+                        known_entry.inputs,
+                    ): known_entry.digest
                     for known_entry in known.entries
                 }
                 if known is not None
                 else {}
             )
             for entry, member_round in additions:
-                listed[(entry.address.op, entry.address.record, member_round)] = (
-                    entry.digest
-                )
+                listed[
+                    entry.address.op,
+                    entry.address.record,
+                    member_round,
+                    _input_identity(entry),
+                ] = entry.digest
             index = RecordIndex(
                 job=job_id,
                 entries=[
-                    RecordIndexEntry(op=op, record=record, round=round_, digest=digest)
-                    for (op, record, round_), digest in sorted(listed.items())
+                    RecordIndexEntry(
+                        op=op,
+                        record=record,
+                        round=round_,
+                        digest=digest,
+                        inputs=inputs,
+                    )
+                    for (op, record, round_, inputs), digest in sorted(listed.items())
                 ],
             )
             await asyncio.to_thread(
@@ -355,6 +367,15 @@ class RecordWriter:
                 index.body(),
                 "application/json",
             )
+
+
+def _input_identity(entry: RecordEntry) -> str | None:
+    """A whole-op entry's input identity: the digest of its ordered input
+    signatures, so two slices' whole-op records over different input rows get
+    their own index rows. A keyed record is named by its key already."""
+    if entry.address.record is not None:
+        return None
+    return digest_of(entry.input_digests)
 
 
 def _decoded(value: Any) -> Any:
@@ -867,7 +888,8 @@ def lineage(
     round_number: int,
 ) -> list[RecordEntry]:
     """A record's chain: itself, then each input digest it names, level by
-    level, in their defined order."""
+    level, in their defined order. A whole-op op has one chain per index row,
+    so its read returns every row's chain, in index order."""
     found = index.find(op=op, record=record, round_number=round_number)
     chain: list[RecordEntry] = []
     seen: set[str] = set()
@@ -883,6 +905,6 @@ def lineage(
         for parent in entry.input_digests:
             visit(parent)
 
-    if found is not None:
-        visit(found.digest)
+    for entry in found:
+        visit(entry.digest)
     return chain
