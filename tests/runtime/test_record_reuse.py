@@ -1,12 +1,14 @@
 """Whole-op reuse: a reusing plan answers an op whose every record the store
 already holds and dispatches the rest."""
 
+import asyncio
 import atexit
 import json
 import logging
 import posixpath
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -42,10 +44,14 @@ from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.record_store import (
     RecordAddress,
     RecordEntry,
+    RecordRealization,
     RecordSource,
+    digest_of,
+    entry_object_name,
     is_marker,
 )
 from lumilake_server.runtime.record_writer import (
+    Draft,
     NodeRecords,
     RecordWriter,
     read_entry,
@@ -577,25 +583,136 @@ async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_non_one_to_one_reader_keys_its_records_from_its_own_output() -> None:
-    """A reader that does not map each input row to one output row keys its own
-    records from its output, so the plan does not read the declared path off
-    its served input: it probes the input's own keys and misses."""
-    ask = {**_ASK, "mode": "aligned"}
-    ask["code"] = "lambda c: [dict(r) for r in c[0]]"
-    ask["key"] = {"node": "Notes", "path": "tag"}
+async def test_an_aligned_reader_hits_but_a_list_reader_misses_its_own_records() -> (
+    None
+):
+    """An aligned step is one value per input row, so on an unchanged
+    resubmission it hits at the declared path; a list step's record count is not
+    fixed until it runs, so it misses naming that reason rather than probing keys
+    its writer never stored."""
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
     final = _lambda("Final", ["Ask"], "final", "lambda c: [r['tag'] for r in c[0]]")
     final["mode"] = "row"
-    workflow = {
+    aligned = {**_ASK, "mode": "aligned", "code": "lambda c: [dict(r) for r in c[0]]"}
+    aligned["key"] = {"node": "Notes", "path": "tag"}
+    alone = {
         "inputs": _rows(rows),
-        "ops": [_NOTES, ask, final],
+        "ops": [_NOTES, aligned, final],
         "outputs": [{"name": "o", "ref": "Final"}],
     }
     storage = InMemoryJobStorage()
-    await _run(storage, workflow, {"Notes": rows, "Ask": rows}, "req-1")
-    plan, _ = _planned(storage, _runtime_graph(workflow))
-    assert _decisions(plan)["Ask"] == ("miss", "no entry"), _decisions(plan)
+    await _run(storage, alone, {"Notes": rows, "Ask": rows}, "req-1")
+    assert _decisions(_planned(storage, _runtime_graph(alone))[0])["Ask"] == (
+        "hit",
+        None,
+    )
+    listed = {**_ASK, "mode": "list", "code": "lambda c: [r['tag'] for r in c[0]]"}
+    listed["key"] = {"node": "Notes", "path": "tag"}
+    workflow = {
+        "inputs": _rows(rows),
+        "ops": [_NOTES, listed, final],
+        "outputs": [{"name": "o", "ref": "Final"}],
+    }
+    await _run(storage, workflow, {"Notes": rows}, "req-2")
+    plan, _ = _planned(storage, _runtime_graph(workflow), job_id="req-3")
+    assert _decisions(plan)["Ask"] == ("miss", "records decided at run time")
+
+
+class _CountingStorage(InMemoryJobStorage):
+    """An in-memory store that records which threads loaded each blob key."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.read_threads: dict[str, list[int]] = {}
+
+    def load_blob(self, key: str) -> tuple[bytes, str]:
+        self.read_threads.setdefault(key, []).append(threading.get_ident())
+        return super().load_blob(key)
+
+
+@pytest.mark.asyncio
+async def test_a_record_probes_its_object_once_on_a_worker_thread() -> None:
+    """A batch of records is probed where they are saved: every read of a record
+    runs on a worker thread, and one the batch stored fresh is read once, not
+    once to probe and once to save."""
+    storage = _CountingStorage()
+    await _run(storage, _FOUR_OPS, _ROWS, "req-1")
+    store = RecordWriter(storage=storage, enabled=True, logger=_LOG)
+    entry = _stored("one", "Mark", "a").model_copy(update={"digest": digest_of("one")})
+    stored = await store._commit_drafts(
+        [
+            Draft(
+                entry=entry,
+                failed=False,
+                sign=lambda realization: entry.digest,
+            )
+        ]
+    )
+    assert [entry.value for entry in stored] == ["one"]
+    reads = storage.read_threads[entry_object_name(entry.digest)]
+    loops = {threading.get_ident()}
+    assert reads and loops.isdisjoint(reads)
+    assert len(reads) == 1
+
+
+class _YieldingStorage(InMemoryJobStorage):
+    """An in-memory store whose loads of one digest pause, so a second writer
+    reaches its probe while the first one has not saved yet."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paused = threading.Event()
+        self.resume = threading.Event()
+
+    def load_blob(self, key: str) -> tuple[bytes, str]:
+        if key == entry_object_name(DIGEST):
+            self.paused.set()
+            self.resume.wait(timeout=5)
+        return super().load_blob(key)
+
+
+DIGEST = digest_of("first value")
+
+
+@pytest.mark.asyncio
+async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
+    """Two jobs writing one record's digest at once store one value each: the
+    losing writer takes its digest's lock, finds the first value there, and
+    forks, so neither run's readers name a value the store dropped."""
+    storage = _YieldingStorage()
+
+    def draft(value: str, job: str) -> Draft:
+        entry = _stored(value, "Mark", "a").model_copy(
+            update={
+                "digest": DIGEST,
+                "value_digest": digest_of(value),
+                "source": RecordSource(job=job, round=0, task_id=""),
+            }
+        )
+
+        def sign(realization: RecordRealization) -> str:
+            return digest_of(realization.model_dump(mode="json"))
+
+        return Draft(entry=entry, failed=False, sign=sign)
+
+    first = asyncio.create_task(
+        RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_drafts(
+            [draft("first value", "req-1")]
+        )
+    )
+    await asyncio.to_thread(storage.paused.wait, 5)
+    second = asyncio.create_task(
+        RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_drafts(
+            [draft("second value", "req-2")]
+        )
+    )
+    await asyncio.sleep(0)
+    storage.resume.set()
+    kept, forked = await first, await second
+    held, other = read_entry(storage, DIGEST), read_entry(storage, forked[0].digest)
+    assert held is not None and other is not None
+    assert kept[0].digest == DIGEST and held.value == "first value"
+    assert forked[0].digest != DIGEST and other.value == "second value"
 
 
 @pytest.mark.asyncio
@@ -2102,15 +2219,30 @@ def test_a_seed_node_that_depends_on_a_later_node_stays_after_it() -> None:
 async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     """A task re-run on unchanged signatures that returns another value stores
     that value under its own digest: the first run's entry stays as written,
-    the rerun's index names a distinct entry holding its value, and a reusing
-    plan still serves the first run's value."""
+    the rerun's index and its downstream reader name a distinct entry holding
+    its value, and a reusing plan still serves the first run's value."""
     ask = {**_ASK, "key": {"node": "Notes", "path": "tag"}}
+    final = _lambda("Final", ["Ask"], "final", "lambda c: [str(v) + '!' for v in c[0]]")
+    final["mode"] = "row"
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
-    out = [{"name": "o", "ref": "Ask"}]
-    workflow = {"inputs": _rows(rows), "ops": [_NOTES, ask], "outputs": out}
+    workflow = {
+        "inputs": _rows(rows),
+        "ops": [_NOTES, ask, final],
+        "outputs": [{"name": "o", "ref": "Final"}],
+    }
     storage = InMemoryJobStorage()
-    await _run(storage, workflow, {"Notes": rows, "Ask": ["t1", "t2"]}, "req-1")
-    await _run(storage, workflow, {"Notes": rows, "Ask": ["T1", "T2"]}, "req-2")
+    await _run(
+        storage,
+        workflow,
+        {"Notes": rows, "Ask": ["t1", "t2"], "Final": ["t1!", "t2!"]},
+        "req-1",
+    )
+    await _run(
+        storage,
+        workflow,
+        {"Notes": rows, "Ask": ["T1", "T2"], "Final": ["T1!", "T2!"]},
+        "req-2",
+    )
     first, second = read_index(storage, "req-1"), read_index(storage, "req-2")
     assert first is not None and second is not None
     (kept,) = [e for e in first.entries if e.op == "Ask" and e.record == "t1"]
@@ -2120,6 +2252,11 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     assert first_entry is not None and rerun_entry is not None
     assert first_entry.value == "t1" and first_entry.source.job == "req-1"
     assert rerun.digest != kept.digest and rerun_entry.value == "T1"
+    (downstream,) = [e for e in second.entries if e.op == "Final" and e.record == "t1"]
+    final_entry = read_entry(storage, downstream.digest)
+    assert final_entry is not None and final_entry.input_digests == [rerun.digest]
+    assert final_entry.input_values == [digest_of("T1")]
     plan, _ = _planned(storage, graph := _runtime_graph(workflow), job_id="req-3")
     assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
+    assert _decisions(plan)["Final"] == ("hit", None), _decisions(plan)
     assert served_records(plan)[_node(graph, "Ask")].values[0] == "t1"
