@@ -39,6 +39,7 @@ from lumilake_server.runtime.record_writer import (
     RecordInput,
     RecordPlan,
     _decoded,
+    _one_to_one,
     content_value,
     grouped_local_chat,
     input_nodes,
@@ -142,7 +143,7 @@ class _Input:
     """One input's writer identity, and the record key at each of its rows."""
 
     named: RecordInput
-    keys: list[str | None]
+    keys: Sequence[str | None]
 
 
 class ReusePlanner:
@@ -772,7 +773,11 @@ def _planner_inputs(
     for node in input_nodes(plan):
         hit = decision.hits.get(node)
         if hit is not None:
-            inputs.append(_served_input(hit, node, declared, decision.key_paths))
+            inputs.append(
+                _served_input(
+                    hit, node, _reader_key(plan, declared), decision.key_paths
+                )
+            )
             continue
         if node in decision.content:
             inputs.append(_content_input(decision.content[node]))
@@ -794,6 +799,13 @@ def _planner_inputs(
     return inputs
 
 
+def _reader_key(plan: RecordPlan, declared: RecordKey | None) -> RecordKey | None:
+    """The key a reader's records take from its declared input, as the writer
+    applies it: a 1:1 reader reads another path than its own output's, a
+    non-1:1 reader keys its own rows and takes nothing from the input."""
+    return declared if _one_to_one(plan.op) else None
+
+
 def _served_input(
     records: Sequence[RecordEntry],
     node: str,
@@ -803,7 +815,7 @@ def _served_input(
     """A served input, named by the entry each record read, its rows keyed at
     the path the reader declares on it: the keys its writer tested each row
     under, whatever path the entry's own address carries."""
-    keys = [entry.address.record for entry in records]
+    keys: Sequence[str | None] = [entry.address.record for entry in records]
     if declared is not None and declared.node == node:
         keys = served_declared_keys(
             declared.path, key_paths.get(node), keys, [entry.value for entry in records]
@@ -935,7 +947,7 @@ def _planned_realization(
     node_records = NodeRecords(
         keyed=plan.keyed,
         values=[],
-        keys=records if plan.keyed else [],
+        keys=records or [],
     )
     item = realization(plan, node_records, seeded, position, source, unversioned=False)
     if item.production is not None:
