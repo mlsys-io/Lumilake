@@ -300,17 +300,22 @@ class RecordWriter:
                 )
 
     def _save_entry_once(self, entry: RecordEntry) -> None:
-        """Write an entry, replacing an object at its digest whose value differs:
-        a deterministic op re-run on the same inputs that returns another value
-        stores the value this run's task produced, so its readers name it."""
-        known = read_entry(self._storage, entry.digest)
-        if known is not None and known.value == entry.value:
+        """Write an entry unless its object already exists. Best effort: a
+        concurrent writer of the same digest writes the same body."""
+        if read_entry(self._storage, entry.digest) is not None:
             return
         self._storage.save_blob(
             entry_object_name(entry.digest),
             entry.body(),
             "application/json",
         )
+
+    def _holds_other_value(self, digest: str, value_hash: str | None) -> bool:
+        """Whether an object already at ``digest`` holds another value than
+        ``value_hash``: a deterministic op re-run on the same inputs sampled
+        instead of reproducing its first value."""
+        known = read_entry(self._storage, digest)
+        return known is not None and known.value_digest != value_hash
 
     def _node_entries(
         self,
@@ -355,6 +360,16 @@ class RecordWriter:
                 realization=draw,
                 versions=versions,
             )
+            if not failed and self._holds_other_value(digest, value_hash):
+                draw = _draw_unique_to(source, draw.seed)
+                digest = signature(
+                    spec_digest=plan.spec_digest,
+                    address=address,
+                    input_digests=input_digests,
+                    input_values=input_value_digests,
+                    realization=draw,
+                    versions=versions,
+                )
             node_records.digests[record, source.round] = (digest, value_hash)
             entries.append(
                 RecordEntry(
