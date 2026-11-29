@@ -799,8 +799,8 @@ def _refuse_duplicate_keys(
     """Refuse two of a node's drafts that share an address before any of them is
     saved: keys ``1`` and ``"1"`` write the same key text, and two sampled
     values at one address would overwrite each other."""
-    seen: dict[tuple[str | None, int], tuple[str, str | None]] = dict(
-        node_records.digests
+    seen: dict[tuple[str | None, int], tuple[str, str | None]] = (
+        node_records.digests.copy()
     )
     for draft in drafts:
         address = draft.entry.address
