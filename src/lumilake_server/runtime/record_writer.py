@@ -300,9 +300,11 @@ class RecordWriter:
                 )
 
     def _save_entry_once(self, entry: RecordEntry) -> None:
-        """Write an entry unless its object already exists. Best effort: a
-        concurrent writer of the same digest writes the same body."""
-        if read_entry(self._storage, entry.digest) is not None:
+        """Write an entry, replacing an object at its digest whose value differs:
+        a deterministic op re-run on the same inputs that returns another value
+        stores the value this run's task produced, so its readers name it."""
+        known = read_entry(self._storage, entry.digest)
+        if known is not None and known.value == entry.value:
             return
         self._storage.save_blob(
             entry_object_name(entry.digest),

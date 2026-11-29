@@ -631,3 +631,20 @@ def test_a_seed_node_that_depends_on_a_later_node_stays_after_it() -> None:
     assert order.index("b") < order.index("s")
     assert order.index("s") < order.index(join)
 
+
+@pytest.mark.asyncio
+async def test_a_redispatched_reader_replaces_the_entry_it_reads() -> None:
+    """A task re-run on unchanged signatures that returns another value replaces
+    the stored entry its readers name, so no record holds a value from text the
+    store no longer holds."""
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
+    items = ", ".join(json.dumps(json.dumps(r)) for r in rows)
+    workflow = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
+    storage = InMemoryJobStorage()
+    await _run(storage, workflow, {"Notes": rows, "Ask": ["t1", "t2"]}, "req-1")
+    await _run(storage, workflow, {"Notes": rows, "Ask": ["T1", "T2"]}, "req-2")
+    entries = read_index(storage, "req-2")
+    assert entries is not None
+    (asked,) = [e for e in entries.entries if e.op == "Ask" and e.record == "t1"]
+    stored = read_entry(storage, asked.digest)
+    assert stored is not None and stored.value == "T1"
