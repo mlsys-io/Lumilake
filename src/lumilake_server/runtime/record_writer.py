@@ -411,29 +411,33 @@ class RecordWriter:
                 )
 
     async def _commit_drafts(self, drafts: Sequence[Draft]) -> list[RecordEntry]:
-        """Save one node's drafts and return the entry each one registered. Each
-        draft takes its digest's lock for its probe, fork decision and save,
-        one after another, so a second writer of the same digest finds the first
-        writer's object instead of storing a second value under one digest."""
-        return [await self._commit_draft(draft) for draft in drafts]
+        """Save one node's drafts concurrently and return the entry each one
+        registered, in draft order. Each draft holds its own digest's lock for
+        its probe, fork decision and save, so a second writer of the same digest
+        finds the first writer's object instead of storing a second value under
+        one digest."""
+        return list(
+            await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
+        )
 
     async def _commit_draft(self, draft: Draft) -> RecordEntry:
-        """Save one draft under its digest's lock. The store is write-once, so a
-        draft whose digest already holds its own value registers the stored
-        entry, and one whose digest holds another value is re-signed with this
+        """Save one draft under its digest's lock. The store is write-once: a
+        draft whose digest already holds an object registers that stored entry,
+        and one whose digest holds another value is re-signed with this
         production's unique draw and stored at that digest instead."""
         async with _DIGEST_LOCKS.setdefault(draft.entry.digest, asyncio.Lock()):
             held = await asyncio.to_thread(
                 read_entry, self._storage, draft.entry.digest
             )
-            if not draft.failed and held is not None:
-                if held.value_digest == draft.entry.value_digest:
-                    return held
+            if held is not None and (
+                draft.failed or held.value_digest == draft.entry.value_digest
+            ):
+                return held
+            entry = draft.entry
+            if held is not None:
                 entry = draft.resigned(
                     _draw_unique_to(draft.entry.source, draft.entry.realization.seed)
                 )
-            else:
-                entry = draft.entry
             await asyncio.to_thread(self._save_entry, entry)
             return entry
 
