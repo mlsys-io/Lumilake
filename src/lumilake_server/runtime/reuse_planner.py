@@ -54,6 +54,7 @@ from lumilake_server.runtime.record_writer import (
     RecordPlan,
     _decoded,
     _MembershipOrder,
+    _one_to_one,
     content_input,
     content_value,
     group_inputs,
@@ -294,7 +295,7 @@ class _Input:
     """One input's writer identity, and the record key at each of its rows."""
 
     named: RecordInput
-    keys: list[str | None]
+    keys: Sequence[str | None]
     """The record keys a reader may take by position; blank for a read that
     hands one item for several records, whose rows carry no positional
     identity."""
@@ -1856,7 +1857,11 @@ def _planner_inputs(
         name = plan.logical_names.get(node, node)
         hit = decision.hits.get(node)
         if hit is not None:
-            inputs.append(_served_input(hit, name, node, declared, decision.key_paths))
+            inputs.append(
+                _served_input(
+                    hit, name, node, _reader_key(plan, declared), decision.key_paths
+                )
+            )
             continue
         if node in decision.content:
             inputs.append(_content_input(decision.content[node], name, node))
@@ -1901,6 +1906,13 @@ def _join_literal_input(
     )
 
 
+def _reader_key(plan: RecordPlan, declared: RecordKey | None) -> RecordKey | None:
+    """The key a reader's records take from its declared input, as the writer
+    applies it: a 1:1 reader reads another path than its own output's, a
+    non-1:1 reader keys its own rows and takes nothing from the input."""
+    return declared if _one_to_one(plan.op) else None
+
+
 def _served_input(
     records: Sequence[RecordEntry],
     name: str,
@@ -1912,7 +1924,7 @@ def _served_input(
     the path the reader declares on it: the keys its writer tested each row
     under, whatever path the entry's own address carries."""
     own = [entry.address.record for entry in records]
-    keys = own
+    keys: Sequence[str | None] = own
     if key is not None and key.node == node:
         keys = served_declared_keys(
             key.path, key_paths.get(node), own, [entry.value for entry in records]
@@ -2160,7 +2172,7 @@ def _planned_records(
         if node is None:
             continue
         named = item.named
-        keys = item.keys if item.keys is not None else [None] * len(named.records)
+        keys = list(item.keys) if item.keys is not None else [None] * len(named.records)
         stored_keys = item.record_keys if item.record_keys is not None else keys
         node_records = NodeRecords(
             keyed=named.keyed,
@@ -2247,7 +2259,7 @@ def _planned_realization(
     node_records = NodeRecords(
         keyed=plan.keyed,
         values=[],
-        keys=records if plan.keyed else [],
+        keys=records or [],
     )
     item = realization(plan, node_records, seeded, position, source, unversioned=False)
     if item.production is not None:

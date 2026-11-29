@@ -481,17 +481,22 @@ class RecordWriter:
                 )
 
     def _save_entry_once(self, entry: RecordEntry) -> None:
-        """Write an entry, replacing an object at its digest whose value differs:
-        a deterministic op re-run on the same inputs that returns another value
-        stores the value this run's task produced, so its readers name it."""
-        known = read_entry(self._storage, entry.digest)
-        if known is not None and known.value == entry.value:
+        """Write an entry unless its object already exists. Best effort: a
+        concurrent writer of the same digest writes the same body."""
+        if read_entry(self._storage, entry.digest) is not None:
             return
         self._storage.save_blob(
             entry_object_name(entry.digest),
             entry.body(),
             "application/json",
         )
+
+    def _holds_other_value(self, digest: str, value_hash: str | None) -> bool:
+        """Whether an object already at ``digest`` holds another value than
+        ``value_hash``: a deterministic op re-run on the same inputs sampled
+        instead of reproducing its first value."""
+        known = read_entry(self._storage, digest)
+        return known is not None and known.value_digest != value_hash
 
     def _node_entries(
         self,
@@ -849,7 +854,9 @@ class RecordWriter:
         member_keys: list[str] | None = None,
         membership: list[InputMembership] | None = None,
     ) -> RecordEntry:
-        """One record's entry, at the signature its inputs decide."""
+        """One record's entry, at the signature its inputs decide. An entry is
+        write-once, so a record whose signature digest already holds another
+        value is re-signed with this production's unique draw."""
         address = RecordAddress(
             op=plan.op_name,
             record=record,
@@ -866,6 +873,17 @@ class RecordWriter:
             versions=versions,
             membership=membership,
         )
+        if not failed and self._holds_other_value(digest, value_hash):
+            realization = _draw_unique_to(source, realization.seed)
+            digest = signature(
+                spec_digest=plan.spec_digest,
+                address=address,
+                input_digests=input_digests,
+                input_values=input_values,
+                realization=realization,
+                versions=versions,
+                membership=membership,
+            )
         if node_records is not None:
             _register(node_records, plan, record, digest, value_hash, source.round)
         return RecordEntry(
@@ -2189,7 +2207,7 @@ def served_declared_keys(
     paths: str | Sequence[str] | None,
     keys: Sequence[str | None] | None,
     values: Sequence[Any],
-) -> list[str | None]:
+) -> Sequence[str | None]:
     """The key each record a served node answers carries at the path its reader
     declares: the node's own keys where that path is their path, one component
     of each key where it names one of a several-path key's paths, and its
@@ -2198,7 +2216,7 @@ def served_declared_keys(
     parts = (paths,) if isinstance(paths, str) else (paths or ())
     wanted = (declared,) if isinstance(declared, str) else declared
     if not declared or tuple(wanted) == tuple(parts):
-        return list(keys or [])
+        return keys or []
     if isinstance(declared, str) and declared in parts:
         part = parts.index(declared)
         return [key if key is None else _key_part(key, part) for key in keys or []]

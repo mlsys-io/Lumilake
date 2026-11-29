@@ -579,7 +579,29 @@ async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_redispatched_parse_keeps_its_served_inputs_keys() -> None:
+async def test_a_non_one_to_one_reader_keys_its_records_from_its_own_output() -> None:
+    """A reader that does not map each input row to one output row keys its own
+    records from its output, so the plan does not read the declared path off
+    its served input: it probes the input's own keys and misses."""
+    ask = {**_ASK, "mode": "aligned"}
+    ask["code"] = "lambda c: [dict(r) for r in c[0]]"
+    ask["key"] = {"node": "Notes", "path": "tag"}
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
+    final = _lambda("Final", ["Ask"], "final", "lambda c: [r['tag'] for r in c[0]]")
+    final["mode"] = "row"
+    workflow = {
+        "inputs": _rows(rows),
+        "ops": [_NOTES, ask, final],
+        "outputs": [{"name": "o", "ref": "Final"}],
+    }
+    storage = InMemoryJobStorage()
+    await _run(storage, workflow, {"Notes": rows, "Ask": rows}, "req-1")
+    plan, _ = _planned(storage, _runtime_graph(workflow))
+    assert _decisions(plan)["Ask"] == ("miss", "no entry"), _decisions(plan)
+
+
+@pytest.mark.asyncio
+async def test_a_redispatched_parse_takes_a_served_inputs_keys() -> None:
     """A parse step re-dispatched over a served keyed input stores under that
     input's keys, though its values carry no id, so the next run hits it."""
     rows = [{"id": f"n{n}", "doc": json.dumps({"text": f"t{n}"})} for n in (1, 2)]
@@ -890,6 +912,11 @@ _ASK |= {"key": {"node": "Notes", "path": "nctid"}}
 def _ask(op: str, inputs: list[str], **fields: Any) -> dict[str, Any]:
     """One model op over ``inputs`` as YAML names it."""
     return {"op": op, "inputs": inputs, "config": _CONFIG, **fields}
+
+
+def _row_reply(count: int) -> list[dict[str, Any]]:
+    """A rowwise model task's one item holding a reply per row."""
+    return [{"output": [f"a{n}" for n in range(1, count + 1)]}]
 
 
 def _model_workflow(path: str | None, code: str) -> Any:
@@ -1524,6 +1551,47 @@ async def test_an_expand_cycle_decides_each_parent(variant: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_chat_keys_a_served_expands_children_by_the_path_it_declares() -> None:
+    """A chat declaring a several-path key on a served expand whose children
+    carry both fields hits its records on an unchanged resubmission, stored
+    under the bare pairs."""
+    fill = _op("Fill", ["Rows"], "fill", "lambda row: row[0]", "row")
+    fill["key"] = {"node": "Rows", "path": ["pid", "nctid"]}
+    split = _op("Split", ["Fill"], "split", "lambda row: [dict(row[0])]", "expand")
+    ask = _ask("LLMChatOp", ["Split"], messages=[_SPEAK], rowwise_template="{v}")
+    ask |= {
+        "id": "Ask",
+        "key": {"node": "Split", "path": ["pid", "nctid"]},
+        "rowwise_columns": [{"label": "v", "node": "Split", "path": "items.output"}],
+    }
+    final = _op("Final", ["Ask"], "fin", "lambda c: [str(v) for v in c[0]]", "row")
+    rows = [json.dumps({"pid": n, "nctid": n.upper()}) for n in ("p1", "p2")]
+    workflow = _pipeline("chat-expand", [fill, split, ask, final], "Final", rows)
+    graph = _runtime_graph(workflow)
+    storage = InMemoryJobStorage()
+    fill_node, split_node = _node(graph, "Fill"), _node(graph, "Split")
+    filled = _run_step(graph.nodes[fill_node], {})
+    items = {fill_node: filled, _node(graph, "Ask"): _row_reply(2)}
+    items[split_node] = _run_step(graph.nodes[split_node], {fill_node: filled})
+    items[_node(graph, "Final")] = [
+        {"output": reply} for reply in _row_reply(2)[0]["output"]
+    ]
+    await _run(
+        storage,
+        workflow,
+        {},
+        "req-1",
+        graph=graph,
+        items=items,
+        task_ids={node: f"task-{node}" for node in items},
+    )
+    index = read_index(storage, "req-1")
+    keys = [e.record for e in (index.entries if index else []) if e.op == "Ask"]
+    assert keys == ['["p1","P1"]', '["p2","P2"]']
+    assert _decisions(_planned(storage, graph)[0])["Ask"] == ("hit", None)
+
+
+@pytest.mark.asyncio
 async def test_an_expand_a_chat_reads_serves_it_its_children() -> None:
     """A chat reads an expand's children one scalar per prompt row, so the expand
     is served whole and a pass-through step carries those stored children."""
@@ -2120,10 +2188,11 @@ def test_a_seed_node_that_depends_on_a_later_node_stays_after_it() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_redispatched_reader_replaces_the_entry_it_reads() -> None:
-    """A task re-run on unchanged signatures that returns another value replaces
-    the stored entry its readers name, so no record holds a value from text the
-    store no longer holds."""
+async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
+    """A task re-run on unchanged signatures that returns another value stores
+    that value under its own digest: the first run's entry stays as written,
+    the rerun's index names a distinct entry holding its value, and a reusing
+    plan still serves the first run's value."""
     ask = {**_ASK, "key": {"node": "Notes", "path": "tag"}}
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
     out = [{"name": "o", "ref": "Ask"}]
@@ -2131,8 +2200,16 @@ async def test_a_redispatched_reader_replaces_the_entry_it_reads() -> None:
     storage = InMemoryJobStorage()
     await _run(storage, workflow, {"Notes": rows, "Ask": ["t1", "t2"]}, "req-1")
     await _run(storage, workflow, {"Notes": rows, "Ask": ["T1", "T2"]}, "req-2")
-    entries = read_index(storage, "req-2")
-    assert entries is not None
-    (asked,) = [e for e in entries.entries if e.op == "Ask" and e.record == "t1"]
-    stored = read_entry(storage, asked.digest)
-    assert stored is not None and stored.value == "T1"
+    first, second = read_index(storage, "req-1"), read_index(storage, "req-2")
+    assert first is not None and second is not None
+    (kept,) = [e for e in first.entries if e.op == "Ask" and e.record == "t1"]
+    (rerun,) = [e for e in second.entries if e.op == "Ask" and e.record == "t1"]
+    first_entry, rerun_entry = read_entry(storage, kept.digest), read_entry(
+        storage, rerun.digest
+    )
+    assert first_entry is not None and rerun_entry is not None
+    assert first_entry.value == "t1" and first_entry.source.job == "req-1"
+    assert rerun.digest != kept.digest and rerun_entry.value == "T1"
+    plan, _ = _planned(storage, graph := _runtime_graph(workflow), job_id="req-3")
+    assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
+    assert served_records(plan)[_node(graph, "Ask")].values[0] == "t1"
