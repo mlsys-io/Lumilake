@@ -419,8 +419,8 @@ async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
         def sign(realization: RecordRealization) -> str:
             return digest_of(realization.model_dump(mode="json"))
 
-        return RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_drafts(
-            [Draft(entry=entry, failed=False, sign=sign)]
+        return RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_draft(
+            Draft(entry=entry, failed=False, sign=sign)
         )
 
     first = asyncio.create_task(write("first value", "req-1"))
@@ -429,10 +429,10 @@ async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
     await asyncio.sleep(0)
     resume.set()
     kept, forked = await first, await second
-    held, other = read_entry(storage, digest), read_entry(storage, forked[0].digest)
+    held, other = read_entry(storage, digest), read_entry(storage, forked.digest)
     assert held is not None and other is not None
-    assert kept[0].digest == digest and held.value == "first value"
-    assert forked[0].digest != digest and other.value == "second value"
+    assert kept.digest == digest and held.value == "first value"
+    assert forked.digest != digest and other.value == "second value"
 
 
 @pytest.mark.asyncio
