@@ -503,9 +503,7 @@ class RecordWriter:
         its probe, fork decision and save, so a second writer of the same digest
         finds the first writer's object instead of storing a second value under
         one digest."""
-        return list(
-            await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
-        )
+        return await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
 
     async def _commit_draft(self, draft: Draft) -> RecordEntry:
         """Save one draft under its digest's lock. The store is write-once: a
@@ -966,15 +964,16 @@ def _refuse_duplicate_keys(
     node_records: NodeRecords, plan: RecordPlan, drafts: Sequence[Draft]
 ) -> None:
     """Refuse two of a node's drafts that share an address before any of them is
-    saved: keys ``1`` and ``"1"`` write the same key text."""
-    seen: dict[tuple[str | None, int], str] = {
-        (record, round_number): digests[0]
-        for (record, round_number), digests in node_records.digests.items()
-    }
+    saved: keys ``1`` and ``"1"`` write the same key text, and two sampled
+    values at one address would overwrite each other."""
+    seen: dict[tuple[str | None, int], tuple[str, str | None]] = dict(
+        node_records.digests
+    )
     for draft in drafts:
         address = draft.entry.address
-        known = seen.setdefault((address.record, address.round), draft.entry.digest)
-        if known != draft.entry.digest:
+        signature = (draft.entry.digest, draft.entry.value_digest)
+        known = seen.setdefault((address.record, address.round), signature)
+        if known != signature:
             raise ValueError(
                 f"op '{plan.op_name}' has two records under key"
                 f" {address.record!r} at round {address.round}"
