@@ -95,9 +95,7 @@ _WHOLE = {
     **_CHAT,
     "id": "First",
     "inputs": ["Ask"],
-    "rowwise_columns": [
-        {"label": "v", "node": "Ask", "path": "items.metadata"},
-    ],
+    "rowwise_columns": [{"label": "v", "node": "Ask", "path": "items.metadata"}],
     "rowwise_template": "{v}",
     "key": {"node": "Ask", "path": "id"},
 }
@@ -292,10 +290,8 @@ def _node(graph: Any, name: str) -> str:
 
 def _runs(worker: _Worker, before: int, nodes: Sequence[str]) -> dict[str, int]:
     """How many sub-runs since ``before`` held each node."""
-    return {
-        node: sum(1 for sub in worker.submissions[before:] if node in sub)
-        for node in nodes
-    }
+    subs = worker.submissions[before:]
+    return {node: sum(1 for sub in subs if node in sub) for node in nodes}
 
 
 def _keys(storage: InMemoryJobStorage, job_id: str) -> dict[tuple[str, Any], str]:
@@ -343,8 +339,7 @@ async def test_a_partial_model_cycle_keeps_every_live_record(
 async def test_a_trimmed_phase_reads_the_rows_the_store_holds(
     run: Callable[..., Awaitable[dict[str, Any]]], worker: _Worker
 ) -> None:
-    """A stored step above a changed one leaves the phase, and the changed step
-    reads that step's stored rows."""
+    """A stored step above a changed one leaves the phase; it reads the stored rows."""
     rewrite: dict[str, Any] = {
         **_TAG,
         "id": "Rewrite",
@@ -363,16 +358,8 @@ async def test_a_trimmed_phase_reads_the_rows_the_store_holds(
         "key": {"node": "Rewrite", "path": "id"},
     }
     await run(_workflow([_TAG, rewrite, chat, _AFTER], _ROWS, "After"), "req-1")
-    changed = _workflow(
-        [
-            _TAG,
-            {**rewrite, "code": rewrite["code"].replace("+ '!'", "+ '?'")},
-            chat,
-            _AFTER,
-        ],
-        _ROWS,
-        "After",
-    )
+    bumped = {**rewrite, "code": rewrite["code"].replace("+ '!'", "+ '?'")}
+    changed = _workflow([_TAG, bumped, chat, _AFTER], _ROWS, "After")
     before = len(worker.submissions)
     outputs = await run(changed, "req-2")
     node = _node(changed, "Rewrite")
@@ -472,7 +459,7 @@ async def test_a_partly_served_output_runs_under_its_own_id(
     reason: str,
 ) -> None:
     """A python output step keeps its own id and partial run; a completion output
-    runs in full with its chat history."""
+    runs in full."""
     out = ops[-1]["id"]
     await run(_workflow(ops, _ROWS, out), "req-1")
     before = len(worker.submissions)
@@ -569,8 +556,7 @@ _SPLIT = {
 async def test_a_re_ran_read_that_is_an_output_survives_a_level(
     run: Callable[..., Awaitable[dict[str, Any]]], worker: _Worker
 ) -> None:
-    """A re-ran retrieval that is a workflow output keeps its rows across a level,
-    and a chat that reads it stays in the main run with it."""
+    """A re-ran retrieval output keeps its rows across a level with its reader."""
     out = [{"name": "rows", "ref": "Read"}]
     ops: list[dict[str, Any]] = [_READ_OP, _TAG, _OVER_READ, _AFTER]
     await run(_workflow(ops, _ROWS, "After", out), "req-1")
@@ -588,6 +574,26 @@ async def test_a_re_ran_read_that_is_an_output_survives_a_level(
 
 
 @pytest.mark.asyncio
+async def test_a_keyless_chat_in_a_level_takes_its_served_steps_keys(
+    run: Callable[..., Awaitable[dict[str, Any]]],
+    job_storage: InMemoryJobStorage,
+    worker: _Worker,
+) -> None:
+    """A keyless chat takes a served step's stored path, so it keys by that step."""
+    tag = {**_TAG, "code": "def tag(c):\n    return c[0]['t'].upper()\n"}
+    columns = [{"label": "v", "node": "Tag", "path": "items.output"}]
+    chat = {**_CHAT, "rowwise_columns": columns}
+    del chat["key"]
+    await run(_workflow([tag, chat, _AFTER], _ROWS, "After"), "req-1")
+    bumped = {**chat, "config": {"model": "m", "temperature": 0.5}}
+    graph = _workflow([tag, bumped, _AFTER], _ROWS, "After")
+    before, ask = len(worker.submissions), _node(graph, "Ask")
+    await run(graph, "req-2")
+    assert _runs(worker, before, [ask]) == {ask: 1}, worker.submissions[before:]
+    assert {r for op, r in _keys(job_storage, "req-2") if op == "Ask"} == {"a", "b"}
+
+
+@pytest.mark.asyncio
 async def test_two_partly_served_chats_run_in_one_level_and_dispatch_once(
     run: Callable[..., Awaitable[dict[str, Any]]], worker: _Worker
 ) -> None:
@@ -597,8 +603,7 @@ async def test_two_partly_served_chats_run_in_one_level_and_dispatch_once(
     changed = _workflow(ops, _AMENDED, "Both")
     ask_x, ask_y = (_node(changed, name) for name in ("AskX", "AskY"))
     before = len(worker.submissions)
-    second = await run(changed, "req-2")
-    reasons = _reasons(second)
+    reasons = _reasons(await run(changed, "req-2"))
     assert reasons["AskX"] == reasons["AskY"] == ("miss", "partial records"), reasons
     together = [s for s in worker.submissions[before:] if {ask_x, ask_y} <= set(s)]
     assert len(together) == 1, worker.submissions[before:]
@@ -638,22 +643,13 @@ async def test_two_steps_between_two_chats_land_in_the_first_level(
     run: Callable[..., Awaitable[dict[str, Any]]], worker: _Worker
 ) -> None:
     """A row step, an expand and a step over it between two chats share a level."""
-    tail = {**_AFTER, "id": "Tail", "inputs": ["Ask2"]}
-    ops: list[dict[str, Any]] = [
-        _TAG,
-        _CHAT,
-        _PARSE_BETWEEN,
-        _EXPAND_BETWEEN,
-        _TAG_BETWEEN,
-        _OVER_BETWEEN,
-        tail,
-    ]
+    ops: list[dict[str, Any]] = [_TAG, _CHAT, _PARSE_BETWEEN, _EXPAND_BETWEEN]
+    ops += [_TAG_BETWEEN, _OVER_BETWEEN, {**_AFTER, "id": "Tail", "inputs": ["Ask2"]}]
     await run(_workflow(ops, _ROWS, "Tail"), "req-1")
     changed = _workflow(ops, _AMENDED, "Tail")
     ask, ask2 = (_node(changed, name) for name in ("Ask", "Ask2"))
     before = len(worker.submissions)
-    second = await run(changed, "req-2")
-    reasons = _reasons(second)
+    reasons = _reasons(await run(changed, "req-2"))
     assert reasons["Ask"] == reasons["Ask2"] == ("miss", "partial records"), reasons
     assert reasons["Between"] == ("miss", "partial children"), reasons
     assert _runs(worker, before, [ask, ask2]) == {ask: 1, ask2: 1}
@@ -683,8 +679,7 @@ async def test_an_op_a_later_reader_refuses_is_left_to_the_main_run(
     out: str,
     refused: str,
 ) -> None:
-    """An op whose stored rows a reader cannot take stays out of a level, so a
-    rerun dispatches it once in the phase or once in the main run."""
+    """An op whose stored rows a reader cannot take stays out of a level."""
     await run(_workflow(ops, _ROWS, out), "req-1")
     graph = _workflow(ops, _AMENDED, out)
     node = _node(graph, refused)
@@ -726,13 +721,11 @@ _ALIGNED_CHAT = {
 async def test_an_aligned_step_declaring_another_nodes_key_serves_per_row(
     run: Callable[..., Awaitable[dict[str, Any]]], worker: _Worker
 ) -> None:
-    """An aligned step that declared the expand's key is stored under that key,
-    so a changed row recomputes only its own chat, over the children not counts."""
+    """An aligned step that declared the expand's key stores under that key."""
     ops: list[dict[str, Any]] = [_TAG, _SPLIT, _ALIGNED, _ALIGNED_CHAT, _AFTER]
     await run(_workflow(ops, _ROWS, "After"), "req-1")
-    assert set(
-        _reasons(await run(_workflow(ops, _ROWS, "After"), "req-2")).values()
-    ) == {("hit", None)}
+    hits = _reasons(await run(_workflow(ops, _ROWS, "After"), "req-2"))
+    assert set(hits.values()) == {("hit", None)}
     changed = _workflow(ops, _AMENDED, "After")
     ask = _node(changed, "Ask")
     before = len(worker.submissions)
