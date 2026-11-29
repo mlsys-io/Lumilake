@@ -25,7 +25,7 @@ from lumilake_server.runtime.record_store import (
     RecordEntry,
     RecordSource,
 )
-from lumilake_server.runtime.record_writer import RecordWriter, read_index
+from lumilake_server.runtime.record_writer import RecordWriter, read_entry, read_index
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.reuse_planner import (
     ReusePlan,
@@ -299,29 +299,24 @@ async def test_a_parse_steps_field_is_served_under_reuse() -> None:
     assert _decisions(plan)["Parsed"] == ("hit", None), _decisions(plan)
 
 
-@pytest.mark.parametrize("path, keys", [("nctid", ["N1", "N2"]), ("pid", ["p1", "p2"])])
 @pytest.mark.asyncio
-async def test_a_reader_keeps_its_declared_path_on_a_served_input(
-    path: str, keys: list[str]
-) -> None:
-    """A reader stores its declared path's keys whether run or served."""
-    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "note": f"n{n}"} for n in (1, 2)]
+async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
+    """A reader declaring a path carried by its input's rows but absent from that
+    node's own key probes the records its writer stored at that path, so an
+    unchanged resubmission hits it."""
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
     items = ", ".join(json.dumps(json.dumps(r)) for r in rows)
-    text = _PATIENT_TEXT % (items, f'"{path}"')
-    workflow, changed = yaml.safe_load(text), yaml.safe_load(text)
-    changed["ops"][-1] = {**changed["ops"][-1], "code": "lambda c: ['?']"}
-    replies = [row["note"] + "!" for row in rows]
+    text = _PATIENT_TEXT % (items, '"tag"')
+    workflow = yaml.safe_load(text)
     storage = InMemoryJobStorage()
-    await _run(storage, workflow, {"Notes": rows, "Ask": replies}, "req-1")
-    plan, dispatched = _planned(storage, _runtime_graph(changed))
-    served = served_records(plan)
     await _run(
-        storage, changed, {"Ask": replies}, "req-2", graph=dispatched, served=served
+        storage, workflow, {"Notes": rows, "Ask": [row["tag"] for row in rows]}, "req-1"
     )
-    for job in ("req-1", "req-2"):
-        index = read_index(storage, job)
-        assert index is not None
-        assert [e.record for e in index.entries if e.op == "Ask"] == keys
+    plan, _ = _planned(storage, _runtime_graph(workflow))
+    assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
+    entries = read_index(storage, "req-1")
+    assert entries is not None
+    assert [e.record for e in entries.entries if e.op == "Ask"] == ["t1", "t2"]
 
 
 @pytest.mark.asyncio
@@ -635,3 +630,4 @@ def test_a_seed_node_that_depends_on_a_later_node_stays_after_it() -> None:
     assert order.index(mark) < order.index(join)
     assert order.index("b") < order.index("s")
     assert order.index("s") < order.index(join)
+
