@@ -912,6 +912,11 @@ def _ask(op: str, inputs: list[str], **fields: Any) -> dict[str, Any]:
     return {"op": op, "inputs": inputs, "config": _CONFIG, **fields}
 
 
+def _row_reply(count: int) -> list[dict[str, Any]]:
+    """A rowwise model task's one item holding a reply per row."""
+    return [{"output": [f"a{n}" for n in range(1, count + 1)]}]
+
+
 def _model_workflow(path: str | None, code: str) -> Any:
     """A keyed python prompt step read by one model op at ``path``."""
     prompt = {**_lambda("Prompt", ["Rows"], "prompt", code), "key": _ROWS_KEY}
@@ -1460,6 +1465,47 @@ async def test_an_expand_cycle_decides_each_parent(variant: str) -> None:
     cycle = _Cycle(InMemoryJobStorage())
     await cycle.full(workflow)
     cycle.serves(workflow, "Split", whole=True)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_keys_a_served_expands_children_by_the_path_it_declares() -> None:
+    """A chat declaring a several-path key on a served expand whose children
+    carry both fields hits its records on an unchanged resubmission, stored
+    under the bare pairs."""
+    fill = _op("Fill", ["Rows"], "fill", "lambda row: row[0]", "row")
+    fill["key"] = {"node": "Rows", "path": ["pid", "nctid"]}
+    split = _op("Split", ["Fill"], "split", "lambda row: [dict(row[0])]", "expand")
+    ask = _ask("LLMChatOp", ["Split"], messages=[_SPEAK], rowwise_template="{v}")
+    ask |= {
+        "id": "Ask",
+        "key": {"node": "Split", "path": ["pid", "nctid"]},
+        "rowwise_columns": [{"label": "v", "node": "Split", "path": "items.output"}],
+    }
+    final = _op("Final", ["Ask"], "fin", "lambda c: [str(v) for v in c[0]]", "row")
+    rows = [json.dumps({"pid": n, "nctid": n.upper()}) for n in ("p1", "p2")]
+    workflow = _pipeline("chat-expand", [fill, split, ask, final], "Final", rows)
+    graph = _runtime_graph(workflow)
+    storage = InMemoryJobStorage()
+    fill_node, split_node = _node(graph, "Fill"), _node(graph, "Split")
+    filled = _run_step(graph.nodes[fill_node], {})
+    items = {fill_node: filled, _node(graph, "Ask"): _row_reply(2)}
+    items[split_node] = _run_step(graph.nodes[split_node], {fill_node: filled})
+    items[_node(graph, "Final")] = [
+        {"output": reply} for reply in _row_reply(2)[0]["output"]
+    ]
+    await _run(
+        storage,
+        workflow,
+        {},
+        "req-1",
+        graph=graph,
+        items=items,
+        task_ids={node: f"task-{node}" for node in items},
+    )
+    index = read_index(storage, "req-1")
+    keys = [e.record for e in (index.entries if index else []) if e.op == "Ask"]
+    assert keys == ['["p1","P1"]', '["p2","P2"]']
+    assert _decisions(_planned(storage, graph)[0])["Ask"] == ("hit", None)
 
 
 @pytest.mark.asyncio
