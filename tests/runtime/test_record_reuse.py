@@ -1858,8 +1858,7 @@ def _stored_entry(
     """One job's stored entry for one record."""
     index = read_index(storage, job_id)
     assert index is not None
-    found = index.find(op=op, record=record, round_number=0)
-    assert found is not None
+    (found,) = index.find(op=op, record=record, round_number=0)
     entry = read_entry(storage, found.digest)
     assert entry is not None
     return entry

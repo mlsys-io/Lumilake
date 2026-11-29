@@ -430,6 +430,10 @@ class RecordIndexEntry(BaseModel):
     record: str | None = None
     round: int = 0
     digest: str
+    inputs: str | None = None
+    """A whole-op record's input identity: the digest of its ordered input
+    signatures, so the job's several whole-op records over different inputs
+    are told apart. A keyed record carries no such field."""
 
 
 class RecordIndex(BaseModel):
@@ -456,15 +460,15 @@ class RecordIndex(BaseModel):
 
     def find(
         self, *, op: str, record: str | None, round_number: int
-    ) -> RecordIndexEntry | None:
-        for entry in self.entries:
-            if (
-                entry.op == op
-                and entry.record == record
-                and entry.round == round_number
-            ):
-                return entry
-        return None
+    ) -> list[RecordIndexEntry]:
+        """Every row at one op, key and round: one for a keyed record, and one
+        per input identity for a whole-op record the job stored over several
+        inputs, in index order."""
+        return [
+            entry
+            for entry in self.entries
+            if entry.op == op and entry.record == record and entry.round == round_number
+        ]
 
 
 def row_key(value: Any, paths: str | Sequence[str]) -> str | None:
