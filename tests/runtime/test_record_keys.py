@@ -160,6 +160,18 @@ outputs:
   - {name: ranked, ref: Rank}
 """
 
+_SAMPLED = """\
+name: sampled
+inputs: {Rows: %s}
+ops:
+  - {id: Prompt, op: LambdaOp, inputs: [Rows], mode: row, fn_name: read,
+     key: {node: Rows, path: t},
+     code: "lambda c: [json.loads(v)['t'] for v in c[0]]"}
+  - {id: Ask, op: LLMCompletionOp, inputs: [Prompt], prompt: Prompt,
+     config: {model: m, temperature: 0.7}}
+outputs: [{name: answer, ref: Ask}]
+"""
+
 _SPLIT_LITERAL = """\
 name: split
 inputs: {K: [a, b]}
@@ -526,6 +538,30 @@ async def test_a_refused_duplicate_key_batch_stores_nothing() -> None:
             results={"task": results["Rank"]},
         )
     assert storage._blobs == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_sampled_value_batch_stores_nothing() -> None:
+    """Two sampled values at one address are refused before either is saved: the
+    second would overwrite the first under the same digest."""
+    graph, node_of = _graph(_SAMPLED % _rows_text([{"t": "x"}, {"t": "x"}]))
+    storage = InMemoryJobStorage()
+    with pytest.raises(ValueError, match="two records under key 'x'"):
+        await RecordWriter(
+            storage=storage, enabled=True, logger=logging.getLogger("test.keys")
+        ).write(
+            job_id="req-1",
+            member_job_ids=["req-1"],
+            round_number=0,
+            runtime_graph=graph,
+            node_task_map={node_of["Prompt"]: "task-p", node_of["Ask"]: "task-a"},
+            results={"task-p": _items("x", "x"), "task-a": _items("a", "b")},
+        )
+    stored = [
+        read_entry(storage, name.removeprefix("records/").removesuffix(".json"))
+        for name in storage._blobs
+    ]
+    assert [entry.address.op for entry in stored if entry is not None] == ["Prompt"]
 
 
 @pytest.mark.asyncio
