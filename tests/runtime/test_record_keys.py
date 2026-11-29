@@ -501,6 +501,34 @@ async def test_a_reduce_over_a_workflow_input_reads_the_rows_it_grouped() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_refused_duplicate_key_batch_stores_nothing() -> None:
+    """Two drafts sharing a key are refused before either is saved, so the store
+    holds no record a later run could probe."""
+    graph, node_of = _graph(_LITERAL_GROUPS % _rows_text([{"id": 1}, {"id": "1"}]))
+    results = {
+        "Rank": {
+            "items": [
+                {"output": [1], "key": 1, "members": [0]},
+                {"output": [2], "key": "1", "members": [1]},
+            ]
+        }
+    }
+    storage = InMemoryJobStorage()
+    with pytest.raises(ValueError, match="two records under key '1'"):
+        await RecordWriter(
+            storage=storage, enabled=True, logger=logging.getLogger("test.keys")
+        ).write(
+            job_id="req-1",
+            member_job_ids=["req-1"],
+            round_number=0,
+            runtime_graph=graph,
+            node_task_map={node_of["Rank"]: "task"},
+            results={"task": results["Rank"]},
+        )
+    assert storage._blobs == {}
+
+
+@pytest.mark.asyncio
 async def test_a_marked_join_row_reads_a_parsed_parents_filled_key() -> None:
     """A join weighing a parse step's rows keys its marked row from that parent's
     key at the same position, which the keying pass fills first."""
