@@ -50,6 +50,7 @@ from lumilake_server.runtime.record_writer import (
     read_entry,
     reads_unversioned,
     realization,
+    served_declared_keys,
     typed_row_step,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -173,6 +174,7 @@ class ReusePlanner:
                 op=runtime_graph.nodes[node_id],
                 op_name=names.get(node_id, node_id),
                 key_path=key_path(runtime_graph, node_id, plans),
+                declared=runtime_graph.record_keys.get(node_id),
                 logical_names=names,
             )
             plan = plans[node_id]
@@ -779,10 +781,11 @@ def _planner_inputs(
 ) -> list[_Input]:
     """The inputs one op's records read, named the way the writer names them."""
     inputs: list[_Input] = []
+    declared = plan.declared
     for node in input_nodes(plan):
         hit = decision.hits.get(node)
         if hit is not None:
-            inputs.append(_served_input(hit))
+            inputs.append(_served_input(hit, node, declared, decision.key_paths))
             continue
         if node in decision.content:
             inputs.append(_content_input(decision.content[node]))
@@ -804,14 +807,26 @@ def _planner_inputs(
     return inputs
 
 
-def _served_input(records: Sequence[RecordEntry]) -> _Input:
-    """A served input, named by the entry each of its records read."""
+def _served_input(
+    records: Sequence[RecordEntry],
+    node: str,
+    declared: RecordKey | None,
+    key_paths: Mapping[str, str | Sequence[str]],
+) -> _Input:
+    """A served input, named by the entry each record read, its rows keyed at
+    the path the reader declares on it: the keys its writer tested each row
+    under, whatever path the entry's own address carries."""
+    keys = [entry.address.record for entry in records]
+    if declared is not None and declared.node == node:
+        keys = served_declared_keys(
+            declared.path, key_paths.get(node), keys, [entry.value for entry in records]
+        )
     return _Input(
         named=RecordInput(
             keyed=True,
             records=[(entry.digest, entry.value_digest or "") for entry in records],
         ),
-        keys=[entry.address.record for entry in records],
+        keys=keys,
     )
 
 
