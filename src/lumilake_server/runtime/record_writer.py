@@ -825,7 +825,7 @@ def served_declared_keys(
     paths: str | Sequence[str] | None,
     keys: Sequence[str | None] | None,
     values: Sequence[Any],
-) -> list[str | None]:
+) -> Sequence[str | None]:
     """The key each record a served node answers carries at the path its reader
     declares: the node's own keys where that path is their path, one component
     of each key where it names one of a several-path key's paths, and its
@@ -834,7 +834,7 @@ def served_declared_keys(
     parts = (paths,) if isinstance(paths, str) else (paths or ())
     wanted = (declared,) if isinstance(declared, str) else declared
     if not declared or tuple(wanted) == tuple(parts):
-        return list(keys or [])
+        return keys or []
     if isinstance(declared, str) and declared in parts:
         part = parts.index(declared)
         return [key if key is None else _key_part(key, part) for key in keys or []]

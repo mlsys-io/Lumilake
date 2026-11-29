@@ -102,7 +102,7 @@ class _Input:
     """One input's writer identity, and the record key at each of its rows."""
 
     named: RecordInput
-    keys: list[str | None]
+    keys: Sequence[str | None]
 
 
 class ReusePlanner:
@@ -504,7 +504,7 @@ def _served_input(
     """A served input, named by the entry each record read, its rows keyed at
     the path the reader declares on it: the keys its writer tested each row
     under, whatever path the entry's own address carries."""
-    keys = [entry.address.record for entry in records]
+    keys: Sequence[str | None] = [entry.address.record for entry in records]
     if declared is not None and declared.node == node:
         keys = served_declared_keys(
             declared.path, key_paths.get(node), keys, [entry.value for entry in records]
@@ -621,7 +621,7 @@ def _planned_realization(
     node_records = NodeRecords(
         keyed=plan.keyed,
         values=[],
-        keys=records if plan.keyed else [],
+        keys=records or [],
     )
     item = realization(plan, node_records, seeded, position, source, unversioned=False)
     if item.production is not None:
