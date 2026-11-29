@@ -11,7 +11,7 @@ from weakref import WeakValueDictionary
 
 from lumilake.log import Logger
 from lumilake_server.data_specs import DataFrame, PythonData
-from lumilake_server.ops import RecordKey
+from lumilake_server.ops import KeyPaths, RecordKey
 from lumilake_server.runtime.record_store import (
     EffectVersions,
     RecordAddress,
@@ -188,7 +188,7 @@ class RecordPlan:
         *,
         op: RuntimeOp,
         op_name: str,
-        key_path: str | Sequence[str] | None,
+        key_path: str | KeyPaths | None,
         declared: RecordKey | None,
         logical_names: Mapping[str, str],
     ) -> None:
@@ -463,25 +463,37 @@ class RecordWriter:
         batch of the job at a time."""
         async with _INDEX_LOCKS.setdefault(job_id, asyncio.Lock()):
             known = await asyncio.to_thread(read_index, self._storage, job_id)
-            listed: dict[tuple[str, str | None, int], str] = (
+            listed: dict[tuple[str, str | None, int, str | None], str] = (
                 {
-                    (known_entry.op, known_entry.record, known_entry.round): (
-                        known_entry.digest
-                    )
+                    (
+                        known_entry.op,
+                        known_entry.record,
+                        known_entry.round,
+                        known_entry.inputs,
+                    ): known_entry.digest
                     for known_entry in known.entries
                 }
                 if known is not None
                 else {}
             )
             for entry, member_round in additions:
-                listed[(entry.address.op, entry.address.record, member_round)] = (
-                    entry.digest
-                )
+                listed[
+                    entry.address.op,
+                    entry.address.record,
+                    member_round,
+                    _input_identity(entry),
+                ] = entry.digest
             index = RecordIndex(
                 job=job_id,
                 entries=[
-                    RecordIndexEntry(op=op, record=record, round=round_, digest=digest)
-                    for (op, record, round_), digest in sorted(listed.items())
+                    RecordIndexEntry(
+                        op=op,
+                        record=record,
+                        round=round_,
+                        digest=digest,
+                        inputs=inputs,
+                    )
+                    for (op, record, round_, inputs), digest in sorted(listed.items())
                 ],
             )
             await asyncio.to_thread(
@@ -490,6 +502,15 @@ class RecordWriter:
                 index.body(),
                 "application/json",
             )
+
+
+def _input_identity(entry: RecordEntry) -> str | None:
+    """A whole-op entry's input identity: the digest of its ordered input
+    signatures, so two slices' whole-op records over different input rows get
+    their own index rows. A keyed record is named by its key already."""
+    if entry.address.record is not None:
+        return None
+    return digest_of(entry.input_digests)
 
 
 def _decoded(value: Any) -> Any:
@@ -770,7 +791,7 @@ def logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
 
 def key_path(
     runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
-) -> str | Sequence[str] | None:
+) -> str | KeyPaths | None:
     """A node's record-key path or paths: the ones its op declares, else the
     path of the single keyed input a 1:1 node reads by position, else ``None``
     (whole-op)."""
@@ -878,7 +899,7 @@ def _collect_node_records(
 def _record_keys(
     runtime_graph: RuntimeGraph,
     plan: RecordPlan,
-    key_path: str | Sequence[str],
+    key_path: str | KeyPaths,
     values: Sequence[Any],
     produced: Mapping[str, Sequence[Any]],
     records: Mapping[str, NodeRecords],
@@ -953,7 +974,7 @@ def _key_part(key: str, position: int) -> str:
 
 
 def _declared_rows(
-    plan: RecordPlan, path: str | Sequence[str], count: int, logger: Logger
+    plan: RecordPlan, path: str | KeyPaths, count: int, logger: Logger
 ) -> Sequence[Any] | None:
     """The literal list the op carries for a declared input, when exactly one of
     its lists holds ``count`` rows that all carry a key at ``path``."""
@@ -1111,7 +1132,8 @@ def lineage(
     round_number: int,
 ) -> list[RecordEntry]:
     """A record's chain: itself, then each input digest it names, level by
-    level, in their defined order."""
+    level, in their defined order. A whole-op op has one chain per index row,
+    so its read returns every row's chain, in index order."""
     found = index.find(op=op, record=record, round_number=round_number)
     chain: list[RecordEntry] = []
     seen: set[str] = set()
@@ -1127,6 +1149,6 @@ def lineage(
         for parent in entry.input_digests:
             visit(parent)
 
-    if found is not None:
-        visit(found.digest)
+    for entry in found:
+        visit(entry.digest)
     return chain
