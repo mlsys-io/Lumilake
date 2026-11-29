@@ -558,29 +558,24 @@ async def test_a_parse_steps_field_is_served_under_reuse() -> None:
     assert _decisions(plan)["Parsed"] == ("hit", None), _decisions(plan)
 
 
-@pytest.mark.parametrize("path, keys", [("nctid", ["N1", "N2"]), ("pid", ["p1", "p2"])])
 @pytest.mark.asyncio
-async def test_a_reader_keeps_its_declared_path_on_a_served_input(
-    path: str, keys: list[str]
-) -> None:
-    """A reader stores its declared path's keys whether run or served."""
-    ask = {**_ASK, "key": {"node": "Notes", "path": path}}
-    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "note": f"n{n}"} for n in (1, 2)]
+async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
+    """A reader declaring a path carried by its input's rows but absent from that
+    node's own key probes the records its writer stored at that path, so an
+    unchanged resubmission hits it."""
+    ask = {**_ASK, "key": {"node": "Notes", "path": "tag"}}
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
     out = [{"name": "o", "ref": "Ask"}]
     workflow = {"inputs": _rows(rows), "ops": [_NOTES, ask], "outputs": out}
-    changed = {**workflow, "ops": [_NOTES, {**ask, "code": "lambda c: ['?']"}]}
-    replies = [row["note"] + "!" for row in rows]
     storage = InMemoryJobStorage()
-    await _run(storage, workflow, {"Notes": rows, "Ask": replies}, "req-1")
-    plan, dispatched = _planned(storage, _runtime_graph(changed))
-    served = served_records(plan)
     await _run(
-        storage, changed, {"Ask": replies}, "req-2", graph=dispatched, served=served
+        storage, workflow, {"Notes": rows, "Ask": [row["tag"] for row in rows]}, "req-1"
     )
-    for job in ("req-1", "req-2"):
-        index = read_index(storage, job)
-        assert index is not None
-        assert [e.record for e in index.entries if e.op == "Ask"] == keys
+    plan, _ = _planned(storage, _runtime_graph(workflow))
+    assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
+    entries = read_index(storage, "req-1")
+    assert entries is not None
+    assert [e.record for e in entries.entries if e.op == "Ask"] == ["t1", "t2"]
 
 
 @pytest.mark.asyncio
@@ -2122,3 +2117,22 @@ def test_a_seed_node_that_depends_on_a_later_node_stays_after_it() -> None:
     assert order.index(mark) < order.index(join)
     assert order.index("b") < order.index("s")
     assert order.index("s") < order.index(join)
+
+
+@pytest.mark.asyncio
+async def test_a_redispatched_reader_replaces_the_entry_it_reads() -> None:
+    """A task re-run on unchanged signatures that returns another value replaces
+    the stored entry its readers name, so no record holds a value from text the
+    store no longer holds."""
+    ask = {**_ASK, "key": {"node": "Notes", "path": "tag"}}
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
+    out = [{"name": "o", "ref": "Ask"}]
+    workflow = {"inputs": _rows(rows), "ops": [_NOTES, ask], "outputs": out}
+    storage = InMemoryJobStorage()
+    await _run(storage, workflow, {"Notes": rows, "Ask": ["t1", "t2"]}, "req-1")
+    await _run(storage, workflow, {"Notes": rows, "Ask": ["T1", "T2"]}, "req-2")
+    entries = read_index(storage, "req-2")
+    assert entries is not None
+    (asked,) = [e for e in entries.entries if e.op == "Ask" and e.record == "t1"]
+    stored = read_entry(storage, asked.digest)
+    assert stored is not None and stored.value == "T1"
