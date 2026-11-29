@@ -345,9 +345,7 @@ class RecordWriter:
         its probe, fork decision and save, so a second writer of the same digest
         finds the first writer's object instead of storing a second value under
         one digest."""
-        return list(
-            await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
-        )
+        return await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
 
     async def _commit_draft(self, draft: Draft) -> RecordEntry:
         """Save one draft under its digest's lock. The store is write-once: a
