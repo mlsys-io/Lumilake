@@ -413,7 +413,29 @@ async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_redispatched_parse_keeps_its_served_inputs_keys() -> None:
+async def test_a_non_one_to_one_reader_keys_its_records_from_its_own_output() -> None:
+    """A reader that does not map each input row to one output row keys its own
+    records from its output, so the plan does not read the declared path off
+    its served input: it probes the input's own keys and misses."""
+    ask = {**_ASK, "mode": "aligned"}
+    ask["code"] = "lambda c: [dict(r) for r in c[0]]"
+    ask["key"] = {"node": "Notes", "path": "tag"}
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
+    final = _lambda("Final", ["Ask"], "final", "lambda c: [r['tag'] for r in c[0]]")
+    final["mode"] = "row"
+    workflow = {
+        "inputs": _rows(rows),
+        "ops": [_NOTES, ask, final],
+        "outputs": [{"name": "o", "ref": "Final"}],
+    }
+    storage = InMemoryJobStorage()
+    await _run(storage, workflow, {"Notes": rows, "Ask": rows}, "req-1")
+    plan, _ = _planned(storage, _runtime_graph(workflow))
+    assert _decisions(plan)["Ask"] == ("miss", "no entry"), _decisions(plan)
+
+
+@pytest.mark.asyncio
+async def test_a_redispatched_parse_takes_a_served_inputs_keys() -> None:
     """A parse step re-dispatched over a served keyed input stores under that
     input's keys, though its values carry no id, so the next run hits it."""
     rows = [{"id": f"n{n}", "doc": json.dumps({"text": f"t{n}"})} for n in (1, 2)]
@@ -1072,10 +1094,11 @@ def test_a_seed_node_that_depends_on_a_later_node_stays_after_it() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_redispatched_reader_replaces_the_entry_it_reads() -> None:
-    """A task re-run on unchanged signatures that returns another value replaces
-    the stored entry its readers name, so no record holds a value from text the
-    store no longer holds."""
+async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
+    """A task re-run on unchanged signatures that returns another value stores
+    that value under its own digest: the first run's entry stays as written,
+    the rerun's index names a distinct entry holding its value, and a reusing
+    plan still serves the first run's value."""
     ask = {**_ASK, "key": {"node": "Notes", "path": "tag"}}
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
     out = [{"name": "o", "ref": "Ask"}]
@@ -1083,8 +1106,16 @@ async def test_a_redispatched_reader_replaces_the_entry_it_reads() -> None:
     storage = InMemoryJobStorage()
     await _run(storage, workflow, {"Notes": rows, "Ask": ["t1", "t2"]}, "req-1")
     await _run(storage, workflow, {"Notes": rows, "Ask": ["T1", "T2"]}, "req-2")
-    entries = read_index(storage, "req-2")
-    assert entries is not None
-    (asked,) = [e for e in entries.entries if e.op == "Ask" and e.record == "t1"]
-    stored = read_entry(storage, asked.digest)
-    assert stored is not None and stored.value == "T1"
+    first, second = read_index(storage, "req-1"), read_index(storage, "req-2")
+    assert first is not None and second is not None
+    (kept,) = [e for e in first.entries if e.op == "Ask" and e.record == "t1"]
+    (rerun,) = [e for e in second.entries if e.op == "Ask" and e.record == "t1"]
+    first_entry, rerun_entry = read_entry(storage, kept.digest), read_entry(
+        storage, rerun.digest
+    )
+    assert first_entry is not None and rerun_entry is not None
+    assert first_entry.value == "t1" and first_entry.source.job == "req-1"
+    assert rerun.digest != kept.digest and rerun_entry.value == "T1"
+    plan, _ = _planned(storage, graph := _runtime_graph(workflow), job_id="req-3")
+    assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
+    assert served_records(plan)[_node(graph, "Ask")].values[0] == "t1"
