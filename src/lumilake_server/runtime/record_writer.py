@@ -201,6 +201,7 @@ class RecordPlan:
         groups_keyed: bool,
         expand_source: str | None,
         inherits_key: str | None,
+        declared: RecordKey | None,
         logical_names: Mapping[str, str],
     ) -> None:
         self.op = op
@@ -214,6 +215,7 @@ class RecordPlan:
         self.groups_keyed = groups_keyed
         self.expand_source = expand_source
         self.inherits_key = inherits_key
+        self.declared = declared
         self.spec_digest = op_spec_digest(op, logical_names)
 
     @property
@@ -378,9 +380,11 @@ class RecordWriter:
                 )
 
     def _save_entry_once(self, entry: RecordEntry) -> None:
-        """Write an entry unless its object already exists. Best effort: a
-        concurrent writer of the same digest writes the same body."""
-        if read_entry(self._storage, entry.digest) is not None:
+        """Write an entry, replacing an object at its digest whose value differs:
+        a deterministic op re-run on the same inputs that returns another value
+        stores the value this run's task produced, so its readers name it."""
+        known = read_entry(self._storage, entry.digest)
+        if known is not None and known.value == entry.value:
             return
         self._storage.save_blob(
             entry_object_name(entry.digest),
@@ -1480,6 +1484,7 @@ def _resolve_plans(
             groups_keyed=_groups_keyed(op),
             expand_source=_mode_source(runtime_graph, node_id, plans, records),
             inherits_key=_inherits_input(runtime_graph, node_id, plans),
+            declared=runtime_graph.record_keys.get(node_id),
             logical_names=names,
         )
     return plans
@@ -1836,32 +1841,43 @@ def _declared_keys(
 ) -> Sequence[str | None] | None:
     """The key each row of a declared input carries, read from its rows: the
     value at the declared path in the rows it produced, in the values a reuse
-    plan served for it, or in its literal rows. A served node answers with its
-    own key where the declared path is that key's path, and with one component
-    of each key where it names one of a several-path key's paths."""
+    plan served for it, or in its literal rows. A served node answers by
+    ``served_declared_keys``, so its records keep the path the writer used."""
     rows = produced.get(declared.node)
     if rows is not None:
         return [composite_key(row, declared.path) for row in rows]
     served = records.get(declared.node)
     if served is not None and served.lines_up:
-        paths = served.paths
-        parts = (paths,) if isinstance(paths, str) else (paths or ())
-        wanted = (declared.path,) if isinstance(declared.path, str) else declared.path
-        if not declared.path or tuple(wanted) == tuple(parts):
-            return served.keys
-        if declared.path in parts:
-            part = parts.index(declared.path)
-            return [
-                key if key is None else _key_part(key, part)
-                for key in served.keys or []
-            ]
-        return [composite_key(value, declared.path) for value in served.values]
+        return served_declared_keys(
+            declared.path, served.paths, served.keys, served.values
+        )
     literal = _declared_rows(plan, declared.path, count)
     return (
         None
         if literal is None
         else [composite_key(row, declared.path) for row in literal]
     )
+
+
+def served_declared_keys(
+    declared: str | Sequence[str],
+    paths: str | Sequence[str] | None,
+    keys: Sequence[str | None] | None,
+    values: Sequence[Any],
+) -> list[str | None]:
+    """The key each record a served node answers carries at the path its reader
+    declares: the node's own keys where that path is their path, one component
+    of each key where it names one of a several-path key's paths, and its
+    values' key at that path otherwise. The plan probes a served input by this
+    rule, so a reader finds the records its writer stored at that path."""
+    parts = (paths,) if isinstance(paths, str) else (paths or ())
+    wanted = (declared,) if isinstance(declared, str) else declared
+    if not declared or tuple(wanted) == tuple(parts):
+        return list(keys or [])
+    if isinstance(declared, str) and declared in parts:
+        part = parts.index(declared)
+        return [key if key is None else _key_part(key, part) for key in keys or []]
+    return [composite_key(value, declared) for value in values]
 
 
 def _key_part(key: str, position: int) -> str:
