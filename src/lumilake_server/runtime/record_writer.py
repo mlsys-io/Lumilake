@@ -340,11 +340,14 @@ class RecordWriter:
                 )
 
     async def _commit_drafts(self, drafts: Sequence[Draft]) -> list[RecordEntry]:
-        """Save one node's drafts and return the entry each one registered. Each
-        draft takes its digest's lock for its probe, fork decision and save,
-        one after another, so a second writer of the same digest finds the first
-        writer's object instead of storing a second value under one digest."""
-        return [await self._commit_draft(draft) for draft in drafts]
+        """Save one node's drafts concurrently and return the entry each one
+        registered, in draft order. Each draft holds its own digest's lock for
+        its probe, fork decision and save, so a second writer of the same digest
+        finds the first writer's object instead of storing a second value under
+        one digest."""
+        return list(
+            await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
+        )
 
     async def _commit_draft(self, draft: Draft) -> RecordEntry:
         """Save one draft under its digest's lock. The store is write-once, so a
