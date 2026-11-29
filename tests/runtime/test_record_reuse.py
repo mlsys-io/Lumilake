@@ -912,11 +912,6 @@ def _ask(op: str, inputs: list[str], **fields: Any) -> dict[str, Any]:
     return {"op": op, "inputs": inputs, "config": _CONFIG, **fields}
 
 
-def _row_reply(count: int) -> list[dict[str, Any]]:
-    """A rowwise model task's one item holding a reply per row."""
-    return [{"output": [f"a{n}" for n in range(1, count + 1)]}]
-
-
 def _model_workflow(path: str | None, code: str) -> Any:
     """A keyed python prompt step read by one model op at ``path``."""
     prompt = {**_lambda("Prompt", ["Rows"], "prompt", code), "key": _ROWS_KEY}
@@ -1488,11 +1483,9 @@ async def test_a_chat_keys_a_served_expands_children_by_the_path_it_declares() -
     storage = InMemoryJobStorage()
     fill_node, split_node = _node(graph, "Fill"), _node(graph, "Split")
     filled = _run_step(graph.nodes[fill_node], {})
-    items = {fill_node: filled, _node(graph, "Ask"): _row_reply(2)}
+    items = {fill_node: filled, _node(graph, "Ask"): [{"output": ["a1", "a2"]}]}
     items[split_node] = _run_step(graph.nodes[split_node], {fill_node: filled})
-    items[_node(graph, "Final")] = [
-        {"output": reply} for reply in _row_reply(2)[0]["output"]
-    ]
+    items[_node(graph, "Final")] = [{"output": "a1"}, {"output": "a2"}]
     await _run(
         storage,
         workflow,
@@ -1503,7 +1496,8 @@ async def test_a_chat_keys_a_served_expands_children_by_the_path_it_declares() -
         task_ids={node: f"task-{node}" for node in items},
     )
     index = read_index(storage, "req-1")
-    keys = [e.record for e in (index.entries if index else []) if e.op == "Ask"]
+    assert index is not None
+    keys = [e.record for e in index.entries if e.op == "Ask"]
     assert keys == ['["p1","P1"]', '["p2","P2"]']
     assert _decisions(_planned(storage, graph)[0])["Ask"] == ("hit", None)
 
@@ -2121,9 +2115,8 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     assert first is not None and second is not None
     (kept,) = [e for e in first.entries if e.op == "Ask" and e.record == "t1"]
     (rerun,) = [e for e in second.entries if e.op == "Ask" and e.record == "t1"]
-    first_entry, rerun_entry = read_entry(storage, kept.digest), read_entry(
-        storage, rerun.digest
-    )
+    first_entry = read_entry(storage, kept.digest)
+    rerun_entry = read_entry(storage, rerun.digest)
     assert first_entry is not None and rerun_entry is not None
     assert first_entry.value == "t1" and first_entry.source.job == "req-1"
     assert rerun.digest != kept.digest and rerun_entry.value == "T1"
