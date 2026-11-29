@@ -320,6 +320,35 @@ async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_non_one_to_one_reader_keys_its_records_from_its_own_output() -> None:
+    """A reader that does not map each input row to one output row keys its own
+    records from its output, so the plan does not read the declared path off
+    its served input: it probes the input's own keys and misses."""
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
+    items = ", ".join(json.dumps(json.dumps(r)) for r in rows)
+    workflow = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
+    workflow["ops"][1] |= {
+        "mode": "aligned",
+        "code": "lambda c: [dict(r) for r in c[0]]",
+    }
+    workflow["ops"].append(
+        {
+            "id": "Final",
+            "op": "LambdaOp",
+            "inputs": ["Ask"],
+            "mode": "row",
+            "fn_name": "final",
+            "code": "lambda c: [r['tag'] for r in c[0]]",
+        }
+    )
+    workflow["outputs"] = [{"name": "o", "ref": "Final"}]
+    storage = InMemoryJobStorage()
+    await _run(storage, workflow, {"Notes": rows, "Ask": rows}, "req-1")
+    plan, _ = _planned(storage, _runtime_graph(workflow))
+    assert _decisions(plan)["Ask"] == ("miss", "no entry"), _decisions(plan)
+
+
+@pytest.mark.asyncio
 async def test_a_redispatched_parse_takes_a_served_inputs_keys() -> None:
     """A parse step rerun while its keyed input is served stores under that
     input's keys, so the next run hits it."""

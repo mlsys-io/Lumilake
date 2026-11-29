@@ -36,6 +36,7 @@ from lumilake_server.runtime.record_writer import (
     NodeRecords,
     RecordInput,
     RecordPlan,
+    _one_to_one,
     grouped_local_chat,
     input_nodes,
     input_values,
@@ -476,7 +477,11 @@ def _planner_inputs(plan: RecordPlan, decision: ReusePlan) -> list[_Input]:
     for node in input_nodes(plan):
         hit = decision.hits.get(node)
         if hit is not None:
-            inputs.append(_served_input(hit, node, declared, decision.key_paths))
+            inputs.append(
+                _served_input(
+                    hit, node, _reader_key(plan, declared), decision.key_paths
+                )
+            )
             continue
         values = input_values(plan.op, node)
         inputs.append(
@@ -493,6 +498,13 @@ def _planner_inputs(plan: RecordPlan, decision: ReusePlan) -> list[_Input]:
     for rows in literal_rows(plan):
         inputs.append(_literal_input(rows, plan.key_path))
     return inputs
+
+
+def _reader_key(plan: RecordPlan, declared: RecordKey | None) -> RecordKey | None:
+    """The key a reader's records take from its declared input, as the writer
+    applies it: a 1:1 reader reads another path than its own output's, a
+    non-1:1 reader keys its own rows and takes nothing from the input."""
+    return declared if _one_to_one(plan.op) else None
 
 
 def _served_input(
