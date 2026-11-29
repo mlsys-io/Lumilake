@@ -284,6 +284,8 @@ class ReusePlanner:
             return "value not servable", None
         if any(node in misses for node in input_nodes(plan)):
             return "upstream miss", None
+        if _decides_its_own_records(plan):
+            return "records decided at run time", None
         if records is None:
             return "unkeyed row", None
         named = [item.named for item in inputs]
@@ -799,6 +801,20 @@ def _planner_inputs(
     return inputs
 
 
+def _decides_its_own_records(plan: RecordPlan) -> bool:
+    """Whether a keyed reader that is not one-to-one, declaring its key on a
+    served input, decides its records as it runs: a list op emits a count its
+    input rows do not fix, so the store cannot say what they are without
+    running it."""
+    declared = plan.declared
+    return (
+        not _one_to_one(plan.op)
+        and plan.keyed
+        and declared is not None
+        and declared.node != plan.op.node_id
+    )
+
+
 def _reader_key(plan: RecordPlan, declared: RecordKey | None) -> RecordKey | None:
     """The key a reader's records take from its declared input, as the writer
     applies it: a 1:1 reader reads another path than its own output's, a
@@ -947,7 +963,7 @@ def _planned_realization(
     node_records = NodeRecords(
         keyed=plan.keyed,
         values=[],
-        keys=records or [],
+        keys=records,
     )
     item = realization(plan, node_records, seeded, position, source, unversioned=False)
     if item.production is not None:
