@@ -1820,7 +1820,7 @@ def _planned_records(
         if node is None:
             continue
         named = item.named
-        keys = list(item.keys) if item.keys is not None else [None] * len(named.records)
+        keys = item.keys if item.keys is not None else [None] * len(named.records)
         stored_keys = item.record_keys if item.record_keys is not None else keys
         node_records = NodeRecords(
             keyed=named.keyed,

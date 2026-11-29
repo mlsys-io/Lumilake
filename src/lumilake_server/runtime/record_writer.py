@@ -125,7 +125,7 @@ class NodeRecords:
         *,
         keyed: bool,
         values: list[Any],
-        keys: list[str | None] | None,
+        keys: Sequence[str | None] | None,
         paths: str | Sequence[str] | None = None,
         items: list[Any] | None = None,
         entries: list[RecordEntry] | None = None,
@@ -953,7 +953,7 @@ def _decoded(value: Any) -> Any:
         return value
 
 
-def record_key_at(keys: list[str | None] | None, position: int) -> str | None:
+def record_key_at(keys: Sequence[str | None] | None, position: int) -> str | None:
     """The key of the record at ``position``."""
     if keys is None:
         return None
@@ -2196,11 +2196,13 @@ def _inherit_input_keys(
             continue
         if len(inherited.keys) != len(node_records.keys):
             continue
-        for position, key in enumerate(node_records.keys):
+        node_keys = list(node_records.keys)
+        for position, key in enumerate(node_keys):
             value = node_records.values[position]
             marker = is_marker(value) or is_marker(_decoded(value))
             if key is None and marker:
-                node_records.keys[position] = inherited.keys[position]
+                node_keys[position] = inherited.keys[position]
+        node_records.keys = node_keys
 
 
 def _record_values(
