@@ -333,10 +333,9 @@ async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
 async def test_an_aligned_reader_hits_but_a_list_reader_misses_its_own_records() -> (
     None
 ):
-    """An aligned step is one value per input row, so on an unchanged
-    resubmission it hits at the declared path; a list step's record count is not
-    fixed until it runs, so it misses naming that reason rather than probing keys
-    its writer never stored."""
+    """An aligned step is one value per input row, so an unchanged resubmission
+    hits it at the declared path; a list step's record count is not fixed until
+    it runs, so a plan over it misses with that reason."""
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
     items = ", ".join(json.dumps(json.dumps(row)) for row in rows)
     final = {
@@ -383,27 +382,16 @@ class _CountingStorage(InMemoryJobStorage):
 
 @pytest.mark.asyncio
 async def test_a_record_probes_its_object_once_on_a_worker_thread() -> None:
-    """A batch of records is probed where they are saved: every read of a record
-    runs on a worker thread, and one the batch stored fresh is read once, not
-    once to probe and once to save."""
+    """A batch's records are probed off the event loop, and one the batch stored
+    fresh is read once, not once to probe and once to save."""
     storage = _CountingStorage()
     await _run(storage, _FOUR_OPS, _ROWS, "req-1")
-    store = RecordWriter(storage=storage, enabled=True, logger=_LOG)
-    entry = _stored("one", "Mark", "a").model_copy(update={"digest": digest_of("one")})
-    stored = await store._commit_drafts(
-        [
-            Draft(
-                entry=entry,
-                failed=False,
-                sign=lambda realization: entry.digest,
-            )
-        ]
-    )
-    assert [entry.value for entry in stored] == ["one"]
-    reads = storage.read_threads[entry_object_name(entry.digest)]
+    index = read_index(storage, "req-1")
+    assert index is not None and index.entries
     loops = {threading.get_ident()}
-    assert reads and loops.isdisjoint(reads)
-    assert len(reads) == 1
+    for indexed in index.entries:
+        reads = storage.read_threads[entry_object_name(indexed.digest)]
+        assert len(reads) == 1 and loops.isdisjoint(reads)
 
 
 @pytest.mark.asyncio
@@ -411,11 +399,8 @@ async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
     """Two jobs waiting on one digest store one value each: the writer that
     takes the digest's lock second finds the first value there and forks, so
     neither run's readers name a value the store dropped."""
-    digest, paused, resume = (
-        digest_of("first value"),
-        threading.Event(),
-        threading.Event(),
-    )
+    digest = digest_of("first value")
+    paused, resume = threading.Event(), threading.Event()
 
     class _Yielding(InMemoryJobStorage):
         def load_blob(self, key: str) -> tuple[bytes, str]:
@@ -428,13 +413,8 @@ async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
 
     def write(value: str, job: str) -> Any:
         source = RecordSource(job=job, round=0, task_id="")
-        entry = _stored(value, "Mark", "a").model_copy(
-            update={
-                "digest": digest,
-                "value_digest": digest_of(value),
-                "source": source,
-            }
-        )
+        update = {"digest": digest, "value_digest": digest_of(value), "source": source}
+        entry = _stored(value, "Mark", "a").model_copy(update=update)
 
         def sign(realization: RecordRealization) -> str:
             return digest_of(realization.model_dump(mode="json"))
