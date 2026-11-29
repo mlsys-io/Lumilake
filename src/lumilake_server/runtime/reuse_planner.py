@@ -649,7 +649,7 @@ def _planned_realization(
     node_records = NodeRecords(
         keyed=plan.keyed,
         values=[],
-        keys=records or [],
+        keys=records,
     )
     item = realization(plan, node_records, seeded, position, source, unversioned=False)
     if item.production is not None:
