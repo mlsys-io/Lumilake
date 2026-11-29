@@ -2,9 +2,10 @@
 ``records/<digest>.json``, then one index object per member job."""
 
 import asyncio
+import functools
 import json
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -49,6 +50,12 @@ _UNVERSIONED_TASKS = frozenset({"data_retrieval", "api"})
 _INDEX_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 """One lock per job id, held across a batch's load-merge-save of its index."""
 
+_DIGEST_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+"""One lock per record digest, held across its probe, fork decision and save, so
+two writers of one digest cannot both find it absent. It holds within this
+server process: a store written by several processes needs a create-if-absent
+put to close the race between them."""
+
 
 _CONTENT_ADDRESSED_TASKS = frozenset({"data_retrieval"})
 """Unversioned task types whose value is a read rather than a draw."""
@@ -77,6 +84,34 @@ class RecordInput:
     ) -> None:
         self.keyed = keyed
         self.records = records
+
+
+class Draft:
+    """One record's entry before it is saved: the entry at its canonical digest,
+    and the signature it was signed with, so a fork re-signs the same fields with
+    another realization."""
+
+    def __init__(
+        self,
+        *,
+        entry: RecordEntry,
+        failed: bool,
+        sign: Callable[..., str],
+    ) -> None:
+        self.entry = entry
+        self.failed = failed
+        self.sign = sign
+        """The signature bound to this draft's spec, address and inputs; called
+        with ``realization``."""
+
+    def resigned(self, realization: RecordRealization) -> RecordEntry:
+        """The entry at the digest ``realization`` gives it."""
+        return self.entry.model_copy(
+            update={
+                "digest": self.sign(realization=realization),
+                "realization": realization,
+            }
+        )
 
 
 class NodeRecords:
@@ -245,9 +280,8 @@ class RecordWriter:
                     task_id=task_id,
                     member_jobs=member_job_ids,
                 )
-                written.extend(
-                    (entry, [(member, member_round) for member in members])
-                    for entry in self._node_entries(
+                node_written = await self._commit_drafts(
+                    self._node_entries(
                         plan=plan,
                         node_records=node_records,
                         records=records,
@@ -258,11 +292,17 @@ class RecordWriter:
                         source=source,
                     )
                 )
+                for entry in node_written:
+                    node_records.digests[entry.address.record, member_round] = (
+                        entry.digest,
+                        entry.value_digest,
+                    )
+                written.extend(
+                    (entry, [(member, member_round) for member in members])
+                    for entry in node_written
+                )
         entries = [entry for entry, _ in written]
         if entries:
-            await asyncio.gather(
-                *(asyncio.to_thread(self._save_entry_once, entry) for entry in entries)
-            )
             indexed = {member for _, targets in written for member, _ in targets}
             for member in sorted(indexed):
                 await self._write_index(
@@ -314,23 +354,41 @@ class RecordWriter:
                     ],
                 )
 
-    def _save_entry_once(self, entry: RecordEntry) -> None:
-        """Write an entry unless its object already exists. Best effort: a
-        concurrent writer of the same digest writes the same body."""
-        if read_entry(self._storage, entry.digest) is not None:
-            return
+    async def _commit_drafts(self, drafts: Sequence[Draft]) -> list[RecordEntry]:
+        """Save one node's drafts and return the entry each one registered. Each
+        draft takes its digest's lock for its probe, fork decision and save,
+        one after another, so a second writer of the same digest finds the first
+        writer's object instead of storing a second value under one digest."""
+        return [await self._commit_draft(draft) for draft in drafts]
+
+    async def _commit_draft(self, draft: Draft) -> RecordEntry:
+        """Save one draft under its digest's lock. The store is write-once, so a
+        draft whose digest already holds its own value registers the stored
+        entry, and one whose digest holds another value is re-signed with this
+        production's unique draw and stored at that digest instead."""
+        async with _DIGEST_LOCKS.setdefault(draft.entry.digest, asyncio.Lock()):
+            held = await asyncio.to_thread(
+                read_entry, self._storage, draft.entry.digest
+            )
+            if not draft.failed and held is not None:
+                if held.value_digest == draft.entry.value_digest:
+                    return held
+                entry = draft.resigned(
+                    _draw_unique_to(draft.entry.source, draft.entry.realization.seed)
+                )
+            else:
+                entry = draft.entry
+            await asyncio.to_thread(self._save_entry, entry)
+            return entry
+
+    def _save_entry(self, entry: RecordEntry) -> None:
+        """Save one probed entry: a fresh digest its probe found absent, or a
+        fork of one that holds another value."""
         self._storage.save_blob(
             entry_object_name(entry.digest),
             entry.body(),
             "application/json",
         )
-
-    def _holds_other_value(self, digest: str, value_hash: str | None) -> bool:
-        """Whether an object already at ``digest`` holds another value than
-        ``value_hash``: a deterministic op re-run on the same inputs sampled
-        instead of reproducing its first value."""
-        known = read_entry(self._storage, digest)
-        return known is not None and known.value_digest != value_hash
 
     def _node_entries(
         self,
@@ -341,10 +399,11 @@ class RecordWriter:
         inputs: Sequence[RecordInput],
         versions: EffectVersions,
         source: RecordSource,
-    ) -> list[RecordEntry]:
-        """One entry per record of this node: one per key, or one whole-op."""
+    ) -> list[Draft]:
+        """One draft per record of this node: one per key, or one whole-op, at
+        the signature its inputs decide. ``write`` probes each draft's digest."""
         positions = range(len(node_records.keys or [])) if plan.keyed else range(1)
-        entries: list[RecordEntry] = []
+        drafts: list[Draft] = []
         for position in positions:
             record = record_key_at(node_records.keys, position) if plan.keyed else None
             if plan.keyed and record is None:
@@ -366,42 +425,34 @@ class RecordWriter:
                 source,
                 unversioned=versions.unversioned,
             )
-            signature = failed_record_digest if failed else entry_digest
-            digest = signature(
+            sign = functools.partial(
+                failed_record_digest if failed else entry_digest,
                 spec_digest=plan.spec_digest,
                 address=address,
                 input_digests=input_digests,
                 input_values=input_value_digests,
-                realization=draw,
                 versions=versions,
             )
-            if not failed and self._holds_other_value(digest, value_hash):
-                draw = _draw_unique_to(source, draw.seed)
-                digest = signature(
-                    spec_digest=plan.spec_digest,
-                    address=address,
-                    input_digests=input_digests,
-                    input_values=input_value_digests,
-                    realization=draw,
-                    versions=versions,
-                )
-            node_records.digests[record, source.round] = (digest, value_hash)
-            entries.append(
-                RecordEntry(
-                    digest=digest,
-                    address=address,
-                    status="failed" if failed else "ok",
-                    value=redact_sensitive(value),
-                    value_digest=value_hash,
-                    input_digests=input_digests,
-                    input_values=input_value_digests,
-                    realization=draw,
-                    versions=versions,
-                    source=source,
-                    written_at=time.time(),
+            drafts.append(
+                Draft(
+                    sign=sign,
+                    entry=RecordEntry(
+                        digest=sign(realization=draw),
+                        address=address,
+                        status="failed" if failed else "ok",
+                        value=redact_sensitive(value),
+                        value_digest=value_hash,
+                        input_digests=input_digests,
+                        input_values=input_value_digests,
+                        realization=draw,
+                        versions=versions,
+                        source=source,
+                        written_at=time.time(),
+                    ),
+                    failed=failed,
                 )
             )
-        return entries
+        return drafts
 
     async def _write_index(
         self, job_id: str, additions: Sequence[tuple[RecordEntry, int]]
@@ -731,12 +782,12 @@ def key_path(
 
 
 def _one_to_one(op: RuntimeOp) -> bool:
-    """Whether the op maps each input row to exactly one output row: a
-    row-mode or parse Lambda, or a scalar model op. A list-mode or reduce op
-    consumes its whole input and is one whole-op record."""
+    """Whether the op maps each input row to exactly one output row: a lambda
+    whose ``row``, ``parse``, ``aligned`` or default mode returns one value per
+    input row, and any model op but a list, reduce, pairs or regroup one."""
     mode = data_spec_dict(op).get("mode")
     if op.task_type == _LAMBDA_TASK_TYPE:
-        return mode in (None, "row", "parse")
+        return mode in (None, "row", "parse", "aligned")
     return mode not in {"list", "reduce", "pairs", "regroup"}
 
 
