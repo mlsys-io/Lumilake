@@ -331,24 +331,23 @@ class RecordWriter:
                     task_id=task_id,
                     member_jobs=list(member_job_ids),
                 )
-                node_written = await self._commit_drafts(
-                    self._node_entries(
-                        plan=plan,
-                        node_records=node_records,
-                        records=records,
-                        inputs=record_inputs(
-                            plan, records, member_round, plans, content_nodes
-                        ),
-                        items=items_of.get(node_id, []),
-                        versions=versions,
-                        source=source,
-                        round_number=member_round,
-                    )
+                drafts = self._node_entries(
+                    plan=plan,
+                    node_records=node_records,
+                    records=records,
+                    inputs=record_inputs(
+                        plan, records, member_round, plans, content_nodes
+                    ),
+                    items=items_of.get(node_id, []),
+                    versions=versions,
+                    source=source,
+                    round_number=member_round,
                 )
+                _refuse_duplicate_keys(node_records, plan, drafts)
+                node_written = await self._commit_drafts(drafts)
                 for entry in node_written:
                     _register(
                         node_records,
-                        plan,
                         entry.address.record,
                         entry.digest,
                         entry.value_digest,
@@ -792,22 +791,33 @@ class RecordWriter:
             )
 
 
+def _refuse_duplicate_keys(
+    node_records: NodeRecords, plan: RecordPlan, drafts: Sequence[Draft]
+) -> None:
+    """Refuse two of a node's drafts that share an address before any of them is
+    saved: keys ``1`` and ``"1"`` write the same key text."""
+    seen: dict[tuple[str | None, int], str] = {
+        (record, round_number): digests[0]
+        for (record, round_number), digests in node_records.digests.items()
+    }
+    for draft in drafts:
+        address = draft.entry.address
+        known = seen.setdefault((address.record, address.round), draft.entry.digest)
+        if known != draft.entry.digest:
+            raise ValueError(
+                f"op '{plan.op_name}' has two records under key"
+                f" {address.record!r} at round {address.round}"
+            )
+
+
 def _register(
     node_records: NodeRecords,
-    plan: RecordPlan,
     record: str | None,
     digest: str,
     value_hash: str | None,
     round_number: int,
 ) -> None:
-    """Register one record's digest in this batch, refusing two values that
-    share an address: keys ``1`` and ``"1"`` write the same key text."""
-    known = node_records.digests.get((record, round_number))
-    if known is not None and known[0] != digest:
-        raise ValueError(
-            f"op '{plan.op_name}' has two records under key {record!r} at round"
-            f" {round_number}"
-        )
+    """Register one committed record's digest in this batch."""
     node_records.digests[record, round_number] = (digest, value_hash)
 
 
