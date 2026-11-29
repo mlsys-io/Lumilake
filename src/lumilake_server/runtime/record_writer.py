@@ -2,9 +2,10 @@
 ``records/<digest>.json``, then one index object per member job."""
 
 import asyncio
+import functools
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -63,6 +64,34 @@ class RecordInput:
     ) -> None:
         self.keyed = keyed
         self.records = records
+
+
+class Draft:
+    """One record's entry before it is saved: the entry at its canonical digest,
+    and the signature it was signed with, so a fork re-signs the same fields with
+    another realization."""
+
+    def __init__(
+        self,
+        *,
+        entry: RecordEntry,
+        failed: bool,
+        sign: Callable[..., str],
+    ) -> None:
+        self.entry = entry
+        self.failed = failed
+        self.sign = sign
+        """The signature bound to this draft's spec, address and inputs; called
+        with ``realization``."""
+
+    def resigned(self, realization: RecordRealization) -> RecordEntry:
+        """The entry at the digest ``realization`` gives it."""
+        return self.entry.model_copy(
+            update={
+                "digest": self.sign(realization=realization),
+                "realization": realization,
+            }
+        )
 
 
 class NodeRecords:
@@ -232,9 +261,8 @@ class RecordWriter:
                     task_id=task_id,
                     member_jobs=member_job_ids,
                 )
-                written.extend(
-                    (entry, [(member, member_round) for member in members])
-                    for entry in self._node_entries(
+                node_written = await self._commit_drafts(
+                    self._node_entries(
                         plan=plan,
                         node_records=node_records,
                         records=records,
@@ -243,11 +271,17 @@ class RecordWriter:
                         source=source,
                     )
                 )
+                for entry in node_written:
+                    node_records.digests[entry.address.record, member_round] = (
+                        entry.digest,
+                        entry.value_digest,
+                    )
+                written.extend(
+                    (entry, [(member, member_round) for member in members])
+                    for entry in node_written
+                )
         entries = [entry for entry, _ in written]
         if entries:
-            await asyncio.gather(
-                *(asyncio.to_thread(self._save_entry_once, entry) for entry in entries)
-            )
             indexed = {member for _, targets in written for member, _ in targets}
             for member in sorted(indexed):
                 await self._write_index(
@@ -299,23 +333,49 @@ class RecordWriter:
                     ],
                 )
 
-    def _save_entry_once(self, entry: RecordEntry) -> None:
-        """Write an entry unless its object already exists. Best effort: a
-        concurrent writer of the same digest writes the same body."""
-        if read_entry(self._storage, entry.digest) is not None:
-            return
+    async def _commit_drafts(self, drafts: Sequence[Draft]) -> list[RecordEntry]:
+        """Save one node's drafts and return the entry each one registered. Every
+        probe runs off the event loop, all of them at once; a draft whose object
+        already holds another value is re-signed with this production's unique
+        draw, so the store stays write-once and this run's readers name the value
+        it stored. A digest whose probe found the draft's own value is not read
+        again before its save."""
+        probes = await asyncio.gather(
+            *(
+                asyncio.to_thread(read_entry, self._storage, draft.entry.digest)
+                for draft in drafts
+            )
+        )
+        entries: list[RecordEntry] = []
+        writes: list[RecordEntry] = []
+        for draft, held in zip(drafts, probes):
+            if (
+                not draft.failed
+                and held is not None
+                and (held.value_digest == draft.entry.value_digest)
+            ):
+                entries.append(held)
+                continue
+            entry = draft.entry
+            if not draft.failed and held is not None:
+                entry = draft.resigned(
+                    _draw_unique_to(draft.entry.source, draft.entry.realization.seed)
+                )
+            entries.append(entry)
+            writes.append(entry)
+        await asyncio.gather(
+            *(asyncio.to_thread(self._save_entry, entry) for entry in writes)
+        )
+        return entries
+
+    def _save_entry(self, entry: RecordEntry) -> None:
+        """Save one probed entry: a fresh digest the probe found absent, or a
+        fork of one that holds another value."""
         self._storage.save_blob(
             entry_object_name(entry.digest),
             entry.body(),
             "application/json",
         )
-
-    def _holds_other_value(self, digest: str, value_hash: str | None) -> bool:
-        """Whether an object already at ``digest`` holds another value than
-        ``value_hash``: a deterministic op re-run on the same inputs sampled
-        instead of reproducing its first value."""
-        known = read_entry(self._storage, digest)
-        return known is not None and known.value_digest != value_hash
 
     def _node_entries(
         self,
@@ -326,10 +386,11 @@ class RecordWriter:
         inputs: Sequence[RecordInput],
         versions: EffectVersions,
         source: RecordSource,
-    ) -> list[RecordEntry]:
-        """One entry per record of this node: one per key, or one whole-op."""
+    ) -> list[Draft]:
+        """One draft per record of this node: one per key, or one whole-op, at
+        the signature its inputs decide. ``write`` probes each draft's digest."""
         positions = range(len(node_records.keys or [])) if plan.keyed else range(1)
-        entries: list[RecordEntry] = []
+        drafts: list[Draft] = []
         for position in positions:
             record = record_key_at(node_records.keys, position) if plan.keyed else None
             if plan.keyed and record is None:
@@ -351,42 +412,34 @@ class RecordWriter:
                 source,
                 unversioned=versions.unversioned,
             )
-            signature = failed_record_digest if failed else entry_digest
-            digest = signature(
+            sign = functools.partial(
+                failed_record_digest if failed else entry_digest,
                 spec_digest=plan.spec_digest,
                 address=address,
                 input_digests=input_digests,
                 input_values=input_value_digests,
-                realization=draw,
                 versions=versions,
             )
-            if not failed and self._holds_other_value(digest, value_hash):
-                draw = _draw_unique_to(source, draw.seed)
-                digest = signature(
-                    spec_digest=plan.spec_digest,
-                    address=address,
-                    input_digests=input_digests,
-                    input_values=input_value_digests,
-                    realization=draw,
-                    versions=versions,
-                )
-            node_records.digests[record, source.round] = (digest, value_hash)
-            entries.append(
-                RecordEntry(
-                    digest=digest,
-                    address=address,
-                    status="failed" if failed else "ok",
-                    value=redact_sensitive(value),
-                    value_digest=value_hash,
-                    input_digests=input_digests,
-                    input_values=input_value_digests,
-                    realization=draw,
-                    versions=versions,
-                    source=source,
-                    written_at=time.time(),
+            drafts.append(
+                Draft(
+                    sign=sign,
+                    entry=RecordEntry(
+                        digest=sign(realization=draw),
+                        address=address,
+                        status="failed" if failed else "ok",
+                        value=redact_sensitive(value),
+                        value_digest=value_hash,
+                        input_digests=input_digests,
+                        input_values=input_value_digests,
+                        realization=draw,
+                        versions=versions,
+                        source=source,
+                        written_at=time.time(),
+                    ),
+                    failed=failed,
                 )
             )
-        return entries
+        return drafts
 
     async def _write_index(
         self, job_id: str, additions: Sequence[tuple[RecordEntry, int]]

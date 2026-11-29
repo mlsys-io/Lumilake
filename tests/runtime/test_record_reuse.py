@@ -3,6 +3,7 @@ already holds and dispatches the rest."""
 
 import json
 import logging
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -24,8 +25,15 @@ from lumilake_server.runtime.record_store import (
     RecordAddress,
     RecordEntry,
     RecordSource,
+    digest_of,
+    entry_object_name,
 )
-from lumilake_server.runtime.record_writer import RecordWriter, read_entry, read_index
+from lumilake_server.runtime.record_writer import (
+    Draft,
+    RecordWriter,
+    read_entry,
+    read_index,
+)
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.reuse_planner import (
     ReusePlan,
@@ -346,6 +354,43 @@ async def test_a_non_one_to_one_reader_keys_its_records_from_its_own_output() ->
     await _run(storage, workflow, {"Notes": rows, "Ask": rows}, "req-1")
     plan, _ = _planned(storage, _runtime_graph(workflow))
     assert _decisions(plan)["Ask"] == ("miss", "no entry"), _decisions(plan)
+
+
+class _CountingStorage(InMemoryJobStorage):
+    """An in-memory store that records which threads loaded each blob key."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.read_threads: dict[str, list[int]] = {}
+
+    def load_blob(self, key: str) -> tuple[bytes, str]:
+        self.read_threads.setdefault(key, []).append(threading.get_ident())
+        return super().load_blob(key)
+
+
+@pytest.mark.asyncio
+async def test_a_record_probes_its_object_once_on_a_worker_thread() -> None:
+    """A batch of records is probed where they are saved: every read of a record
+    runs on a worker thread, and one the batch stored fresh is read once, not
+    once to probe and once to save."""
+    storage = _CountingStorage()
+    await _run(storage, _FOUR_OPS, _ROWS, "req-1")
+    store = RecordWriter(storage=storage, enabled=True, logger=_LOG)
+    entry = _stored("one", "Mark", "a").model_copy(update={"digest": digest_of("one")})
+    stored = await store._commit_drafts(
+        [
+            Draft(
+                entry=entry,
+                failed=False,
+                sign=lambda realization: entry.digest,
+            )
+        ]
+    )
+    assert [entry.value for entry in stored] == ["one"]
+    reads = storage.read_threads[entry_object_name(entry.digest)]
+    loops = {threading.get_ident()}
+    assert reads and loops.isdisjoint(reads)
+    assert len(reads) == 1
 
 
 @pytest.mark.asyncio
