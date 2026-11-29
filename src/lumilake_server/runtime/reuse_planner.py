@@ -70,6 +70,7 @@ from lumilake_server.runtime.record_writer import (
     reads_unversioned,
     realization,
     resolve_plans,
+    served_declared_keys,
     split_inputs,
     typed_row_step,
 )
@@ -1498,11 +1499,12 @@ def _planner_inputs(
 ) -> list[_Input]:
     """The inputs one op's records read, named the way the writer names them."""
     inputs: list[_Input] = []
+    declared = plan.declared
     for node in input_nodes(plan):
         name = plan.logical_names.get(node, node)
         hit = decision.hits.get(node)
         if hit is not None:
-            inputs.append(_served_input(hit, name, node))
+            inputs.append(_served_input(hit, name, node, declared, decision.key_paths))
             continue
         if node in decision.content:
             inputs.append(_content_input(decision.content[node], name, node))
@@ -1548,21 +1550,33 @@ def _join_literal_input(
 
 
 def _served_input(
-    records: Sequence[RecordEntry], node: str, declared: str | None = None
+    records: Sequence[RecordEntry],
+    name: str,
+    node: str,
+    key: RecordKey | None,
+    key_paths: Mapping[str, str | Sequence[str]],
 ) -> _Input:
-    """A served input, named by the entry each record read."""
-    keys = [entry.address.record for entry in records]
+    """A served input, named by the entry each record read, its rows keyed at
+    the path the reader declares on it: the keys its writer tested each row
+    under, whatever path the entry's own address carries."""
+    own = [entry.address.record for entry in records]
+    keys = own
+    if key is not None and key.node == node:
+        keys = served_declared_keys(
+            key.path, key_paths.get(node), own, [entry.value for entry in records]
+        )
     keyed = records[0].address.record is not None
     return _Input(
         named=RecordInput(
             keyed=keyed,
             records=[(entry.digest, entry.value_digest or "") for entry in records],
-            node=node,
-            keys=keys,
+            node=name,
+            keys=own,
         ),
         keys=keys,
-        declared_node=declared,
+        declared_node=node,
         values=[entry.value for entry in records],
+        record_keys=own,
     )
 
 
