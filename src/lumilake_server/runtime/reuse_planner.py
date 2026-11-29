@@ -19,7 +19,7 @@ from lumilake_server.data_specs import (
     NodeRead,
     PythonData,
 )
-from lumilake_server.ops import KeyPathList, RecordKey
+from lumilake_server.ops import KeyPaths, RecordKey
 from lumilake_server.runtime.lambda_task_helpers import items_column
 from lumilake_server.runtime.record_store import (
     EffectVersions,
@@ -444,7 +444,7 @@ def _without_hits(runtime_graph: RuntimeGraph, plan: ReusePlan) -> RuntimeGraph:
     )
 
 
-def _declared_path(path: str | Sequence[str]) -> str | KeyPathList:
+def _declared_path(path: str | Sequence[str]) -> str | KeyPaths:
     """A key path as ``RecordKey`` holds it: one string, or the paths in a tuple."""
     return path if isinstance(path, str) else tuple(path)
 

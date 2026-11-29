@@ -596,6 +596,29 @@ def _literal_rows_graph(second: str) -> Any:
 
 
 @pytest.mark.asyncio
+async def test_two_slices_of_one_job_index_and_walk_both_whole_op_records() -> None:
+    """One job writing a whole-op op over two slices' inputs lists two index
+    rows for it, and its lineage read returns both chains."""
+    graph, storage = _list_graph(), InMemoryJobStorage()
+    writes = [
+        {"Mark": _TWO_ROWS[:1], "Keep": [_TWO_ROWS[:1]]},
+        {"Mark": _TWO_ROWS[1:], "Keep": [_TWO_ROWS[1:]]},
+    ]
+    for results in writes:
+        await _write(graph, results, storage=storage)
+    keep = _declared_name(graph, "Keep")
+    index = read_index(storage, "req-1")
+    assert index is not None
+    rows = [entry for entry in index.entries if entry.op == keep]
+    assert len(rows) == 2 and len({entry.inputs for entry in rows}) == 2
+    chain = lineage(storage, index=index, op=keep, record=None, round_number=0)
+    walked = [entry for entry in chain if entry.address.op == keep]
+    assert [entry.digest for entry in walked] == [entry.digest for entry in rows]
+    mark = _declared_name(graph, "Mark")
+    assert {entry.source.task_id for entry in chain} == {"task-Keep", f"task-{mark}"}
+
+
+@pytest.mark.asyncio
 async def test_a_node_bound_seed_reaches_its_records() -> None:
     """A per-row seed bound to a node's output path lands on each record."""
     payload = _payload()
