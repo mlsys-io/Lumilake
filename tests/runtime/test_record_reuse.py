@@ -1,6 +1,7 @@
 """Whole-op reuse: a reusing plan answers an op whose every record the store
 already holds and dispatches the rest."""
 
+import asyncio
 import json
 import logging
 import threading
@@ -24,6 +25,7 @@ from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.record_store import (
     RecordAddress,
     RecordEntry,
+    RecordRealization,
     RecordSource,
     digest_of,
     entry_object_name,
@@ -391,6 +393,66 @@ async def test_a_record_probes_its_object_once_on_a_worker_thread() -> None:
     loops = {threading.get_ident()}
     assert reads and loops.isdisjoint(reads)
     assert len(reads) == 1
+
+
+class _YieldingStorage(InMemoryJobStorage):
+    """An in-memory store whose loads of one digest pause, so a second writer
+    reaches its probe while the first one has not saved yet."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paused = threading.Event()
+        self.resume = threading.Event()
+
+    def load_blob(self, key: str) -> tuple[bytes, str]:
+        if key == entry_object_name(DIGEST):
+            self.paused.set()
+            self.resume.wait(timeout=5)
+        return super().load_blob(key)
+
+
+DIGEST = digest_of("first value")
+
+
+@pytest.mark.asyncio
+async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
+    """Two jobs writing one record's digest at once store one value each: the
+    losing writer takes its digest's lock, finds the first value there, and
+    forks, so neither run's readers name a value the store dropped."""
+    storage = _YieldingStorage()
+
+    def draft(value: str, job: str) -> Draft:
+        entry = _stored(value, "Mark", "a").model_copy(
+            update={
+                "digest": DIGEST,
+                "value_digest": digest_of(value),
+                "source": RecordSource(job=job, round=0, task_id=""),
+            }
+        )
+
+        def sign(realization: RecordRealization) -> str:
+            return digest_of(realization.model_dump(mode="json"))
+
+        return Draft(entry=entry, failed=False, sign=sign)
+
+    first = asyncio.create_task(
+        RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_drafts(
+            [draft("first value", "req-1")]
+        )
+    )
+    await asyncio.to_thread(storage.paused.wait, 5)
+    second = asyncio.create_task(
+        RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_drafts(
+            [draft("second value", "req-2")]
+        )
+    )
+    await asyncio.sleep(0)
+    storage.resume.set()
+    kept, forked = await first, await second
+    held, other = read_entry(storage, DIGEST), read_entry(storage, forked[0].digest)
+    assert held is not None and other is not None
+    assert kept[0].digest == DIGEST and held.value == "first value"
+    assert forked[0].digest != DIGEST and other.value == "second value"
 
 
 @pytest.mark.asyncio

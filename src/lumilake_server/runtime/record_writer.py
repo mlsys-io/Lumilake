@@ -50,6 +50,12 @@ _UNVERSIONED_TASKS = frozenset({"data_retrieval", "api"})
 _INDEX_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 """One lock per job id, held across a batch's load-merge-save of its index."""
 
+_DIGEST_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+"""One lock per record digest, held across its probe, fork decision and save, so
+two writers of one digest cannot both find it absent. It holds within this
+server process: a store written by several processes needs a create-if-absent
+put to close the race between them."""
+
 
 class RecordInput:
     """One input node as a consumer reads it: whether its records are keyed,
@@ -334,42 +340,34 @@ class RecordWriter:
                 )
 
     async def _commit_drafts(self, drafts: Sequence[Draft]) -> list[RecordEntry]:
-        """Save one node's drafts and return the entry each one registered. Every
-        probe runs off the event loop, all of them at once; a draft whose object
-        already holds another value is re-signed with this production's unique
-        draw, so the store stays write-once and this run's readers name the value
-        it stored. A digest whose probe found the draft's own value is not read
-        again before its save."""
-        probes = await asyncio.gather(
-            *(
-                asyncio.to_thread(read_entry, self._storage, draft.entry.digest)
-                for draft in drafts
+        """Save one node's drafts and return the entry each one registered. Each
+        draft takes its digest's lock for its probe, fork decision and save,
+        one after another, so a second writer of the same digest finds the first
+        writer's object instead of storing a second value under one digest."""
+        return [await self._commit_draft(draft) for draft in drafts]
+
+    async def _commit_draft(self, draft: Draft) -> RecordEntry:
+        """Save one draft under its digest's lock. The store is write-once, so a
+        draft whose digest already holds its own value registers the stored
+        entry, and one whose digest holds another value is re-signed with this
+        production's unique draw and stored at that digest instead."""
+        async with _DIGEST_LOCKS.setdefault(draft.entry.digest, asyncio.Lock()):
+            held = await asyncio.to_thread(
+                read_entry, self._storage, draft.entry.digest
             )
-        )
-        entries: list[RecordEntry] = []
-        writes: list[RecordEntry] = []
-        for draft, held in zip(drafts, probes):
-            if (
-                not draft.failed
-                and held is not None
-                and (held.value_digest == draft.entry.value_digest)
-            ):
-                entries.append(held)
-                continue
-            entry = draft.entry
             if not draft.failed and held is not None:
+                if held.value_digest == draft.entry.value_digest:
+                    return held
                 entry = draft.resigned(
                     _draw_unique_to(draft.entry.source, draft.entry.realization.seed)
                 )
-            entries.append(entry)
-            writes.append(entry)
-        await asyncio.gather(
-            *(asyncio.to_thread(self._save_entry, entry) for entry in writes)
-        )
-        return entries
+            else:
+                entry = draft.entry
+            await asyncio.to_thread(self._save_entry, entry)
+            return entry
 
     def _save_entry(self, entry: RecordEntry) -> None:
-        """Save one probed entry: a fresh digest the probe found absent, or a
+        """Save one probed entry: a fresh digest its probe found absent, or a
         fork of one that holds another value."""
         self._storage.save_blob(
             entry_object_name(entry.digest),
