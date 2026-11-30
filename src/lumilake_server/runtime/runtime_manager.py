@@ -433,8 +433,9 @@ class FlowmeshRuntimeManager:
             {}
         )  # (request_id, batch_id) -> {total_nodes, output_nodes, start_time, end_time}
 
-        # FM workflow id per (request_id, batch_id); drives cancel + trace forwarding.
-        self._batch_workflow_id: dict[tuple[str, str], str] = {}
+        # Every FM workflow id per (request_id, batch_id), in dispatch order;
+        # drives cancel + trace forwarding.
+        self._batch_workflow_id: dict[tuple[str, str], list[str]] = {}
         self._workflow_status_cursors: dict[str, str] = {}
         self._active_execution_loops: set[tuple[str, str]] = set()
         # (member request id, workflow id) -> owned task ids, for per-job usage.
@@ -745,13 +746,17 @@ class FlowmeshRuntimeManager:
         self,
         statuses_by_batch: Mapping[tuple[str, str], dict[str, str]],
         batch_keys: Sequence[tuple[str, str]],
-        workflow_ids: Mapping[tuple[str, str], str],
+        workflow_ids: Mapping[tuple[str, str], str | list[str]],
     ) -> bool:
-        """Refresh each batch's pending tasks, skipping one whose loop is running."""
+        """Refresh each batch's pending tasks, skipping one whose loop is running.
+
+        A batch can hold several FlowMesh workflow ids; its status feed is read
+        from the first, which is the batch's own submit."""
         completed = True
         for batch_key in batch_keys:
             batch_status = statuses_by_batch[batch_key]
-            workflow_id = workflow_ids.get(batch_key)
+            submitted = workflow_ids.get(batch_key)
+            workflow_id = submitted[0] if isinstance(submitted, list) else submitted
             if workflow_id is None or batch_key in self._active_execution_loops:
                 if any(
                     status not in TERMINAL_STATUSES for status in batch_status.values()
@@ -1663,9 +1668,9 @@ class FlowmeshRuntimeManager:
 
         # Store FM workflow id for cancel + trace forwarding.
         async with self._task_status_lock:
-            self._batch_workflow_id[
-                (request_info.request_id, request_info.batch_id)
-            ] = workflow_id
+            self._batch_workflow_id.setdefault(
+                (request_info.request_id, request_info.batch_id), []
+            ).append(workflow_id)
         if await self.is_request_cancelled(request_info.request_id):
             raise RequestCancelledError(request_info.request_id)
 
@@ -2064,9 +2069,9 @@ class FlowmeshRuntimeManager:
         task_yaml, _ = await asyncio.to_thread(_dump_task_spec_yaml, task_spec)
         workflow_id, task_ids = await self._submit_workflow(task_yaml, uuid.uuid4().hex)
         async with self._task_status_lock:
-            self._batch_workflow_id[
-                (request_info.request_id, request_info.batch_id)
-            ] = workflow_id
+            self._batch_workflow_id.setdefault(
+                (request_info.request_id, request_info.batch_id), []
+            ).append(workflow_id)
         self.logger.info(
             "Record reuse re-ran %d unversioned read(s) of job %s: %s",
             len(reads),
@@ -3586,8 +3591,9 @@ class FlowmeshRuntimeManager:
             self._cancelled_requests.add(request_id)
             workflow_ids = [
                 wf
-                for (rid, _), wf in self._batch_workflow_id.items()
+                for (rid, _), workflows in self._batch_workflow_id.items()
                 if rid == request_id
+                for wf in workflows
             ]
         if not workflow_ids:
             self.logger.info(
