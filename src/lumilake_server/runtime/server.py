@@ -688,7 +688,8 @@ class LumilakeServer:
         A lumilake request fans out into one or more execution batches —
         each ``execution_request_id`` keys an entry in the runtime manager's
         ``_batch_workflow_id`` map. Resolve through the request → execution
-        index first, then collect the FM workflow ids from each execution.
+        index first, then collect the FM workflow ids from each execution, in
+        the order the batch submitted them.
 
         Called from the FastAPI event loop; ``runtime_manager._batch_workflow_id``
         is mutated on the runtime's ``_AsyncRunner`` thread, so snapshot via
@@ -699,12 +700,12 @@ class LumilakeServer:
         ) | self._request_execution_history_ids.get(request_id, set())
         batch_snapshot = self.runtime_manager._batch_workflow_id.copy()
         return list(
-            {
+            dict.fromkeys(
                 wf
                 for (rid, _), workflows in batch_snapshot.items()
                 if rid in execution_ids
                 for wf in workflows
-            }
+            )
         )
 
     def task_ids_for_request(self, request_id: str) -> dict[str, list[str]]:
@@ -2509,8 +2510,8 @@ class LumilakeServer:
         The FlowMesh workflow ids are only known after submit, so they are
         patched onto the existing rows (never a second row). A reusing job's
         batch submits more than one workflow (the unversioned reads it re-ran,
-        then the planned run), so the row lists them in dispatch order. The
-        runtime manager keys its map by ``(execution_request_id, batch_id)``.
+        if any, then the planned run), so the row lists them in dispatch order.
+        The runtime manager keys its map by ``(execution_request_id, batch_id)``.
         The list is mutated on the runtime's runner thread, so snapshot it via
         ``.copy()``.
         """
