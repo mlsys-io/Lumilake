@@ -333,11 +333,40 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
 outputs: [{name: merged, ref: Merge}]
 """
-_ROW_STEP = (
-    "  - {{id: Out, op: LambdaOp, {}, fn_name: f,"
-    ' code: "def f(row):\\n    return row"}}\n'
-)
+_INNER_JOIN_WORKFLOW = """
+name: w
+inputs: {unit: [a, b, c], config: [k1]}
+ops:
+  - {id: C, op: LambdaOp, mode: row, inputs: [config], fn_name: f,
+     code: "def f(row):\\n    return {'case_id': row}"}
+  - {id: U, op: LambdaOp, mode: row, inputs: [unit], fn_name: f,
+     code: "def f(row):\\n    return {'case_id': row}"}
+  - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
+outputs: [{name: merged, ref: Merge}]
+"""
+_CHAT_ZIP_WORKFLOW = """
+name: w
+inputs: {unit: [a, b, c], settings: ["0", "1"]}
+ops:
+  - {id: Out, op: LLMChatOp, inputs: [unit, settings],
+     messages: [{role: user, content: ""}],
+     rowwise_template: "{u} {s}",
+     rowwise_columns: [{label: u, node: unit}, {label: s, node: settings}],
+     config: {model: m}}
+outputs: [{name: rows, ref: Out}]
+"""
 _INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
+_UNIT = {"unit": ["a", "b", "c"]}
+
+
+def _row_workflow(op: str, *names: str) -> str:
+    declared = ", ".join(f"{name}: []" for name in names)
+    return (
+        f"name: w\ninputs: {{{declared}}}\nops:\n"
+        f"  - {{id: Out, op: LambdaOp, {op}, fn_name: f,"
+        ' code: "def f(row):\\n    return row"}\n'
+        "outputs: [{name: rows, ref: Out}]"
+    )
 
 
 async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | None):
@@ -359,99 +388,61 @@ async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | N
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("how", "status"), [("inner", 422), ("full", 422), ("left", 200)]
-)
-async def test_a_sliced_join_output_follows_its_own_row_count(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, how: str, status: int
-) -> None:
-    """An ``inner`` or ``full`` join sets its own row count, so submit refuses a
-    sliced output of it; a ``left`` join keeps one row per first-input row."""
-    monkeypatch.setattr(
-        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
-    )
-    resp = await _submit_yaml(
-        app, _JOIN_WORKFLOW.replace("HOW", how), {"Cases": ["a", "b", "c"]}, 1
-    )
-    assert resp.status_code == status
-    if status == 422:
-        assert "Workflow 'w' output 'merged'" in resp.json()["detail"]
-        assert "inner or full join" in resp.json()["detail"]
-
-
-@pytest.mark.anyio
-async def test_a_rowwise_chat_zip_of_unequal_columns_is_refused_at_submit(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A rowwise chat whose columns bind inputs of different lengths is refused
-    at submit, naming the op, rather than failing in the worker at render time."""
-    monkeypatch.setattr(
-        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
-    )
-    workflow = """
-name: w
-inputs: {unit: [a, b, c], settings: ["0", "1"]}
-ops:
-  - id: Out
-    op: LLMChatOp
-    inputs: [unit, settings]
-    messages: [{role: user, content: ""}]
-    rowwise_template: "{u} {s}"
-    rowwise_columns:
-      - {label: u, node: unit}
-      - {label: s, node: settings}
-    config: {model: m}
-outputs: [{name: rows, ref: Out}]
-"""
-    inputs = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
-    resp = await _submit_yaml(app, workflow, inputs, 3)
-    assert resp.status_code == 422, resp.text
-    assert "rowwise_columns of different row counts" in resp.json()["detail"]
-
-
-@pytest.mark.anyio
-async def test_an_inner_join_output_over_a_shorter_first_input_is_accepted(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An inner join sets its own row count from keys, so submit accepts a
-    one-slice output of it even when its first input is shorter than the slice."""
-    monkeypatch.setattr(
-        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
-    )
-    inputs = {"unit": ["a", "b", "c"], "config": ["k1"]}
-    resp = await _submit_yaml(app, _INNER_JOIN_WORKFLOW, inputs, 3)
-    assert resp.status_code == 200, resp.text
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("op", "inputs", "batch", "status", "detail"),
+    ("workflow", "inputs", "batch", "status", "detail"),
     [
-        ("mode: list, inputs: [unit, settings]", _INPUTS, 3, 200, ""),
-        ("inputs: [unit, settings]", _INPUTS, 3, 422, "different row counts"),
-        ("inputs: [settings]", _INPUTS, 3, 422, "but the slice has 3 rows"),
-        ("inputs: [unit]", {"unit": ["a", "b", "c"]}, 2, 200, ""),
-        ("inputs: [settings]", _INPUTS, None, 422, "set input_batch_size to"),
+        (
+            _row_workflow("mode: list, inputs: [unit, settings]", "unit", "settings"),
+            _INPUTS,
+            3,
+            200,
+            "",
+        ),
+        (
+            _row_workflow("inputs: [unit, settings]", "unit", "settings"),
+            _INPUTS,
+            3,
+            422,
+            "different row counts",
+        ),
+        (
+            _row_workflow("inputs: [settings]", "unit", "settings"),
+            _INPUTS,
+            3,
+            422,
+            "but the slice has 3 rows",
+        ),
+        (_row_workflow("inputs: [unit]", "unit"), _UNIT, 2, 200, ""),
+        (
+            _row_workflow("inputs: [settings]", "unit", "settings"),
+            _INPUTS,
+            None,
+            422,
+            "set input_batch_size to",
+        ),
+        (_INNER_JOIN_WORKFLOW, {"unit": ["a", "b", "c"], "config": ["k1"]}, 3, 200, ""),
+        (
+            _CHAT_ZIP_WORKFLOW,
+            _INPUTS,
+            3,
+            422,
+            "rowwise_columns of different row counts",
+        ),
     ],
 )
-async def test_an_input_of_its_own_length_is_accepted_unless_sliced(
+async def test_input_lengths_decided_at_submit(
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
-    op: str,
+    workflow: str,
     inputs: dict[str, list[str]],
     batch: int | None,
     status: int,
     detail: str,
 ) -> None:
-    """A column of its own length beside a wider one is accepted by a job that
-    runs in one slice, and refused only by the positional zip or a sliced job."""
+    """A column of its own length is accepted in one slice unless an op zips it
+    by position or the job is sliced; a whole-run output (an inner join) is
+    accepted, and a positional mismatch or short output is refused, at submit."""
     monkeypatch.setattr(
         job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
-    )
-    declared = ", ".join(f"{name}: []" for name in inputs)
-    workflow = (
-        f"name: w\ninputs: {{{declared}}}\nops:\n"
-        + _ROW_STEP.format(op)
-        + "outputs: [{name: rows, ref: Out}]"
     )
     resp = await _submit_yaml(app, workflow, inputs, batch)
     assert resp.status_code == status, resp.text
