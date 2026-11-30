@@ -547,10 +547,10 @@ class RecordIndexEntry(BaseModel):
     record: str | None = None
     round: int = 0
     digest: str
-    inputs: str | None = None
+    inputs: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """A whole-op record's input identity: the digest of its ordered input
     signatures, so the job's several whole-op records over different inputs
-    are told apart. A keyed record carries no such field."""
+    are told apart. A keyed record's is ``None``, and its row omits the field."""
 
 
 class RecordIndex(BaseModel):

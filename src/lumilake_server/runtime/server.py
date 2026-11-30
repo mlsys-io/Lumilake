@@ -2509,11 +2509,11 @@ class LumilakeServer:
 
         The FlowMesh workflow ids are only known after submit, so they are
         patched onto the existing rows (never a second row). A reusing job's
-        batch submits more than one workflow (its structural phase, then each
-        model level), so the row lists them in dispatch order. The runtime
-        manager keys its map by ``(execution_request_id, batch_id)``. The map
-        is mutated on the runtime's runner thread, so snapshot via ``.copy()``
-        before use.
+        batch submits more than one workflow (the unversioned reads it re-ran,
+        then the planned run), so the row lists them in dispatch order. The
+        runtime manager keys its map by ``(execution_request_id, batch_id)``.
+        The list is mutated on the runtime's runner thread, so snapshot it via
+        ``.copy()``.
         """
         workflow_ids = self.runtime_manager._batch_workflow_id.copy().get(
             (execution_request_id, batch_id)
@@ -2529,7 +2529,7 @@ class LumilakeServer:
                     row.execution_request_id == execution_request_id
                     and row.batch_id == batch_id
                 ):
-                    row.flowmesh_workflow_ids = workflow_ids
+                    row.flowmesh_workflow_ids = workflow_ids.copy()
 
     def _record_optimizer_time(
         self,

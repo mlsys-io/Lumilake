@@ -39,7 +39,7 @@ class WorkflowDispatch(BaseModel):
         default_factory=list,
         description=(
             "FlowMesh workflow ids the batch was submitted as, in dispatch order, "
-            "once known. A reusing job's batch submits several: its structural "
-            "phase, then each model level the plan recomputed."
+            "once known. A reusing job's batch submits several: the unversioned "
+            "reads it re-ran, then the planned run."
         ),
     )
