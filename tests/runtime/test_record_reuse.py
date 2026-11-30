@@ -1396,6 +1396,7 @@ async def test_a_join_over_a_served_whole_op_list_keys_its_rows_by_by_values() -
         ("p2", "hit", None),
         ("p3", "hit", None),
     ]
+    assert [entry.value for entry in plan.hits[_node(graph, "Gated")]] == rows
     assert _node(graph, "Gated") not in dispatched.nodes
 
 
