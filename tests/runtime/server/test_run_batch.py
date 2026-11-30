@@ -1443,13 +1443,13 @@ def _install_list_lambda_downstream_build_and_schedule(
 
 
 def _install_rowwise_python_downstream_build_and_schedule(
-    server: Any, output_name: str, mixed_read: str | None = None
+    server: Any, output_name: str, mixed_read: str | None = None, mode: str = "list"
 ) -> None:
-    """Fake build/schedule with a list-mode python node feeding a row-mode
+    """Fake build/schedule with a ``mode`` python node feeding a row-mode
     python step whose output is the workflow output. The row-mode step runs
     once per upstream element and emits one output per element, so it does NOT
-    follow the list Lambda's cardinality. ``mixed_read`` also reads the job's
-    input rows."""
+    follow the whole-result Lambda's cardinality. ``mixed_read`` also reads the
+    job's input rows."""
 
     def _fake_build(
         compiled_graph: Any,
@@ -1465,7 +1465,7 @@ def _install_rowwise_python_downstream_build_and_schedule(
             task_type="python",
             backend="python",
             model="",
-            data_spec={"mode": "list"},
+            data_spec={"mode": mode},
             model_spec={},
             inference_spec={},
         )
@@ -2011,6 +2011,44 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
     assert resp.error_info is None
     out = resp.outputs["shared"]["out"]
     assert out == ["tagged:NVDA", "tagged:AAPL"]
+
+
+@pytest.mark.parametrize("mode", ["expand", "reduce"])
+@pytest.mark.asyncio
+async def test_rowwise_python_downstream_expand_or_reduce_lambda_returns_every_value(
+    server_factory, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A row-mode python step below an expand or reduce Lambda emits one value
+    per element or group, so the run's values must not be held to its input
+    row count."""
+    server = server_factory()
+    server.runtime_manager = cast(
+        Any,
+        _RowwisePythonDownstreamListLambdaRuntimeManager(
+            items=[{"output": f"tagged:{name}"} for name in ("NVDA", "AAPL")]
+        ),
+    )
+    workflows = [
+        make_workflow(
+            workflow_id="wf-whole-result",
+            request_id="req-whole-result",
+            graph_name="ga",
+            public_graph_name="shared",
+            slice_length=1,
+            total_length=1,
+        )
+    ]
+    handlers = attach_request_states(server, workflows)
+    monkeypatch.setattr(
+        server,
+        "_merge_group_compiled_graph",
+        lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
+    )
+    _install_rowwise_python_downstream_build_and_schedule(server, "out", mode=mode)
+    await server._run_batch(["worker-1"], make_batch(workflows))
+    resp = handlers["req-whole-result"].results[0]
+    assert resp.error_info is None
+    assert resp.outputs["shared"]["out"] == ["tagged:NVDA", "tagged:AAPL"]
 
 
 def _two_request_batch(server: Any) -> tuple[dict[str, Any], BatchSelection]:
