@@ -417,7 +417,7 @@ async def test_get_job_returns_workflow_dispatches(
             execution_request_id="exec-1",
             batch_workflow_ids=["wf-1"],
             workers=["cpu-0"],
-            flowmesh_workflow_id="fm-1",
+            flowmesh_workflow_ids=["fm-1"],
         )
     ]
     job_routes.jobs["j-dispatch"] = record
@@ -436,7 +436,7 @@ async def test_get_job_returns_workflow_dispatches(
     assert row["batch_id"] == "batch-1"
     assert row["batch_workflow_ids"] == ["wf-1"]
     assert row["workers"] == ["cpu-0"]
-    assert row["flowmesh_workflow_id"] == "fm-1"
+    assert row["flowmesh_workflow_ids"] == ["fm-1"]
     assert row["enqueued_at"] == 100.0
     assert row["dispatched_at"] == 101.0
 
@@ -471,7 +471,7 @@ async def test_get_job_reloads_workflow_dispatches_from_storage(
         execution_request_id="exec-1",
         batch_workflow_ids=["wf-1"],
         workers=["cpu-0"],
-        flowmesh_workflow_id="fm-1",
+        flowmesh_workflow_ids=["fm-1"],
     )
     record.workflow_dispatches = [row]
     job_routes._job_storage.save(record)
