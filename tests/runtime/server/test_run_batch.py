@@ -1955,11 +1955,13 @@ async def test_list_lambda_output_two_values_for_one_row_slice_fails_closed(
 
 
 @pytest.mark.parametrize(
-    "slice_lengths, mixed_read",
+    "slice_lengths, mixed_read, mode",
     [
-        pytest.param([2], None, id="list-lambda-fanout"),
-        pytest.param([1, 1], "plan", id="input-rows-beside-a-list-lambda"),
-        pytest.param([1, 1], "column", id="input-column-beside-a-list-lambda"),
+        pytest.param([2], None, "list", id="list-lambda-fanout"),
+        pytest.param([1, 1], "plan", "list", id="input-rows-beside-a-list-lambda"),
+        pytest.param([1, 1], "column", "list", id="input-column-beside-a-list-lambda"),
+        pytest.param([1], None, "expand", id="expand-fanout"),
+        pytest.param([1], None, "reduce", id="reduce-fanout"),
     ],
 )
 @pytest.mark.asyncio
@@ -1968,10 +1970,11 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
     monkeypatch: pytest.MonkeyPatch,
     slice_lengths: list[int],
     mixed_read: str | None,
+    mode: str,
 ) -> None:
-    """A row-mode python step downstream of a list-mode Lambda runs once per
-    upstream element and emits one output per element. Its output must surface
-    every value (one per input row), not be forced into the list-Lambda
+    """A row-mode python step downstream of a whole-result Lambda runs once per
+    upstream element or group and emits one output per element. Its output must
+    surface every value (one per input row), not be forced into the list-Lambda
     one-whole-list path and rejected as a length mismatch. A step that also
     reads the job's input rows keeps the input's row count across slices."""
     server = server_factory()
@@ -2003,7 +2006,9 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_rowwise_python_downstream_build_and_schedule(server, "out", mixed_read)
+    _install_rowwise_python_downstream_build_and_schedule(
+        server, "out", mixed_read, mode
+    )
 
     await server._run_batch(["worker-1"], batch)
 
@@ -2011,44 +2016,6 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
     assert resp.error_info is None
     out = resp.outputs["shared"]["out"]
     assert out == ["tagged:NVDA", "tagged:AAPL"]
-
-
-@pytest.mark.parametrize("mode", ["expand", "reduce"])
-@pytest.mark.asyncio
-async def test_rowwise_python_downstream_expand_or_reduce_lambda_returns_every_value(
-    server_factory, monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
-    """A row-mode python step below an expand or reduce Lambda emits one value
-    per element or group, so the run's values must not be held to its input
-    row count."""
-    server = server_factory()
-    server.runtime_manager = cast(
-        Any,
-        _RowwisePythonDownstreamListLambdaRuntimeManager(
-            items=[{"output": f"tagged:{name}"} for name in ("NVDA", "AAPL")]
-        ),
-    )
-    workflows = [
-        make_workflow(
-            workflow_id="wf-whole-result",
-            request_id="req-whole-result",
-            graph_name="ga",
-            public_graph_name="shared",
-            slice_length=1,
-            total_length=1,
-        )
-    ]
-    handlers = attach_request_states(server, workflows)
-    monkeypatch.setattr(
-        server,
-        "_merge_group_compiled_graph",
-        lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
-    )
-    _install_rowwise_python_downstream_build_and_schedule(server, "out", mode=mode)
-    await server._run_batch(["worker-1"], make_batch(workflows))
-    resp = handlers["req-whole-result"].results[0]
-    assert resp.error_info is None
-    assert resp.outputs["shared"]["out"] == ["tagged:NVDA", "tagged:AAPL"]
 
 
 def _two_request_batch(server: Any) -> tuple[dict[str, Any], BatchSelection]:
