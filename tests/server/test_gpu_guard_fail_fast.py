@@ -416,6 +416,21 @@ async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | N
             422,
             "rowwise_columns of different row counts",
         ),
+        (
+            _JOIN_WORKFLOW.replace("HOW", "inner"),
+            {"Cases": ["a", "b", "c"]},
+            1,
+            422,
+            "inner or full join",
+        ),
+        (
+            _JOIN_WORKFLOW.replace("HOW", "full"),
+            {"Cases": ["a", "b", "c"]},
+            1,
+            422,
+            "inner or full join",
+        ),
+        (_JOIN_WORKFLOW.replace("HOW", "left"), {"Cases": ["a", "b", "c"]}, 1, 200, ""),
     ],
 )
 async def test_input_lengths_decided_at_submit(
