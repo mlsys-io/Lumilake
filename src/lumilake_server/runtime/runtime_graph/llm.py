@@ -13,6 +13,7 @@ from lumilake_server.data_specs import (
     FormatStep,
     GraphTemplate,
     GraphTemplateData,
+    JoinHow,
     ListData,
     LiteralColumn,
     Message,
@@ -25,6 +26,7 @@ from lumilake_server.ops import (
     DataRetrievalOp,
     FormatOp,
     InputOp,
+    JoinOp,
     LambdaMode,
     LambdaOp,
     LLMOp,
@@ -604,10 +606,10 @@ class _LLMBuilder(_EmbeddingBuilder):
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
         row_counts: dict[str, int] = {}
         for column in llm_op.rowwise_columns or []:
-            count = column_row_count(column, inputs_dict, graph_dict)
-            if count is not None and count > 1:
-                row_counts[column.label] = count
             if isinstance(column, LiteralColumn):
+                count = column_row_count(column, inputs_dict, graph_dict)
+                if count is not None and count > 1:
+                    row_counts[column.label] = count
                 columns.append(Column(label=column.label, data=column.data))
                 continue
             upstream = graph_dict.get(column.node)
@@ -617,6 +619,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                     f" '{column.node}' without a path; only InputOp and DataOp refs may"
                     " omit it."
                 )
+            # An inner or full join's keys set its rows.
+            if not (isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT):
+                count = column_row_count(column, inputs_dict, graph_dict)
+                if count is not None and count > 1:
+                    row_counts[column.label] = count
             columns.append(
                 self._node_ref_column(
                     consumer_id=llm_op_id,
