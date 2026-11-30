@@ -310,6 +310,9 @@ class _Input:
     record_keys: list[str | None] | None = None
     """The key of each record the input read, whatever its positional keys say,
     so a join names a whole-table read's rows as its writer does."""
+    rows: list[Any] | None = None
+    """The row list a served whole-op value holds, so a join keys its own records
+    from those rows as its writer did rather than from the one whole-op record."""
     content: bool = False
     """Whether the input is a re-ran read, which names a row by the value it
     returned rather than by a stored entry."""
@@ -1960,6 +1963,11 @@ def _served_input(
         declared_node=node,
         values=[entry.value for entry in records],
         record_keys=own,
+        rows=(
+            None
+            if keyed or not isinstance(records[0].value, list)
+            else records[0].value
+        ),
     )
 
 
@@ -2075,13 +2083,30 @@ def _join_record_keys(
 ) -> list[str | None] | None:
     """A join's records, keyed as its writer keys them: one per first-input row."""
     first = _first_input(plan, inputs)
-    if first is None or first.values is None:
+    rows = _join_rows(first)
+    if rows is None:
         return None
     keys = [
-        join_row_key(None, row, join_row_paths(plan), _key_at(first.keys, position))
-        for position, row in enumerate(first.values)
+        join_row_key(
+            None, row, join_row_paths(plan), _key_at(_first_keys(first), position)
+        )
+        for position, row in enumerate(rows)
     ]
     return None if any(key is None for key in keys) else keys
+
+
+def _join_rows(first: _Input | None) -> list[Any] | None:
+    """The rows a join reads off its first input: a served whole-op list's own
+    rows, else the records the plan holds for it."""
+    if first is None:
+        return None
+    return first.values if first.rows is None else first.rows
+
+
+def _first_keys(first: _Input | None) -> Sequence[str | None] | None:
+    """The keys a join takes from its first input by position: a served
+    whole-op list has one record for its whole value, so it passes no key."""
+    return None if first is None or first.rows is not None else first.keys
 
 
 def _first_input(plan: RecordPlan, inputs: Sequence[_Input]) -> _Input | None:
@@ -2174,11 +2199,10 @@ def _join_lookup_key(
     """The key a join row's further inputs are looked up by."""
     if not plan.key_paths:
         return None
-    first = _first_input(plan, inputs)
-    values = None if first is None else first.values
-    if values is None or position >= len(values):
+    rows = _join_rows(_first_input(plan, inputs))
+    if rows is None or position >= len(rows):
         return record
-    return composite_key(values[position], plan.key_paths)
+    return composite_key(rows[position], plan.key_paths)
 
 
 def _planned_records(
@@ -2191,6 +2215,15 @@ def _planned_records(
         if node is None:
             continue
         named = item.named
+        if item.rows is not None:
+            # A served whole-op list reads as its writer read it: one unkeyed
+            # record over every row its value holds.
+            node_records = NodeRecords(keyed=False, values=item.rows, keys=None)
+            for found in named.records:
+                if found is not None:
+                    node_records.digests[None, round_number] = found
+            records[node] = node_records
+            continue
         keys = list(item.keys) if item.keys is not None else [None] * len(named.records)
         stored_keys = item.record_keys if item.record_keys is not None else keys
         node_records = NodeRecords(
