@@ -2730,7 +2730,7 @@ class FlowmeshRuntimeManager:
         stored = {
             node_id: records
             for node_id, records in writer_records(plan, content).items()
-            if node_id in node_ids and node_id not in content
+            if node_id in plan.hits and node_id in node_ids
         }
         return stored, planned_graph, plan
 
@@ -2790,7 +2790,7 @@ class FlowmeshRuntimeManager:
             runtime_graph=graph,
             node_task_map=node_task_map,
             results=results,
-            served={**stored, **content},
+            served=writer_records(plan, content),
             content_nodes=set(content),
         )
         self.logger.info(
