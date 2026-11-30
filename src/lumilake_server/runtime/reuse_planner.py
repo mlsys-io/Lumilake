@@ -2084,12 +2084,10 @@ def _join_record_keys(
     """A join's records, keyed as its writer keys them: one per first-input row."""
     first = _first_input(plan, inputs)
     rows = _join_rows(first)
-    if rows is None:
+    if first is None or rows is None:
         return None
     keys = [
-        join_row_key(
-            None, row, join_row_paths(plan), _key_at(_first_keys(first), position)
-        )
+        join_row_key(None, row, join_row_paths(plan), _key_at(first.keys, position))
         for position, row in enumerate(rows)
     ]
     return None if any(key is None for key in keys) else keys
@@ -2101,12 +2099,6 @@ def _join_rows(first: _Input | None) -> list[Any] | None:
     if first is None:
         return None
     return first.values if first.rows is None else first.rows
-
-
-def _first_keys(first: _Input | None) -> Sequence[str | None] | None:
-    """The keys a join takes from its first input by position: a served
-    whole-op list has one record for its whole value, so it passes no key."""
-    return None if first is None or first.rows is not None else first.keys
 
 
 def _first_input(plan: RecordPlan, inputs: Sequence[_Input]) -> _Input | None:
@@ -2219,9 +2211,9 @@ def _planned_records(
             # A served whole-op list reads as its writer read it: one unkeyed
             # record over every row its value holds.
             node_records = NodeRecords(keyed=False, values=item.rows, keys=None)
-            for found in named.records:
-                if found is not None:
-                    node_records.digests[None, round_number] = found
+            (found,) = named.records
+            if found is not None:
+                node_records.digests[None, round_number] = found
             records[node] = node_records
             continue
         keys = list(item.keys) if item.keys is not None else [None] * len(named.records)
