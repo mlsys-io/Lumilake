@@ -1115,17 +1115,16 @@ class FlowmeshRuntimeManager:
         self,
         statuses_by_batch: Mapping[tuple[str, str], dict[str, str]],
         batch_keys: Sequence[tuple[str, str]],
-        workflow_ids: Mapping[tuple[str, str], str | list[str]],
+        workflow_ids: Mapping[tuple[str, str], str],
     ) -> bool:
         """Refresh each batch's pending tasks, skipping one whose loop is running.
 
-        A batch can hold several FlowMesh workflow ids; its status feed is read
-        from the first, which is the batch's own submit."""
+        ``statuses_by_batch`` holds one submit's tasks, so it is read from that
+        submit's own workflow, the id its loop recorded beside the status map."""
         completed = True
         for batch_key in batch_keys:
             batch_status = statuses_by_batch[batch_key]
-            submitted = workflow_ids.get(batch_key)
-            workflow_id = submitted[0] if isinstance(submitted, list) else submitted
+            workflow_id = workflow_ids.get(batch_key)
             if workflow_id is None or batch_key in self._active_execution_loops:
                 if any(
                     status not in TERMINAL_STATUSES for status in batch_status.values()
@@ -1552,13 +1551,14 @@ class FlowmeshRuntimeManager:
 
         # Aggregate data_profile tasks status across all batches
         if data_profile_batch_keys:
-            data_profile_completed = await self._update_batch_task_statuses(
-                self._data_profile_task_status,
-                data_profile_batch_keys,
-                self._batch_workflow_id,
-            )
             all_data_profile_tasks = self._merged_batch_status(
                 self._data_profile_task_status, data_profile_batch_keys
+            )
+            # A batch's data-profile tasks belong to no FlowMesh submit of its
+            # own, so they are done once their recorded statuses are.
+            data_profile_completed = all(
+                status in TERMINAL_STATUSES
+                for status in all_data_profile_tasks.values()
             )
             aggregated_status["data probing"] = {
                 "completed": data_profile_completed,
