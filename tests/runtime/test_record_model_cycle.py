@@ -732,3 +732,28 @@ async def test_an_aligned_step_declaring_another_nodes_key_serves_per_row(
     assert _reasons(await run(changed, "req-3"))["Ask"] == ("miss", "partial records")
     assert len(worker.responses[f"task-{ask}"]["items"]) == 2
     assert _runs(worker, before, [ask]) == {ask: 1}
+
+
+@pytest.mark.asyncio
+async def test_a_level_serves_the_phase_the_store_holds_beside_a_re_ran_read(
+    run: Callable[..., Awaitable[dict[str, Any]]], worker: _Worker
+) -> None:
+    """The phase plans its steps with the rows of the read it re-ran, so an aligned
+    step over that read, an expand, a row step and the completion below them
+    are served per row and only the read runs again."""
+    join = "lambda c: [dict(t, s=r[0]['t']) for r, t in zip(c[0], c[1])]"
+    align = {**_lambda("Align", ["Read", "Tag"], "align", join), "mode": "aligned"}
+    code = "lambda c: {'id': c[0]['id'], 't': c[0]['n']}"
+    prompts = {**_lambda("Prompts", ["Split"], "prompts", code), "mode": "row"}
+    ask = {**_COMPLETION, "inputs": ["Prompts"], "prompt": "Prompts"}
+    del ask["key"]
+    spec = {"type": "lumid", "mode": "sql", "template": "SELECT id, t FROM rows"}
+    read = {"id": "Read", "op": "DataRetrievalOp", "data_spec": spec}
+    ops = [read, _TAG, align, {**_SPLIT, "inputs": ["Align"]}, prompts, ask, _AFTER]
+    graph = _workflow(ops, _ROWS, "After")
+    await run(graph, "req-1", reuse=False)
+    before = len(worker.submissions)
+    again = await run(graph, "req-2")
+    served = [_node(graph, name) for name in ("Align", "Split", "Prompts", "Ask")]
+    assert _reasons(again)["Ask"] == ("hit", None), _reasons(again)
+    assert not any(_runs(worker, before, served).values()), worker.submissions[before:]
