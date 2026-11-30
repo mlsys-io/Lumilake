@@ -1182,8 +1182,8 @@ def _validate_row_count_slice_span(
         for node_id, output_name in graph.output_node_map.items():
             if node_id in list_lambda_dependent:
                 produced = (
-                    "by a list, expand or reduce Lambda, which runs once over the"
-                    " whole input of one run"
+                    "by a list, expand or reduce Lambda, which yields one whole-list"
+                    " result per run"
                 )
             elif node_id in join_row_count:
                 produced = (
