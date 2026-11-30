@@ -26,6 +26,15 @@ from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
+_CPU_WORKFLOW = """
+name: w
+inputs: {x: [hello]}
+ops:
+  - {id: P, op: LambdaOp, mode: list, inputs: [x], fn_name: f,
+     code: "def f(xs):\\n    return xs[0]"}
+outputs: [{name: out, ref: P}]
+"""
+
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",
     org_id="demo",
@@ -131,6 +140,7 @@ class _GraphServer(_FakeRuntimeServer):
 
     def __init__(self) -> None:
         self._runtime_builder: Any = RuntimeGraphBuilder()
+        self.runtime_manager = Mock()
 
     def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         return {
@@ -162,7 +172,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     job_storage_module._job_storage = storage
     job_routes_module.jobs.clear()
     job_routes_module._job_storage = storage
-    fake_server = _FakeRuntimeServer()
+    fake_server = _GraphServer()
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
@@ -204,7 +214,7 @@ async def test_submit_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         "data": [
             {
                 "name": "g",
-                "workflow": "{}",
+                "workflow": _CPU_WORKFLOW,
                 "inputs": {"x": ["hello"]},
                 "output_location": {"type": "s3", "prefix": "out/"},
             }
@@ -216,7 +226,7 @@ async def test_submit_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         resp = await client.post(
             "/jobs",
             json=body,
-            headers={"Authorization": "Bearer token"},
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
         )
     assert resp.status_code == 422
     assert "hardware.gpu=0" in resp.json()["detail"]
@@ -239,7 +249,7 @@ async def test_preview_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         "data": [
             {
                 "name": "g",
-                "workflow": "{}",
+                "workflow": _CPU_WORKFLOW,
                 "inputs": {"x": ["hello"]},
             }
         ],
@@ -250,7 +260,7 @@ async def test_preview_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         resp = await client.post(
             "/jobs/preview",
             json=body,
-            headers={"Authorization": "Bearer token"},
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
         )
     assert resp.status_code == 422
     assert "hardware.gpu=0" in resp.json()["detail"]
@@ -280,7 +290,7 @@ async def test_submit_gpu_zero_against_cpu_only_workflow_is_accepted(
         "data": [
             {
                 "name": "g",
-                "workflow": "{}",
+                "workflow": _CPU_WORKFLOW,
                 "inputs": {"x": ["hello"]},
                 "output_location": {"type": "s3", "prefix": "out/"},
             }
@@ -292,7 +302,7 @@ async def test_submit_gpu_zero_against_cpu_only_workflow_is_accepted(
         resp = await client.post(
             "/jobs",
             json=body,
-            headers={"Authorization": "Bearer token"},
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
         )
     assert resp.status_code == 200
     assert resp.json()["data"]["status"] == "pending"
@@ -312,6 +322,39 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [A, A], by: case_id, how: HOW}
 outputs: [{name: merged, ref: Merge}]
 """
+_INNER_JOIN_WORKFLOW = """
+name: w
+inputs: {unit: [a, b, c], config: [k1]}
+ops:
+  - {id: C, op: LambdaOp, mode: row, inputs: [config], fn_name: f,
+     code: "def f(row):\\n    return {'case_id': row}"}
+  - {id: U, op: LambdaOp, mode: row, inputs: [unit], fn_name: f,
+     code: "def f(row):\\n    return {'case_id': row}"}
+  - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
+outputs: [{name: merged, ref: Merge}]
+"""
+_ROW_STEP = (
+    "  - {{id: Out, op: LambdaOp, {}, fn_name: f,"
+    ' code: "def f(row):\\n    return row"}}\n'
+)
+_INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
+
+
+async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | None):
+    entry: dict[str, Any] = {"name": "w", "workflow": workflow, "inputs": inputs}
+    entry["output_location"] = {"type": "s3", "prefix": "out/"}
+    if batch is not None:
+        entry["input_batch_size"] = batch
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.post(
+            "/jobs",
+            json={"data": [entry]},
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    for task in list(app.state.background_tasks):
+        await task
+    return resp
 
 
 @pytest.mark.anyio
@@ -324,39 +367,63 @@ async def test_a_sliced_join_output_follows_its_own_row_count(
     """An ``inner`` or ``full`` join sets its own row count, so submit refuses a
     sliced output of it; a ``left`` join keeps one row per first-input row."""
     monkeypatch.setattr(
-        job_routes_module.LumilakeServer,
-        "get_started_instance",
-        classmethod(lambda cls: _GraphServer()),
-    )
-    monkeypatch.setattr(
         job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
     )
-
-    async def _fake_run_job(*_a: Any, **_kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(job_routes_module, "_run_job", _fake_run_job)
-    body = {
-        "data": [
-            {
-                "name": "w",
-                "workflow": _JOIN_WORKFLOW.replace("HOW", how),
-                "inputs": {"Cases": ["a", "b", "c"]},
-                "input_batch_size": 1,
-                "output_location": {"type": "s3", "prefix": "out/"},
-            }
-        ]
-    }
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/jobs",
-            json=body,
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
+    resp = await _submit_yaml(
+        app, _JOIN_WORKFLOW.replace("HOW", how), {"Cases": ["a", "b", "c"]}, 1
+    )
     assert resp.status_code == status
     if status == 422:
         assert "Workflow 'w' output 'merged'" in resp.json()["detail"]
         assert "inner or full join" in resp.json()["detail"]
-    for task in list(app.state.background_tasks):
-        await task
+
+
+@pytest.mark.anyio
+async def test_an_inner_join_output_over_a_shorter_first_input_is_accepted(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An inner join sets its own row count from keys, so submit accepts a
+    one-slice output of it even when its first input is shorter than the slice."""
+    monkeypatch.setattr(
+        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
+    )
+    inputs = {"unit": ["a", "b", "c"], "config": ["k1"]}
+    resp = await _submit_yaml(app, _INNER_JOIN_WORKFLOW, inputs, 3)
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("op", "inputs", "batch", "status", "detail"),
+    [
+        ("mode: list, inputs: [unit, settings]", _INPUTS, 3, 200, ""),
+        ("inputs: [unit, settings]", _INPUTS, 3, 422, "different row counts"),
+        ("inputs: [settings]", _INPUTS, 3, 422, "but the slice has 3 rows"),
+        ("inputs: [unit]", {"unit": ["a", "b", "c"]}, 2, 200, ""),
+        ("inputs: [settings]", _INPUTS, None, 422, "set input_batch_size to"),
+    ],
+)
+async def test_an_input_of_its_own_length_is_accepted_unless_sliced(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    inputs: dict[str, list[str]],
+    batch: int | None,
+    status: int,
+    detail: str,
+) -> None:
+    """A column of its own length beside a wider one is accepted by a job that
+    runs in one slice, and refused only by the positional zip or a sliced job."""
+    monkeypatch.setattr(
+        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
+    )
+    declared = ", ".join(f"{name}: []" for name in inputs)
+    workflow = (
+        f"name: w\ninputs: {{{declared}}}\nops:\n"
+        + _ROW_STEP.format(op)
+        + "outputs: [{name: rows, ref: Out}]"
+    )
+    resp = await _submit_yaml(app, workflow, inputs, batch)
+    assert resp.status_code == status, resp.text
+    if detail:
+        assert detail in resp.json()["detail"]

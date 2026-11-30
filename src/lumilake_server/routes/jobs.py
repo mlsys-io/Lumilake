@@ -171,7 +171,9 @@ def _chunk_inputs(
     for vals in inputs.values():
         if len(vals) not in {1, max_len}:
             raise ValueError(
-                "workflow inputs list lengths must match or be a single value"
+                "workflow inputs list lengths must match or be a single value, or"
+                f" set input_batch_size to at least {max_len} so the job runs in"
+                " one slice"
             )
     batches: list[dict[str, list[str]]] = []
     for start in range(0, max_len, input_batch_size):
@@ -1205,28 +1207,38 @@ def _validate_row_count_slice_span(
 
 def _validate_output_row_counts(
     compiled_graphs: dict[str, CompiledGraph],
-    workflow_slices: dict[str, list[WorkflowSliceMeta]],
+    workflow_slices: dict[str, WorkflowSliceMeta],
+    runtime_graphs: dict[str, RuntimeGraph],
 ) -> None:
     """Reject at submit a declared output whose row count follows a column
-    shorter than the slice's, which the step-5 remap would refuse after the run."""
+    shorter than its slice's, which the step-5 remap would refuse after the run."""
     for graph_name, compiled in compiled_graphs.items():
-        if not isinstance(compiled, CompiledGraph):
+        slice_meta = workflow_slices.get(graph_name)
+        if slice_meta is None:
             continue
-        slices = workflow_slices.get(graph_name, [])
-        if not slices or slices[0].whole_set:
-            continue
-        slice_length = slices[0].slice_length
+        runtime_graph = runtime_graphs[graph_name]
+        whole_run = runtime_graph.list_lambda_cardinality_nodes()
+        whole_run |= runtime_graph.own_row_count_nodes()
+        whole_outputs = {
+            output_name
+            for node_id, output_name in runtime_graph.output_node_map.items()
+            if node_id in whole_run
+        }
         graph = compiled.graph
+        graph_dict = graph.as_dict()
         for name, output in graph.output_ops.items():
-            row_count = output_row_count(output.op, compiled.inputs, graph.as_dict())
-            if row_count is not None and row_count < slice_length:
+            if name in whole_outputs:
+                continue
+            row_count = output_row_count(output.op, compiled.inputs, graph_dict)
+            if row_count is not None and row_count < slice_meta.slice_length:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=(
-                        f"Workflow '{slices[0].public_graph_name}' output '{name}' "
-                        f"carries {row_count} row(s) but the job runs {slice_length};"
-                        " an output shorter than the widest input must be returned "
-                        "whole (a list Lambda, a join) or read a full-length column."
+                        f"Workflow '{slice_meta.public_graph_name}' output '{name}' "
+                        f"carries {row_count} row(s) but the slice has "
+                        f"{slice_meta.slice_length} rows; an output shorter than the "
+                        "widest input must be returned whole (a `list` Lambda or an "
+                        "`inner`/`full` join) or read a full-length column."
                     ),
                 )
 
@@ -3326,13 +3338,10 @@ async def preview_job(
     _validate_runtime_graphs(server, graphs)
     _validate_output_row_counts(
         graphs,
+        workflow_slices,
         {
-            name: [
-                meta
-                for meta in workflow_slices.values()
-                if meta.public_graph_name == workflow_slices[name].public_graph_name
-            ]
-            for name in graphs
+            name: server._runtime_builder.build(compiled, node_prefix=name)
+            for name, compiled in graphs.items()
         },
     )
     if (
@@ -3731,17 +3740,11 @@ async def submit_job(
                 detail=f"Graph compilation failed: {exc}",
             ) from exc
         _validate_runtime_graphs(server, graphs)
-        _validate_output_row_counts(
-            graphs,
-            {
-                name: [
-                    meta
-                    for meta in workflow_slices.values()
-                    if meta.public_graph_name == workflow_slices[name].public_graph_name
-                ]
-                for name in graphs
-            },
-        )
+        runtime_graphs = {
+            name: server._runtime_builder.build(compiled, node_prefix=name)
+            for name, compiled in graphs.items()
+        }
+        _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
         if (
             hardware is not None
             and hardware.gpu == 0
@@ -3752,10 +3755,7 @@ async def submit_job(
                 detail=_GPU_ZERO_CONFLICT,
             )
         _validate_row_count_slice_span(
-            {
-                name: server._runtime_builder.build(compiled, node_prefix=name)
-                for name, compiled in graphs.items()
-            },
+            runtime_graphs,
             {
                 name: [
                     meta

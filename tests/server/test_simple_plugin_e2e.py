@@ -15,6 +15,7 @@ from examples.plugins import simple_plugin
 from examples.plugins.simple_plugin import state as simple_plugin_state
 from lumilake_hook import ResourceAction, ResourceKind, UsageRow
 from lumilake_server import hooks
+from lumilake_server.graphs import CompiledGraph
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes import trace as trace_routes
 from lumilake_server.runtime.optimizer import create_optimizer
@@ -22,6 +23,7 @@ from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.server.conftest import stub_compiled_graph, stub_runtime_graph
 from tests.support.data_specs import runtime_op
 
 _DEFAULT_TOKENS = {
@@ -60,9 +62,15 @@ class _FakeRuntimeServer:
         self.fail_execute = False
         self.runtime_manager = _RecordingRuntimeManager()
         self._runtime_builder = Mock()
+        self._runtime_builder.build.side_effect = stub_runtime_graph
 
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
+    def parse_query(
+        self, graph_specs: dict[str, dict[str, Any]]
+    ) -> dict[str, CompiledGraph]:
+        return {
+            name: stub_compiled_graph(spec["inputs"])
+            for name, spec in graph_specs.items()
+        }
 
     async def execute(
         self,
