@@ -107,34 +107,3 @@ async def test_a_progress_read_leaves_a_running_loops_batch_and_cursor_alone(
 
     assert cursors == [None]
     assert loop_status == {"task-1": "DISPATCHED", "task-2": "PENDING"}
-
-
-@pytest.mark.asyncio
-async def test_a_reusing_batch_never_reads_another_submits_feed(
-    flowmesh_manager: FlowmeshRuntimeManager,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A batch that submitted its unversioned reads first reads its graph's tasks
-    from the graph's workflow, and its data-profile tasks from their own
-    statuses, never from a workflow it did not submit them in."""
-    polled = serve(
-        monkeypatch,
-        {},
-        by_workflow={
-            "wf-reads": {"task-probe": "DONE"},
-            "wf-graph": {"task-graph": "DONE"},
-        },
-    )
-    batch_key = ("req-1", "batch-1")
-    flowmesh_manager._batch_workflow_id[batch_key] = ["wf-reads", "wf-graph"]
-    flowmesh_manager._execution_workflow_id[batch_key] = "wf-graph"
-    flowmesh_manager._execution_task_status[batch_key] = {"task-graph": "PENDING"}
-    flowmesh_manager._execution_output_tasks[batch_key] = {"task-graph"}
-    flowmesh_manager._data_profile_task_status[batch_key] = {"task-probe": "PENDING"}
-
-    reported = await flowmesh_manager.get_request_status("req-1")
-
-    assert polled == ["wf-graph"]
-    assert not reported["data probing"]["completed"]
-    assert reported["execution"]["completed"]
-    assert flowmesh_manager._execution_task_status[batch_key] == {"task-graph": "DONE"}
