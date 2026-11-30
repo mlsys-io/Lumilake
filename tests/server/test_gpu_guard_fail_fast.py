@@ -25,15 +25,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
-
-_CPU_WORKFLOW = """
-name: w
-inputs: {x: [hello]}
-ops:
-  - {id: P, op: LambdaOp, mode: list, inputs: [x], fn_name: f,
-     code: "def f(xs):\\n    return xs[0]"}
-outputs: [{name: out, ref: P}]
-"""
+from tests.server.conftest import stub_compiled_graph, stub_runtime_graph
 
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",
@@ -92,17 +84,16 @@ class _FakeRuntimeServer:
 
     def __init__(self) -> None:
         self.runtime_manager = Mock()
-        self._runtime_builder: Any = RuntimeGraphBuilder()
+        self._runtime_builder = Mock()
+        self._runtime_builder.build.side_effect = stub_runtime_graph
 
     def parse_query(
         self, graph_specs: dict[str, dict[str, Any]]
     ) -> dict[str, CompiledGraph]:
-        compiled: dict[str, CompiledGraph] = {}
-        for name, spec in graph_specs.items():
-            graph = Graph.from_json(spec["graph"])
-            inputs = {key: spec["inputs"][key] for key in graph.input_ops}
-            compiled[name] = graph.compile(**inputs)
-        return compiled
+        return {
+            name: stub_compiled_graph(spec["inputs"])
+            for name, spec in graph_specs.items()
+        }
 
     async def execute(
         self,
@@ -141,6 +132,24 @@ class _FakeRuntimeServer:
 
     async def preview_schedule(self, **kwargs: Any) -> Any:
         return _PreviewResult()
+
+
+class _GraphServer(_FakeRuntimeServer):
+    """The submit stubs, with the production graph compiler and builder."""
+
+    def __init__(self) -> None:
+        self.runtime_manager = Mock()
+        self._runtime_builder: Any = RuntimeGraphBuilder()
+
+    def parse_query(
+        self, graph_specs: dict[str, dict[str, Any]]
+    ) -> dict[str, CompiledGraph]:
+        compiled: dict[str, CompiledGraph] = {}
+        for name, spec in graph_specs.items():
+            graph = Graph.from_json(spec["graph"])
+            inputs = {key: spec["inputs"][key] for key in graph.input_ops}
+            compiled[name] = graph.compile(**inputs)
+        return compiled
 
 
 @pytest.fixture(autouse=True)
@@ -208,7 +217,7 @@ async def test_submit_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         "data": [
             {
                 "name": "g",
-                "workflow": _CPU_WORKFLOW,
+                "workflow": "{}",
                 "inputs": {"x": ["hello"]},
                 "output_location": {"type": "s3", "prefix": "out/"},
             }
@@ -220,7 +229,7 @@ async def test_submit_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         resp = await client.post(
             "/jobs",
             json=body,
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+            headers={"Authorization": "Bearer token"},
         )
     assert resp.status_code == 422
     assert "hardware.gpu=0" in resp.json()["detail"]
@@ -243,7 +252,7 @@ async def test_preview_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         "data": [
             {
                 "name": "g",
-                "workflow": _CPU_WORKFLOW,
+                "workflow": "{}",
                 "inputs": {"x": ["hello"]},
             }
         ],
@@ -254,7 +263,7 @@ async def test_preview_gpu_zero_against_gpu_workflow_fails_fast_with_422(
         resp = await client.post(
             "/jobs/preview",
             json=body,
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+            headers={"Authorization": "Bearer token"},
         )
     assert resp.status_code == 422
     assert "hardware.gpu=0" in resp.json()["detail"]
@@ -284,7 +293,7 @@ async def test_submit_gpu_zero_against_cpu_only_workflow_is_accepted(
         "data": [
             {
                 "name": "g",
-                "workflow": _CPU_WORKFLOW,
+                "workflow": "{}",
                 "inputs": {"x": ["hello"]},
                 "output_location": {"type": "s3", "prefix": "out/"},
             }
@@ -296,7 +305,7 @@ async def test_submit_gpu_zero_against_cpu_only_workflow_is_accepted(
         resp = await client.post(
             "/jobs",
             json=body,
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+            headers={"Authorization": "Bearer token"},
         )
     assert resp.status_code == 200
     assert resp.json()["data"]["status"] == "pending"
@@ -349,7 +358,6 @@ ops:
      config: {model: m}}
 outputs: [{name: rows, ref: Out}]
 """
-_INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
 _CHAT_JOIN_WORKFLOW = """
 name: w
 inputs: {unit: [a, b, c]}
@@ -368,6 +376,7 @@ ops:
      config: {model: m}}
 outputs: [{name: rows, ref: Out}]
 """
+_INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
 
 
 def _row_workflow(op: str, *names: str) -> str:
@@ -476,7 +485,13 @@ async def test_input_lengths_decided_at_submit(
 ) -> None:
     """A column of its own length is accepted in one slice unless an op zips it
     by position or the job is sliced; a whole-run output (an inner join) is
-    accepted, and a positional mismatch or short output is refused, at submit."""
+    accepted, and a positional mismatch or short output is refused, at submit.
+    The graphs are built through the production compiler and builder."""
+    monkeypatch.setattr(
+        job_routes_module.LumilakeServer,
+        "get_started_instance",
+        classmethod(lambda cls: _GraphServer()),
+    )
     monkeypatch.setattr(
         job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
     )
