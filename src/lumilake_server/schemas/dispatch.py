@@ -5,7 +5,9 @@ workflow from the scheduler queue to the runtime. Rows carry raw facts only;
 consumers aggregate later.
 """
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class WorkflowDispatch(BaseModel):
@@ -40,6 +42,18 @@ class WorkflowDispatch(BaseModel):
         description=(
             "FlowMesh workflow ids the batch was submitted as, in dispatch order, "
             "once known. A reusing job's batch submits several: its structural "
-            "phase, then each model level the plan recomputed."
+            "phase or its unversioned reads, then the planned run."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_id_as_a_list(cls, data: Any) -> Any:
+        """Read a row written before the field held a list: one id, or no id."""
+        if not isinstance(data, dict) or "flowmesh_workflow_id" not in data:
+            return data
+        row = data.copy()
+        old_id = row.pop("flowmesh_workflow_id")
+        if "flowmesh_workflow_ids" not in row:
+            row["flowmesh_workflow_ids"] = [] if old_id is None else [old_id]
+        return row
