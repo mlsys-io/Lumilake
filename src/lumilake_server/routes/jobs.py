@@ -1182,15 +1182,18 @@ def _validate_row_count_slice_span(
         for node_id, output_name in graph.output_node_map.items():
             if node_id in list_lambda_dependent:
                 produced = (
-                    "by a list-mode Lambda, which runs once over the whole input "
-                    "lists of one run"
+                    "by a list, expand or reduce Lambda, which runs once over the"
+                    " whole input of one run"
                 )
             elif node_id in join_row_count:
                 produced = (
                     "by or below an inner or full join, whose own keys set its rows"
                 )
             elif node_id in own_row_count:
-                produced = "below a list-mode Lambda whose fan-out sets its row count"
+                produced = (
+                    "below a list, expand or reduce Lambda whose fan-out sets its"
+                    " row count"
+                )
             else:
                 continue
             raise HTTPException(
