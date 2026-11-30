@@ -1361,6 +1361,44 @@ async def test_a_join_over_two_re_ran_reads_keys_its_rows_by_their_by_values() -
     ]
 
 
+_LIST_JOIN: dict[str, Any] = {
+    "name": "list-join",
+    "inputs": {"Rows": ['{"id": "p1"}', '{"id": "p2"}', '{"id": "p3"}']},
+    "ops": [
+        _op("Blocks", ["Rows"], "blocks", "lambda c: c[0]", "list"),
+        _lambda("Keyed", ["Rows"], "keyed", "lambda row: row[0]")
+        | {"key": {"node": "Rows", "path": "id"}},
+        {
+            "id": "Gated",
+            "op": "JoinOp",
+            "inputs": ["Blocks", "Keyed"],
+            "by": ["patient"],
+        },
+    ],
+    "outputs": [{"name": "gated", "ref": "Gated"}],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_join_over_a_served_whole_op_list_keys_its_rows_by_by_values() -> None:
+    """A list Lambda's hit answers the join with its whole list, and the join
+    names its records from that list's rows by their ``by`` values, as its
+    writer did, so an unchanged resubmission hits every row."""
+    storage = InMemoryJobStorage()
+    rows = [{"id": node, "patient": node} for node in ("p1", "p2", "p3")]
+    await _run(
+        storage, _LIST_JOIN, {"Blocks": rows, "Keyed": rows, "Gated": rows}, "req-1"
+    )
+    plan, dispatched = _planned(storage, graph := _runtime_graph(_LIST_JOIN))
+    assert _decisions(plan)["Gated"] == ("hit", None), _decisions(plan)
+    assert _rows_of(plan, "Gated") == [
+        ("p1", "hit", None),
+        ("p2", "hit", None),
+        ("p3", "hit", None),
+    ]
+    assert _node(graph, "Gated") not in dispatched.nodes
+
+
 @pytest.mark.asyncio
 async def test_a_read_that_is_an_output_comes_back(monkeypatch: Any) -> None:
     """A retrieval that is an output comes back from the sub-run's response."""
