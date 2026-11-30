@@ -1153,17 +1153,20 @@ def _now() -> str:
 
 def _validate_runtime_graphs(
     server: LumilakeServer, graphs: dict[str, CompiledGraph]
-) -> None:
-    """Reject compiled graphs that cannot be transformed into runtime graphs."""
+) -> dict[str, RuntimeGraph]:
+    """Reject compiled graphs that cannot be transformed into runtime graphs,
+    and return the runtime graphs it builds."""
     builder = server._runtime_builder
+    runtime_graphs: dict[str, RuntimeGraph] = {}
     for name, compiled in graphs.items():
         try:
-            builder.build(compiled, node_prefix=name)
+            runtime_graphs[name] = builder.build(compiled, node_prefix=name)
         except (ValueError, KeyError, AssertionError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Workflow is not runnable: {exc}",
             ) from exc
+    return runtime_graphs
 
 
 def _validate_row_count_slice_span(
@@ -3335,14 +3338,10 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Graph compilation failed: {exc}",
         ) from exc
-    _validate_runtime_graphs(server, graphs)
     _validate_output_row_counts(
         graphs,
         workflow_slices,
-        {
-            name: server._runtime_builder.build(compiled, node_prefix=name)
-            for name, compiled in graphs.items()
-        },
+        _validate_runtime_graphs(server, graphs),
     )
     if (
         preview_hardware is not None
@@ -3739,11 +3738,7 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Graph compilation failed: {exc}",
             ) from exc
-        _validate_runtime_graphs(server, graphs)
-        runtime_graphs = {
-            name: server._runtime_builder.build(compiled, node_prefix=name)
-            for name, compiled in graphs.items()
-        }
+        runtime_graphs = _validate_runtime_graphs(server, graphs)
         _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
         if (
             hardware is not None

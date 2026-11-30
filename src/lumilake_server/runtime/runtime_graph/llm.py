@@ -58,6 +58,7 @@ from lumilake_server.runtime.runtime_graph.lowering import (
     register,
 )
 from lumilake_server.runtime.runtime_graph.outputs import (
+    column_row_count,
     emits_one_item_per_row,
     is_api_task,
     output_row_count,
@@ -82,23 +83,6 @@ def _emits_one_seed_per_row(op: Op) -> bool:
         and not isinstance(op, LLMVisionOp)
         and emits_one_item_per_row(op)
     )
-
-
-def _rowwise_column_count(
-    column: LiteralColumn | NodeColumn,
-    inputs_dict: dict[str, list[str]],
-    graph_dict: dict[str, Op],
-) -> int | None:
-    """Static row count of one rowwise column, or ``None`` when unknown."""
-    if isinstance(column, LiteralColumn):
-        data = column.data
-        if isinstance(data, ListData) and isinstance(data.items, list):
-            return len(data.items)
-        return None
-    upstream = graph_dict.get(column.node)
-    if upstream is None:
-        return None
-    return output_row_count(upstream, inputs_dict, graph_dict)
 
 
 def _literal_seed(value: Any, llm_op_id: str) -> int | None:
@@ -618,7 +602,11 @@ class _LLMBuilder(_EmbeddingBuilder):
             raise ValueError(f"LLMChatOp {llm_op_id} has no rowwise_template")
         columns: list[Column] = []
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
+        row_counts: dict[str, int] = {}
         for column in llm_op.rowwise_columns or []:
+            count = column_row_count(column, inputs_dict, graph_dict)
+            if count is not None and count > 1:
+                row_counts[column.label] = count
             if isinstance(column, LiteralColumn):
                 columns.append(Column(label=column.label, data=column.data))
                 continue
@@ -644,11 +632,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 dependencies.append(column.node)
         if not columns:
             raise ValueError(f"LLMChatOp {llm_op_id} has empty rowwise_columns")
-        row_counts: dict[str, int] = {}
-        for column in llm_op.rowwise_columns or []:
-            count = _rowwise_column_count(column, inputs_dict, graph_dict)
-            if count is not None and count > 1:
-                row_counts[column.label] = count
         if len(set(row_counts.values())) > 1:
             raise ValueError(
                 f"LLMChatOp '{llm_op_id}' binds rowwise_columns of different row"
