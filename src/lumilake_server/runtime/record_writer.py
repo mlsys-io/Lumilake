@@ -1881,7 +1881,9 @@ def _resolve_plans(
             column=retrieval_key_column(op.data_spec),
             groups_keyed=_groups_keyed(op),
             expand_source=_mode_source(runtime_graph, node_id, plans, records),
-            inherits_key=_inherits_input(runtime_graph, node_id, plans),
+            inherits_key=_inherits_input(
+                runtime_graph, node_id, plans, records, served
+            ),
             declared=runtime_graph.record_keys.get(node_id),
             logical_names=names,
         )
@@ -1889,12 +1891,28 @@ def _resolve_plans(
 
 
 def _inherits_input(
-    runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
+    runtime_graph: RuntimeGraph,
+    node_id: str,
+    plans: Mapping[str, RecordPlan],
+    records: Mapping[str, NodeRecords],
+    served: Mapping[str, NodeRecords] | None,
 ) -> str | None:
-    """The keyed input a node takes its rows' keys from by position."""
+    """The one keyed input a node takes its rows' keys from by position. A keyed
+    input the store answers counts beside the graph's own, so a phase step keys
+    off the served step a trimmed graph leaves out of ``plans``."""
     if runtime_graph.record_keys.get(node_id) is not None:
         return None
-    return _keyed_input(runtime_graph, node_id, plans)
+    op = runtime_graph.nodes[node_id]
+    if not _one_to_one(op):
+        return None
+    answers = records if served is not None else {}
+    keyed = [
+        node
+        for node in op.dependencies
+        if (node in plans and plans[node].keyed)
+        or (node in answers and answers[node].keyed)
+    ]
+    return keyed[0] if len(keyed) == 1 else None
 
 
 def _groups_keyed(op: RuntimeOp) -> bool:

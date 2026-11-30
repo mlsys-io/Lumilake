@@ -2701,44 +2701,48 @@ class FlowmeshRuntimeManager:
         return results, node_task_map
 
     async def _stored_steps(
-        self, request_info: RequestInfo, node_ids: Collection[str]
-    ) -> tuple[dict[str, NodeRecords], RuntimeGraph]:
+        self,
+        request_info: RequestInfo,
+        node_ids: Collection[str],
+        content: Mapping[str, NodeRecords],
+    ) -> tuple[dict[str, NodeRecords], RuntimeGraph, ReusePlan]:
         """The steps among ``node_ids`` a plan over the whole graph answers from the
-        store, so a phase dispatches only the ones this run owes, and the
+        store, so a phase dispatches only the ones this run owes, the
         graph a partial run dispatches, so a kept step reads a stored producer's
-        values.
+        values, and the plan itself, so the phase writes its rows by the keys
+        that plan named.
 
         The whole graph is planned, because a step's input identity names the
-        inputs it reads, which a trimmed graph would not carry. That pass reads
-        the store's index and entries once, which costs little next to the
-        FlowMesh round trip the phase makes next."""
+        inputs it reads, which a trimmed graph would not carry, and with the
+        re-ran reads' ``content``, so a step keyed off a read is answered or
+        keyed as the plain plan keys it. That pass reads the store's index and
+        entries once, which costs little next to the FlowMesh round trip the
+        phase makes next."""
         if not node_ids:
-            return {}, request_info.runtime_graph
+            return {}, request_info.runtime_graph, ReusePlan()
         plan, planned_graph = await asyncio.to_thread(
             ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
             runtime_graph=request_info.runtime_graph,
             round_number=request_info.round_number,
             job_id=request_info.request_id,
+            content_values=content,
         )
         stored = {
             node_id: records
-            for node_id, records in writer_records(plan, {}).items()
-            if node_id in node_ids
+            for node_id, records in writer_records(plan, content).items()
+            if node_id in node_ids and node_id not in content
         }
-        return stored, planned_graph
+        return stored, planned_graph, plan
 
-    def _read_records(
+    def _phase_written(
         self,
-        request_info: RequestInfo,
-        graph: RuntimeGraph,
+        planned: RuntimeGraph,
         stored: Mapping[str, NodeRecords],
-    ) -> dict[str, NodeRecords]:
-        """The content records a phase that dispatched nothing contributes."""
-        return {
-            node_id: records
-            for node_id, records in stored.items()
-            if node_id in graph.nodes and content_addressed(graph.nodes[node_id])
-        }
+        written: dict[str, list[RecordEntry]],
+    ) -> dict[str, list[RecordEntry]]:
+        """A structural phase's entries: the steps the store answered and the
+        ones this run wrote, each by node id."""
+        return {**_keyed_entries(planned, stored), **written}
 
     async def _run_structure(
         self, request_info: RequestInfo, schedule: Schedule
@@ -2746,32 +2750,29 @@ class FlowmeshRuntimeManager:
         """Run and store the structural steps above this batch's model ops, so the
         plan that follows probes each model op on the rows they emit.
 
-        The steps and the unversioned reads they read run in one sub-run: a step
-        reading a read takes that read's rows the way 3b already inlines them.
-        Returns the read records the plan needs as its content values, and the
-        entries this run wrote for each phase step, so a reader keys by the
-        writer's own addresses instead of probing them again."""
+        The unversioned reads run first as their own sub-run, and the steps are
+        planned with the content those reads returned, so the plan answers every
+        step the store holds and keys the rest the way the plain plan does. Only
+        the steps it misses then dispatch. Returns the read records the plan
+        needs as its content values, and the entries this run wrote for each
+        phase step, so a reader keys by the writer's own addresses instead of
+        probing them again."""
         structure = _sub_run_structure(request_info.runtime_graph)
         if not request_info.store_records:
             return _PhaseRecords(
                 await self._run_unversioned_reads(request_info, schedule)
             )
+        content = await self._run_unversioned_reads(request_info, schedule)
         phase = [
             node_id
             for node_id in request_info.runtime_graph.node_order
             if node_id in structure
-            or node_id in _sub_run_reads(request_info.runtime_graph)
         ]
-        stored, planned = await self._stored_steps(request_info, phase)
+        stored, planned, plan = await self._stored_steps(request_info, phase, content)
         phase = [node_id for node_id in phase if node_id not in stored]
         if not phase:
             # Every structural step the store already answers: no task is worth it.
-            answered = self._read_records(
-                request_info,
-                _sub_graph(request_info.runtime_graph, list(stored)),
-                stored,
-            )
-            return _PhaseRecords(answered, _keyed_entries(planned, stored))
+            return _PhaseRecords(content, self._phase_written(planned, stored, {}))
         graph = _sub_graph(planned, phase)
         results, node_task_map = await self._submit_sub_run(
             request_info, schedule, phase, "structural step", planned
@@ -2782,7 +2783,8 @@ class FlowmeshRuntimeManager:
             runtime_graph=graph,
             node_task_map=node_task_map,
             results=results,
-            served=stored,
+            served={**stored, **content},
+            content_nodes=set(content),
         )
         self.logger.info(
             "Record reuse ran %d step(s) of job %s before planning: %s",
@@ -2790,13 +2792,7 @@ class FlowmeshRuntimeManager:
             request_info.request_id,
             ", ".join(phase),
         )
-        records = read_back_records(graph, node_task_map, results)
-        content = {
-            node_id: rec
-            for node_id, rec in records.items()
-            if node_id in node_task_map and content_addressed(graph.nodes[node_id])
-        }
-        return _PhaseRecords(content, {**_keyed_entries(planned, stored), **written})
+        return _PhaseRecords(content, self._phase_written(planned, stored, written))
 
     async def _aggregate_read_outputs(
         self, request_info: RequestInfo
