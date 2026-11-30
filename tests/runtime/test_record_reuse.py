@@ -925,9 +925,10 @@ async def test_a_cancelled_request_cancels_its_read_sub_run(monkeypatch: Any) ->
         return False
 
     monkeypatch.setattr(FlowmeshRuntimeManager, "update_task_status", _cancelled)
+    manager._batch_workflow_id[("req-2", "batch-1")] = ["wf-earlier"]
     with pytest.raises(RequestCancelledError):
         await manager._run_unversioned_reads(_reusing(graph), Schedule({"w": [read]}))
-    assert manager._batch_workflow_id[("req-2", "batch-1")] == ["wf-sub"]
+    assert manager._batch_workflow_id[("req-2", "batch-1")] == ["wf-earlier", "wf-sub"]
 
 
 @pytest.mark.asyncio
