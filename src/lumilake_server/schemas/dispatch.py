@@ -35,7 +35,11 @@ class WorkflowDispatch(BaseModel):
         description="Queue item ids of every workflow in the same batch."
     )
     workers: list[str] = Field(description="Worker ids claimed for the batch.")
-    flowmesh_workflow_id: str | None = Field(
-        default=None,
-        description="FlowMesh workflow id the batch was submitted as, once known.",
+    flowmesh_workflow_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "FlowMesh workflow ids the batch was submitted as, in dispatch order, "
+            "once known. A reusing job's batch submits several: its structural "
+            "phase, then each model level the plan recomputed."
+        ),
     )
