@@ -379,6 +379,36 @@ async def test_a_sliced_join_output_follows_its_own_row_count(
 
 
 @pytest.mark.anyio
+async def test_a_rowwise_chat_zip_of_unequal_columns_is_refused_at_submit(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rowwise chat whose columns bind inputs of different lengths is refused
+    at submit, naming the op, rather than failing in the worker at render time."""
+    monkeypatch.setattr(
+        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
+    )
+    workflow = """
+name: w
+inputs: {unit: [a, b, c], settings: ["0", "1"]}
+ops:
+  - id: Out
+    op: LLMChatOp
+    inputs: [unit, settings]
+    messages: [{role: user, content: ""}]
+    rowwise_template: "{u} {s}"
+    rowwise_columns:
+      - {label: u, node: unit}
+      - {label: s, node: settings}
+    config: {model: m}
+outputs: [{name: rows, ref: Out}]
+"""
+    inputs = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
+    resp = await _submit_yaml(app, workflow, inputs, 3)
+    assert resp.status_code == 422, resp.text
+    assert "rowwise_columns of different row counts" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
 async def test_an_inner_join_output_over_a_shorter_first_input_is_accepted(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:

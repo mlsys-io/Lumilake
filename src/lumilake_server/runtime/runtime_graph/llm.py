@@ -84,6 +84,23 @@ def _emits_one_seed_per_row(op: Op) -> bool:
     )
 
 
+def _rowwise_column_count(
+    column: LiteralColumn | NodeColumn,
+    inputs_dict: dict[str, list[str]],
+    graph_dict: dict[str, Op],
+) -> int | None:
+    """Static row count of one rowwise column, or ``None`` when unknown."""
+    if isinstance(column, LiteralColumn):
+        data = column.data
+        if isinstance(data, ListData) and isinstance(data.items, list):
+            return len(data.items)
+        return None
+    upstream = graph_dict.get(column.node)
+    if upstream is None:
+        return None
+    return output_row_count(upstream, inputs_dict, graph_dict)
+
+
 def _literal_seed(value: Any, llm_op_id: str) -> int | None:
     """Convert one literal seed value, mapping an empty or null entry to
     ``None`` so the op's own seed applies to that row."""
@@ -627,6 +644,17 @@ class _LLMBuilder(_EmbeddingBuilder):
                 dependencies.append(column.node)
         if not columns:
             raise ValueError(f"LLMChatOp {llm_op_id} has empty rowwise_columns")
+        row_counts: dict[str, int] = {}
+        for column in llm_op.rowwise_columns or []:
+            count = _rowwise_column_count(column, inputs_dict, graph_dict)
+            if count is not None and count > 1:
+                row_counts[column.label] = count
+        if len(set(row_counts.values())) > 1:
+            raise ValueError(
+                f"LLMChatOp '{llm_op_id}' binds rowwise_columns of different row"
+                f" counts ({row_counts}); every multi-row column must carry the"
+                " same number of rows."
+            )
         messages = [
             Message(role="system", content=system_msg)
             for system_msg in llm_op.system_messages or []
