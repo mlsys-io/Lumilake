@@ -83,7 +83,6 @@ class _FakeRuntimeServer:
     is_started = True
 
     def __init__(self) -> None:
-        self.runtime_manager = Mock()
         self._runtime_builder = Mock()
         self._runtime_builder.build.side_effect = stub_runtime_graph
 
@@ -144,12 +143,10 @@ class _GraphServer(_FakeRuntimeServer):
     def parse_query(
         self, graph_specs: dict[str, dict[str, Any]]
     ) -> dict[str, CompiledGraph]:
-        compiled: dict[str, CompiledGraph] = {}
-        for name, spec in graph_specs.items():
-            graph = Graph.from_json(spec["graph"])
-            inputs = {key: spec["inputs"][key] for key in graph.input_ops}
-            compiled[name] = graph.compile(**inputs)
-        return compiled
+        return {
+            name: Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+            for name, spec in graph_specs.items()
+        }
 
 
 @pytest.fixture(autouse=True)
@@ -336,17 +333,6 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
 outputs: [{name: merged, ref: Merge}]
 """
-_CHAT_WORKFLOW = """
-name: w
-inputs: {unit: [a, b, c]}
-ops:
-  - {id: Out, op: LLMChatOp, inputs: [unit],
-     messages: [{role: user, content: ""}],
-     rowwise_template: "{u}",
-     rowwise_columns: [{label: u, node: unit}],
-     config: {model: m}}
-outputs: [{name: rows, ref: Out}]
-"""
 _CHAT_ZIP_WORKFLOW = """
 name: w
 inputs: {unit: [a, b, c], settings: ["0", "1"]}
@@ -379,6 +365,10 @@ outputs: [{name: rows, ref: Out}]
 _INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
 
 
+def _join(how: str) -> str:
+    return _JOIN_WORKFLOW.replace("HOW", how)
+
+
 def _row_workflow(op: str, *names: str) -> str:
     declared = ", ".join(f"{name}: []" for name in names)
     return (
@@ -387,6 +377,15 @@ def _row_workflow(op: str, *names: str) -> str:
         ' code: "def f(row):\\n    return row"}\n'
         "outputs: [{name: rows, ref: Out}]"
     )
+
+
+_CASES = {"Cases": ["a", "b", "c"]}
+_UNIT_INPUT = {"unit": ["a", "b", "c"]}
+_INNER_INPUT = {"unit": ["a", "b", "c"], "config": ["k1"]}
+_LIST = _row_workflow("mode: list, inputs: [unit, settings]", "unit", "settings")
+_ZIP = _row_workflow("inputs: [unit, settings]", "unit", "settings")
+_SHORT = _row_workflow("inputs: [settings]", "unit", "settings")
+_UNIT = _row_workflow("inputs: [unit]", "unit")
 
 
 async def _submit_yaml(
@@ -412,66 +411,17 @@ async def _submit_yaml(
 @pytest.mark.parametrize(
     ("workflow", "inputs", "batch", "status", "detail"),
     [
-        (
-            _row_workflow("mode: list, inputs: [unit, settings]", "unit", "settings"),
-            _INPUTS,
-            3,
-            200,
-            "",
-        ),
-        (
-            _row_workflow("inputs: [unit, settings]", "unit", "settings"),
-            _INPUTS,
-            3,
-            422,
-            "different row counts",
-        ),
-        (
-            _row_workflow("inputs: [settings]", "unit", "settings"),
-            _INPUTS,
-            3,
-            422,
-            "but the slice has 3 rows",
-        ),
-        (
-            _row_workflow("inputs: [unit]", "unit"),
-            {"unit": ["a", "b", "c"]},
-            2,
-            200,
-            "",
-        ),
-        (
-            _row_workflow("inputs: [settings]", "unit", "settings"),
-            _INPUTS,
-            None,
-            422,
-            "set input_batch_size to",
-        ),
-        (_INNER_JOIN_WORKFLOW, {"unit": ["a", "b", "c"], "config": ["k1"]}, 3, 200, ""),
-        (
-            _JOIN_WORKFLOW.replace("HOW", "inner"),
-            {"Cases": ["a", "b", "c"]},
-            1,
-            422,
-            "inner or full join",
-        ),
-        (
-            _JOIN_WORKFLOW.replace("HOW", "full"),
-            {"Cases": ["a", "b", "c"]},
-            1,
-            422,
-            "inner or full join",
-        ),
-        (_JOIN_WORKFLOW.replace("HOW", "left"), {"Cases": ["a", "b", "c"]}, 1, 200, ""),
-        (_CHAT_WORKFLOW, {"unit": ["a", "b", "c"]}, 3, 200, ""),
-        (_CHAT_JOIN_WORKFLOW, {"unit": ["a", "b", "c"]}, 3, 200, ""),
-        (
-            _CHAT_ZIP_WORKFLOW,
-            _INPUTS,
-            3,
-            422,
-            "rowwise_columns of different row counts",
-        ),
+        (_LIST, _INPUTS, 3, 200, ""),
+        (_ZIP, _INPUTS, 3, 422, "different row counts"),
+        (_SHORT, _INPUTS, 3, 422, "but the slice has 3 rows"),
+        (_UNIT, _UNIT_INPUT, 2, 200, ""),
+        (_SHORT, _INPUTS, None, 422, "set input_batch_size to"),
+        (_INNER_JOIN_WORKFLOW, _INNER_INPUT, 3, 200, ""),
+        (_join("inner"), _CASES, 1, 422, "inner or full join"),
+        (_join("full"), _CASES, 1, 422, "inner or full join"),
+        (_join("left"), _CASES, 1, 200, ""),
+        (_CHAT_JOIN_WORKFLOW, _UNIT_INPUT, 3, 200, ""),
+        (_CHAT_ZIP_WORKFLOW, _INPUTS, 3, 422, "rowwise_columns of different row"),
     ],
 )
 async def test_input_lengths_decided_at_submit(
