@@ -34,8 +34,8 @@ class JobLineagePayload(BaseModel):
     entries: list[JobLineageEntry] = Field(
         default_factory=list,
         description=(
-            "The record's chain: the record itself, then each input it read, level by"
-            " level."
+            "The stored records at that op, key and round, each followed by the"
+            " records it read; a record several of them read is listed once."
         ),
     )
 
