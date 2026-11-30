@@ -17,7 +17,7 @@ from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server import hooks
-from lumilake_server.graphs import Graph
+from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
@@ -91,10 +91,18 @@ class _FakeRuntimeServer:
     is_started = True
 
     def __init__(self) -> None:
-        self._runtime_builder = Mock()
+        self.runtime_manager = Mock()
+        self._runtime_builder: Any = RuntimeGraphBuilder()
 
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
+    def parse_query(
+        self, graph_specs: dict[str, dict[str, Any]]
+    ) -> dict[str, CompiledGraph]:
+        compiled: dict[str, CompiledGraph] = {}
+        for name, spec in graph_specs.items():
+            graph = Graph.from_json(spec["graph"])
+            inputs = {key: spec["inputs"][key] for key in graph.input_ops}
+            compiled[name] = graph.compile(**inputs)
+        return compiled
 
     async def execute(
         self,
@@ -135,20 +143,6 @@ class _FakeRuntimeServer:
         return _PreviewResult()
 
 
-class _GraphServer(_FakeRuntimeServer):
-    """The submit stubs, with the production graph compiler and builder."""
-
-    def __init__(self) -> None:
-        self._runtime_builder: Any = RuntimeGraphBuilder()
-        self.runtime_manager = Mock()
-
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return {
-            name: Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-            for name, spec in graph_specs.items()
-        }
-
-
 @pytest.fixture(autouse=True)
 def _reset_hook_state() -> Iterator[None]:
     hooks.IDENTITY_PROVIDERS.clear()
@@ -172,7 +166,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     job_storage_module._job_storage = storage
     job_routes_module.jobs.clear()
     job_routes_module._job_storage = storage
-    fake_server = _GraphServer()
+    fake_server = _FakeRuntimeServer()
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
@@ -333,6 +327,17 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
 outputs: [{name: merged, ref: Merge}]
 """
+_CHAT_WORKFLOW = """
+name: w
+inputs: {unit: [a, b, c]}
+ops:
+  - {id: Out, op: LLMChatOp, inputs: [unit],
+     messages: [{role: user, content: ""}],
+     rowwise_template: "{u}",
+     rowwise_columns: [{label: u, node: unit}],
+     config: {model: m}}
+outputs: [{name: rows, ref: Out}]
+"""
 _CHAT_ZIP_WORKFLOW = """
 name: w
 inputs: {unit: [a, b, c], settings: ["0", "1"]}
@@ -345,7 +350,24 @@ ops:
 outputs: [{name: rows, ref: Out}]
 """
 _INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
-_UNIT = {"unit": ["a", "b", "c"]}
+_CHAT_JOIN_WORKFLOW = """
+name: w
+inputs: {unit: [a, b, c]}
+ops:
+  - {id: Cat, op: DataOp, data: [k1, k2, k3, k4, k5]}
+  - {id: C, op: LambdaOp, mode: row, inputs: [Cat], fn_name: f,
+     code: "def f(row):\\n    return {'case_id': row}"}
+  - {id: U, op: LambdaOp, mode: row, inputs: [unit], fn_name: f,
+     code: "def f(row):\\n    return {'case_id': row}"}
+  - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
+  - {id: Out, op: LLMChatOp, inputs: [unit, Merge],
+     messages: [{role: user, content: ""}],
+     rowwise_template: "{u} {m}",
+     rowwise_columns: [{label: u, node: unit},
+                       {label: m, node: Merge, path: items.output}],
+     config: {model: m}}
+outputs: [{name: rows, ref: Out}]
+"""
 
 
 def _row_workflow(op: str, *names: str) -> str:
@@ -358,7 +380,9 @@ def _row_workflow(op: str, *names: str) -> str:
     )
 
 
-async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | None):
+async def _submit_yaml(
+    app: FastAPI, workflow: str, inputs: dict[str, list[str]], batch: int | None
+) -> httpx.Response:
     entry: dict[str, Any] = {"name": "w", "workflow": workflow, "inputs": inputs}
     entry["output_location"] = {"type": "s3", "prefix": "out/"}
     if batch is not None:
@@ -400,7 +424,13 @@ async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | N
             422,
             "but the slice has 3 rows",
         ),
-        (_row_workflow("inputs: [unit]", "unit"), _UNIT, 2, 200, ""),
+        (
+            _row_workflow("inputs: [unit]", "unit"),
+            {"unit": ["a", "b", "c"]},
+            2,
+            200,
+            "",
+        ),
         (
             _row_workflow("inputs: [settings]", "unit", "settings"),
             _INPUTS,
@@ -409,13 +439,6 @@ async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | N
             "set input_batch_size to",
         ),
         (_INNER_JOIN_WORKFLOW, {"unit": ["a", "b", "c"], "config": ["k1"]}, 3, 200, ""),
-        (
-            _CHAT_ZIP_WORKFLOW,
-            _INPUTS,
-            3,
-            422,
-            "rowwise_columns of different row counts",
-        ),
         (
             _JOIN_WORKFLOW.replace("HOW", "inner"),
             {"Cases": ["a", "b", "c"]},
@@ -431,6 +454,15 @@ async def _submit_yaml(app: FastAPI, workflow: str, inputs: dict, batch: int | N
             "inner or full join",
         ),
         (_JOIN_WORKFLOW.replace("HOW", "left"), {"Cases": ["a", "b", "c"]}, 1, 200, ""),
+        (_CHAT_WORKFLOW, {"unit": ["a", "b", "c"]}, 3, 200, ""),
+        (_CHAT_JOIN_WORKFLOW, {"unit": ["a", "b", "c"]}, 3, 200, ""),
+        (
+            _CHAT_ZIP_WORKFLOW,
+            _INPUTS,
+            3,
+            422,
+            "rowwise_columns of different row counts",
+        ),
     ],
 )
 async def test_input_lengths_decided_at_submit(

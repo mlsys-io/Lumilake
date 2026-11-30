@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import ListData, LiteralColumn, NodeColumn
+from lumilake_server.data_specs import JoinHow, ListData, LiteralColumn, NodeColumn
 from lumilake_server.ops import (
     DataOp,
     DataRetrievalOp,
@@ -250,6 +250,9 @@ def column_row_count(
         return len(items) if isinstance(items, list) else None
     upstream = graph_dict.get(column.node)
     if upstream is None:
+        return None
+    if isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT:
+        # An inner or full join's rows are set by its keys, not its first input.
         return None
     return output_row_count(upstream, inputs_dict, graph_dict)
 
