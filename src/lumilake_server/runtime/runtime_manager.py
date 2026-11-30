@@ -2773,9 +2773,16 @@ class FlowmeshRuntimeManager:
         if not phase:
             # Every structural step the store already answers: no task is worth it.
             return _PhaseRecords(content, self._phase_written(planned, stored, {}))
-        graph = _sub_graph(planned, phase)
+        reads = {
+            dep
+            for node_id in phase
+            for dep in planned.nodes[node_id].dependencies
+            if dep in content and dep not in plan.content_served
+        }
+        run = [node_id for node_id in planned.node_order if node_id in {*phase, *reads}]
+        graph = _sub_graph(planned, run)
         results, node_task_map = await self._submit_sub_run(
-            request_info, schedule, phase, "structural step", planned
+            request_info, schedule, run, "structural step", planned
         )
         self._record_reads(request_info, graph, results, node_task_map)
         written = await self._write_records(
