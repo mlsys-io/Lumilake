@@ -4215,9 +4215,10 @@ async def get_job_result(
     "/jobs/{job_id}/lineage",
     summary="Get a record's lineage",
     description=(
-        "Walk one stored record's input digests back through the records it was"
-        " computed from. The first entry is the record itself; each entry names the"
-        " job, round, task and worker that produced it."
+        "Walk the stored records at the requested op and round back through the"
+        " records they were computed from. A record is followed by the records it"
+        " read, and a record several of them read is listed once. Each entry names"
+        " the job, round, task and worker that produced it."
     ),
     response_description="Record lineage payload.",
     status_code=status.HTTP_200_OK,
