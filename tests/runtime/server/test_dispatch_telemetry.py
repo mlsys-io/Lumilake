@@ -10,7 +10,7 @@ from support.runtime_server import (
 )
 
 from lumilake_server.runtime.capacity import FreeCapacity
-from lumilake_server.runtime.job_manager.base import BatchSelection, Job
+from lumilake_server.runtime.job_manager.base import Job
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.server import LumilakeServer
 
@@ -173,12 +173,13 @@ async def test_dispatch_loop_records_one_row_per_workflow(
 
 
 @pytest.mark.asyncio
-async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
+async def test_failed_batch_keeps_flowmesh_workflow_ids_on_rows(
     server_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A batch whose ``_process_batch`` raises after the runtime manager
-    recorded a FlowMesh workflow id keeps that id on its dispatch rows."""
+    recorded its FlowMesh workflow ids keeps every id on its dispatch rows, in
+    dispatch order."""
     server = server_factory()
     runtime_manager = RecordingRuntimeManager()
     server.runtime_manager = cast(Any, runtime_manager)
@@ -203,10 +204,11 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
         execution_request_id: str,
         member_request_ids: set[str],
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        # The runtime manager records the FM workflow id on submit, before the
+        # The runtime manager records each FM workflow id on submit, before the
         # batch later fails.
         runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = [
-            "fm-failed-1"
+            "fm-failed-1",
+            "fm-failed-2",
         ]
         raise RuntimeError("boom after submit")
 
@@ -215,31 +217,4 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
 
     rows = server.workflow_dispatches_for_request("req-a")
     assert len(rows) == 1
-    assert rows[0].flowmesh_workflow_ids == ["fm-failed-1"]
-
-
-@pytest.mark.asyncio
-async def test_a_batch_that_dispatches_twice_lists_both_workflow_ids(
-    server_factory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A reusing batch's phase and level both land on the row, in that order."""
-    server, manager = server_factory(), RecordingRuntimeManager()
-    server.runtime_manager = manager
-    wf = make_workflow(
-        workflow_id="a", request_id="r", graph_name="g", public_graph_name="g"
-    )
-    attach_request_states(server, [wf])
-
-    async def _two_submits(
-        batch: BatchSelection, batch_id: str, *_, execution_request_id: str, **__
-    ) -> Any:
-        manager._batch_workflow_id[(execution_request_id, batch_id)] = [
-            "fm-phase",
-            "fm-level",
-        ]
-        return {w.workflow_id: {"output": ["v"]} for w in batch.workflows}, {}
-
-    monkeypatch.setattr(server, "_process_batch", _two_submits)
-    await server._run_batch(["worker-1"], make_batch([wf]))
-    (row,) = server.workflow_dispatches_for_request("r")
-    assert row.flowmesh_workflow_ids == ["fm-phase", "fm-level"]
+    assert rows[0].flowmesh_workflow_ids == ["fm-failed-1", "fm-failed-2"]
