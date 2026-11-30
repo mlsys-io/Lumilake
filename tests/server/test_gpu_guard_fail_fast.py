@@ -333,17 +333,6 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
 outputs: [{name: merged, ref: Merge}]
 """
-_INNER_JOIN_WORKFLOW = """
-name: w
-inputs: {unit: [a, b, c], config: [k1]}
-ops:
-  - {id: C, op: LambdaOp, mode: row, inputs: [config], fn_name: f,
-     code: "def f(row):\\n    return {'case_id': row}"}
-  - {id: U, op: LambdaOp, mode: row, inputs: [unit], fn_name: f,
-     code: "def f(row):\\n    return {'case_id': row}"}
-  - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
-outputs: [{name: merged, ref: Merge}]
-"""
 _CHAT_ZIP_WORKFLOW = """
 name: w
 inputs: {unit: [a, b, c], settings: ["0", "1"]}
