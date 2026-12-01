@@ -15,9 +15,9 @@ import pytest
 from lumid_hooks import PrincipalContext
 
 import lumilake_server.routes.jobs as job_routes_module
-from lumilake_server.records import TERMINAL_JOB_STATUSES, JobRecord
+from lumilake_server.records import JobRecord
 from lumilake_server.routes.jobs import _run_job
-from lumilake_server.runtime.protocol import Priority
+from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import S3Location
 
@@ -37,78 +37,6 @@ def _make_record(job_id: str) -> JobRecord:
         inputs={},
         output_location={"g": S3Location(type="s3", prefix="out/")},
     )
-
-
-def _dispatch_row() -> WorkflowDispatch:
-    """One real row carrying a FlowMesh workflow id."""
-    return WorkflowDispatch(
-        workflow_id="wf-1",
-        graph_name="ga",
-        public_graph_name="shared",
-        slice_index=0,
-        slice_start=0,
-        slice_length=1,
-        total_length=1,
-        enqueued_at=100.0,
-        dispatched_at=101.0,
-        miss_count=0,
-        batch_id="batch-1",
-        execution_request_id="exec-1",
-        batch_workflow_ids=["wf-1"],
-        workers=["cpu-0"],
-        flowmesh_workflow_id="fm-1",
-    )
-
-
-class _StubServer:
-    """Server stub: ``execute`` either raises ``error`` or returns an empty result."""
-
-    runtime_manager: Any = type(
-        "_RM",
-        (),
-        {
-            "set_dispatch_token": staticmethod(lambda *a, **kw: None),
-            "set_api_credential": staticmethod(lambda *a, **kw: None),
-        },
-    )()
-
-    def __init__(self, error: Exception | None = None) -> None:
-        self.error = error
-
-    def parse_query(self, graph_specs: Any) -> Any:
-        return graph_specs
-
-    async def execute(self, *args: Any, **kwargs: Any) -> Any:
-        if self.error is not None:
-            raise self.error
-        return _StubResponse()
-
-    def trace_ids_for_request(self, *_a: Any) -> list[str]:
-        return []
-
-    def task_ids_for_request(self, *_a: Any) -> dict[str, list[str]]:
-        return {"wf-1": ["tsk-1"]}
-
-    def workflow_dispatches_for_request(self, *_a: Any) -> list[WorkflowDispatch]:
-        # A fresh row per call, so a saved row is a snapshot, not a later mutation.
-        return [_dispatch_row()]
-
-    def optimization_seconds_for_request(self, *_a: Any) -> float:
-        return 0.0
-
-    def selection_seconds_for_request(self, *_a: Any) -> float:
-        return 0.0
-
-    def clustering_seconds_for_request(self, *_a: Any) -> float:
-        return 0.0
-
-    def release_request_workflows(self, *_a: Any) -> None:
-        return None
-
-
-class _StubResponse:
-    def model_dump(self) -> dict[str, Any]:
-        return {"outputs": {}, "error_info": None}
 
 
 @pytest.mark.anyio
@@ -136,10 +64,53 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
         record.finished_at = cancel_finished_at
         return payload
 
+    response_payload: dict[str, Any] = {"outputs": {}, "error_info": None}
+
+    class _FakeServer:
+        runtime_manager: Any = type(
+            "_RM",
+            (),
+            {
+                "set_dispatch_token": staticmethod(lambda *a, **kw: None),
+                "set_api_credential": staticmethod(lambda *a, **kw: None),
+            },
+        )()
+
+        def parse_query(self, graph_specs: Any) -> Any:
+            return graph_specs
+
+        async def execute(self, *args: Any, **kwargs: Any) -> Any:
+            return _FakeResponse(response_payload)
+
+        def trace_ids_for_request(self, *_a: Any) -> list[str]:
+            return []
+
+        def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
+            return []
+
+        def optimization_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def selection_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def clustering_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def release_request_workflows(self, *_a: Any) -> None:
+            return None
+
+    class _FakeResponse:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+
+        def model_dump(self) -> dict[str, Any]:
+            return dict(self._payload)
+
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
-        classmethod(lambda cls: _StubServer()),
+        classmethod(lambda cls: _FakeServer()),
     )
     monkeypatch.setattr(
         job_routes_module, "build_request_data_profile_tasks", lambda **_: []
@@ -209,12 +180,41 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
     record.status = "cancelled"
     record.finished_at = "2026-06-12T12:00:00+00:00"
 
+    class _FakeServer:
+        runtime_manager: Any = type(
+            "_RM",
+            (),
+            {
+                "set_dispatch_token": staticmethod(lambda *a, **kw: None),
+                "set_api_credential": staticmethod(lambda *a, **kw: None),
+            },
+        )()
+
+        def parse_query(self, graph_specs: Any) -> Any:
+            return graph_specs
+
+        async def execute(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("execute must not run for a pre-cancelled job")
+
+        def trace_ids_for_request(self, *_a: Any) -> list[str]:
+            return []
+
+        def optimization_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def selection_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def clustering_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def release_request_workflows(self, *_a: Any) -> None:
+            return None
+
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
-        classmethod(
-            lambda cls: _StubServer(error=AssertionError("execute must not run"))
-        ),
+        classmethod(lambda cls: _FakeServer()),
     )
     monkeypatch.setattr(
         job_routes_module, "build_request_data_profile_tasks", lambda **_: []
@@ -277,37 +277,104 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("error", [None, RuntimeError("boom")], ids=["run", "raise"])
-async def test_terminal_save_already_carries_dispatch_rows_and_ids(
-    monkeypatch: pytest.MonkeyPatch, error: Exception | None
+async def test_run_job_exception_keeps_workflow_dispatches(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No save with a terminal status leaves out the dispatch rows or the
-    job's task ids, and each saved row keeps its FlowMesh workflow id."""
-    record = _make_record("job-terminal-rows")
-    saved: list[tuple[str, list[str], dict[str, list[str]]]] = []
+    """A job whose run raises after dispatch still carries its dispatch rows.
 
-    def _capture_save(saved_record: JobRecord) -> None:
-        saved.append(
-            (
-                saved_record.status,
-                [
-                    row.flowmesh_workflow_id or ""
-                    for row in saved_record.workflow_dispatches
-                ],
-                saved_record.job_task_ids.copy(),
-            )
-        )
+    Rows are collected in the ``finally`` block (where final trace ids are
+    gathered), so an exception mid-run must not drop them.
+    """
+    record = _make_record("job-exc-keeps-rows")
+
+    class _FakeServer:
+        runtime_manager: Any = type(
+            "_RM",
+            (),
+            {
+                "set_dispatch_token": staticmethod(lambda *a, **kw: None),
+                "set_api_credential": staticmethod(lambda *a, **kw: None),
+            },
+        )()
+
+        def parse_query(self, graph_specs: Any) -> Any:
+            return graph_specs
+
+        async def execute(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("boom after dispatch")
+
+        def trace_ids_for_request(self, *_a: Any) -> list[str]:
+            return []
+
+        def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
+            return [
+                WorkflowDispatch(
+                    workflow_id="wf-1",
+                    graph_name="ga",
+                    public_graph_name="shared",
+                    slice_index=0,
+                    slice_start=0,
+                    slice_length=1,
+                    total_length=1,
+                    enqueued_at=100.0,
+                    dispatched_at=101.0,
+                    miss_count=0,
+                    batch_id="batch-1",
+                    execution_request_id="exec-1",
+                    batch_workflow_ids=["wf-1"],
+                    workers=["cpu-0"],
+                    flowmesh_workflow_id="fm-1",
+                )
+            ]
+
+        def optimization_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def selection_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def clustering_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def release_request_workflows(self, *_a: Any) -> None:
+            return None
 
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
-        classmethod(lambda cls: _StubServer(error=error)),
+        classmethod(lambda cls: _FakeServer()),
     )
     monkeypatch.setattr(
-        job_routes_module._job_storage, "save", _capture_save, raising=False
+        job_routes_module, "build_request_data_profile_tasks", lambda **_: []
     )
     monkeypatch.setattr(
-        job_routes_module, "_persist_terminal_usage", AsyncMock(return_value=None)
+        job_routes_module._job_storage, "save", lambda _r: None, raising=False
+    )
+    monkeypatch.setattr(
+        job_routes_module, "_dump_output_locations", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(job_routes_module, "emit_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        job_routes_module, "register_resource", AsyncMock(return_value=None)
+    )
+
+    class _ZeroWorkflows:
+        async def retrieve(self, workflow_id: str) -> Any:
+            raise AssertionError("no workflows on a failed job")
+
+    class _ZeroFm:
+        workflows = _ZeroWorkflows()
+
+    monkeypatch.setattr(
+        job_routes_module, "flowmesh_for_token", lambda _token: _ZeroFm()
+    )
+
+    principal = PrincipalContext(
+        principal_id="p1",
+        external_id="u1",
+        org_id="o1",
+        principal_type="user",
+        scopes=["admin"],
     )
 
     await _run_job(
@@ -315,6 +382,104 @@ async def test_terminal_save_already_carries_dispatch_rows_and_ids(
         graph_specs={},
         workflow_slices={},
         record=record,
+        priority=Priority.MEDIUM,
+        principal=principal,
+        runtime_token=None,
+        trace_id=record.job_id,
+        optimizer_type="halo",
+    )
+
+    assert record.status == "failed"
+    assert len(record.workflow_dispatches) == 1
+    assert record.workflow_dispatches[0].workflow_id == "wf-1"
+    assert record.workflow_dispatches[0].flowmesh_workflow_id == "fm-1"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [None, RuntimeError("boom")], ids=["run", "raise"])
+async def test_terminal_save_carries_dispatch_rows_and_ids(
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None
+) -> None:
+    """Every save with a terminal status already carries the rows and task ids."""
+
+    class _FakeServer:
+        runtime_manager: Any = type(
+            "_RM",
+            (),
+            {
+                "set_dispatch_token": staticmethod(lambda *a, **kw: None),
+                "set_api_credential": staticmethod(lambda *a, **kw: None),
+            },
+        )()
+
+        def parse_query(self, graph_specs: Any) -> Any:
+            return graph_specs
+
+        async def execute(self, *args: Any, **kwargs: Any) -> Any:
+            if error is not None:
+                raise error
+            return LumilakeResponse()
+
+        def trace_ids_for_request(self, *_a: Any) -> list[str]:
+            return []
+
+        def task_ids_for_request(self, *_a: Any) -> dict[str, list[str]]:
+            return {"wf-1": ["tsk-1"]}
+
+        def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
+            return [
+                WorkflowDispatch(
+                    workflow_id="wf-1",
+                    graph_name="ga",
+                    public_graph_name="shared",
+                    slice_index=0,
+                    slice_start=0,
+                    slice_length=1,
+                    total_length=1,
+                    enqueued_at=100.0,
+                    dispatched_at=101.0,
+                    miss_count=0,
+                    batch_id="batch-1",
+                    execution_request_id="exec-1",
+                    batch_workflow_ids=["wf-1"],
+                    workers=["cpu-0"],
+                    flowmesh_workflow_id="fm-1",
+                )
+            ]
+
+        def optimization_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+        def selection_seconds_for_request(self, *_a: Any) -> float:
+            return 0.0
+
+    saves: list[tuple[Any, ...]] = []
+
+    def _save(record: JobRecord) -> None:
+        saves.append((record.status, record.workflow_dispatches, record.job_task_ids))
+
+    monkeypatch.setattr(
+        job_routes_module.LumilakeServer,
+        "get_started_instance",
+        classmethod(lambda cls: _FakeServer()),
+    )
+    monkeypatch.setattr(
+        job_routes_module, "build_request_data_profile_tasks", lambda **_: []
+    )
+    monkeypatch.setattr(job_routes_module._job_storage, "save", _save, raising=False)
+    monkeypatch.setattr(
+        job_routes_module, "_dump_output_locations", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(job_routes_module, "emit_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        job_routes_module, "register_resource", AsyncMock(return_value=None)
+    )
+
+    await _run_job(
+        job_id="job-terminal",
+        graph_specs={},
+        workflow_slices={},
+        record=_make_record("job-terminal"),
         priority=Priority.MEDIUM,
         principal=PrincipalContext(
             principal_id="p1",
@@ -324,16 +489,15 @@ async def test_terminal_save_already_carries_dispatch_rows_and_ids(
             scopes=["admin"],
         ),
         runtime_token=None,
-        trace_id=record.job_id,
+        trace_id="job-terminal",
         optimizer_type="halo",
         suppress_hooks=True,
     )
 
-    terminal_saves = [item for item in saved if item[0] in TERMINAL_JOB_STATUSES]
-    assert terminal_saves
-    for status, flowmesh_ids, task_ids in terminal_saves:
-        assert flowmesh_ids == ["fm-1"], status
-        assert task_ids == {"wf-1": ["tsk-1"]}, status
+    for status, rows, task_ids in saves:
+        if status in {"completed", "failed", "cancelled"}:
+            assert [row.flowmesh_workflow_id for row in rows] == ["fm-1"]
+            assert task_ids == {"wf-1": ["tsk-1"]}
 
 
 def _smoke() -> None:

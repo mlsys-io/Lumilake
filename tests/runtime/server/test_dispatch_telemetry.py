@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from support.runtime_server import (
@@ -66,7 +66,7 @@ async def test_dispatch_loop_records_one_row_per_workflow(
     the right batch ids, and no summary or duration field is added."""
     server = server_factory()
     server.config.batch_size = 1
-    server.runtime_manager = cast(Any, RecordingRuntimeManager())
+    server.runtime_manager = RecordingRuntimeManager()
 
     workflows = [
         make_workflow(
@@ -181,7 +181,7 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
     recorded a FlowMesh workflow id keeps that id on its dispatch rows."""
     server = server_factory()
     runtime_manager = RecordingRuntimeManager()
-    server.runtime_manager = cast(Any, runtime_manager)
+    server.runtime_manager = runtime_manager
 
     workflows = [
         make_workflow(
@@ -223,11 +223,10 @@ async def test_rows_carry_flowmesh_id_before_results_publish(
     server_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch's dispatch rows already carry their FlowMesh id when the
-    result is published, so a job woken by it never sees an unfilled row."""
+    """Rows carry their FlowMesh id by the time the result is published."""
     server = server_factory()
     runtime_manager = RecordingRuntimeManager()
-    server.runtime_manager = cast(Any, runtime_manager)
+    server.runtime_manager = runtime_manager
     workflow = make_workflow(
         workflow_id="wf-a",
         request_id="req-a",
@@ -235,7 +234,7 @@ async def test_rows_carry_flowmesh_id_before_results_publish(
         public_graph_name="shared",
     )
     attach_request_states(server, [workflow])
-    seen: list[list[str | None]] = []
+    seen: list[str | None] = []
 
     async def _fake_process_batch(
         selected_batch: Any,
@@ -250,15 +249,11 @@ async def test_rows_carry_flowmesh_id_before_results_publish(
         return {"wf-a": {"output": ["value"]}}, {}
 
     async def _fake_publish(*_a: Any, **_kw: Any) -> None:
-        seen.append(
-            [
-                row.flowmesh_workflow_id
-                for row in server.workflow_dispatches_for_request("req-a")
-            ]
-        )
+        rows = server.workflow_dispatches_for_request("req-a")
+        seen.extend(row.flowmesh_workflow_id for row in rows)
 
     monkeypatch.setattr(server, "_process_batch", _fake_process_batch)
     monkeypatch.setattr(server, "_handle_batch_results", _fake_publish)
     await server._run_batch(["worker-1"], make_batch([workflow]))
 
-    assert seen == [["fm-1"]]
+    assert seen == ["fm-1"]
