@@ -1131,9 +1131,7 @@ def served_records(plan: ReusePlan) -> dict[str, NodeRecords]:
         keyed = entries[0].address.record is not None
         records = NodeRecords(
             keyed=keyed,
-            values=(
-                [entry.value for entry in entries] if keyed else entries[0].value.copy()
-            ),
+            values=_hit_values(entries),
             keys=[entry.address.record for entry in entries],
             paths=plan.key_paths.get(node_id),
             entries=entries.copy(),
