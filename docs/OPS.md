@@ -377,7 +377,7 @@ ops:
 
 A first-input row carrying a failed record makes its output row that marker, and a marked further or attach row turns its key's output row into its marker; a marked further-input row whose key cannot be read fails the job.
 
-`on_missing` governs an attach source only and defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
+`on_missing` governs a further input's and an attach source's missing keys and defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
 
 ```yaml
 ops:
