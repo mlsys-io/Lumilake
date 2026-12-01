@@ -68,7 +68,10 @@ from lumilake_server.runtime.reuse_planner import (
     writer_records,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
-from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from lumilake_server.runtime.runtime_manager import (
+    FlowmeshRuntimeManager,
+    _sub_run_structure,
+)
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.runtime.runtime_manager.conftest import job_storage as job_storage
 from tests.runtime.runtime_manager.conftest import serve
@@ -1525,6 +1528,26 @@ async def test_a_read_with_an_upstream_stays_in_the_main_graph(
         _reusing(graph), Schedule({"w": [key, read]})
     )
     assert reads == {}
+
+
+def test_a_step_below_a_read_over_a_step_stays_out_of_the_phase() -> None:
+    """A step reading a retrieval that itself reads a step runs in the main run
+    with that retrieval; the step above the retrieval stays in the phase."""
+    column = {
+        "rowwise_template": "{v}",
+        "rowwise_columns": [{"label": "v", "node": "P", "path": "items.output"}],
+    }
+    ops = [
+        _lambda("Q", [], "q", "def q(c):\n    return ['a']\n"),
+        {**_READ, "inputs": ["Q"], "data_spec": _PARAM_SPEC},
+        _lambda("P", ["Read"], "p", "def p(c):\n    return c[0]\n"),
+        {"id": "Ask"} | _ask("LLMChatOp", ["P"], messages=[_SPEAK], **column),
+    ]
+    outputs = [{"name": "x", "ref": "Ask"}]
+    graph = _runtime_graph({**_RAG, "ops": ops, "outputs": outputs})
+    structure = _sub_run_structure(graph)
+    assert _node(graph, "Q") in structure
+    assert _node(graph, "P") not in structure
 
 
 def _tag_workflow(rows: list[dict[str, Any]]) -> dict[str, Any]:
