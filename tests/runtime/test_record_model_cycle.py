@@ -112,6 +112,7 @@ class _Worker:
         self.responses: dict[str, Any] = {}
         self.specs: list[dict[str, Any]] = []
         self.fail_first = False
+        self.retrieved: list[Any] = _RETRIEVED
         self.cancelled: list[str] = []
 
     def submit(self, graph: Any, task_yaml: str) -> tuple[str, list[str]]:
@@ -124,7 +125,7 @@ class _Worker:
         for node in nodes:
             op = graph.nodes[node]
             if op.task_type == "data_retrieval":
-                response = {"items": _RETRIEVED}
+                response = {"items": self.retrieved}
             elif op.task_type == "python":
                 response = _step(op, done)
             else:
@@ -746,7 +747,7 @@ async def test_a_level_serves_the_phase_the_store_holds_beside_a_re_ran_read(
     code = "lambda c: {'id': c[0]['id'], 't': c[0]['n']}"
     prompts = {**_lambda("Prompts", ["Split"], "prompts", code), "mode": "row"}
     ask = {**_COMPLETION, "inputs": ["Prompts"], "prompt": "Prompts"}
-    ask["key"] = {"node": "Prompts", "path": "id"}
+    del ask["key"]
     spec = {"type": "lumid", "mode": "sql", "template": "SELECT id, t FROM rows"}
     read = {"id": "Read", "op": "DataRetrievalOp", "data_spec": spec}
     ops = [read, _TAG, align, {**_SPLIT, "inputs": ["Align"]}, prompts, ask, _AFTER]
@@ -787,3 +788,34 @@ async def test_a_phase_step_runs_beside_the_read_a_model_op_also_takes(
     names = [_node(graph, name) for name in ("Read", "Tag", "Align")]
     assert again["Tag"] == ("hit", None)
     assert _runs(worker, before, names) == dict(zip(names, (3, 1, 1)))
+
+
+@pytest.mark.asyncio
+async def test_a_phase_expand_served_in_part_hands_the_level_every_child(
+    run: Callable[..., Awaitable[dict[str, Any]]],
+    job_storage: InMemoryJobStorage,
+    worker: _Worker,
+) -> None:
+    """A read that gains a row leaves the expand over it partly served: the chat
+    below reads every parent's children, and a row step over them keeps the
+    stored parents' keys."""
+    code = "lambda c: [{'id': c[0][0]['id'] + 'x'}]"
+    split = {**_SPLIT, "inputs": ["Read"], "code": code}
+    prompts = {**_lambda("Prompts", ["Split"], "p", "lambda c: c[0]"), "mode": "row"}
+    columns = [
+        {"label": "v", "node": "Split", "path": "items.output.id"},
+        {"label": "p", "node": "Prompts", "path": "items.output.id"},
+    ]
+    ask = {**_CHAT, "inputs": ["Split", "Prompts"], "rowwise_columns": columns}
+    ask["key"] = {"node": "Prompts", "path": "id"}
+    graph = _workflow([_READ_OP, split, prompts, ask], _ROWS, "Ask")
+    await run(graph, "req-1")
+    new = {"table": {"df": json.dumps({"id": {"0": "c"}, "t": {"0": "w"}})}}
+    worker.retrieved = [*_RETRIEVED, new]
+    await run(graph, "req-2")
+    ask_node = _node(graph, "Ask")
+    items = worker.responses[f"task-{ask_node}"]["items"]
+    assert [item["output"] for item in items] == [
+        f"{ask_node}:{c}x|{c}x" for c in "abc"
+    ]
+    assert ("Prompts", "a\x1f0") in _keys(job_storage, "req-2")
