@@ -99,7 +99,7 @@ class DispatchCredentials:
 @dataclass(frozen=True)
 class _PhaseRecords:
     """What a structural phase hands the plan: the re-ran reads' content values,
-    and the entries this run wrote for each phase step, by node id."""
+    and the entries each phase step holds, served or written, by node id."""
 
     content: dict[str, NodeRecords] = field(default_factory=dict)
     written: dict[str, list[RecordEntry]] = field(default_factory=dict)
@@ -2709,8 +2709,8 @@ class FlowmeshRuntimeManager:
         """The steps among ``node_ids`` a plan over the whole graph answers from the
         store, so a phase dispatches only the ones this run owes, the
         graph a partial run dispatches, so a kept step reads a stored producer's
-        values, and the plan itself, so the phase writes its rows by the keys
-        that plan named.
+        values, and the plan itself, so the phase runs the reads a missed step
+        still needs and writes its rows by the records that plan serves.
 
         The whole graph is planned, because a step's input identity names the
         inputs it reads, which a trimmed graph would not carry, and with the
@@ -2734,16 +2734,6 @@ class FlowmeshRuntimeManager:
         }
         return stored, planned_graph, plan
 
-    def _phase_written(
-        self,
-        planned: RuntimeGraph,
-        stored: Mapping[str, NodeRecords],
-        written: dict[str, list[RecordEntry]],
-    ) -> dict[str, list[RecordEntry]]:
-        """A structural phase's entries: the steps the store answered and the
-        ones this run wrote, each by node id."""
-        return {**_keyed_entries(planned, stored), **written}
-
     async def _run_structure(
         self, request_info: RequestInfo, schedule: Schedule
     ) -> _PhaseRecords:
@@ -2754,25 +2744,20 @@ class FlowmeshRuntimeManager:
         planned with the content those reads returned, so the plan answers every
         step the store holds and keys the rest the way the plain plan does. Only
         the steps it misses then dispatch. Returns the read records the plan
-        needs as its content values, and the entries this run wrote for each
-        phase step, so a reader keys by the writer's own addresses instead of
+        needs as its content values, and the entries each phase step holds, served
+        or written, so a reader keys by the writer's own addresses instead of
         probing them again."""
-        structure = _sub_run_structure(request_info.runtime_graph)
-        if not request_info.store_records:
-            return _PhaseRecords(
-                await self._run_unversioned_reads(request_info, schedule)
-            )
         content = await self._run_unversioned_reads(request_info, schedule)
-        phase = [
-            node_id
-            for node_id in request_info.runtime_graph.node_order
-            if node_id in structure
-        ]
-        stored, planned, plan = await self._stored_steps(request_info, phase, content)
-        phase = [node_id for node_id in phase if node_id not in stored]
+        if not request_info.store_records:
+            return _PhaseRecords(content)
+        structure = _sub_run_structure(request_info.runtime_graph)
+        stored, planned, plan = await self._stored_steps(
+            request_info, structure, content
+        )
+        phase = [node_id for node_id in structure if node_id not in stored]
         if not phase:
             # Every structural step the store already answers: no task is worth it.
-            return _PhaseRecords(content, self._phase_written(planned, stored, {}))
+            return _PhaseRecords(content, _keyed_entries(planned, stored))
         reads = {
             dep
             for node_id in phase
@@ -2799,7 +2784,7 @@ class FlowmeshRuntimeManager:
             request_info.request_id,
             ", ".join(phase),
         )
-        return _PhaseRecords(content, self._phase_written(planned, stored, written))
+        return _PhaseRecords(content, {**_keyed_entries(planned, stored), **written})
 
     async def _aggregate_read_outputs(
         self, request_info: RequestInfo

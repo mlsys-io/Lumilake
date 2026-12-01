@@ -1881,9 +1881,7 @@ def _resolve_plans(
             column=retrieval_key_column(op.data_spec),
             groups_keyed=_groups_keyed(op),
             expand_source=_mode_source(runtime_graph, node_id, plans, records),
-            inherits_key=_inherits_input(
-                runtime_graph, node_id, plans, records, served
-            ),
+            inherits_key=_inherits_input(runtime_graph, node_id, plans, records),
             declared=runtime_graph.record_keys.get(node_id),
             logical_names=names,
         )
@@ -1895,7 +1893,6 @@ def _inherits_input(
     node_id: str,
     plans: Mapping[str, RecordPlan],
     records: Mapping[str, NodeRecords],
-    served: Mapping[str, NodeRecords] | None,
 ) -> str | None:
     """The one keyed input a node takes its rows' keys from by position. A keyed
     input the store answers counts beside the graph's own, so a phase step keys
@@ -1905,14 +1902,21 @@ def _inherits_input(
     op = runtime_graph.nodes[node_id]
     if not _one_to_one(op):
         return None
-    answers = records if served is not None else {}
-    keyed = [
+    keyed = _keyed_dependencies(op, plans, records)
+    return keyed[0] if len(keyed) == 1 else None
+
+
+def _keyed_dependencies(
+    op: RuntimeOp, plans: Mapping[str, RecordPlan], served: Mapping[str, NodeRecords]
+) -> list[str]:
+    """The dependencies that carry record keys: the graph's own, or the ones the
+    store serves keyed. A served whole-op side input never counts."""
+    return [
         node
         for node in op.dependencies
         if (node in plans and plans[node].keyed)
-        or (node in answers and answers[node].keyed)
+        or (node in served and served[node].keyed)
     ]
-    return keyed[0] if len(keyed) == 1 else None
 
 
 def _groups_keyed(op: RuntimeOp) -> bool:
@@ -1987,18 +1991,11 @@ def _mode_source(
     plans: Mapping[str, RecordPlan],
     served: Mapping[str, NodeRecords],
 ) -> str | None:
-    """The single keyed parent an expand reads its input rows from. A dependency
-    the store serves is keyed only when its served records are, so a served
-    whole-op side input never counts as a second parent."""
+    """The single keyed parent an expand reads its input rows from."""
     op = runtime_graph.nodes[node_id]
     if _mode_of(op) != "expand":
         return None
-    keyed = [
-        node
-        for node in op.dependencies
-        if (node in plans and plans[node].keyed)
-        or (node in served and served[node].keyed)
-    ]
+    keyed = _keyed_dependencies(op, plans, served)
     if len(keyed) != 1:
         return None
     return keyed[0]
