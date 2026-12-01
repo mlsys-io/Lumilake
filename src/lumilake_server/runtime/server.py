@@ -2365,8 +2365,8 @@ class LumilakeServer:
         finally:
             runtime_token_var.reset(runtime_token_handle)
             if active_workflows:
-                # Covers the paths that never publish (a failure split into
-                # per-request re-runs, or an exception before submit returned).
+                # Covers the paths that never publish: a failure split into per-request
+                # re-runs, or an exception before submit returned.
                 self._fill_flowmesh_workflow_ids(
                     batch_id=batch_id,
                     execution_request_id=execution_request_id,
