@@ -377,7 +377,7 @@ ops:
 
 A first-input row carrying a failed record makes its output row that marker, and a marked further or attach row turns its key's output row into its marker; a marked further-input row whose key cannot be read fails the job.
 
-`on_missing` governs a further input's and an attach source's missing keys and defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
+`on_missing` governs the keys an attach source lacks, and under `how: left` or `full` the keys a further input lacks; it defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
 
 ```yaml
 ops:
@@ -403,7 +403,7 @@ A record that fails becomes a marker instead of an error, so one bad row costs n
 - A row `LambdaOp` does not call the function for a row with a marked cell; it emits the first such marker for that row. An aligned `LambdaOp` calls the function on the live columns and merges the marked rows back by position. A list `LambdaOp` receives markers as ordinary values, so a whole-list function sees every row and passes them on.
 - An expand `LambdaOp` emits one tombstone item carrying the marker for a marked parent, and a parent that expands to no children emits its own marker under `on_empty: fail`.
 - A reduce `LambdaOp` reads each row's key first: a marked row whose key reads joins its group, and `on_fail` decides that group. A row whose key cannot be read is its own group and emits its marker. See [`LambdaOp`](#lambdaop).
-- A `JoinOp` keeps one output row per first-input row, in order: a marked first-input row is that row's marker, and a marked further input or attach row turns its key's output into the marker. No other row is affected. Its `on_missing: fail_row` marks the rows a further input lacks, and an attach length mismatch fails the job under either policy. See [`JoinOp`](#joinop).
+- A `JoinOp` keeps one output row per first-input row, in order: a marked first-input row is that row's marker, and a marked further input or attach row turns its key's output into the marker. No other row is affected. Its `on_missing: fail_row` marks the rows an attach source lacks, and under `how: left` or `full` the rows a further input lacks, and an attach length mismatch fails the job under either policy. See [`JoinOp`](#joinop).
 - Downstream reads of an expand or join output see the marker under each item's `output`, so a row Lambda or a parse step treats such an item as a marked row.
 - A user function that raises fails the task; only a parse or a pass-through produces a marker.
 - `RouterOp` sends failed rows to an `error` branch when the op declares `error_branch: true`; otherwise a failed row goes to no branch. See [`RouterOp`](#routerop).
