@@ -1230,13 +1230,6 @@ def logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
     return _logical_names(runtime_graph)
 
 
-def key_path(
-    runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
-) -> str | KeyPaths | None:
-    """A node's record-key path or paths."""
-    return _key_path(runtime_graph, node_id, plans, {})
-
-
 def realization(
     plan: RecordPlan,
     node_records: NodeRecords,
