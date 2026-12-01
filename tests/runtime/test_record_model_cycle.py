@@ -746,7 +746,7 @@ async def test_a_level_serves_the_phase_the_store_holds_beside_a_re_ran_read(
     code = "lambda c: {'id': c[0]['id'], 't': c[0]['n']}"
     prompts = {**_lambda("Prompts", ["Split"], "prompts", code), "mode": "row"}
     ask = {**_COMPLETION, "inputs": ["Prompts"], "prompt": "Prompts"}
-    del ask["key"]
+    ask["key"] = {"node": "Prompts", "path": "id"}
     spec = {"type": "lumid", "mode": "sql", "template": "SELECT id, t FROM rows"}
     read = {"id": "Read", "op": "DataRetrievalOp", "data_spec": spec}
     ops = [read, _TAG, align, {**_SPLIT, "inputs": ["Align"]}, prompts, ask, _AFTER]
@@ -757,3 +757,33 @@ async def test_a_level_serves_the_phase_the_store_holds_beside_a_re_ran_read(
     served = [_node(graph, name) for name in ("Align", "Split", "Prompts", "Ask")]
     assert _reasons(again)["Ask"] == ("hit", None), _reasons(again)
     assert not any(_runs(worker, before, served).values()), worker.submissions[before:]
+    before = len(worker.submissions)
+    graph = _workflow(ops, _AMENDED, "After")
+    changed = _reasons(await run(graph, "req-3"))
+    ask_node = _node(graph, "Ask")
+    assert changed["Ask"] == ("miss", "partial records")
+    assert len(worker.responses[f"task-{ask_node}"]["items"]) == 2
+    assert _runs(worker, before, [_node(graph, "Tag")]) == {_node(graph, "Tag"): 1}
+
+
+@pytest.mark.asyncio
+async def test_a_phase_step_runs_beside_the_read_a_model_op_also_takes(
+    run: Callable[..., Awaitable[dict[str, Any]]], worker: _Worker
+) -> None:
+    """A read a model op takes whole stays in the plan, so the phase step that
+    misses beside a partly served row step runs with that read in its sub-run."""
+    join = "lambda c: [dict(t, s=r[0]['t']) for r, t in zip(c[0], c[1])]"
+    align = {**_lambda("Align", ["Read", "Tag"], "align", join), "mode": "aligned"}
+    spec = {"type": "lumid", "mode": "sql", "template": "SELECT id, t FROM rows"}
+    read = {"id": "Read", "op": "DataRetrievalOp", "data_spec": spec}
+    ask = {**_COMPLETION, "inputs": ["Align"], "prompt": "Align"}
+    ask["key"] = {"node": "Align", "path": "id"}
+    ops = [read, _TAG, align, ask, {**_OVER_READ, "id": "Over"}]
+    extra = [{"name": "over", "ref": "Over"}]
+    await run(_workflow(ops, _ROWS, "Ask", extra), "req-1", reuse=False)
+    graph = _workflow(ops, _AMENDED, "Ask", extra)
+    before = len(worker.submissions)
+    again = _reasons(await run(graph, "req-2"))
+    names = [_node(graph, name) for name in ("Read", "Tag", "Align")]
+    assert again["Tag"] == ("hit", None)
+    assert _runs(worker, before, names) == dict(zip(names, (3, 1, 1)))
