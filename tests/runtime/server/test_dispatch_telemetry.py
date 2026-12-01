@@ -220,30 +220,26 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
 
 
 @pytest.mark.asyncio
-async def test_rows_carry_flowmesh_id_before_results_publish(
+async def test_rows_carry_flowmesh_id_as_soon_as_known(
     server_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Rows carry their FlowMesh id by the time the result is published."""
+    """A row read right after submit already carries its FlowMesh id."""
     server = server_factory()
     manager = RecordingRuntimeManager()
     monkeypatch.setattr(server, "runtime_manager", manager)
     workflow = make_workflow_slices_from_inputs(
         request_id="req-a", public_graph_name="shared", entities=["e"]
     )[0]
-    handler = attach_request_states(server, [workflow])["req-a"]
-    dispatches = server.workflow_dispatches_for_request
+    attach_request_states(server, [workflow])
     seen: list[str | None] = []
-    publish = handler.put_result
-
-    async def _observe(result: Any) -> None:
-        seen.extend(row.flowmesh_workflow_id for row in dispatches("req-a"))
-        await publish(result)
-
-    handler.put_result = _observe
 
     async def _process(*a: Any, **kw: Any) -> Any:
         manager._batch_workflow_id[(kw["execution_request_id"], a[1])] = "fm-1"
+        seen.extend(
+            row.flowmesh_workflow_id
+            for row in server.workflow_dispatches_for_request("req-a")
+        )
         return {workflow.workflow_id: {"output": ["value"]}}, {}
 
     monkeypatch.setattr(server, "_process_batch", _process)
