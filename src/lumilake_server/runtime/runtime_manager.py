@@ -390,22 +390,8 @@ def _sub_run_structure(runtime_graph: RuntimeGraph) -> list[str]:
 def _below_all_run(
     nodes: Mapping[str, RuntimeOp], node_id: str, phase: Collection[str]
 ) -> bool:
-    """Whether every node a step reads, at any depth, runs in the phase."""
-    stack = list(nodes[node_id].dependencies)
-    seen: set[str] = set()
-    while stack:
-        dep = stack.pop()
-        if dep in seen or dep not in nodes:
-            continue
-        seen.add(dep)
-        if dep in phase:
-            continue
-        if nodes[dep].task_type in _MODEL_TASK_TYPES:
-            return False
-        if nodes[dep].task_type == PYTHON_TASK_TYPE:
-            return False
-        stack.extend(nodes[dep].dependencies)
-    return True
+    """Whether every node a step reads runs in the phase."""
+    return all(dep in phase or dep not in nodes for dep in nodes[node_id].dependencies)
 
 
 def _first_level(
