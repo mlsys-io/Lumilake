@@ -2590,12 +2590,6 @@ class LumilakeServer:
         cancelled_requests: set[str] | None = None,
         execution_request_id: str | None = None,
     ) -> None:
-        if batch_id is not None and execution_request_id is not None:
-            self._fill_flowmesh_workflow_ids(
-                batch_id=batch_id,
-                execution_request_id=execution_request_id,
-                member_request_ids={item.request_id for item in batch.workflows},
-            )
         cancelled_requests = cancelled_requests or set()
 
         def mark_successful_input_completion(
