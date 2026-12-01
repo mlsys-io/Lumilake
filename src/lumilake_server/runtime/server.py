@@ -2277,6 +2277,11 @@ class LumilakeServer:
                 )
             else:
                 await self.runtime_manager.cancel_request(execution_request_id)
+            self._fill_flowmesh_workflow_ids(
+                batch_id=batch_id,
+                execution_request_id=execution_request_id,
+                member_request_ids=active_request_ids,
+            )
             await self._handle_batch_results(
                 batch,
                 batch_outputs,
@@ -2297,6 +2302,11 @@ class LumilakeServer:
                 self.runtime_manager.mark_batch_failed(execution_request_id, batch_id)
             cancelled_requests = await self._collect_cancelled_requests(
                 set(request_ids)
+            )
+            self._fill_flowmesh_workflow_ids(
+                batch_id=batch_id,
+                execution_request_id=execution_request_id,
+                member_request_ids=active_request_ids,
             )
             await self._handle_batch_results(
                 batch,
@@ -2338,6 +2348,11 @@ class LumilakeServer:
                 cancelled_requests = await self._collect_cancelled_requests(
                     set(request_ids)
                 )
+                self._fill_flowmesh_workflow_ids(
+                    batch_id=batch_id,
+                    execution_request_id=execution_request_id,
+                    member_request_ids=active_request_ids,
+                )
                 await self._handle_batch_results(
                     batch,
                     {},
@@ -2350,6 +2365,8 @@ class LumilakeServer:
         finally:
             runtime_token_var.reset(runtime_token_handle)
             if active_workflows:
+                # Covers the paths that never publish (a failure split into
+                # per-request re-runs, or an exception before submit returned).
                 self._fill_flowmesh_workflow_ids(
                     batch_id=batch_id,
                     execution_request_id=execution_request_id,
