@@ -281,9 +281,6 @@ def main(inputs):
             items.append({{"output": marked, "parent": index, "child": 0}})
             continue
         values = fn(row)
-        received = row + tuple(
-            marker for marker in map(failure_of, row) if marker is not None
-        )
         if not isinstance(values, list):
             raise ValueError(
                 "%s: expand lambda %r returned %s; expected a list"
@@ -302,7 +299,7 @@ def main(inputs):
             )
             continue
         for child, value in enumerate(values):
-            reject_reserved_key(value, {op_id!r}, originals=received)
+            reject_reserved_key(value, {op_id!r})
             items.append({{"output": value, "parent": index, "child": child}})
     return {{"items": items}}
 """
@@ -368,9 +365,7 @@ def main(inputs):
                 )
                 continue
         value = fn(rows)
-        # A group may forward a received marker, which its own rows hold.
-        received = tuple(cell for row in rows for cell in row)
-        reject_reserved_key(value, {op_id!r}, originals=received)
+        reject_reserved_key(value, {op_id!r})
         items.append({{"output": value}})
     return {{"items": items}}
 """
