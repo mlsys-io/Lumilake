@@ -7,6 +7,7 @@ from support.runtime_server import (
     attach_request_states,
     make_batch,
     make_workflow,
+    make_workflow_slices_from_inputs,
 )
 
 from lumilake_server.runtime.capacity import FreeCapacity
@@ -225,38 +226,26 @@ async def test_rows_carry_flowmesh_id_before_results_publish(
 ) -> None:
     """Rows carry their FlowMesh id by the time the result is published."""
     server = server_factory()
-    runtime_manager = RecordingRuntimeManager()
-    server.runtime_manager = runtime_manager
-    workflow = make_workflow(
-        workflow_id="wf-a",
-        request_id="req-a",
-        graph_name="ga",
-        public_graph_name="shared",
-    )
+    manager = RecordingRuntimeManager()
+    monkeypatch.setattr(server, "runtime_manager", manager)
+    workflow = make_workflow_slices_from_inputs(
+        request_id="req-a", public_graph_name="shared", entities=["e"]
+    )[0]
     handler = attach_request_states(server, [workflow])["req-a"]
+    dispatches = server.workflow_dispatches_for_request
     seen: list[str | None] = []
-    put_result = handler.put_result
+    publish = handler.put_result
 
     async def _observe(result: Any) -> None:
-        rows = server.workflow_dispatches_for_request("req-a")
-        seen.extend(row.flowmesh_workflow_id for row in rows)
-        await put_result(result)
+        seen.extend(row.flowmesh_workflow_id for row in dispatches("req-a"))
+        await publish(result)
 
     handler.put_result = _observe
 
-    async def _fake_process_batch(
-        selected_batch: Any,
-        batch_id: str,
-        selected_workers: list[str],
-        worker_profiles: dict[str, Any],
-        *,
-        execution_request_id: str,
-        member_request_ids: set[str],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = "fm-1"
-        return {"wf-a": {"output": ["value"]}}, {}
+    async def _process(*a: Any, **kw: Any) -> Any:
+        manager._batch_workflow_id[(kw["execution_request_id"], a[1])] = "fm-1"
+        return {workflow.workflow_id: {"output": ["value"]}}, {}
 
-    monkeypatch.setattr(server, "_process_batch", _fake_process_batch)
+    monkeypatch.setattr(server, "_process_batch", _process)
     await server._run_batch(["worker-1"], make_batch([workflow]))
-
     assert seen == ["fm-1"]

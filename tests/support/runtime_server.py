@@ -12,7 +12,6 @@ from lumilake_server.runtime.job_manager.base import BatchSelection, WorkflowIte
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
 from lumilake_server.runtime.request import RequestHandler
-from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.server import (
     LumilakeServer,
@@ -39,16 +38,17 @@ def cleanup_runtime_result_dirs() -> None:
         _RUNTIME_RESULT_DIRS.pop().cleanup()
 
 
-class RecordingRuntimeManager(FlowmeshRuntimeManager):
+class RecordingRuntimeManager:
     def __init__(
         self,
         *,
         cancelled: set[str] | None = None,
         status_by_request: dict[str, RuntimeStatus] | None = None,
     ) -> None:
-        super().__init__()
         self.cancelled = set() if cancelled is None else set(cancelled)
         self.status_by_request = {} if status_by_request is None else status_by_request
+        self._dispatch_tokens: dict[str, str | None] = {}
+        self._batch_workflow_id: dict[tuple[str, str], str] = {}
         self.cancel_calls: list[str] = []
         self.mark_calls: list[tuple[str, str, str]] = []
         self._result_dir = tempfile.TemporaryDirectory(prefix="lumilake-runtime-test-")
@@ -122,6 +122,15 @@ class RecordingRuntimeManager(FlowmeshRuntimeManager):
 
     async def is_request_cancelled(self, request_id: str) -> bool:
         return request_id in self.cancelled
+
+    def set_dispatch_token(self, request_id: str, token: str | None) -> None:
+        self._dispatch_tokens[request_id] = token
+
+    def get_dispatch_token(self, request_id: str) -> str | None:
+        return self._dispatch_tokens.get(request_id)
+
+    def clear_dispatch_token(self, request_id: str) -> None:
+        self._dispatch_tokens.pop(request_id, None)
 
     def release_executions(self, execution_ids: set[str]) -> None:
         return None
