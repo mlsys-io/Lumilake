@@ -2771,6 +2771,22 @@ def _collect_api_credential(graph_specs: dict[str, dict[str, Any]]) -> str | Non
     return credential
 
 
+def _attach_dispatches_and_task_ids(
+    record: JobRecord, server: LumilakeServer, job_id: str
+) -> None:
+    """Copy the job's task ids and dispatch rows onto ``record``.
+
+    Called under ``jobs_lock`` before ``record.status`` turns terminal, so a
+    reader never sees a terminal status without them, and once more in the
+    final refresh.
+    """
+    record.workflow_dispatches = server.workflow_dispatches_for_request(job_id)
+    try:
+        record.job_task_ids = server.task_ids_for_request(job_id)
+    except Exception:
+        logger.exception("Failed to resolve task ids for job %s", job_id)
+
+
 async def _run_job(
     job_id: str,
     graph_specs: dict[str, dict[str, Any]],
@@ -2896,6 +2912,7 @@ async def _run_job(
                 if clustering_seconds is not None:
                     record.clustering_seconds = clustering_seconds
                 record.finished_at = _now()
+                _attach_dispatches_and_task_ids(record, server, job_id)
                 if validated_result.error_info:
                     record.status = "failed"
                     summary = _summarize_error_info(validated_result.error_info)
@@ -2949,6 +2966,7 @@ async def _run_job(
         logger.info("Job %s cancelled", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
+                _attach_dispatches_and_task_ids(record, server, job_id)
                 record.status = "cancelled"
                 record.finished_at = _now()
         return
@@ -2956,6 +2974,7 @@ async def _run_job(
         logger.exception("Job %s failed with exception", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
+                _attach_dispatches_and_task_ids(record, server, job_id)
                 record.status = "failed"
                 if not record.error:
                     record.error = str(exc)
@@ -2974,16 +2993,8 @@ async def _run_job(
                 record.trace_ids = list(
                     dict.fromkeys([*record.trace_ids, *final_trace_ids])
                 )
-        job_task_ids: dict[str, list[str]] = {}
-        try:
-            job_task_ids = server.task_ids_for_request(job_id)
-        except Exception:
-            logger.exception("Failed to resolve task ids for job %s", job_id)
         async with jobs_lock:
-            record.job_task_ids = job_task_ids
-        workflow_dispatches = server.workflow_dispatches_for_request(job_id)
-        async with jobs_lock:
-            record.workflow_dispatches = list(workflow_dispatches)
+            _attach_dispatches_and_task_ids(record, server, job_id)
         if record.status in TERMINAL_JOB_STATUSES:
             await _persist_terminal_usage(
                 record, flowmesh_for_token(runtime_token), logger
@@ -3927,6 +3938,7 @@ async def cancel_job(
         hook_logger,
     )
 
+    server = LumilakeServer.get_instance()
     async with jobs_lock:
         if record.status in TERMINAL_JOB_STATUSES:
             raise HTTPException(
@@ -3937,6 +3949,7 @@ async def cancel_job(
                     job_id=job_id,
                 ).model_dump(),
             )
+        _attach_dispatches_and_task_ids(record, server, job_id)
         record.status = "cancelled"
         if not record.error:
             record.error = "cancelled by user"
@@ -3945,7 +3958,6 @@ async def cancel_job(
 
     _release_output_locations(record)
 
-    server = LumilakeServer.get_instance()
     if server.is_started:
         try:
             await server.cancel_request(job_id)
