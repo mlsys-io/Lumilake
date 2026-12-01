@@ -2774,12 +2774,7 @@ def _collect_api_credential(graph_specs: dict[str, dict[str, Any]]) -> str | Non
 def _attach_dispatches_and_task_ids(
     record: JobRecord, server: LumilakeServer, job_id: str
 ) -> None:
-    """Copy the job's task ids and dispatch rows onto ``record``.
-
-    Called under ``jobs_lock`` before ``record.status`` turns terminal, so a
-    reader never sees a terminal status without them, and once more in the
-    final refresh.
-    """
+    """Copy the job's task ids and dispatch rows onto ``record``."""
     record.workflow_dispatches = server.workflow_dispatches_for_request(job_id)
     try:
         record.job_task_ids = server.task_ids_for_request(job_id)

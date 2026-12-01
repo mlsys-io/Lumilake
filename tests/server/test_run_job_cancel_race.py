@@ -280,11 +280,7 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
 async def test_run_job_exception_keeps_workflow_dispatches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A job whose run raises after dispatch still carries its dispatch rows.
-
-    Rows are collected in the ``finally`` block (where final trace ids are
-    gathered), so an exception mid-run must not drop them.
-    """
+    """A job whose run raises after dispatch still carries its dispatch rows."""
     record = _make_record("job-exc-keeps-rows")
 
     class _FakeServer:
