@@ -165,7 +165,7 @@ class NodeRecords:
         keyed: bool,
         values: list[Any],
         keys: Sequence[str | None] | None,
-        paths: str | Sequence[str] | None = None,
+        paths: str | KeyPaths | None = None,
         items: list[Any] | None = None,
         entries: list[RecordEntry] | None = None,
         content: bool = False,
@@ -1234,7 +1234,7 @@ def key_path(
     runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
 ) -> str | KeyPaths | None:
     """A node's record-key path or paths."""
-    return _key_path(runtime_graph, node_id, plans)
+    return _key_path(runtime_graph, node_id, plans, {})
 
 
 def realization(
@@ -1873,7 +1873,7 @@ def _resolve_plans(
         plans[node_id] = RecordPlan(
             op=op,
             op_name=names.get(node_id, node_id),
-            key_path=_key_path(runtime_graph, node_id, plans),
+            key_path=_key_path(runtime_graph, node_id, plans, records),
             key_paths=[] if join is None else join.by,
             row_key_paths=[] if join is None else join.row_key or [],
             join_inputs=join_input_nodes(op),
@@ -1945,18 +1945,27 @@ def _logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
 
 
 def _key_path(
-    runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
+    runtime_graph: RuntimeGraph,
+    node_id: str,
+    plans: Mapping[str, RecordPlan],
+    records: Mapping[str, NodeRecords],
 ) -> str | KeyPaths | None:
     """A node's record-key path or paths: the ones its op declares, else the
-    path of the single keyed input a 1:1 node reads by position, else ``None``
-    (whole-op). An input keyed by a mode passes no path: its consumer takes
-    those keys by position."""
+    path of the single keyed input a 1:1 node reads by position, a served input
+    counting beside the graph's own, else ``None`` (whole-op). An input keyed
+    by a mode passes no path: its consumer takes those keys by position."""
     declared = runtime_graph.record_keys.get(node_id)
     if declared is not None:
         return declared.path
-    source = _keyed_input(runtime_graph, node_id, plans)
-    if source is None:
+    op = runtime_graph.nodes[node_id]
+    if not _one_to_one(op):
         return None
+    keyed = _keyed_dependencies(op, plans, records)
+    if len(keyed) != 1:
+        return None
+    source = keyed[0]
+    if source not in plans or not plans[source].keyed:
+        return records[source].paths
     if plans[source].mode in _KEYED_MODES:
         return None
     return plans[source].key_path

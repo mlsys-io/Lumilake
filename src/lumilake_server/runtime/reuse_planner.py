@@ -2245,7 +2245,7 @@ def _seeded_records(
     plan: RecordPlan,
     stored: Mapping[str, list[RecordEntry]],
     runtime_graph: RuntimeGraph,
-    key_paths: Mapping[str, str | Sequence[str]],
+    key_paths: Mapping[str, str | KeyPaths],
 ) -> dict[str, NodeRecords]:
     """The planned records a node-bound seed column reads, in the seed node's items."""
     spec = plan.op.data_spec
