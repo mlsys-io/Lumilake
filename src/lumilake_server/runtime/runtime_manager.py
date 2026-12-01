@@ -2784,7 +2784,12 @@ class FlowmeshRuntimeManager:
             request_info.request_id,
             ", ".join(phase),
         )
-        return _PhaseRecords(content, {**_keyed_entries(planned, stored), **written})
+        computed = {
+            node_id: entries
+            for node_id, entries in written.items()
+            if node_id not in plan.partial
+        }
+        return _PhaseRecords(content, {**_keyed_entries(planned, stored), **computed})
 
     async def _aggregate_read_outputs(
         self, request_info: RequestInfo
