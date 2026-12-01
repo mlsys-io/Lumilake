@@ -15,7 +15,7 @@ import pytest
 from lumid_hooks import PrincipalContext
 
 import lumilake_server.routes.jobs as job_routes_module
-from lumilake_server.records import JobRecord
+from lumilake_server.records import TERMINAL_JOB_STATUSES, JobRecord
 from lumilake_server.routes.jobs import _run_job
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -349,13 +349,14 @@ async def test_run_job_keeps_workflow_dispatches(
     monkeypatch.setattr(
         job_routes_module, "build_request_data_profile_tasks", lambda **_: []
     )
-    saved: list[tuple[str, list[str | None]]] = []
+    saved: list[tuple[str, list[str | None], dict[str, list[str]]]] = []
 
     def _save(saved_record: JobRecord) -> None:
         saved.append(
             (
                 saved_record.status,
                 [row.flowmesh_workflow_id for row in saved_record.workflow_dispatches],
+                saved_record.job_task_ids,
             )
         )
 
@@ -403,9 +404,10 @@ async def test_run_job_keeps_workflow_dispatches(
     assert len(record.workflow_dispatches) == 1
     assert record.workflow_dispatches[0].workflow_id == "wf-1"
     assert record.workflow_dispatches[0].flowmesh_workflow_id == "fm-1"
-    for status, flowmesh_ids in saved:
-        if status in {"completed", "failed", "cancelled"}:
+    for status, flowmesh_ids, task_ids in saved:
+        if status in TERMINAL_JOB_STATUSES:
             assert flowmesh_ids == ["fm-1"], status
+            assert task_ids == {"wf-1": ["tsk-1"]}, status
 
 
 def _smoke() -> None:

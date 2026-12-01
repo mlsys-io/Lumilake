@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from support.runtime_server import (
@@ -7,7 +7,6 @@ from support.runtime_server import (
     attach_request_states,
     make_batch,
     make_workflow,
-    make_workflow_slices_from_inputs,
 )
 
 from lumilake_server.runtime.capacity import FreeCapacity
@@ -67,7 +66,7 @@ async def test_dispatch_loop_records_one_row_per_workflow(
     the right batch ids, and no summary or duration field is added."""
     server = server_factory()
     server.config.batch_size = 1
-    server.runtime_manager = RecordingRuntimeManager()
+    server.runtime_manager = cast(Any, RecordingRuntimeManager())
 
     workflows = [
         make_workflow(
@@ -182,7 +181,7 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
     recorded a FlowMesh workflow id keeps that id on its dispatch rows."""
     server = server_factory()
     runtime_manager = RecordingRuntimeManager()
-    server.runtime_manager = runtime_manager
+    server.runtime_manager = cast(Any, runtime_manager)
 
     workflows = [
         make_workflow(
@@ -227,15 +226,18 @@ async def test_rows_carry_flowmesh_id_as_soon_as_known(
     """A row read right after submit already carries its FlowMesh id."""
     server = server_factory()
     manager = RecordingRuntimeManager()
-    monkeypatch.setattr(server, "runtime_manager", manager)
-    workflow = make_workflow_slices_from_inputs(
-        request_id="req-a", public_graph_name="shared", entities=["e"]
-    )[0]
+    server.runtime_manager = manager
+    workflow = make_workflow(
+        workflow_id="wf-a",
+        request_id="req-a",
+        graph_name="ga",
+        public_graph_name="shared",
+    )
     attach_request_states(server, [workflow])
     seen: list[str | None] = []
 
-    async def _process(*a: Any, **kw: Any) -> Any:
-        manager._batch_workflow_id[(kw["execution_request_id"], a[1])] = "fm-1"
+    async def _process(selected_batch: Any, batch_id: str, *_a: Any, **kw: Any) -> Any:
+        manager._batch_workflow_id[(kw["execution_request_id"], batch_id)] = "fm-1"
         seen.extend(
             row.flowmesh_workflow_id
             for row in server.workflow_dispatches_for_request("req-a")
