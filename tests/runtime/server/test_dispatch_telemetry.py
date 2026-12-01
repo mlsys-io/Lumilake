@@ -233,8 +233,16 @@ async def test_rows_carry_flowmesh_id_before_results_publish(
         graph_name="ga",
         public_graph_name="shared",
     )
-    attach_request_states(server, [workflow])
+    handler = attach_request_states(server, [workflow])["req-a"]
     seen: list[str | None] = []
+    put_result = handler.put_result
+
+    async def _observe(result: Any) -> None:
+        rows = server.workflow_dispatches_for_request("req-a")
+        seen.extend(row.flowmesh_workflow_id for row in rows)
+        await put_result(result)
+
+    handler.put_result = _observe
 
     async def _fake_process_batch(
         selected_batch: Any,
@@ -248,12 +256,7 @@ async def test_rows_carry_flowmesh_id_before_results_publish(
         runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = "fm-1"
         return {"wf-a": {"output": ["value"]}}, {}
 
-    async def _fake_publish(*_a: Any, **_kw: Any) -> None:
-        rows = server.workflow_dispatches_for_request("req-a")
-        seen.extend(row.flowmesh_workflow_id for row in rows)
-
     monkeypatch.setattr(server, "_process_batch", _fake_process_batch)
-    monkeypatch.setattr(server, "_handle_batch_results", _fake_publish)
     await server._run_batch(["worker-1"], make_batch([workflow]))
 
     assert seen == ["fm-1"]

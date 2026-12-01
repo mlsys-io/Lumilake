@@ -2154,7 +2154,7 @@ class LumilakeServer:
                 and workflow.workflow_id in state.pending_workflows
             ]
             if unrecorded:
-                await self._publish_batch_results(
+                await self._handle_batch_results(
                     replace(batch, workflows=unrecorded),
                     {},
                     {},
@@ -2277,7 +2277,7 @@ class LumilakeServer:
                 )
             else:
                 await self.runtime_manager.cancel_request(execution_request_id)
-            await self._publish_batch_results(
+            await self._handle_batch_results(
                 batch,
                 batch_outputs,
                 batch_histories,
@@ -2298,7 +2298,7 @@ class LumilakeServer:
             cancelled_requests = await self._collect_cancelled_requests(
                 set(request_ids)
             )
-            await self._publish_batch_results(
+            await self._handle_batch_results(
                 batch,
                 {},
                 {},
@@ -2338,7 +2338,7 @@ class LumilakeServer:
                 cancelled_requests = await self._collect_cancelled_requests(
                     set(request_ids)
                 )
-                await self._publish_batch_results(
+                await self._handle_batch_results(
                     batch,
                     {},
                     {},
@@ -2568,36 +2568,6 @@ class LumilakeServer:
                 schedule_elapsed_seconds * optimized_nodes / optimized_total
             )
 
-    async def _publish_batch_results(
-        self,
-        batch: BatchSelection,
-        batch_outputs: dict[str, Any],
-        batch_histories: dict[str, Any],
-        error: Exception | None,
-        *,
-        batch_id: str | None = None,
-        task_node_map: dict[str, str] | None = None,
-        cancelled_requests: set[str] | None = None,
-        execution_request_id: str | None = None,
-    ) -> None:
-        """Fill the batch's FlowMesh workflow ids, then publish its results."""
-        if batch_id is not None and execution_request_id is not None:
-            self._fill_flowmesh_workflow_ids(
-                batch_id=batch_id,
-                execution_request_id=execution_request_id,
-                member_request_ids={item.request_id for item in batch.workflows},
-            )
-        await self._handle_batch_results(
-            batch,
-            batch_outputs,
-            batch_histories,
-            error,
-            batch_id=batch_id,
-            task_node_map=task_node_map,
-            cancelled_requests=cancelled_requests,
-            execution_request_id=execution_request_id,
-        )
-
     async def _handle_batch_results(
         self,
         batch: BatchSelection,
@@ -2610,6 +2580,12 @@ class LumilakeServer:
         cancelled_requests: set[str] | None = None,
         execution_request_id: str | None = None,
     ) -> None:
+        if batch_id is not None and execution_request_id is not None:
+            self._fill_flowmesh_workflow_ids(
+                batch_id=batch_id,
+                execution_request_id=execution_request_id,
+                member_request_ids={item.request_id for item in batch.workflows},
+            )
         cancelled_requests = cancelled_requests or set()
 
         def mark_successful_input_completion(
