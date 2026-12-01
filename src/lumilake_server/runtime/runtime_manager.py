@@ -63,6 +63,7 @@ from lumilake_server.runtime.reuse_planner import (
     RecordDecision,
     ReusePlan,
     ReusePlanner,
+    _hit_values,
     _partially_servable,
     rebuilt_output,
     without_hits,
@@ -99,7 +100,8 @@ class DispatchCredentials:
 @dataclass(frozen=True)
 class _PhaseRecords:
     """What a structural phase hands the plan: the re-ran reads' content values,
-    and the entries each phase step holds, served or written, by node id."""
+    and the entries each phase step holds, served or written, by node id. A
+    partly served step is left for the plan to probe."""
 
     content: dict[str, NodeRecords] = field(default_factory=dict)
     written: dict[str, list[RecordEntry]] = field(default_factory=dict)
@@ -390,7 +392,7 @@ def _sub_run_structure(runtime_graph: RuntimeGraph) -> list[str]:
 def _below_all_run(
     nodes: Mapping[str, RuntimeOp], node_id: str, phase: Collection[str]
 ) -> bool:
-    """Whether every node a step reads runs in the phase."""
+    """Whether every node in the graph a step reads runs in the phase."""
     return all(dep in phase or dep not in nodes for dep in nodes[node_id].dependencies)
 
 
@@ -497,7 +499,7 @@ def _served_for_level(
             continue
         node_records = NodeRecords(
             keyed=entries[0].address.record is not None,
-            values=[entry.value for entry in entries],
+            values=_hit_values(entries),
             keys=[entry.address.record for entry in entries],
             paths=plan.key_paths.get(node_id),
             entries=entries.copy(),
@@ -2732,7 +2734,7 @@ class FlowmeshRuntimeManager:
         the steps it misses then dispatch. Returns the read records the plan
         needs as its content values, and the entries each phase step holds, served
         or written, so a reader keys by the writer's own addresses instead of
-        probing them again."""
+        probing them again. A partly served step is left for the plan to probe."""
         content = await self._run_unversioned_reads(request_info, schedule)
         if not request_info.store_records:
             return _PhaseRecords(content)

@@ -1938,7 +1938,7 @@ def _served_input(
     name: str,
     node: str,
     key: RecordKey | None,
-    key_paths: Mapping[str, str | Sequence[str]],
+    key_paths: Mapping[str, str | KeyPaths],
 ) -> _Input:
     """A served input, named by the entry each record read, its rows keyed at
     the path the reader declares on it: the keys its writer tested each row
