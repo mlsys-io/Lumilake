@@ -3966,6 +3966,7 @@ async def cancel_job(
             child = jobs.get(child_id)
             if child is None or child.status in TERMINAL_JOB_STATUSES:
                 continue
+            _attach_dispatches_and_task_ids(child, server, child_id)
             child.status = "cancelled"
             if not child.error:
                 child.error = "cancelled by parent"
