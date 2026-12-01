@@ -281,12 +281,27 @@ def test_a_router_without_an_error_branch_sends_a_marked_row_nowhere() -> None:
         assert materialize(op["code"], op["fn_name"])(([_MARKED],)) == []
 
 
+@pytest.mark.parametrize(
+    "op",
+    [
+        _lower(code="def f(row):\n    return {'_fail': 'mine'}\n"),
+        _lower(
+            mode="expand",
+            code="def f(row):\n    return [row[0], {'_fail': 'mine'}]\n",
+        ),
+        _lower(
+            mode="reduce",
+            by="unit",
+            code="def f(rows):\n    return {'_fail': {'op': 'X'}}\n",
+        ),
+    ],
+    ids=["row", "expand", "reduce"],
+)
 def test_a_user_function_returning_the_reserved_key_fails_the_task(
-    tmp_path: Path,
+    op: dict[str, Any], tmp_path: Path
 ) -> None:
-    writer = _lower(code="def f(row):\n    return {'_fail': 'mine'}\n")
     with pytest.raises(ValueError, match="reserved '_fail' key"):
-        _run([_parse(format="json"), writer], {"Answer": ['{"a": 1}']}, tmp_path)
+        _run([_parse(format="json"), op], {"Answer": ['{"unit": "u"}']}, tmp_path)
 
 
 @pytest.mark.parametrize(
