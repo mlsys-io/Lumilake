@@ -207,8 +207,7 @@ async def test_failed_batch_keeps_flowmesh_workflow_ids_on_rows(
         # The runtime manager records each FM workflow id on submit, before the
         # batch later fails.
         runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = [
-            "fm-failed-1",
-            "fm-failed-2",
+            "fm-failed-1"
         ]
         raise RuntimeError("boom after submit")
 
