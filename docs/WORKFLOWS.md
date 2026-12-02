@@ -84,6 +84,26 @@ A block is appended after the op's `code`, or becomes its whole code when `code`
 
 A `LambdaOp` that an `LLMChatOp` reads is evaluated inline, where the code may import nothing, so a shared block that imports is refused there. Submission is refused, naming the op and the function, when `uses` names an undefined function, names one twice, sits on a non-`LambdaOp`, a `functions:` entry does not parse, or two blocks or a block and the op's own code define one name. `functions:` and `uses:` are YAML-only and apply to static workflows.
 
+## Per-record store (`store:`)
+
+Set `store: true` at the top level of a YAML document, beside `graph` in a native payload, or at the top level of a dynamic workflow beside `type: dynamic`. It defaults to off, and a dynamic workflow's every round writes its records. An op's `key` is in [`docs/OPS.md`](OPS.md#per-record-store-keys); read a stored record's chain with `GET /api/v1/jobs/{job_id}/lineage` in [`docs/API.md`](API.md).
+
+## Reusing stored records (`reuse:`)
+
+Set `reuse: true` beside `store: true` at the top level of a YAML document, or beside `graph` in a native payload, to keep what an earlier storing run already computed; without `store: true` the submit is refused with 422. An op is kept when every one of its records is stored; a keyed op the store answers only in part recomputes just the missing rows, and its consumers read every live row.
+
+A python step, chat, classification, embedding or hosted (`api`) chat op is kept when the store holds every one of its records. A kept op's consumers read its stored values, and a request the store answers in full submits nothing. A kept output is rebuilt from those records, and a chat, completion or dynamic round output runs instead. An output is kept only from a keyed row op or a list-mode Lambda, and a dynamic round's outputs always rerun.
+
+A keyed model op reads its rows one per record, so a partial run computes only the rows the store lacks and serves the rest. The rows it reads are cut to those records, a served producer's rows reach it through a generated step, and a generated step merges the recomputed rows back in live order for the op's consumers. Those steps are not stored, and the records a run writes are the ones a full run would. A model op that is a workflow output has no partial run, because only a full run keeps the output's chat history and archives every path the output names; the same op feeding another op still reuses its stored rows.
+
+A reusing job with a keyed model op first runs the python steps above it in a phase of their own and stores their rows. The phase's records and the entries it wrote go straight to the plan, so a step that declares another node's key is read at the address the writer stored it, and the plan serves those steps from the entries the phase wrote. A step whose own inputs reach a model op, or a step this phase leaves out, stays in the main run.
+
+The plan then runs one model level at a time: it plans over the whole graph on the records this run holds, dispatches every model op at the next depth with the python steps that reach them and the steps between depths, and stores their records, so the round after decides the next level per record from real rows. A model op that is a workflow output, a fetch itself, a model op that reads a re-ran retrieval, and a model op below an output model op, all stay in the main run rather than a level. A run whose every record the store holds dispatches nothing.
+
+A retrieval re-runs, so its consumers hit while its rows are unchanged; a retrieval below any other op re-runs together with its consumers. A python step reads a re-ran retrieval's rows at any path. A model op that reads a retrieval stays in the main run, where it reads the same re-read its other readers do.
+
+A job records one decision per op, `hit` or `miss`, and one row per record naming that record's own decision and miss cause (`spec changed`, `input changed`, `membership changed`, `version changed`, `no entry`, and the rest); see [`docs/API.md`](API.md). A record's stored entry names the ordered input keys it read and the model revision the op pins, so a deleted or an added key misses only the affected group and leaves every other record served. A standalone python task's declared `image` is its own version: a different declared image misses that task's records with `version changed`. The version is the declared string, so a rebuilt image that keeps a mutable tag such as `:latest` is not detected. Addresses are keyed by op name, so two workflows that share an op name share its address and a differing op spec there misses as `spec changed`. A change inside a `RouterOp` branch is not tracked per key: a branch is a whole-op record, so a change there misses the branch whole and its readers report `upstream miss`.
+
 ## n8n code-node notes
 
 An n8n **Code** node (`n8n-nodes-base.code`) becomes a `LambdaOp`. Its `parameters.pythonCode` is the function source, and its `notes` field carries Lumilake annotations as a JSON object with kebab-case keys:
@@ -151,9 +171,7 @@ params:
     path: items.table.id
 ```
 
-A `sql` retrieval may declare each emitted row's record key as
-`key: {column: <name>}` inside its `data_spec`; see
-[`docs/OPS.md`](OPS.md#dataretrievalop).
+A `sql` retrieval may name each emitted row's record key as `key: {column: <name>}` inside its `data_spec`; a consumer then reads the key at `items.table.<name>`, the same column a `path` reads. See [`docs/OPS.md`](OPS.md#dataretrievalop) for the declaration and the checks that run when each task's result arrives.
 
 For `DataRetrievalOp` placeholders whose upstream is another `DataRetrievalOp`, set `sample_value` in the upstream `data_spec` to supply a representative value for data-profile preflight without issuing a live sample query. Use a scalar for single-column sources, or a `{column: value, ...}` mapping when downstream `path` entries project specific columns. For a `LambdaOp` upstream, set `sample_value` on the op (or the Code node's `sample-value` note) the same way — preflight never executes user code, so it needs a representative value to resolve the placeholder.
 

@@ -168,17 +168,18 @@ async def test_dispatch_loop_records_one_row_per_workflow(
         "execution_request_id",
         "batch_workflow_ids",
         "workers",
-        "flowmesh_workflow_id",
+        "flowmesh_workflow_ids",
     }
 
 
 @pytest.mark.asyncio
-async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
+async def test_failed_batch_keeps_flowmesh_workflow_ids_on_rows(
     server_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A batch whose ``_process_batch`` raises after the runtime manager
-    recorded a FlowMesh workflow id keeps that id on its dispatch rows."""
+    recorded its FlowMesh workflow ids keeps every id on its dispatch rows, in
+    dispatch order."""
     server = server_factory()
     runtime_manager = RecordingRuntimeManager()
     server.runtime_manager = cast(Any, runtime_manager)
@@ -203,11 +204,12 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
         execution_request_id: str,
         member_request_ids: set[str],
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        # The runtime manager records the FM workflow id on submit, before the
+        # The runtime manager records each FM workflow id on submit, before the
         # batch later fails.
-        runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = (
-            "fm-failed-1"
-        )
+        runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = [
+            "fm-failed-1",
+            "fm-failed-2",
+        ]
         raise RuntimeError("boom after submit")
 
     monkeypatch.setattr(server, "_process_batch", _raising_process_batch)
@@ -215,7 +217,7 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
 
     rows = server.workflow_dispatches_for_request("req-a")
     assert len(rows) == 1
-    assert rows[0].flowmesh_workflow_id == "fm-failed-1"
+    assert rows[0].flowmesh_workflow_ids == ["fm-failed-1"]
 
 
 @pytest.mark.asyncio
@@ -234,16 +236,16 @@ async def test_rows_carry_flowmesh_id_as_soon_as_known(
         public_graph_name="shared",
     )
     attach_request_states(server, [workflow])
-    seen: list[str | None] = []
+    seen: list[list[str]] = []
 
     async def _process(selected_batch: Any, batch_id: str, *_a: Any, **kw: Any) -> Any:
-        manager._batch_workflow_id[(kw["execution_request_id"], batch_id)] = "fm-1"
+        manager._batch_workflow_id[(kw["execution_request_id"], batch_id)] = ["fm-1"]
         seen.extend(
-            row.flowmesh_workflow_id
+            row.flowmesh_workflow_ids
             for row in server.workflow_dispatches_for_request("req-a")
         )
         return {workflow.workflow_id: {"output": ["value"]}}, {}
 
     monkeypatch.setattr(server, "_process_batch", _process)
     await server._run_batch(["worker-1"], make_batch([workflow]))
-    assert seen == ["fm-1"]
+    assert seen == [["fm-1"]]

@@ -322,7 +322,7 @@ async def test_run_job_keeps_workflow_dispatches(
                     execution_request_id="exec-1",
                     batch_workflow_ids=["wf-1"],
                     workers=["cpu-0"],
-                    flowmesh_workflow_id="fm-1",
+                    flowmesh_workflow_ids=["fm-1"],
                 )
             ]
 
@@ -349,13 +349,13 @@ async def test_run_job_keeps_workflow_dispatches(
     monkeypatch.setattr(
         job_routes_module, "build_request_data_profile_tasks", lambda **_: []
     )
-    saved: list[tuple[str, list[str | None], dict[str, list[str]]]] = []
+    saved: list[tuple[str, list[list[str]], dict[str, list[str]]]] = []
 
     def _save(saved_record: JobRecord) -> None:
         saved.append(
             (
                 saved_record.status,
-                [row.flowmesh_workflow_id for row in saved_record.workflow_dispatches],
+                [row.flowmesh_workflow_ids for row in saved_record.workflow_dispatches],
                 saved_record.job_task_ids,
             )
         )
@@ -403,10 +403,10 @@ async def test_run_job_keeps_workflow_dispatches(
     assert record.status == ("failed" if error is not None else "completed")
     assert len(record.workflow_dispatches) == 1
     assert record.workflow_dispatches[0].workflow_id == "wf-1"
-    assert record.workflow_dispatches[0].flowmesh_workflow_id == "fm-1"
+    assert record.workflow_dispatches[0].flowmesh_workflow_ids == ["fm-1"]
     for status, flowmesh_ids, task_ids in saved:
         if status in TERMINAL_JOB_STATUSES:
-            assert flowmesh_ids == ["fm-1"], status
+            assert flowmesh_ids == [["fm-1"]], status
             assert task_ids == {"wf-1": ["tsk-1"]}, status
 
 

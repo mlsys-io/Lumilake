@@ -297,4 +297,4 @@ def test_a_sampled_chat_spanning_multiple_slices_names_its_generated_fan_out() -
             {"g": _runtime_graph(payload)},
             {"g": [_slice("g__slice_1", 0, 1), _slice("g__slice_2", 1, 1)]},
         )
-    assert "by a list-mode Lambda" in exc_info.value.detail
+    assert "by a list, expand or reduce Lambda" in exc_info.value.detail

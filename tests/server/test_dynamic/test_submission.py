@@ -27,6 +27,7 @@ from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import LambdaOp, OutputOp
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
+from lumilake_server.runtime.reuse_planner import OpDecision
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -269,6 +270,9 @@ class _FakeRuntimeServer:
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
         return list(self._traces.get(job_id, []))
+
+    def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
+        return []
 
     def optimization_seconds_for_request(self, job_id: str) -> float:
         return 0.0
@@ -1756,3 +1760,67 @@ async def test_template_round_forwards_one_value_per_live_row(
     for slices in fake_server.workflow_slices_calls:
         (meta,) = slices.values()
         assert (meta.whole_set, meta.slice_length, meta.total_length) == (True, 1, 1)
+
+
+@pytest.mark.anyio
+async def test_dynamic_spec_store_flag_reaches_the_job(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """A dynamic spec that asks for the store carries the flag to the job, so
+    its rounds write records, and each template round names the zero-based
+    chain round while its own graph keeps counting from one."""
+    body = _submit_body(
+        _TEMPLATE_DYNAMIC_YAML.replace("type: dynamic", "type: dynamic\nstore: true")
+    )
+    body["data"][0]["inputs"] = _MULTI_SYMBOL_BODY_INPUTS.copy()
+    fake_server = job_routes._fake_runtime_server
+    replies = [[{"case_id": 1}, {"case_id": 2}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    await _run_background(app)
+    assert job_routes.jobs[resp.json()["data"]["job_id"]].store is True
+    assert [config.chain_round for config in fake_server.configs] == [0, 1]
+    assert {
+        meta.public_graph_name
+        for sl in fake_server.workflow_slices_calls
+        for meta in sl.values()
+    } == {"round_1", "round_2"}
+
+
+@pytest.mark.anyio
+async def test_reuse_flag_requires_store_and_reaches_the_job(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """`reuse: true` rides the dynamic spec to the job and its round children;
+    reusing without storing is refused."""
+    headers = {"Authorization": "Bearer token", "Workflow-Format": "yaml"}
+    inputs = _MULTI_SYMBOL_BODY_INPUTS.copy()
+
+    def _body(flags: str) -> dict[str, Any]:
+        body = _submit_body(
+            _TEMPLATE_DYNAMIC_YAML.replace("type: dynamic", f"type: dynamic\n{flags}")
+        )
+        body["data"][0]["inputs"] = inputs
+        return body
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/jobs", json=_body("store: true\nreuse: true"), headers=headers
+        )
+        refused = await client.post("/jobs", json=_body("reuse: true"), headers=headers)
+    assert resp.status_code == 200, resp.text
+    await _run_background(app)
+    record = job_routes.jobs[resp.json()["data"]["job_id"]]
+    assert (record.store, record.reuse) == (True, True)
+    assert all(job_routes.jobs[child].reuse for child in record.child_job_ids)
+    assert refused.status_code == 422 and "reuse" in refused.text

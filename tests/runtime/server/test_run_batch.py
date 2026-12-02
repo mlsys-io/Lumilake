@@ -510,6 +510,7 @@ async def test_process_batch_uses_parent_workflow_grouping_and_relocates_artifac
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         prefixes.append(node_prefix)
@@ -584,6 +585,7 @@ async def test_process_batch_uses_server_data_profile_collection(
             request_info: Any,
             schedule: Schedule,
             worker_ids: list[str],
+            data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
         ) -> dict[str, Any]:
             flat_outputs = {
                 node_id: [f"out-{node_id}"] for node_id in request_info.output_node_map
@@ -618,6 +620,7 @@ async def test_process_batch_uses_server_data_profile_collection(
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -721,6 +724,7 @@ async def test_run_batch_skips_data_profile_when_disabled(
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         if task_type_override == "data_profile":
@@ -878,6 +882,7 @@ class _EmbeddingRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         flowmesh_manager = FlowmeshRuntimeManager()
         items = [
@@ -911,6 +916,7 @@ class _StaleSingleItemRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         flat_outputs = {
             node_id: ["single-collapsed-item"]
@@ -924,6 +930,7 @@ def _install_fake_build_and_schedule(server: Any, output_name: str) -> None:
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -1088,17 +1095,29 @@ class _ListLambdaRuntimeManager(RecordingRuntimeManager):
         *,
         items: list[dict[str, Any]],
         history: list[dict[str, str]] | None = None,
+        answered: list[dict[str, str]] | None = None,
     ) -> None:
         super().__init__()
         self._items = items
         self._history = history
+        self._answered = answered
 
     async def process_request(
         self,
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
+        if self._answered is not None:
+            (node,) = request_info.output_node_map
+            request_info.runtime_graph = RuntimeGraph(
+                nodes={}, node_order=[], output_node_map={}
+            )
+            return {
+                "flat_outputs": {node: [json.dumps(self._answered)]},
+                "chat_histories": {},
+            }
         flowmesh_manager = FlowmeshRuntimeManager()
         flat_outputs: dict[str, list[str]] = {}
         histories: dict[str, list[list[dict[str, str]]]] = {}
@@ -1134,6 +1153,7 @@ class _RowwiseApiRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         flowmesh_manager = FlowmeshRuntimeManager()
         flat_outputs: dict[str, list[str]] = {}
@@ -1165,6 +1185,7 @@ class _RowwiseApiListLambdaRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         flowmesh_manager = FlowmeshRuntimeManager()
         flat_outputs: dict[str, list[str]] = {}
@@ -1182,6 +1203,32 @@ class _RowwiseApiListLambdaRuntimeManager(RecordingRuntimeManager):
         return {"flat_outputs": flat_outputs, "chat_histories": {}, "task_node_map": {}}
 
 
+class _MergedOutputRuntimeManager(RecordingRuntimeManager):
+    """Fakes FlowMesh dispatch the way the reuse path leaves it: the output's op
+    is replaced by a generated merge step, so the batch's output mapping names
+    that step and the flat output comes back under it."""
+
+    def __init__(self, *, outputs: list[str]) -> None:
+        super().__init__()
+        self._outputs = outputs
+
+    async def process_request(
+        self,
+        request_info: Any,
+        schedule: Schedule,
+        worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None,
+    ) -> dict[str, Any]:
+        (node_id,) = request_info.output_node_map
+        merge = f"{node_id}/merge"
+        request_info.output_node_map = {merge: request_info.output_node_map[node_id]}
+        return {
+            "flat_outputs": {merge: list(self._outputs)},
+            "chat_histories": {},
+            "task_node_map": {},
+        }
+
+
 class _RowwisePythonDownstreamListLambdaRuntimeManager(RecordingRuntimeManager):
     """Fakes FlowMesh dispatch for a row-mode python step downstream of a
     list-mode Lambda. The row-mode step emits one output per upstream element,
@@ -1197,6 +1244,7 @@ class _RowwisePythonDownstreamListLambdaRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         flowmesh_manager = FlowmeshRuntimeManager()
         flat_outputs: dict[str, list[str]] = {}
@@ -1226,6 +1274,7 @@ def _install_rowwise_api_list_lambda_build_and_schedule(
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -1288,6 +1337,7 @@ def _install_rowwise_api_build_and_schedule(server: Any, output_name: str) -> No
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -1336,6 +1386,7 @@ def _install_list_lambda_build_and_schedule(server: Any, output_name: str) -> No
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -1388,6 +1439,7 @@ def _install_list_lambda_downstream_build_and_schedule(
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -1455,6 +1507,7 @@ def _install_rowwise_python_downstream_build_and_schedule(
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -1582,6 +1635,71 @@ async def test_list_lambda_output_single_slice_demux_accepts_one_value(
 
 
 @pytest.mark.asyncio
+async def test_a_merge_output_step_is_demuxed_under_its_own_id(
+    server_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A partly served output comes back under the merge step the reuse plan put
+    in its place, so the demux reads the mapping the runtime settled on rather
+    than the one the optimizer planned."""
+    server = server_factory()
+    server.runtime_manager = _MergedOutputRuntimeManager(outputs=["a|X", "b|Z"])
+    workflows = [
+        make_workflow(
+            workflow_id="wf-merge",
+            request_id="req-merge",
+            graph_name="ga",
+            public_graph_name="shared",
+            slice_length=2,
+            total_length=2,
+        )
+    ]
+    (handler,) = attach_request_states(server, workflows).values()
+    monkeypatch.setattr(
+        server,
+        "_merge_group_compiled_graph",
+        lambda items: SimpleNamespace(_coalesce_rewrite_hits={}),
+    )
+    _install_rowwise_api_build_and_schedule(server, "sentences")
+    await server._run_batch(["worker-1"], make_batch(workflows))
+
+    resp = handler.results[0]
+    assert resp.error_info is None, resp.error_info
+    assert resp.outputs["shared"]["sentences"] == ["a|X", "b|Z"]
+
+
+@pytest.mark.asyncio
+async def test_a_store_answered_list_lambda_output_keeps_its_whole_list_shape(
+    server_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list-mode output a store answers in full leaves the graph, so the demux
+    keeps the cardinality the merged graph declared before the plan."""
+    whole_list = [{"fid": "f1"}, {"fid": "f2"}]
+    server = server_factory()
+    server.runtime_manager = _ListLambdaRuntimeManager(items=[], answered=whole_list)
+    workflows = [
+        make_workflow(
+            workflow_id="wf-list",
+            request_id="req-list",
+            graph_name="ga",
+            public_graph_name="shared",
+            slice_length=2,
+            total_length=2,
+        )
+    ]
+    (handler,) = attach_request_states(server, workflows).values()
+    merge = SimpleNamespace(_coalesce_rewrite_hits={})
+    monkeypatch.setattr(server, "_merge_group_compiled_graph", lambda items: merge)
+    _install_list_lambda_build_and_schedule(server, "observations")
+    await server._run_batch(["worker-1"], make_batch(workflows))
+
+    assert handler.results[0].outputs["shared"]["observations"] == [
+        json.dumps(whole_list)
+    ]
+
+
+@pytest.mark.asyncio
 async def test_list_lambda_downstream_output_single_slice_demux_accepts_one_value(
     server_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -1679,6 +1797,7 @@ class _AlignedRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         flowmesh_manager = FlowmeshRuntimeManager()
         flat_outputs: dict[str, list[str]] = {}
@@ -1702,6 +1821,7 @@ def _install_aligned_build_and_schedule(server: Any, output_name: str) -> None:
         compiled_graph: Any,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
         assert node_prefix is not None
         suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
@@ -1912,6 +2032,7 @@ async def test_list_lambda_output_two_values_for_one_row_slice_fails_closed(
             request_info: Any,
             schedule: Schedule,
             worker_ids: list[str],
+            data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
         ) -> dict[str, Any]:
             flat_outputs: dict[str, list[str]] = {}
             for node_id in request_info.output_node_map:
@@ -2245,6 +2366,7 @@ class _OutputRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         members = set(request_info.member_request_ids)
         self.submissions.append(members)

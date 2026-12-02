@@ -1,19 +1,21 @@
-"""The arrival check of a retrieval's declared record key: a row without the
-key column, a null key or a repeated key fails the job.
+"""The arrival check of a retrieval's declared record key.
 
-One task's result is checked at a time, so the slices of a parametrized run are
-not compared with each other.
+A keyed ``DataRetrievalOp``'s result is checked as its task's response
+arrives: a row without the key column, a row whose key is null and a repeated
+key each fail the job, naming the op. A task carries one slice of a
+parametrized run's rows, and the slices are not compared with each other.
 """
 
-import json
 from typing import Any
 
 from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_rows
+from lumilake_server.runtime.record_store import key_text
 
 
 def key_problem(op_id: str, items: Any, column: str) -> str | None:
-    """The first problem one task's result has with its declared key, or
-    ``None`` when every row carries a distinct, non-null value in it."""
+    """Describe the first problem one retrieval task's result has with its
+    declared key, or ``None`` when every row of it carries a distinct,
+    non-null value in ``column``."""
     if not isinstance(items, list):
         return None
     seen: dict[str, tuple[int, int | None]] = {}
@@ -39,7 +41,7 @@ def key_problem(op_id: str, items: Any, column: str) -> str | None:
                     f"DataRetrievalOp '{op_id}' declares key {column!r}, but {where}"
                     " has a null key; a record key is never null"
                 )
-            key = _key_text(value)
+            key = key_text(value)
             if key in seen:
                 first_row, first_item = seen[key]
                 return (
@@ -55,14 +57,6 @@ def key_problem(op_id: str, items: Any, column: str) -> str | None:
 def _position(row_position: int, item_index: Any) -> str:
     """One row of a task's batch, as the check reports it."""
     return f"row {row_position} of item {item_index}"
-
-
-def _key_text(value: Any) -> str:
-    """A key value as compared and reported: a string is its own text, any
-    other JSON value is written canonically, so ``1`` and ``"1"`` differ."""
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
 def _item_index(item: Any, position: int) -> Any:

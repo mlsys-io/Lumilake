@@ -70,6 +70,24 @@ ops:
           node: "Stock"
 ```
 
+### Per-record store keys
+
+Any op may declare `key: {node, path}` to name its records' logical keys, so a job submitted with `store: true` writes one entry per key instead of one for the whole op. `node` names an op or input of the workflow, and `path` drills into its rows; `path` may also name several paths, and the key is then the values at those paths in order, the way a join's composite `by` forms its key. A row-mode or `aligned` `LambdaOp`, a `ParseOp` or a one-row-in-one-row-out model op needs no declaration: it inherits its single keyed input's key by position, and one keyed on an input reads it from the literal column that input feeds it. An expand, a reduce and a join key their own records from their children, groups and `by` values; a `key:` on one is refused at submit. An op that is not one-to-one over rows (a `list` `LambdaOp`, or a list, pairs, regroup or reduce model op) decides how many records it has only by running, so an unchanged resubmission misses it with the reason `records decided at run time` when it declares `key:` on another node.
+
+```yaml
+  - id: Answer
+    op: LambdaOp
+    inputs: [Cases]
+    fn_name: answer
+    mode: row
+    code: "def answer(c):\n    return c[0]\n"
+    key: {node: Cases, path: case_id}
+```
+
+An unknown `node` id is refused at submit, and so is a `node` naming an op the keyed op does not read: listing it in `inputs:` is what lets the key be read from the rows it feeds, while a workflow input the op does not list still keys it from the literal column that input fills.
+
+See [`docs/WORKFLOWS.md`](WORKFLOWS.md#per-record-store-store) for the `store:` flag.
+
 ### FormatOp
 
 `FormatOp` interpolates upstream op outputs into a Python `str.format` template. `format_kwargs` maps each `{name}` placeholder in `template` to the user-facing id of an upstream op (or workflow input). Listing the referenced ids in `inputs:` keeps the DAG wiring explicit.
@@ -411,6 +429,24 @@ A retrieval may declare the record key of the rows it emits as `key: {column: <n
 ```
 
 A `key` must be a mapping holding only `column`, and only a `sql` retrieval may declare one. Each task's result is checked as it arrives: a row without the column, a null key or a repeated key fails the job, naming the op, the key column and the row positions. One task's result is checked at a time, so a key repeated across the tasks of a parametrized retrieval is not caught.
+
+### DataRetrievalOp
+
+A retrieval may declare the record key of the rows it emits as `key: {column: <name>}`. The named column's value is each emitted row's record key, and a consumer reads it at `items.table.<name>` like any other column; a join's `by` and a keyed `rowwise_seed` read it there without a second key form. Without the declaration a row has no logical key, and a position is the only thing that names it.
+
+```yaml
+- id: Cases
+  op: DataRetrievalOp
+  data_spec:
+    type: lumid
+    mode: sql
+    template: SELECT case_id, text FROM cases ORDER BY case_id
+    key: {column: case_id}
+```
+
+The key is declared on a `sql` retrieval only, since only it emits one row per table row: an `s3` or `agent` retrieval is refused at submit. A submitted `key` naming no column, or naming more than a column, is refused at submit too.
+
+The key is checked when each retrieval task's result arrives. A row whose column is missing, a row whose key is null, and two rows carrying the same key each fail the job, naming the op, the key column and, for a repeat, both row positions within that task's batch; a table the check cannot read as a column table fails it too, since nothing can be checked on it. One retrieval emits one record per key, so a query that repeats a key must first group by it or declare a column that is unique. The check covers one task's result: a parametrized retrieval whose parameter rows are split across tasks is not checked across the tasks, so a key repeated in two slices of one run is not seen.
 
 ### RouterOp
 

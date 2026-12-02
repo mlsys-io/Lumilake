@@ -48,7 +48,7 @@ class RecordingRuntimeManager:
         self.cancelled = set() if cancelled is None else set(cancelled)
         self.status_by_request = {} if status_by_request is None else status_by_request
         self._dispatch_tokens: dict[str, str | None] = {}
-        self._batch_workflow_id: dict[tuple[str, str], str] = {}
+        self._batch_workflow_id: dict[tuple[str, str], list[str]] = {}
         self.cancel_calls: list[str] = []
         self.mark_calls: list[tuple[str, str, str]] = []
         self._result_dir = tempfile.TemporaryDirectory(prefix="lumilake-runtime-test-")
@@ -107,6 +107,7 @@ class RecordingRuntimeManager:
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         return {"flat_outputs": {}, "chat_histories": {}, "task_node_map": {}}
 
@@ -145,6 +146,7 @@ class ArtifactRuntimeManager(RecordingRuntimeManager):
         request_info: Any,
         schedule: Schedule,
         worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         flat_outputs: dict[str, list[str]] = {}
         histories: dict[str, list[list[dict[str, str]]]] = {}

@@ -810,7 +810,12 @@ def test_wrapper_reduce_mode_groups_rows_in_first_appearance_order() -> None:
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": rows}]
     out = _run_wrapper(code, plan, {}, fn_name="best", mode=PythonMode.REDUCE, by="id")
     scores = [[row[0]["s"] for row in item["output"]] for item in out["items"]]
-    assert scores == [[7, 5], [9], [2], [3]]
+    assert scores == [[7, 5], [9], [3, 2]]
+    assert [(item["key"], item["members"]) for item in out["items"]] == [
+        ("p1", [0, 2, 5]),
+        ("p2", [1]),
+        ("1", [3, 4]),
+    ]
 
 
 _DF = {"id": {"0": "p1", "1": "p2"}, "s": {"0": 5, "1": 9}}
@@ -1164,6 +1169,46 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
         )
 
 
+def _materialize(spec: dict[str, Any], published: dict[str, Any], root: Path) -> Any:
+    """Run a generated step with its blobs written under ``root``."""
+    for blob in spec["blobs"]:
+        body = next(b for b in published.values() if b.sha256 == blob["sha256"])
+        target = root / blob["mountPath"].removeprefix("/mnt/blobs/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body.body)
+    namespace: dict[str, Any] = {}
+    exec(spec["code"].replace("/mnt/blobs", str(root)), namespace)
+    return namespace["main"]
+
+
+def test_a_stage_entry_inline_values_above_the_cutoff_are_mounted(
+    tmp_path: Path,
+) -> None:
+    """A served column reaches its step as a stage entry carrying inline values;
+    one above the inline cutoff travels in a mounted blob, so the dispatched
+    code does not grow with the values and, read at its declared path, the task
+    reads the same rows."""
+    ids = [f"row-{i}-" + "x" * 20 for i in range(100)]
+    plan = [ColumnPlanEntry(kind="stage", node="rows", path="id", values=ids)]
+    published = _published_blobs(plan)
+    spec = python_step.flowmesh_spec(
+        "step",
+        PythonData(code="def pick(i):\n    return i[0]\n", fn_name="pick", plan=plan),
+        published,
+    )
+
+    (mounted,) = [
+        blob
+        for blob in spec["blobs"]
+        if blob["mountPath"].startswith(python_step.LITERAL_MOUNT_ROOT)
+    ]
+    assert mounted["sha256"] in {blob.sha256 for blob in published.values()}
+    assert ids[0] not in spec["code"]
+
+    main = _materialize(spec, published, tmp_path / "blobs")
+    assert main({}) == {"items": [{"output": i, "value": i} for i in ids]}
+
+
 @pytest.mark.parametrize("bad", [1, "yes", 0.0])
 def test_lambda_op_rejects_a_non_bool_cache(bad: Any) -> None:
     with pytest.raises(ValueError, match="cache"):
@@ -1221,13 +1266,16 @@ def test_halo_maps_python_to_its_own_cpu_engine() -> None:
 
 def test_python_output_items_come_from_value() -> None:
     manager = FlowmeshRuntimeManager.__new__(FlowmeshRuntimeManager)
+    result = PythonResult(exit_code=0, value={"items": [{"output": "x"}]})
     items = manager._resolve_output_items(
-        PythonResult(exit_code=0, value={"items": [{"output": "x"}]}),
-        "node",
+        result.model_dump(mode="json"), "node", task_type="python"
     )
     assert items == [{"output": "x"}]
+    empty = PythonResult(exit_code=0, value={})
     with pytest.raises(RuntimeError, match="returned no items"):
-        manager._resolve_output_items(PythonResult(exit_code=0, value={}), "node")
+        manager._resolve_output_items(
+            empty.model_dump(mode="json"), "node", task_type="python"
+        )
 
 
 def _sql_stage(
@@ -1580,3 +1628,48 @@ def test_row_wrapper_field_path_resolves_without_json_decode(tmp_path: Path) -> 
         {},
     )
     assert _flowmesh_walk(out, "value.items.value.question") == ["what?"]
+
+
+def _run_generated(source: str, inputs: dict[str, str]) -> Any:
+    """Run one generated step's code over staged upstreams."""
+    namespace: dict[str, Any] = {}
+    code = source.replace(python_step.TASK_RUNTIME_MOUNT, _materialize_task_runtime())
+    exec(code, namespace)
+    return namespace["main"](inputs)
+
+
+def test_a_merge_step_refuses_a_row_count_it_cannot_place(tmp_path: Path) -> None:
+    """A merge whose run computed a different number of rows than it has missed slots
+    refuses rather than misplacing a value."""
+    slots = [{"key": "a", "value": python_step.MISSED}] * 2
+    plan = _entries(
+        [
+            {"kind": "literal", "values": slots},
+            {"kind": "stage", "node": "ask", "flatten": True},
+        ]
+    )
+    computed = _stage(tmp_path, "ask", {"items": [{"output": ["only"]}]})
+    with pytest.raises(ValueError, match="1 computed row"):
+        _run_generated(python_step.merge_source("m", plan), {"ask": computed})
+
+
+def test_a_carried_pass_through_reads_rows_the_mount_holds(tmp_path: Path) -> None:
+    """A served producer's rows above the inline cutoff are mounted, so the step
+    reads them and the missed positions by entry rather than inline."""
+    rows = [{"output": "p" * 200, "value": index} for index in range(8)]
+    plan = _entries(
+        [
+            {"kind": "literal", "values": rows},
+            {"kind": "literal", "values": [7, 0]},
+        ]
+    )
+    blobs = _published_blobs(plan)
+    for blob in blobs.values():
+        mounted = tmp_path / blob.mount_path.rsplit("/", 1)[-1]
+        mounted.parent.mkdir(parents=True, exist_ok=True)
+        mounted.write_bytes(blob.body)
+    spec = python_step.flowmesh_spec(
+        "pass", PythonData(mode=PythonMode.PASS_THROUGH, plan=plan), blobs
+    )
+    code = spec["code"].replace(python_step.LITERAL_MOUNT_ROOT, str(tmp_path))
+    assert _run_generated(code, {}) == {"items": [rows[7], rows[0]]}

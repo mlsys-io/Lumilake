@@ -75,7 +75,12 @@ def test_resolve_output_items_accepts_empty_items_list() -> None:
     """A result whose ``items`` list is empty is a valid empty output (e.g. a
     list-mode Lambda that selected no observations), not a failure."""
     manager = FlowmeshRuntimeManager()
-    assert manager._resolve_output_items(EchoResult(items=[]), "out-1") == []
+    assert (
+        manager._resolve_output_items(
+            EchoResult(items=[]).model_dump(mode="json"), "out-1"
+        )
+        == []
+    )
 
 
 def test_resolve_output_items_still_raises_without_items_key() -> None:
@@ -83,7 +88,9 @@ def test_resolve_output_items_still_raises_without_items_key() -> None:
     empty list is treated as an empty output."""
     manager = FlowmeshRuntimeManager()
     with pytest.raises(RuntimeError, match="produced no items"):
-        manager._resolve_output_items(BaseExecutorResult(), "out-1")
+        manager._resolve_output_items(
+            BaseExecutorResult().model_dump(mode="json"), "out-1"
+        )
 
 
 def test_resolve_output_items_accepts_empty_python_result_value() -> None:
@@ -91,7 +98,12 @@ def test_resolve_output_items_accepts_empty_python_result_value() -> None:
     list-mode Lambda output, not a failure."""
     manager = FlowmeshRuntimeManager()
     result = PythonResult(exit_code=0, value={"items": []})
-    assert manager._resolve_output_items(result, "out-1") == []
+    assert (
+        manager._resolve_output_items(
+            result.model_dump(mode="json"), "out-1", task_type="python"
+        )
+        == []
+    )
 
 
 @pytest.mark.asyncio

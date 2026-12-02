@@ -1,5 +1,5 @@
 from lumilake_server.graphs import CompiledGraph
-from lumilake_server.ops import Op, OutputOp
+from lumilake_server.ops import Op, OutputOp, RecordKey
 from lumilake_server.runtime.runtime_graph.graph import (
     RuntimeGraph,
     make_node_prefix,
@@ -22,8 +22,12 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         compiled_graph: CompiledGraph,
         task_type_override: str | None = None,
         node_prefix: str | None = None,
+        store_records: bool = False,
     ) -> RuntimeGraph:
+        """Build a runtime graph; a graph that stores records also carries each
+        node's record key and declared op name, which its dedupe signature includes."""
         graph_dict = compiled_graph.graph.as_dict()
+        _refuse_own_record_keys(graph_dict)
         inputs_dict = compiled_graph.inputs
         input_ops_by_id = {op.id: op for op in compiled_graph.graph.input_ops.values()}
         self._inputs_dict = inputs_dict
@@ -43,6 +47,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         output_node_map: dict[str, str] = {}
         output_paths: dict[str, str] = {}
         dsl_to_runtime: dict[str, list[str]] = {}
+        op_names: dict[str, str] = {}
 
         ctx = LoweringContext(
             graph_dict=graph_dict,
@@ -55,6 +60,13 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             visited=visited,
         )
         node_order = self._lower_ops(ctx, output_node_map, output_paths)
+        for op in graph_dict.values():
+            if op.declared_id is None:
+                continue
+            for node_id in dsl_to_runtime.get(op.id, []):
+                # One declared op can lower to several nodes; the first is the op, the
+                # rest are steps it needed.
+                op_names.setdefault(node_id, op.declared_id)
 
         if task_type_override != "data_profile":
             unvisited_node_ids = set(graph_dict) - visited
@@ -72,6 +84,10 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             output_node_map=output_node_map,
             output_paths=output_paths,
             dsl_to_runtime=dsl_to_runtime,
+            record_keys=(
+                self._record_keys(graph_dict, dsl_to_runtime) if store_records else {}
+            ),
+            op_names=op_names if store_records else {},
         )
         runtime_graph.node_order = runtime_graph.topological_order()
         if node_prefix:
@@ -79,6 +95,22 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
                 make_node_prefix(node_prefix)
             )
         return runtime_graph
+
+    @staticmethod
+    def _record_keys(
+        graph_dict: dict[str, Op], dsl_to_runtime: dict[str, list[str]]
+    ) -> dict[str, RecordKey]:
+        """Each node whose op declares a record key, with that key."""
+        keys: dict[str, RecordKey] = {}
+        for op in graph_dict.values():
+            if op.key is None:
+                continue
+            node_ids = dsl_to_runtime.get(op.id) or []
+            if not node_ids:
+                continue
+            for node_id in node_ids:
+                keys[node_id] = op.key
+        return keys
 
     def _collect_outputs(
         self,
@@ -173,3 +205,12 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         path = path_override or self._op_output(op).default_output_path
         if path is not None:
             output_paths[node_id] = path
+
+
+def _refuse_own_record_keys(graph_dict: dict[str, Op]) -> None:
+    """Refuse a declared record key on an op that keys its own records."""
+    for op in graph_dict.values():
+        if op.key is None or not op.keys_own_records:
+            continue
+        name = op.declared_id or op.id
+        raise ValueError(f"op '{name}' keys its own records; remove the declared 'key'")

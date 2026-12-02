@@ -23,15 +23,19 @@ from lumid_hooks import PrincipalContext, ResourceRef
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake.log import trace_id_var
 from lumilake_server import hooks
+from lumilake_server.graphs import CompiledGraph
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.parser import YamlParseError, parse_yaml_payload
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER, N8N_CODE_NODE
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
+from lumilake_server.runtime.reuse_planner import OpDecision
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.server.conftest import stub_compiled_graph
 
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",
@@ -79,10 +83,18 @@ class _FakeRuntimeServer:
     def __init__(self) -> None:
         self.cancel_calls: list[str] = []
         self._runtime_builder = Mock()
+        self._runtime_builder.build.return_value = RuntimeGraph(
+            nodes={}, node_order=[], output_node_map={}
+        )
         self.runtime_manager = Mock()
 
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
+    def parse_query(
+        self, graph_specs: dict[str, dict[str, Any]]
+    ) -> dict[str, CompiledGraph]:
+        return {
+            name: stub_compiled_graph(spec["inputs"])
+            for name, spec in graph_specs.items()
+        }
 
     async def execute(
         self,
@@ -94,6 +106,9 @@ class _FakeRuntimeServer:
         return LumilakeResponse(outputs={})
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
+        return []
+
+    def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
         return []
 
     def optimization_seconds_for_request(self, job_id: str) -> float:

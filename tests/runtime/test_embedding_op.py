@@ -412,7 +412,7 @@ def test_resolve_output_items_accepts_flat_embedding_result() -> None:
         embedding_file={"path": "embeddings.safetensors"},
         usage=_usage(num_requests=3, embedding_dim=384),
     )
-    assert manager._resolve_output_items(result, "Embed") == [
+    assert manager._resolve_output_items(result.model_dump(mode="json"), "Embed") == [
         result.model_dump(mode="json")
     ]
 
@@ -428,7 +428,9 @@ def test_resolve_output_items_returns_an_items_result_as_its_items() -> None:
         "metadata": {"prompt": [{"role": "user", "content": "q"}]},
     }
     result = InferenceResult.model_validate({"items": [item]})
-    assert manager._resolve_output_items(result, "Chat") == [item]
+    assert manager._resolve_output_items(result.model_dump(mode="json"), "Chat") == [
+        item
+    ]
 
 
 def test_resolve_output_items_reads_an_image_generation_result() -> None:
@@ -445,15 +447,17 @@ def test_resolve_output_items_reads_an_image_generation_result() -> None:
             "items": [{"index": 0, "prompt": "p", "image": image}],
         }
     )
-    assert manager._resolve_output_items(result, "Final Image") == [
-        {"index": 0, "prompt": "p", "image": image}
-    ]
+    assert manager._resolve_output_items(
+        result.model_dump(mode="json"), "Final Image"
+    ) == [{"index": 0, "prompt": "p", "image": image}]
 
 
 def test_resolve_output_items_fails_fast_without_items_or_embedding_file() -> None:
     manager = FlowmeshRuntimeManager()
     with pytest.raises(RuntimeError, match="produced no items"):
-        manager._resolve_output_items(_embedding_result(ok=True), "Embed")
+        manager._resolve_output_items(
+            _embedding_result(ok=True).model_dump(mode="json"), "Embed"
+        )
 
 
 @pytest.mark.asyncio
@@ -470,7 +474,7 @@ async def test_flat_embedding_result_aggregates_to_artifact_ref(
         embedding_file={"path": "embeddings.safetensors"},
         usage=_usage(num_requests=3, embedding_dim=384),
     )
-    items = manager._resolve_output_items(result, "Embed")
+    items = manager._resolve_output_items(result.model_dump(mode="json"), "Embed")
     outputs = await manager._aggregate_output_node(
         output_op_id="Embed",
         output_task_id="task-1",
@@ -500,7 +504,7 @@ async def test_embedding_row_count_mismatch_fails_fast(
         embedding_file={"path": "embeddings.safetensors"},
         usage=_usage(num_requests=3, embedding_dim=384),
     )
-    items = manager._resolve_output_items(result, "Embed")
+    items = manager._resolve_output_items(result.model_dump(mode="json"), "Embed")
     with pytest.raises(RuntimeError, match="row count mismatch"):
         await manager._aggregate_output_node(
             output_op_id="Embed",

@@ -401,7 +401,7 @@ async def test_get_job_returns_workflow_dispatches(
             execution_request_id="exec-1",
             batch_workflow_ids=["wf-1"],
             workers=["cpu-0"],
-            flowmesh_workflow_id="fm-1",
+            flowmesh_workflow_ids=["fm-1"],
         )
     ]
     job_routes.jobs["j-dispatch"] = record
@@ -420,7 +420,7 @@ async def test_get_job_returns_workflow_dispatches(
     assert row["batch_id"] == "batch-1"
     assert row["batch_workflow_ids"] == ["wf-1"]
     assert row["workers"] == ["cpu-0"]
-    assert row["flowmesh_workflow_id"] == "fm-1"
+    assert row["flowmesh_workflow_ids"] == ["fm-1"]
     assert row["enqueued_at"] == 100.0
     assert row["dispatched_at"] == 101.0
 
@@ -455,7 +455,7 @@ async def test_get_job_reloads_workflow_dispatches_from_storage(
         execution_request_id="exec-1",
         batch_workflow_ids=["wf-1"],
         workers=["cpu-0"],
-        flowmesh_workflow_id="fm-1",
+        flowmesh_workflow_ids=["fm-1"],
     )
     record.workflow_dispatches = [row]
     job_routes._job_storage.save(record)
@@ -471,6 +471,31 @@ async def test_get_job_reloads_workflow_dispatches_from_storage(
     rows = resp.json()["data"]["workflow_dispatches"]
     assert len(rows) == 1
     assert rows[0] == row.model_dump()
+
+
+def test_a_dispatch_row_archived_with_one_id_reads_as_a_list() -> None:
+    """Rows the released server wrote carry one ``flowmesh_workflow_id``, a
+    null included; both shapes validate into the list field."""
+    row = {
+        "workflow_id": "wf-1",
+        "graph_name": "ga",
+        "public_graph_name": "shared",
+        "slice_index": 0,
+        "slice_start": 0,
+        "slice_length": 1,
+        "total_length": 1,
+        "enqueued_at": 100.0,
+        "dispatched_at": 101.0,
+        "miss_count": 0,
+        "batch_id": "batch-1",
+        "execution_request_id": "exec-1",
+        "batch_workflow_ids": ["wf-1"],
+        "workers": ["cpu-0"],
+    }
+    with_id = WorkflowDispatch.model_validate({**row, "flowmesh_workflow_id": "fm-1"})
+    without_id = WorkflowDispatch.model_validate({**row, "flowmesh_workflow_id": None})
+    assert with_id.flowmesh_workflow_ids == ["fm-1"]
+    assert without_id.flowmesh_workflow_ids == []
 
 
 @pytest.mark.anyio

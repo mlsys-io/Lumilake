@@ -47,6 +47,8 @@ class PythonMode(StrEnum):
     REDUCE = "reduce"
     JOIN = "join"
     PARSE = "parse"
+    MERGE = "merge"
+    PASS_THROUGH = "pass_through"
 
 
 class JoinHow(StrEnum):
@@ -262,7 +264,7 @@ class ColumnPlanEntry(DataSpecModel):
     node: str | None = None
     path: str | None = None
     flatten: Literal[True] | None = None
-    role: Literal["seed"] | None = None
+    role: Literal["seed", "served"] | None = None
     values: list[Any] | None = None
     label: str | None = None
     grouped: bool | None = None
