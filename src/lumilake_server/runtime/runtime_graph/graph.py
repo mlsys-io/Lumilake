@@ -217,15 +217,15 @@ class RuntimeGraph:
         return list_lambda_dependent
 
     def list_lambda_fanout_nodes(self) -> set[str]:
-        """Node ids whose output count a list-mode Lambda's fan-out sets, not
-        the job's input rows: every node below a list-mode Lambda that reads
-        nothing but nodes of that fan-out."""
+        """Node ids whose output count a whole-result Lambda's fan-out sets, not
+        the job's input rows: every node below a list, expand or reduce Lambda
+        that reads nothing but nodes of that fan-out."""
         seeds = {
             node_id
             for node_id, node in self.nodes.items()
             if node.task_type == PYTHON_TASK_TYPE
             and isinstance(node.data_spec, PythonData)
-            and node.data_spec.mode == "list"
+            and node.data_spec.mode in python_step.WHOLE_RESULT_MODES
         }
         reached: set[str] = set()
         for node_id in self.node_order:
