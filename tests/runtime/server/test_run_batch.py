@@ -2139,6 +2139,136 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
     assert out == ["tagged:NVDA", "tagged:AAPL"]
 
 
+@pytest.mark.asyncio
+async def test_a_row_step_below_an_expand_output_stays_whole_run_under_reuse(
+    server_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A seeded expand fans one input row into several, and a row step on its
+    children is the workflow output. A batch the store answered rebuilds that
+    step's output one value per child, so the demux accepts the run's own
+    row count instead of checking it against the input rows."""
+    expanded = [json.dumps({"id": f"p{n}", "v": n}) for n in range(3)]
+    server = server_factory()
+    server.runtime_manager = cast(Any, _ServedExpandRowStepManager(expanded))
+    workflows = [
+        make_workflow(
+            workflow_id="wf-expand-row",
+            request_id="req-expand-row",
+            graph_name="ga",
+            public_graph_name="shared",
+            slice_length=1,
+            total_length=1,
+        )
+    ]
+    handlers = attach_request_states(server, workflows)
+    monkeypatch.setattr(
+        server,
+        "_merge_group_compiled_graph",
+        lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
+    )
+    _install_expand_row_step_build_and_schedule(server, "out")
+
+    await server._run_batch(["worker-1"], make_batch(workflows))
+
+    resp = handlers["req-expand-row"].results[0]
+    assert resp.error_info is None, resp.error_info
+    assert resp.outputs["shared"]["out"] == expanded
+
+
+class _ServedExpandRowStepManager(RecordingRuntimeManager):
+    """Fakes a batch whose row step below an expand the store answered, so the
+    graph it receives carries neither of them and only the rebuild remains."""
+
+    def __init__(self, expanded: list[str]) -> None:
+        super().__init__()
+        self._expanded = expanded
+
+    async def process_request(
+        self,
+        request_info: Any,
+        schedule: Schedule,
+        worker_ids: list[str],
+        data_profile_results: dict[str, list[dict[str, Any]]] | None,
+    ) -> dict[str, Any]:
+        (node_id,) = request_info.output_node_map
+        request_info.runtime_graph = RuntimeGraph(
+            nodes={}, node_order=[], output_node_map={}
+        )
+        return {
+            "flat_outputs": {node_id: list(self._expanded)},
+            "chat_histories": {},
+            "task_node_map": {},
+        }
+
+
+def _install_expand_row_step_build_and_schedule(server: Any, output_name: str) -> None:
+    """Fake build/schedule with a seeded expand feeding a row-mode python step
+    whose output is the workflow output, built once so its nodes survive the
+    batch's graph reset."""
+
+    def _fake_build(
+        compiled_graph: Any,
+        task_type_override: str | None = None,
+        node_prefix: str | None = None,
+        store_records: bool = False,
+    ) -> RuntimeGraph:
+        assert node_prefix is not None
+        suffix = "data_profile" if task_type_override == "data_profile" else "runtime"
+        expand_id = f"{node_prefix}__{suffix}__expand"
+        row_id = f"{node_prefix}__{suffix}__row"
+        expand_op = runtime_op(
+            node_id=expand_id,
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec={"mode": "expand"},
+            model_spec={},
+            inference_spec={},
+        )
+        row_op = runtime_op(
+            node_id=row_id,
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec={
+                "mode": "row",
+                "plan": [{"kind": "stage", "node": expand_id}],
+            },
+            model_spec={},
+            inference_spec={},
+            dependencies=(expand_id,),
+        )
+        output_node_map = (
+            {} if task_type_override == "data_profile" else {row_id: output_name}
+        )
+        return RuntimeGraph(
+            nodes={expand_id: expand_op, row_id: row_op},
+            node_order=[expand_id, row_id],
+            output_node_map=output_node_map,
+        )
+
+    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+
+    async def _fake_schedule(
+        *,
+        request_id: str,
+        batch_id: str,
+        optimizer_type: str,
+        runtime_graph: RuntimeGraph,
+        selected_workers: list[str],
+        worker_profiles: dict[str, dict[str, Any]],
+        data_profile_results: dict[str, list[dict[str, Any]]],
+        member_request_ids: set[str] | None = None,
+        bearer_token: str | None = None,
+    ) -> Schedule:
+        return Schedule(
+            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
+        )
+
+    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+
+
 def _two_request_batch(server: Any) -> tuple[dict[str, Any], BatchSelection]:
     workflows = [
         make_workflow(
