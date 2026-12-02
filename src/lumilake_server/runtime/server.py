@@ -3176,9 +3176,11 @@ class LumilakeServer:
         batch_request_info.runtime_graph = merged_graph
         batch_request_info.data_profile_graph = merged_data_profile_graph
         batch_request_info.output_node_map = output_mapping
-        # A reuse plan may drop a whole-list output node, so the demux keeps the
-        # cardinality the merged graph declares before the plan removes it.
+        # A reuse plan may drop a whole-list output node, or a node whose own rows
+        # set the run's count, so the demux keeps both sets the merged graph
+        # declares before the plan removes them.
         planned_list_lambda_nodes = merged_graph.list_lambda_cardinality_nodes()
+        planned_own_row_count_nodes = merged_graph.own_row_count_nodes()
 
         schedule: Schedule | None = None
         cache_key = self._build_plan_cache_key(selected_workers, grouped_workflows)
@@ -3409,7 +3411,9 @@ class LumilakeServer:
 
         runtime_graph = batch_request_info.runtime_graph
         planned_list_lambda_nodes |= runtime_graph.list_lambda_cardinality_nodes()
-        own_row_count_nodes = runtime_graph.own_row_count_nodes()
+        own_row_count_nodes = planned_own_row_count_nodes | (
+            runtime_graph.own_row_count_nodes()
+        )
         list_lambda_outputs = {
             (group_key, output_name)
             for node_id, (group_key, output_name) in output_mapping.items()
