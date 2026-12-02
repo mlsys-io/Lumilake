@@ -779,10 +779,20 @@ class LumilakeServer:
     def workflow_dispatches_for_request(
         self, request_id: str
     ) -> list[WorkflowDispatch]:
+        """Snapshot the request's dispatch rows, each holding its FlowMesh id
+        if known."""
         state = self._requests.get(request_id)
         if state is None:
             return []
-        return list(state.workflow_dispatches)
+        known = self.runtime_manager._batch_workflow_id.copy()
+        rows: list[WorkflowDispatch] = []
+        for row in state.workflow_dispatches:
+            if row.flowmesh_workflow_id is None:
+                workflow_id = known.get((row.execution_request_id, row.batch_id))
+                if workflow_id is not None:
+                    row = row.model_copy(update={"flowmesh_workflow_id": workflow_id})
+            rows.append(row)
+        return rows
 
     @staticmethod
     def _api_credential_digest(credential: str | None) -> str | None:

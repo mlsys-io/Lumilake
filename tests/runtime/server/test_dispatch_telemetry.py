@@ -216,3 +216,34 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
     rows = server.workflow_dispatches_for_request("req-a")
     assert len(rows) == 1
     assert rows[0].flowmesh_workflow_id == "fm-failed-1"
+
+
+@pytest.mark.asyncio
+async def test_rows_carry_flowmesh_id_as_soon_as_known(
+    server_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row read right after submit already carries its FlowMesh id."""
+    server = server_factory()
+    manager = RecordingRuntimeManager()
+    server.runtime_manager = manager
+    workflow = make_workflow(
+        workflow_id="wf-a",
+        request_id="req-a",
+        graph_name="ga",
+        public_graph_name="shared",
+    )
+    attach_request_states(server, [workflow])
+    seen: list[str | None] = []
+
+    async def _process(selected_batch: Any, batch_id: str, *_a: Any, **kw: Any) -> Any:
+        manager._batch_workflow_id[(kw["execution_request_id"], batch_id)] = "fm-1"
+        seen.extend(
+            row.flowmesh_workflow_id
+            for row in server.workflow_dispatches_for_request("req-a")
+        )
+        return {workflow.workflow_id: {"output": ["value"]}}, {}
+
+    monkeypatch.setattr(server, "_process_batch", _process)
+    await server._run_batch(["worker-1"], make_batch([workflow]))
+    assert seen == ["fm-1"]
