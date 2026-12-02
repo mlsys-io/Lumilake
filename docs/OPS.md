@@ -396,6 +396,22 @@ A `LambdaOp` with `gpu` is placed on a GPU worker that advertises the `python` t
 
 When a job's input slices are coalesced into one workflow, the task runs their rows in sequence, so Lumilake coalesces only as many slices as keep `expected_runtime_s` times the rows within `timeout_s`; the rest run as separate copies of the workflow in the same batch. A slice whose row count is unknown before it runs is never coalesced.
 
+### DataRetrievalOp
+
+A retrieval may declare the record key of the rows it emits as `key: {column: <name>}`. The named column's value is each emitted row's key, read at `items.table.<name>` like any other column; without it a row has no logical key and only a position names it.
+
+```yaml
+- id: Cases
+  op: DataRetrievalOp
+  data_spec:
+    type: lumid
+    mode: sql
+    template: SELECT case_id, text FROM cases ORDER BY case_id
+    key: {column: case_id}
+```
+
+A `key` must be a mapping holding only `column`, and only a `sql` retrieval may declare one. Each task's result is checked as it arrives: a row without the column, a null key or a repeated key fails the job, naming the op, the key column and the row positions. One task's result is checked at a time, so a key repeated across the tasks of a parametrized retrieval is not caught.
+
 ### RouterOp
 
 `RouterOp` partitions one source op's rows into named branches, one ordinary node per branch named `<id>.<branch>` that a consumer lists in `inputs:`. The first rule that matches wins; `match` is `contains`, `equals` or `empty`, optional `path` selects the field tested, and `default_branch` keeps unmatched rows. `error_branch: true` adds an `error` branch that receives the [failed records](#failed-records); every other branch skips them. Each branch is a list-mode `LambdaOp`, so a `path` walks its decoded row.
