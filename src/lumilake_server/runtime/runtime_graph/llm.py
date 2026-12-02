@@ -13,6 +13,7 @@ from lumilake_server.data_specs import (
     FormatStep,
     GraphTemplate,
     GraphTemplateData,
+    JoinHow,
     ListData,
     LiteralColumn,
     Message,
@@ -25,6 +26,7 @@ from lumilake_server.ops import (
     DataRetrievalOp,
     FormatOp,
     InputOp,
+    JoinOp,
     LambdaMode,
     LambdaOp,
     LLMOp,
@@ -60,6 +62,7 @@ from lumilake_server.runtime.runtime_graph.lowering import (
     register,
 )
 from lumilake_server.runtime.runtime_graph.outputs import (
+    column_row_count,
     emits_one_item_per_row,
     is_api_task,
     output_row_count,
@@ -603,8 +606,12 @@ class _LLMBuilder(_EmbeddingBuilder):
             raise ValueError(f"LLMChatOp {llm_op_id} has no rowwise_template")
         columns: list[Column] = []
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
+        row_counts: dict[str, int] = {}
         for column in llm_op.rowwise_columns or []:
             if isinstance(column, LiteralColumn):
+                count = column_row_count(column, inputs_dict, graph_dict)
+                if count is not None and count > 1:
+                    row_counts[column.label] = count
                 columns.append(Column(label=column.label, data=column.data))
                 continue
             upstream = graph_dict.get(column.node)
@@ -619,6 +626,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                 label=column.label,
                 upstream=upstream,
             )
+            # An inner or full join's keys set its rows.
+            if not (isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT):
+                count = column_row_count(column, inputs_dict, graph_dict)
+                if count is not None and count > 1:
+                    row_counts[column.label] = count
             columns.append(
                 self._node_ref_column(
                     consumer_id=llm_op_id,
@@ -634,6 +646,12 @@ class _LLMBuilder(_EmbeddingBuilder):
                 dependencies.append(column.node)
         if not columns:
             raise ValueError(f"LLMChatOp {llm_op_id} has empty rowwise_columns")
+        if len(set(row_counts.values())) > 1:
+            raise ValueError(
+                f"LLMChatOp '{llm_op_id}' binds rowwise_columns of different row"
+                f" counts ({row_counts}); every multi-row column must carry the"
+                " same number of rows."
+            )
         messages = [
             Message(role="system", content=system_msg)
             for system_msg in llm_op.system_messages or []
