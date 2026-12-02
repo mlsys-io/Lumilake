@@ -1443,13 +1443,13 @@ def _install_list_lambda_downstream_build_and_schedule(
 
 
 def _install_rowwise_python_downstream_build_and_schedule(
-    server: Any, output_name: str, mixed_read: str | None = None
+    server: Any, output_name: str, mixed_read: str | None = None, mode: str = "list"
 ) -> None:
-    """Fake build/schedule with a list-mode python node feeding a row-mode
+    """Fake build/schedule with a ``mode`` python node feeding a row-mode
     python step whose output is the workflow output. The row-mode step runs
     once per upstream element and emits one output per element, so it does NOT
-    follow the list Lambda's cardinality. ``mixed_read`` also reads the job's
-    input rows."""
+    follow the whole-result Lambda's cardinality. ``mixed_read`` also reads the
+    job's input rows."""
 
     def _fake_build(
         compiled_graph: Any,
@@ -1465,7 +1465,7 @@ def _install_rowwise_python_downstream_build_and_schedule(
             task_type="python",
             backend="python",
             model="",
-            data_spec={"mode": "list"},
+            data_spec={"mode": mode},
             model_spec={},
             inference_spec={},
         )
@@ -1955,11 +1955,13 @@ async def test_list_lambda_output_two_values_for_one_row_slice_fails_closed(
 
 
 @pytest.mark.parametrize(
-    "slice_lengths, mixed_read",
+    "slice_lengths, mixed_read, mode",
     [
-        pytest.param([2], None, id="list-lambda-fanout"),
-        pytest.param([1, 1], "plan", id="input-rows-beside-a-list-lambda"),
-        pytest.param([1, 1], "column", id="input-column-beside-a-list-lambda"),
+        pytest.param([2], None, "list", id="list-lambda-fanout"),
+        pytest.param([1, 1], "plan", "list", id="input-rows-beside-a-list-lambda"),
+        pytest.param([1, 1], "column", "list", id="input-column-beside-a-list-lambda"),
+        pytest.param([1], None, "expand", id="expand-fanout"),
+        pytest.param([1], None, "reduce", id="reduce-fanout"),
     ],
 )
 @pytest.mark.asyncio
@@ -1968,10 +1970,11 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
     monkeypatch: pytest.MonkeyPatch,
     slice_lengths: list[int],
     mixed_read: str | None,
+    mode: str,
 ) -> None:
-    """A row-mode python step downstream of a list-mode Lambda runs once per
-    upstream element and emits one output per element. Its output must surface
-    every value (one per input row), not be forced into the list-Lambda
+    """A row-mode python step downstream of a whole-result Lambda runs once per
+    upstream element or group and emits one output per element. Its output must
+    surface every value (one per input row), not be forced into the list-Lambda
     one-whole-list path and rejected as a length mismatch. A step that also
     reads the job's input rows keeps the input's row count across slices."""
     server = server_factory()
@@ -2003,7 +2006,9 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_rowwise_python_downstream_build_and_schedule(server, "out", mixed_read)
+    _install_rowwise_python_downstream_build_and_schedule(
+        server, "out", mixed_read, mode
+    )
 
     await server._run_batch(["worker-1"], batch)
 

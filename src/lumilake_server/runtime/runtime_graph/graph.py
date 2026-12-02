@@ -14,7 +14,6 @@ from lumilake_server.data_specs import (
     JoinHow,
     ListData,
     PythonData,
-    PythonMode,
     remap_model,
     remap_node_dict,
 )
@@ -197,12 +196,12 @@ class RuntimeGraph:
 
     def own_row_count_nodes(self) -> set[str]:
         """Node ids whose rows their own data sets, not the job's input rows: a
-        list-mode Lambda, its fan-out, and an ``inner``, ``full`` or ``many_to_many``
-        join, whose own keys set its rows."""
+        whole-result Lambda, its fan-out, and an ``inner``, ``full`` or
+        ``many_to_many`` join, whose own keys set its rows."""
         return self._own_row_count_below(
             node_id
             for node_id, node in self.nodes.items()
-            if self._list_lambda_seed(node) or self._join_seed(node)
+            if self._whole_result_lambda_seed(node) or self._join_seed(node)
         )
 
     def join_row_count_nodes(self) -> set[str]:
@@ -213,11 +212,11 @@ class RuntimeGraph:
         )
 
     @staticmethod
-    def _list_lambda_seed(node: RuntimeOp) -> bool:
+    def _whole_result_lambda_seed(node: RuntimeOp) -> bool:
         return (
             node.task_type == PYTHON_TASK_TYPE
             and isinstance(node.data_spec, PythonData)
-            and node.data_spec.mode is PythonMode.LIST
+            and node.data_spec.mode in python_step.WHOLE_RESULT_MODES
         )
 
     @staticmethod
