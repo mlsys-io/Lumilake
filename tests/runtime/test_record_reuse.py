@@ -123,6 +123,7 @@ def _stored(value: Any, op: str, record: str | None = None) -> RecordEntry:
     return RecordEntry(
         digest="d",
         address=RecordAddress(op=op, record=record, round=0),
+        spec_digest=digest_of({"op": op}),
         value=value,
         source=RecordSource(job="req-1", round=0, task_id=""),
         written_at=0.0,
@@ -406,7 +407,7 @@ async def test_one_changed_op_reruns_only_it_and_its_descendants() -> None:
     assert _decisions(plan) == {
         "Mark": ("hit", None),
         "Join": ("hit", None),
-        "Final": ("miss", "no entry"),
+        "Final": ("miss", "spec changed"),
     }
     assert list(dispatched.nodes) == [_node(graph, "Final")]
     await _run(
@@ -734,7 +735,7 @@ async def test_a_second_redispatched_row_step_keeps_inheriting_keys() -> None:
     await _run(storage, workflow, {"Mark": rows, "Parsed": parsed, "Out": out}, "req-1")
     planner, graph = _planner(storage), _runtime_graph(changed)
     plan, dispatched = planner.plan(runtime_graph=graph, round_number=0, job_id="req-2")
-    assert _decisions(plan)["Parsed"] == ("miss", "no entry"), _decisions(plan)
+    assert _decisions(plan)["Parsed"] == ("miss", "spec changed"), _decisions(plan)
     served = served_records(plan)
     await _run(
         storage,
@@ -1093,7 +1094,7 @@ async def test_a_served_prompt_feeds_a_model_op(
         (_ROWS["Mark"], ("hit", None), ("hit", None)),
         (
             [{**_ROWS["Mark"][0], "text": "X"}, _ROWS["Mark"][1]],
-            ("miss", "no entry"),
+            ("miss", "input changed"),
             ("miss", "upstream miss"),
         ),
     ],
@@ -1173,19 +1174,24 @@ def _keyed_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _keyed_content(
-    read: str, rows: list[dict[str, Any]], *, per_row: bool = True
+    read: str,
+    rows: list[dict[str, Any]],
+    *,
+    per_row: bool = True,
+    key: str = "case_id",
 ) -> dict[str, Any]:
     """A keyed read re-run, handing one item per record or one holding every one."""
     return {
         read: NodeRecords(
             keyed=True,
             values=rows,
-            keys=[r["case_id"] for r in rows],
+            keys=[r[key] for r in rows],
             items=(
                 [_keyed_table([row])["items"][0] for row in rows]
                 if per_row
                 else _keyed_table(rows)["items"]
             ),
+            content=True,
         )
     }
 
@@ -1292,6 +1298,123 @@ async def test_a_consumer_a_reusing_job_writes_reuses() -> None:
     )
     again, _ = _planned(storage, graph, "req-3", content_values=content)
     assert _decisions(again)["Join"] == ("hit", None)
+
+
+_TWO_READS: dict[str, Any] = {
+    "name": "two-reads",
+    "ops": [
+        {
+            **_READ,
+            "data_spec": {
+                **_SQL,
+                "template": "SELECT tid, patient, nctid FROM trials ORDER BY tid",
+                "key": {"column": "tid"},
+            },
+        },
+        {
+            "id": "Scores",
+            "op": "DataRetrievalOp",
+            "data_spec": {
+                **_SQL,
+                "template": (
+                    "SELECT sid, patient, nctid, score FROM scores ORDER BY sid"
+                ),
+                "key": {"column": "sid"},
+            },
+        },
+        {
+            "id": "Merge",
+            "op": "JoinOp",
+            "inputs": ["Read", "Scores"],
+            "by": ["patient", "nctid"],
+        },
+    ],
+    "outputs": [{"name": "merged", "ref": "Merge"}],
+}
+
+
+def _rows_of(plan: ReusePlan, op: str) -> list[tuple[str | None, str, str | None]]:
+    """Each record's key, decision and reason for one op's decision."""
+    (decision,) = [d for d in plan.decisions if d.op == op]
+    return [(row.record, row.decision, row.reason) for row in decision.outcomes]
+
+
+@pytest.mark.asyncio
+async def test_a_join_over_two_re_ran_reads_keys_its_rows_by_their_by_values() -> None:
+    """Both inputs are re-read in this run and hold their rows in different
+    orders, so each join row is keyed by its own ``by`` values rather than by a
+    first-input row's key, and an unchanged rerun hits every one of them."""
+    graph = _runtime_graph(_TWO_READS)
+    read, scores = (_node(graph, name) for name in ("Read", "Scores"))
+    trials = [
+        {"tid": "t1", "patient": "p1", "nctid": "N1"},
+        {"tid": "t2", "patient": "p1", "nctid": "N2"},
+    ]
+    scored = [
+        {"sid": "s2", "patient": "p1", "nctid": "N2", "score": 2},
+        {"sid": "s1", "patient": "p1", "nctid": "N1", "score": 1},
+    ]
+    content = {
+        **_keyed_content(read, trials, key="tid", per_row=False),
+        **_keyed_content(scores, scored, key="sid", per_row=False),
+    }
+    storage = InMemoryJobStorage()
+    plan, dispatched = _planned(storage, graph, content_values=content)
+    assert _decisions(plan)["Merge"] == ("miss", "no entry")
+    merged = [{**row, "score": s["score"]} for row, s in zip(trials, scored[::-1])]
+    await _run(
+        storage,
+        _TWO_READS,
+        {"Merge": merged},
+        "req-2",
+        graph=dispatched,
+        served=writer_records(plan, content),
+        content_nodes=frozenset(content),
+    )
+    again, _ = _planned(storage, graph, "req-3", content_values=content)
+    assert _rows_of(again, "Merge") == [
+        ('["p1","N1"]', "hit", None),
+        ('["p1","N2"]', "hit", None),
+    ]
+
+
+_LIST_JOIN: dict[str, Any] = {
+    "name": "list-join",
+    "inputs": {"Rows": ['{"id": "p1"}', '{"id": "p2"}', '{"id": "p3"}']},
+    "ops": [
+        _op("Blocks", ["Rows"], "blocks", "lambda c: c[0]", "list"),
+        _lambda("Keyed", ["Rows"], "keyed", "lambda row: row[0]")
+        | {"key": {"node": "Rows", "path": "id"}},
+        {
+            "id": "Gated",
+            "op": "JoinOp",
+            "inputs": ["Blocks", "Keyed"],
+            "by": ["patient"],
+        },
+    ],
+    "outputs": [{"name": "gated", "ref": "Gated"}],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_join_over_a_served_whole_op_list_keys_its_rows_by_by_values() -> None:
+    """A list Lambda's hit answers the join with its whole list, and the join
+    names its records from that list's rows by their ``by`` values, as its
+    writer did, so an unchanged resubmission hits every row."""
+    storage = InMemoryJobStorage()
+    rows = [{"id": node, "patient": node} for node in ("p1", "p2", "p3")]
+    await _run(
+        storage, _LIST_JOIN, {"Blocks": rows, "Keyed": rows, "Gated": rows}, "req-1"
+    )
+    plan, dispatched = _planned(storage, graph := _runtime_graph(_LIST_JOIN))
+    assert _decisions(plan)["Gated"] == ("hit", None), _decisions(plan)
+    assert _rows_of(plan, "Gated") == [
+        ("p1", "hit", None),
+        ("p2", "hit", None),
+        ("p3", "hit", None),
+    ]
+    assert [entry.value for entry in plan.hits[_node(graph, "Gated")]] == rows
+    assert _node(graph, "Gated") not in dispatched.nodes
 
 
 @pytest.mark.asyncio
@@ -2154,7 +2277,7 @@ async def test_a_reuse_run_stores_the_seeded_chat_it_redispatched() -> None:
     )
     plan, dispatched = _planned(storage, changed)
     assert _decisions(plan)["Mark"] == ("hit", None), _decisions(plan)
-    assert _decisions(plan)["Join"] == ("miss", "no entry"), _decisions(plan)
+    assert _decisions(plan)["Join"] == ("miss", "spec changed"), _decisions(plan)
     await _run(
         storage,
         _FOUR_OPS,
