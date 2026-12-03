@@ -9,7 +9,7 @@ import ast
 import copy
 import json
 import re
-from collections.abc import Callable, Collection, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -571,12 +571,12 @@ def forward_refs(
         image_source = op.get("image_source")
         if isinstance(image_source, str):
             bind_implicit(image_source, consumer, image_source=True)
-        for entry in _ref_entries(op):
-            _bind_ref_entry(entry, results, consumer, bind_explicit)
-        rowwise_seed = op.get("rowwise_seed")
-        if isinstance(rowwise_seed, dict):
-            _bind_ref_entry(rowwise_seed, results, consumer, bind_explicit)
-        ops.append(op)
+        refs = SubgraphOpRefs.model_validate(op)
+        for ref in refs.ref_entries():
+            _bind_ref(ref, results, consumer, bind_explicit)
+        if refs.rowwise_seed is not None:
+            _bind_ref(refs.rowwise_seed, results, consumer, bind_explicit)
+        ops.append(refs.model_dump(exclude_unset=True))
     ops.extend(materializers)
     return ops, inputs
 
@@ -590,34 +590,64 @@ class NodeRef(BaseModel):
     path: str
 
 
-def _ref_entries(op: dict[str, Any]) -> list[MutableMapping[str, Any]]:
-    """The dicts a subgraph op can carry explicit ``{node, path}`` refs in: its
-    column tables and its ``data_spec.params``, as the live dicts so a rewrite
-    lands in ``op``."""
-    lists: list[Any] = [op.get("aggregate_table"), op.get("rowwise_columns")]
-    data_spec = op.get("data_spec")
-    if isinstance(data_spec, dict):
-        lists.append(data_spec.get("params"))
-    entries: list[MutableMapping[str, Any]] = []
-    for items in lists:
-        if isinstance(items, list):
-            entries.extend(item for item in items if isinstance(item, dict))
-    return entries
+class _RefTableEntry(NodeRef):
+    """A column-table entry that reads an upstream result."""
+
+    model_config = ConfigDict(extra="allow")
 
 
-def _bind_ref_entry(
-    entry: MutableMapping[str, Any],
+class _ColumnEntry(BaseModel):
+    """A column-table entry that holds its own values or a literal label."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class _DataSpecRefs(BaseModel):
+    """The part of a subgraph op's ``data_spec`` that can hold explicit refs."""
+
+    model_config = ConfigDict(extra="allow")
+
+    params: list[_RefTableEntry | _ColumnEntry] = []
+
+
+class SubgraphOpRefs(BaseModel):
+    """The ref-bearing fields of one subgraph op, read once.
+
+    A table entry that names both ``node`` and ``path`` is a reference; Pydantic's
+    smart union picks it over a plain column entry. Every other op key rides
+    along through ``extra="allow"`` and is dumped back unchanged.
+    """
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    aggregate_table: list[_RefTableEntry | _ColumnEntry] | None = None
+    rowwise_columns: list[_RefTableEntry | _ColumnEntry] | None = None
+    rowwise_seed: _RefTableEntry | None = None
+    data_spec: _DataSpecRefs | None = None
+
+    def ref_entries(self) -> list[_RefTableEntry]:
+        """Every table entry and data-spec param that carries a reference."""
+        tables = [self.aggregate_table, self.rowwise_columns]
+        if self.data_spec is not None:
+            tables.append(self.data_spec.params)
+        return [
+            entry
+            for table in tables
+            if table is not None
+            for entry in table
+            if isinstance(entry, _RefTableEntry)
+        ]
+
+
+def _bind_ref(
+    ref: NodeRef,
     results: dict[str, list[dict[str, Any]]],
     consumer: str,
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
 ) -> None:
-    """Forward one entry's ``{node, path}`` reference, in place, when its node is
-    a result. An entry without both keys is a plain column, not a reference."""
-    if not isinstance(entry.get("node"), str) or not isinstance(entry.get("path"), str):
-        return
-    ref = NodeRef.model_validate(entry)
+    """Forward one reference, in place, when its node is an earlier result."""
     if ref.node in results:
-        entry["node"], entry["path"] = bind_explicit(ref.node, ref.path, consumer)
+        ref.node, ref.path = bind_explicit(ref.node, ref.path, consumer)
 
 
 def _validate_declared_inputs(
