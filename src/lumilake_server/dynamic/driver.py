@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
 
 from lumilake_server import ops as ops_pkg
 from lumilake_server.common import retrieval_items_path
@@ -571,13 +571,11 @@ def forward_refs(
         image_source = op.get("image_source")
         if isinstance(image_source, str):
             bind_implicit(image_source, consumer, image_source=True)
-        for entry in _ref_entries(op, "aggregate_table", "rowwise_columns"):
+        for entry in _ref_entries(op):
             _bind_ref_entry(entry, results, consumer, bind_explicit)
         rowwise_seed = op.get("rowwise_seed")
         if isinstance(rowwise_seed, dict):
             _bind_ref_entry(rowwise_seed, results, consumer, bind_explicit)
-        for entry in _ref_entries(op, None, None):
-            _bind_ref_entry(entry, results, consumer, bind_explicit)
         ops.append(op)
     ops.extend(materializers)
     return ops, inputs
@@ -592,27 +590,18 @@ class NodeRef(BaseModel):
     path: str
 
 
-def _ref_entries(
-    op: dict[str, Any], *list_keys: str | None
-) -> list[MutableMapping[str, Any]]:
-    """The ref-bearing dicts under a subgraph op's list keys and data_spec params,
-    as the live dicts, so a rewrite lands in ``op``."""
-    entries: list[MutableMapping[str, Any]] = []
-    for key in list_keys:
-        if key is None:
-            continue
-        items = op.get(key)
-        if isinstance(items, list):
-            for item in items:
-                if isinstance(item, dict):
-                    entries.append(item)
+def _ref_entries(op: dict[str, Any]) -> list[MutableMapping[str, Any]]:
+    """The dicts a subgraph op can carry explicit ``{node, path}`` refs in: its
+    column tables and its ``data_spec.params``, as the live dicts so a rewrite
+    lands in ``op``."""
+    lists: list[Any] = [op.get("aggregate_table"), op.get("rowwise_columns")]
     data_spec = op.get("data_spec")
     if isinstance(data_spec, dict):
-        params = data_spec.get("params")
-        if isinstance(params, list):
-            for param in params:
-                if isinstance(param, dict):
-                    entries.append(param)
+        lists.append(data_spec.get("params"))
+    entries: list[MutableMapping[str, Any]] = []
+    for items in lists:
+        if isinstance(items, list):
+            entries.extend(item for item in items if isinstance(item, dict))
     return entries
 
 
@@ -623,11 +612,10 @@ def _bind_ref_entry(
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
 ) -> None:
     """Forward one entry's ``{node, path}`` reference, in place, when its node is
-    a result."""
-    try:
-        ref = NodeRef.model_validate(entry)
-    except ValidationError:
+    a result. An entry without both keys is a plain column, not a reference."""
+    if not isinstance(entry.get("node"), str) or not isinstance(entry.get("path"), str):
         return
+    ref = NodeRef.model_validate(entry)
     if ref.node in results:
         entry["node"], entry["path"] = bind_explicit(ref.node, ref.path, consumer)
 
