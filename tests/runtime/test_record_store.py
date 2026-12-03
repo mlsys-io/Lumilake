@@ -371,6 +371,39 @@ async def test_a_1_to_1_node_takes_its_input_keys_only_when_it_declares_none() -
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_parse_step_keys_from_its_chat_s_one_grouped_item() -> None:
+    """A parse step after a local chat inherits both rows' keys from the chat's
+    one grouped item, so its own records are stored under those keys."""
+    workflow = yaml.safe_load(yaml.safe_dump(_PATHS_WORKFLOW))
+    workflow["ops"] = [
+        workflow["ops"][0],
+        workflow["ops"][1],
+        _op("P", "ParseOp", inputs=["AskX"], format="json"),
+    ]
+    workflow["outputs"] = [{"name": "x", "ref": "P"}]
+    graph = _runtime_graph(workflow)
+    graph.nodes[_node_id(graph, "AskX")] = replace(
+        graph.nodes[_node_id(graph, "AskX")],
+        task_type="inference",
+        model_spec={},
+        inference_spec={},
+    )
+    graph.record_keys[_node_id(graph, "AskX")] = RecordKey(
+        node=_node_id(graph, "Mark"), path="id"
+    )
+    storage, _ = await _write(
+        graph,
+        {"Mark": _TWO_ROWS, "AskX": ["LEFT", "RIGHT"], "P": ["l", "r"]},
+        raw={"AskX": _LOCAL},
+    )
+    parse = _declared_name(graph, "P")
+    assert [(k, d) for k, d in _indexed(storage, "req-1") if k[0] == parse] == [
+        (parse, "a"),
+        (parse, "b"),
+    ]
+
+
 def test_an_unlisted_workflow_input_keys_from_any_position() -> None:
     """A workflow input the keyed op does not list still keys it, read last."""
     payload = _payload()
@@ -508,7 +541,7 @@ async def _asked(graph: Any, job_id: str = "req-1") -> RecordEntry:
     "spec", [{"temperature": 0.7}, {"do_sample": False, "temperature": 0.7}]
 )
 async def test_a_draw_no_seed_reproduces_gets_its_own_key(spec: dict[str, Any]) -> None:
-    """A draw no seed pins names its production."""
+    """A draw no seed pins names its production; a hosted call's seed pins it."""
     unseeded = _paths_graph(task_type="inference", inference_spec=spec)
     runs = [await _asked(unseeded, job) for job in ("req-one", "req-two")]
     draws = [f"{job}/task-AskX" for job in ("req-one", "req-two")]
@@ -518,8 +551,8 @@ async def test_a_draw_no_seed_reproduces_gets_its_own_key(spec: dict[str, Any]) 
     seeded = {e.digest for e in by_seed}
     assert len(seeded) == 2 and seeded.isdisjoint(e.digest for e in runs)
     same = [await _asked(_hosted(7), job) for job in ("req-one", "req-two")]
-    realized = [(e.realization.seed, e.realization.production) for e in same]
-    assert realized == [(7, draw) for draw in draws]
+    assert {(e.realization.seed, e.realization.production) for e in same} == {(7, None)}
+    assert len({e.digest for e in same}) == 1
 
 
 @pytest.mark.asyncio

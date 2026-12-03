@@ -2542,10 +2542,11 @@ class LumilakeServer:
 
         The FlowMesh workflow ids are only known after submit, so they are
         patched onto the existing rows (never a second row). A reusing job's
-        batch submits more than one workflow (the unversioned reads it re-ran,
-        if any, then the planned run), so the row lists them in dispatch order.
-        The runtime manager keys its map by ``(execution_request_id, batch_id)``.
-        The list is mutated on the runtime's runner thread, so snapshot it via
+        batch submits more than one workflow (its structural phase or its
+        unversioned reads, then the planned run), so the row lists them in
+        dispatch order. The runtime manager keys its map by
+        ``(execution_request_id, batch_id)``. The list is mutated on the
+        runtime's runner thread, so snapshot it via
         ``.copy()``.
         """
         workflow_ids = self.runtime_manager._batch_workflow_id.copy().get(
@@ -3340,6 +3341,9 @@ class LumilakeServer:
             raise
         except Exception as exc:
             raise RuntimeExecutionError(exc) from exc
+        # The reuse plan may replace an output's op with a generated step, so the
+        # demux reads the mapping the runtime settled on rather than the planned one.
+        output_mapping = batch_request_info.output_node_map
         flat_outputs = connector_result["flat_outputs"]
         chat_histories = connector_result["chat_histories"]
         task_node_map = connector_result.get("task_node_map")

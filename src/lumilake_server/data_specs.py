@@ -47,6 +47,8 @@ class PythonMode(StrEnum):
     REDUCE = "reduce"
     JOIN = "join"
     PARSE = "parse"
+    MERGE = "merge"
+    PASS_THROUGH = "pass_through"
 
 
 class JoinHow(StrEnum):

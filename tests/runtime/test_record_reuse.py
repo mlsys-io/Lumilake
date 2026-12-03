@@ -27,7 +27,6 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     DataFrame,
     GraphTemplateData,
-    ListData,
     NodeRead,
     PythonData,
     PythonMode,
@@ -426,7 +425,11 @@ async def test_one_changed_op_reruns_only_it_and_its_descendants() -> None:
     ("rows", "seeds", "expected"),
     [
         (_BASE_ROWS, None, ("hit", None)),
-        ([{"id": "a", "q": "X"}, {"id": "b", "q": "two"}], None, ("miss", "no entry")),
+        (
+            [{"id": "a", "q": "X"}, {"id": "b", "q": "two"}],
+            None,
+            ("miss", "partial records"),
+        ),
         ([{"q": "x"}, {"q": "y"}], None, ("miss", "unkeyed row")),
         (_BASE_ROWS, [7, 9], ("hit", None)),
     ],
@@ -1068,13 +1071,19 @@ async def test_a_served_prompt_feeds_a_model_op(
     plan, dispatched = _planned(storage, graph)
     reason = "read by a non-literal op" if items is None else None
     assert _decisions(plan)["Prompt"] == ("miss" if reason else "hit", reason)
-    ask = _node(graph, "Ask")
-    spec = dispatched.nodes[ask].data_spec
     if items is None:
-        assert spec == graph.nodes[ask].data_spec
+        assert dispatched.nodes[_node(graph, "Ask")].data_spec == (
+            graph.nodes[_node(graph, "Ask")].data_spec
+        )
         return
-    column = spec if isinstance(spec, ListData) else spec.columns[0].data
-    assert isinstance(column, ListData) and column.items == items
+    step = next(
+        node
+        for node in dispatched.nodes
+        if plan.pass_throughs.get(node) == _node(graph, "Prompt")
+    )
+    entry, positions = dispatched.nodes[step].data_spec.plan
+    assert [json.loads(row["output"]) for row in entry.values] == stored
+    assert positions.values == list(range(len(entry.values)))
 
 
 @pytest.mark.asyncio
@@ -1556,9 +1565,49 @@ async def test_an_expand_cycle_decides_each_parent(variant: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_chat_keys_a_served_expands_children_by_the_path_it_declares() -> None:
+    """A chat declaring a several-path key on a served expand whose children
+    carry both fields hits its records on an unchanged resubmission, stored
+    under the bare pairs."""
+    fill = _op("Fill", ["Rows"], "fill", "lambda row: row[0]", "row")
+    fill["key"] = {"node": "Rows", "path": ["pid", "nctid"]}
+    split = _op("Split", ["Fill"], "split", "lambda row: [dict(row[0])]", "expand")
+    ask = _ask("LLMChatOp", ["Split"], messages=[_SPEAK], rowwise_template="{v}")
+    ask |= {
+        "id": "Ask",
+        "key": {"node": "Split", "path": ["pid", "nctid"]},
+        "rowwise_columns": [{"label": "v", "node": "Split", "path": "items.output"}],
+    }
+    final = _op("Final", ["Ask"], "fin", "lambda c: [str(v) for v in c[0]]", "row")
+    rows = [json.dumps({"pid": n, "nctid": n.upper()}) for n in ("p1", "p2")]
+    workflow = _pipeline("chat-expand", [fill, split, ask, final], "Final", rows)
+    graph = _runtime_graph(workflow)
+    storage = InMemoryJobStorage()
+    fill_node, split_node = _node(graph, "Fill"), _node(graph, "Split")
+    filled = _run_step(graph.nodes[fill_node], {})
+    items = {fill_node: filled, _node(graph, "Ask"): [{"output": ["a1", "a2"]}]}
+    items[split_node] = _run_step(graph.nodes[split_node], {fill_node: filled})
+    items[_node(graph, "Final")] = [{"output": "a1"}, {"output": "a2"}]
+    await _run(
+        storage,
+        workflow,
+        {},
+        "req-1",
+        graph=graph,
+        items=items,
+        task_ids={node: f"task-{node}" for node in items},
+    )
+    index = read_index(storage, "req-1")
+    assert index is not None
+    keys = [e.record for e in index.entries if e.op == "Ask"]
+    assert keys == ['["p1","P1"]', '["p2","P2"]']
+    assert _decisions(_planned(storage, graph)[0])["Ask"] == ("hit", None)
+
+
+@pytest.mark.asyncio
 async def test_an_expand_a_chat_reads_serves_it_its_children() -> None:
     """A chat reads an expand's children one scalar per prompt row, so the expand
-    is served whole and the dispatched chat carries those stored children."""
+    is served whole and a pass-through step carries those stored children."""
     workflow = _expand_workflow()
     workflow["ops"].append(
         _ask(
@@ -1577,8 +1626,19 @@ async def test_an_expand_a_chat_reads_serves_it_its_children() -> None:
     assert _decisions(plan)["Split"] == ("hit", None), _decisions(plan)
     graph = _runtime_graph(workflow)
     assert _node(graph, "Split") not in dispatched.nodes
-    spec = dispatched.nodes[_node(graph, "Ask")].data_spec
-    assert spec.columns[0].data.items == ["p1a", "p1b", "p2a", "p2b"]
+    step = next(
+        node
+        for node in dispatched.nodes
+        if plan.pass_throughs.get(node) == _node(graph, "Split")
+    )
+    assert [
+        row["output"] for row in dispatched.nodes[step].data_spec.plan[0].values
+    ] == [
+        "p1a",
+        "p1b",
+        "p2a",
+        "p2b",
+    ]
 
 
 @pytest.mark.asyncio
