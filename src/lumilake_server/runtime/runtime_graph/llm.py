@@ -471,6 +471,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
+        visited_node_ids: set[str],
     ) -> list[RuntimeOp]:
         """Dispatch an API LLM op to its row-wise, aggregate or plain builder."""
         if isinstance(llm_op, LLMChatOp) and llm_op.rowwise_template:
@@ -484,6 +485,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 graph_dict=graph_dict,
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
+                visited_node_ids=visited_node_ids,
             )
         if isinstance(llm_op, LLMChatOp) and llm_op.aggregate_table:
             return self._build_api_aggregate_op(
@@ -869,6 +871,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
+        visited_node_ids: set[str],
     ) -> list[RuntimeOp]:
         """Build the single API task for a rowwise LLMChatOp: rows are resolved
         by the executor from upstream results, so the op emits one runtime task
@@ -880,6 +883,15 @@ class _LLMBuilder(_EmbeddingBuilder):
             graph_dict=graph_dict,
             inputs_dict=inputs_dict,
             dsl_to_runtime=dsl_to_runtime,
+        )
+        self._attach_rowwise_seed(
+            data_spec,
+            llm_op_id=llm_op_id,
+            llm_op=llm_op,
+            dependencies=dependencies,
+            graph_dict=graph_dict,
+            inputs_dict=inputs_dict,
+            visited_node_ids=visited_node_ids,
         )
         return self._build_api_task(
             llm_op_id=llm_op_id,
@@ -962,6 +974,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 graph_dict=ctx.graph_dict,
                 inputs_dict=ctx.inputs_dict,
                 dsl_to_runtime=ctx.dsl_to_runtime,
+                visited_node_ids=ctx.visited,
             )
         else:
             runtime_ops = [
