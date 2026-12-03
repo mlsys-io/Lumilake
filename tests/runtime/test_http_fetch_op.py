@@ -266,3 +266,21 @@ def test_chat_message_refuses_a_fetch_of_a_different_row_count() -> None:
 
     with pytest.raises(ValueError, match="different row counts"):
         RuntimeGraphBuilder().build(compiled)
+
+
+def test_chat_message_refuses_an_output_op() -> None:
+    """An op with no lowering cannot be read as a message column, and the
+    refusal names the op's type."""
+    city = input_placeholder("City")
+    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    geo = as_output("geo", fetch)
+    chat = LLMChatOp(
+        [OpMessage(role="user", content=geo)],
+        config=GenerationConfig(model="org/llm"),
+    )
+    compiled = Graph.from_ops([geo, as_output("say", chat)]).compile(City=["a"])
+
+    with pytest.raises(
+        ValueError, match=r"cannot read message-chain op .*\(OutputOp\)"
+    ):
+        RuntimeGraphBuilder().build(compiled)

@@ -1254,7 +1254,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             else:
                 raise ValueError(
                     f"LLMOp '{llm_op_id}' cannot read message-chain op '{op.id}'"
-                    " ({type(op).__name__}); read it through a node column"
+                    f" ({type(op).__name__}); read it through a node column"
                     " (rowwise_columns / aggregate_table) instead."
                 )
 
