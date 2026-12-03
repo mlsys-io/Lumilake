@@ -20,6 +20,12 @@ This guide collects rules agents and contributors should apply before editing so
 - Do not quote class names in annotations: use `typing.Self` for a method returning its own class, and define or import a class before using it.
 - Prefer `typing.Any` over `object` unless `Any` would be semantically wrong.
 - Use Pydantic v2 models for API payloads and profile schemas when structured data crosses a boundary.
+- Use a `StrEnum` (Python 3.12) for every choice set instead of `typing.Literal`; define it beside the model that owns it and keep the wire values unchanged, so Pydantic validates the strings into the enum.
+- Compare against enum members or a named class constant, never inline policy or mode strings such as `"fail_group"`, `"drop"`, `"marker"` or a router `match`.
+- Type every spec, payload and result that crosses a boundary as a Pydantic model or an SDK result model, and read its fields; do not read raw YAML/JSON with `.get()`, and do not `cast()` or add `# type: ignore`.
+- Keep Python source out of raw strings: put it in a module under the package, linted like any other, and read its text back with `importlib.resources` or `inspect.getsource`; the generated task source stays byte-identical.
+- Write a guard as `if <bad>: raise ...`, and do not keep a throwaway local (`cache[key] = build(); return cache[key]`).
+- Match the declared input type: a parameter typed `list` does not also accept a bare `str` unless the annotation says so.
 - Convert and validate user-supplied workflow fields (YAML blocks, op entries, native graph fields) with Pydantic v2 models.
 - Avoid `.get()` and `getattr()` for keys or attributes known to exist. Narrow broad types with `isinstance` instead.
 - Declare object state as fields. Do not dynamically `setattr` a field and later `getattr` it on the same object.

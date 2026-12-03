@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from lumilake_server import ops as ops_pkg
 from lumilake_server.common import retrieval_items_path
@@ -583,6 +583,15 @@ def forward_refs(
     return ops, inputs
 
 
+class NodeRef(BaseModel):
+    """One ``{node, path}`` a subgraph entry reads from an upstream result."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    node: str
+    path: str
+
+
 def _ref_entries(
     op: dict[str, Any], *list_keys: str | None
 ) -> list[MutableMapping[str, Any]]:
@@ -615,10 +624,12 @@ def _bind_ref_entry(
 ) -> None:
     """Forward one entry's ``{node, path}`` reference, in place, when its node is
     a result."""
-    node = entry.get("node")
-    path = entry.get("path")
-    if isinstance(node, str) and isinstance(path, str) and node in results:
-        entry["node"], entry["path"] = bind_explicit(node, path, consumer)
+    try:
+        ref = NodeRef.model_validate(entry)
+    except ValidationError:
+        return
+    if ref.node in results:
+        entry["node"], entry["path"] = bind_explicit(ref.node, ref.path, consumer)
 
 
 def _validate_declared_inputs(
