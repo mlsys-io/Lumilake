@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import PythonMode
@@ -63,6 +63,43 @@ class NodeColumn(BaseModel):
     label: str
     node: str
     path: str | None = None
+
+
+class NativeOp(BaseModel):
+    """The native fields this pass reads; every other field passes through.
+
+    A native payload reaches this pass before any op model validates it, so a
+    missing ``_op`` or a non-mapping ``config`` is read leniently here and left
+    for the graph builder to refuse.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    kind: str = Field(default="", alias="_op")
+    inputs: list[str] = Field(default_factory=list, alias="_inputs")
+    config: dict[str, Any] | str | None = None
+    rowwise_template: str | None = None
+    rowwise_columns: list[Any] | None = None
+    rowwise_seed: dict[str, Any] | None = None
+    seed: dict[str, Any] | None = None
+
+    @property
+    def op_seed(self) -> dict[str, Any] | None:
+        """The seed this op declares under its own kind's field."""
+        if self.kind == "LambdaOp":
+            return self.seed
+        if self.kind == "LLMChatOp":
+            return self.rowwise_seed
+        return None
+
+    def bound_for(self, seed: dict[str, Any], seed_id: str) -> dict[str, Any]:
+        """The op dict with its own seed field and inputs bound to ``seed_id``."""
+        field = "seed" if self.kind == "LambdaOp" else "rowwise_seed"
+        return {
+            **self.model_dump(by_alias=True, exclude_none=True),
+            field: seed,
+            "_inputs": [*self.inputs, seed_id],
+        }
 
 
 _SAMPLE_COLUMNS: TypeAdapter[list[NodeColumn]] = TypeAdapter(list[NodeColumn])
@@ -321,13 +358,15 @@ def key_target(
     spec: KeySeed,
     op_kind: str,
     rowwise_template: str | None,
-    config: Any,
+    config: dict[str, Any] | str | None,
 ) -> tuple[str, str, Pairing, int]:
     """The ``(node, path)`` a key form reads, its pairing, and its samples per row."""
     column = spec.key
     samples = 1
     if op_kind != "LambdaOp":
-        if not isinstance(config, dict):
+        if config is None:
+            config = {}
+        elif not isinstance(config, dict):
             raise ValueError(f"{op_kind} '{op_id}' config must be a mapping")
         try:
             generation_config = GenerationConfig(**config)
@@ -459,7 +498,8 @@ def rewire_sample_fan_out(
 ) -> dict[str, Any]:
     """Point a chat op's columns and seed at a fan-out over its rows, one per sample."""
     op_id = spec.op_id
-    columns = read_sample_columns(op_id, op.get("rowwise_columns"))
+    bound = NativeOp.model_validate(op)
+    columns = read_sample_columns(op_id, bound.rowwise_columns)
     fan_out_inputs = _fan_out_inputs(columns)
     whole_nodes = [column.node for column in columns if not _column_parts(column.path)]
     if spec.key_node not in fan_out_inputs:
@@ -487,12 +527,10 @@ def rewire_sample_fan_out(
         for column in columns
     ]
     # The fan-out already holds the n samples, so each request draws one.
-    config = op["config"].copy()
+    config = dict(bound.config) if isinstance(bound.config, dict) else {}
     config.pop("n", None)
     op["config"] = config
-    op["_inputs"] = [
-        node for node in op.get("_inputs", []) if node not in fan_out_inputs
-    ]
+    op["_inputs"] = [node for node in bound.inputs if node not in fan_out_inputs]
     op[field] = {"node": fan_out, "path": f"items.output.{SAMPLE_SEED_LABEL}"}
     if fan_out not in op["_inputs"]:
         op["_inputs"].append(fan_out)
@@ -526,15 +564,11 @@ def rewrite_native_keys(
     """Rewrite every key-form seed of a native graph in place."""
     rewritten: dict[str, dict[str, Any]] = {}
     for op_id, op in graph.items():
-        # Native payloads reach here unvalidated, so an op may name no kind.
-        op_kind = op.get("_op")
+        entry = NativeOp.model_validate(op)
+        op_kind = entry.kind
         field = "seed" if op_kind == "LambdaOp" else "rowwise_seed"
-        seed = op.get(field)
-        if (
-            op_kind not in ("LLMChatOp", "LambdaOp")
-            or not isinstance(seed, dict)
-            or "key" not in seed
-        ):
+        seed = entry.op_seed
+        if seed is None or "key" not in seed:
             rewritten[op_id] = op
             continue
         spec = read_key_seed(op_id, op_kind, field, seed)
@@ -542,10 +576,10 @@ def rewrite_native_keys(
             op_id,
             spec,
             op_kind,
-            op.get("rowwise_template"),
-            op.get("config", {}),
+            entry.rowwise_template,
+            entry.config,
         )
-        if node_ref not in op.get("_inputs", []):
+        if node_ref not in entry.inputs:
             raise ValueError(
                 f"{op_kind} '{op_id}' seed reads '{node_ref}', which is not listed in"
                 " the op's inputs; add it there so the seed's producer is built before"
@@ -579,11 +613,9 @@ def rewrite_native_keys(
                 op_kind,
                 pairing=pairing,
             )
-            bound = {
-                **op,
-                field: {"node": generated["_id"], "path": "items.output"},
-                "_inputs": [*op.get("_inputs", []), generated["_id"]],
-            }
+            bound = entry.bound_for(
+                {"node": generated["_id"], "path": "items.output"}, generated["_id"]
+            )
         if generated["_id"] in graph:
             raise ValueError(
                 f"{op_kind} '{op_id}' keyed seed generates the id '{generated['_id']}',"
