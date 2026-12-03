@@ -16,9 +16,11 @@ from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
+    ExpandOnEmpty,
     ParseDescription,
     PythonData,
     PythonMode,
+    ReduceOnFail,
 )
 from lumilake_server.ops.util_ops import LambdaOp
 from lumilake_server.runtime import join_step, lambda_task_helpers
@@ -624,8 +626,8 @@ def wrapper_source(
     plan: ColumnPlan,
     mode: PythonMode = PythonMode.ROW,
     by: str | None = None,
-    on_fail: str = "fail_group",
-    on_empty: str = LambdaOp.ON_EMPTY_DROP,
+    on_fail: ReduceOnFail = ReduceOnFail.FAIL_GROUP,
+    on_empty: ExpandOnEmpty = LambdaOp.ON_EMPTY_DROP,
 ) -> str:
     """The python-task code for one standalone LambdaOp."""
     if mode is PythonMode.LIST:
@@ -646,8 +648,8 @@ def wrapper_source(
         fn_name=fn_name,
         plan=plan_json(plan),
         by=by,
-        on_fail=on_fail,
-        on_empty=on_empty,
+        on_fail=on_fail.value,
+        on_empty=on_empty.value,
     )
 
 
@@ -693,7 +695,7 @@ def flowmesh_spec(
             plan,
             mode,
             data_spec.by,
-            data_spec.on_fail or "fail_group",
+            data_spec.on_fail or ReduceOnFail.FAIL_GROUP,
             data_spec.on_empty or LambdaOp.ON_EMPTY_DROP,
         )
     spec: dict[str, Any] = {

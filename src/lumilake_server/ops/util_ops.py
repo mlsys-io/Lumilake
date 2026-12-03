@@ -94,11 +94,11 @@ class LambdaSpec(BaseModel):
 
     @model_validator(mode="after")
     def _policy_needs_its_mode(self) -> Self:
-        if self.on_fail is not None and self.mode != "reduce":
+        if self.on_fail is not None and self.mode is not LambdaMode.REDUCE:
             raise ValueError(
                 f"'on_fail' is only valid in reduce mode (got mode {self.mode!r})"
             )
-        if self.on_empty is not None and self.mode != "expand":
+        if self.on_empty is not None and self.mode is not LambdaMode.EXPAND:
             raise ValueError(
                 f"'on_empty' is only valid in expand mode (got mode {self.mode!r})"
             )
@@ -254,7 +254,7 @@ def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) ->
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
 
-    ON_EMPTY_DROP: ExpandOnEmpty = "drop"
+    ON_EMPTY_DROP: ExpandOnEmpty = ExpandOnEmpty.DROP
 
     def __init__(
         self,
@@ -336,7 +336,7 @@ class LambdaOp(Op):
     @property
     def on_fail(self) -> ReduceOnFail:
         """What a reduce group holding a failed record does."""
-        return self.spec.on_fail or "fail_group"
+        return self.spec.on_fail or ReduceOnFail.FAIL_GROUP
 
     @property
     def on_empty(self) -> ExpandOnEmpty:

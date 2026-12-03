@@ -28,7 +28,7 @@ from lumilake_server.routes.jobs import (
 )
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import DBLocation, S3Location
+from lumilake_server.schemas.io import DBLocation, LocationType, S3Location
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
@@ -210,7 +210,7 @@ async def test_db_input_validates_column_via_catalog(
         new=AsyncMock(return_value=True),
     ):
         result = await _validate_db_location_live(
-            DBLocation(type="db", table="myschema.mytable", column="user_id")
+            DBLocation(type=LocationType.DB, table="myschema.mytable", column="user_id")
         )
     assert result.table == "myschema.mytable"
     assert result.column == "user_id"
@@ -227,7 +227,9 @@ async def test_db_input_column_not_found_raises_422(
     ):
         with pytest.raises(HTTPException) as exc_info:
             await _validate_db_location_live(
-                DBLocation(type="db", table="public.tbl", column="missing_col")
+                DBLocation(
+                    type=LocationType.DB, table="public.tbl", column="missing_col"
+                )
             )
     assert exc_info.value.status_code == 422
     assert "missing_col" in exc_info.value.detail
@@ -238,7 +240,7 @@ async def test_db_input_empty_column_raises_422() -> None:
     """_validate_db_location_live raises 422 when column field is empty."""
     with pytest.raises(HTTPException) as exc_info:
         await _validate_db_location_live(
-            DBLocation(type="db", table="public.tbl", column="  ")
+            DBLocation(type=LocationType.DB, table="public.tbl", column="  ")
         )
     assert exc_info.value.status_code == 422
 
@@ -255,7 +257,7 @@ async def test_db_input_invalid_identifier_raises_422(
     ):
         with pytest.raises(HTTPException) as exc_info:
             await _validate_db_location_live(
-                DBLocation(type="db", table="bad-name.t", column="c")
+                DBLocation(type=LocationType.DB, table="bad-name.t", column="c")
             )
     assert exc_info.value.status_code == 422
     assert "invalid table identifier" in exc_info.value.detail
@@ -279,7 +281,7 @@ async def test_s3_input_expands_prefix_via_blob_keys(
     ):
         result = await _resolve_s3_input_values(
             input_name="my_input",
-            location=S3Location(type="s3", prefix="inputs/"),
+            location=S3Location(type=LocationType.S3, prefix="inputs/"),
         )
     assert result == [
         "s3://mybucket/data/inputs/a.txt",
@@ -301,7 +303,7 @@ async def test_s3_input_empty_result_raises_422(
         with pytest.raises(HTTPException) as exc_info:
             await _resolve_s3_input_values(
                 input_name="empty_input",
-                location=S3Location(type="s3", prefix="empty/"),
+                location=S3Location(type=LocationType.S3, prefix="empty/"),
             )
     assert exc_info.value.status_code == 422
     assert "empty_input" in exc_info.value.detail

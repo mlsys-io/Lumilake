@@ -1,8 +1,16 @@
 from dataclasses import dataclass, field
-from typing import Any, Literal, Self
+from enum import StrEnum
+from typing import Any, Self
 
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op
+
+
+class ClassificationBackend(StrEnum):
+    """The executor a classification task runs on."""
+
+    VLLM = "vllm"
+    TRANSFORMERS = "transformers"
 
 
 @dataclass(frozen=True)
@@ -10,13 +18,16 @@ class ClassificationConfig:
     """Model and backend settings for a FlowMesh classification task."""
 
     model: str
-    backend: Literal["vllm", "transformers"] = "vllm"
+    backend: ClassificationBackend = ClassificationBackend.VLLM
     vllm: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("ClassificationOp config.model must be a non-empty string")
-        if self.backend not in {"vllm", "transformers"}:
+        if self.backend not in {
+            ClassificationBackend.VLLM,
+            ClassificationBackend.TRANSFORMERS,
+        }:
             raise ValueError(
                 "ClassificationOp config.backend must be vllm or transformers"
             )

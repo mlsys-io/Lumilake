@@ -1,12 +1,19 @@
-from typing import Literal
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class LocationType(StrEnum):
+    """The store an output location names."""
+
+    DB = "db"
+    S3 = "s3"
 
 
 class DBLocation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["db"] = Field(
+    type: LocationType = Field(
         description="Location type. Always `db` for database table/column targets."
     )
     table: str = Field(description="Table name (optionally schema-qualified).")
@@ -16,7 +23,7 @@ class DBLocation(BaseModel):
 class S3Location(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["s3"] = Field(
+    type: LocationType = Field(
         description="Location type. Always `s3` for object storage prefixes."
     )
     prefix: str = Field(

@@ -1,7 +1,7 @@
 """``JoinOp``: merge keyed row columns and 1:1 outputs onto the rows they came from."""
 
 import re
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -12,7 +12,7 @@ from pydantic import (
     field_validator,
 )
 
-from lumilake_server.data_specs import JoinHow
+from lumilake_server.data_specs import JoinHow, OnMissing
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -31,7 +31,7 @@ class JoinSpec(BaseModel):
     how: JoinHow = JoinHow.LEFT
     require_match: StrictBool = False
     attach: dict[StrictStr, StrictStr] = Field(default_factory=dict)
-    on_missing: Literal["null_fill", "fail_row"] = "null_fill"
+    on_missing: OnMissing = OnMissing.NULL_FILL
 
     @field_validator("by", mode="before")
     @classmethod
@@ -108,7 +108,7 @@ class JoinOp(Op):
         return self.spec.require_match
 
     @property
-    def on_missing(self) -> Literal["null_fill", "fail_row"]:
+    def on_missing(self) -> OnMissing:
         return self.spec.on_missing
 
     @property

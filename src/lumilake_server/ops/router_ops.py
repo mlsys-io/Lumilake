@@ -9,7 +9,8 @@ carries its own row decoder and ``path`` walk.
 """
 
 import re
-from typing import Any, Literal, Self
+from enum import StrEnum
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -24,6 +25,15 @@ from pydantic import (
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.ops.util_ops import LambdaMode
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
+
+
+class RouterMatch(StrEnum):
+    """How one router rule compares a row's value."""
+
+    CONTAINS = "contains"
+    EQUALS = "equals"
+    EMPTY = "empty"
+
 
 ROUTER_OP = "RouterOp"
 ERROR_BRANCH = "error"
@@ -65,7 +75,7 @@ class RouterRuleSpec(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     branch: StrictStr
-    match: Literal["contains", "equals", "empty"]
+    match: RouterMatch
     value: StrictStr | None = None
 
     @field_validator("branch")
@@ -77,7 +87,7 @@ class RouterRuleSpec(BaseModel):
 
     @model_validator(mode="after")
     def _match_value(self) -> Self:
-        if self.match == "empty":
+        if self.match is RouterMatch.EMPTY:
             if self.value is not None:
                 raise ValueError(
                     f"branch {self.branch!r} matches 'empty' and takes no value, got"
@@ -90,11 +100,11 @@ class RouterRuleSpec(BaseModel):
 
     def matches(self) -> str:
         """The Python expression this rule's match test renders to."""
-        if self.match == "empty":
+        if self.match is RouterMatch.EMPTY:
             return "value is None or value == '' or value == [] or value == {}"
         return (
             f"{self.value!r} in text"
-            if self.match == "contains"
+            if self.match is RouterMatch.CONTAINS
             else f"text == {self.value!r}"
         )
 

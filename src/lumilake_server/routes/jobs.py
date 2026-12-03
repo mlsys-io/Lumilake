@@ -133,7 +133,7 @@ from lumilake_server.runtime.runtime_graph import (
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import DBLocation, IOLocation, S3Location
+from lumilake_server.schemas.io import DBLocation, IOLocation, LocationType, S3Location
 from lumilake_server.schemas.progress import (
     JobProgress,
     ProgressDetails,
@@ -1261,7 +1261,7 @@ async def mark_running_jobs_failed(reason: str = "server shutdown") -> None:
         if not active:
             return
         for record in active:
-            record.status = "failed"
+            record.status = JobStatus.FAILED
             if not record.error:
                 record.error = reason
             record.finished_at = _now()
@@ -1332,7 +1332,7 @@ async def recover_in_flight_jobs(
                 continue
             repaired += 1
             continue
-        record.status = "failed"
+        record.status = JobStatus.FAILED
         if not record.error:
             record.error = reason
         record.finished_at = _now()
@@ -1702,7 +1702,7 @@ async def _validate_db_location_live(location: DBLocation) -> DBLocation:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"column {column} not found on {schema}.{table} (compute DB)",
         )
-    return DBLocation(type="db", table=f"{schema}.{table}", column=column)
+    return DBLocation(type=LocationType.DB, table=f"{schema}.{table}", column=column)
 
 
 def _data_blob_prefix(logical: str) -> str:
@@ -1927,14 +1927,14 @@ async def _submit_dynamic_child(
                     or parent_record.status in TERMINAL_JOB_STATUSES
                 ):
                     return None
-                parent_record.status = "failed"
+                parent_record.status = JobStatus.FAILED
                 parent_record.error = error
                 parent_record.finished_at = _now()
             await asyncio.to_thread(_job_storage.save, parent_record)
             return None
     child_record = JobRecord(
         job_id=child_job_id,
-        status="pending",
+        status=JobStatus.PENDING,
         submitted_at=_now(),
         inputs={graph_name: inputs},
         output_location={graph_name: output_location},
@@ -1993,7 +1993,7 @@ async def _submit_dynamic_child(
             await server.cancel_request(child_job_id)
         except Exception as exc:
             async with jobs_lock:
-                child_record.status = "failed"
+                child_record.status = JobStatus.FAILED
                 child_record.error = f"cancellation failed after timeout: {exc}"
                 child_record.finished_at = _now()
             await asyncio.to_thread(_job_storage.save, child_record)
@@ -2002,7 +2002,7 @@ async def _submit_dynamic_child(
                 f"job_timeout {job_timeout}s and backend cancellation failed"
             ) from exc
         async with jobs_lock:
-            child_record.status = "cancelled"
+            child_record.status = JobStatus.CANCELLED
             child_record.finished_at = _now()
         await asyncio.to_thread(_job_storage.save, child_record)
         raise TimeoutError(
@@ -2178,7 +2178,7 @@ async def _run_dynamic_job(
         async with jobs_lock:
             terminal_before_start = record.status in TERMINAL_JOB_STATUSES
             if not terminal_before_start:
-                record.status = "running"
+                record.status = JobStatus.RUNNING
                 record.started_at = _now()
         if terminal_before_start:
             return
@@ -2249,7 +2249,7 @@ async def _run_dynamic_job(
                     async with jobs_lock:
                         if record.status in TERMINAL_JOB_STATUSES:
                             return
-                        record.status = "failed"
+                        record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} produced an invalid plan: "
                             f"{exc}"
@@ -2288,7 +2288,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} failed to build: {exc}"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2316,7 +2316,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = str(exc)
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2331,13 +2331,13 @@ async def _run_dynamic_job(
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
                     if child_status == "cancelled":
-                        record.status = "cancelled"
+                        record.status = JobStatus.CANCELLED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
                             "was cancelled"
                         )
                     else:
-                        record.status = "failed"
+                        record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
                             f"terminated with status {child_status!r}"
@@ -2350,7 +2350,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} produced no result"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2446,7 +2446,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = (
                         f"dynamic round {round_index} produced an invalid plan: {exc}"
                     )
@@ -2472,7 +2472,7 @@ async def _run_dynamic_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "completed"
+            record.status = JobStatus.COMPLETED
             record.finished_at = _now()
             record.progress.execution = ProgressStep(
                 completed=True,
@@ -2496,7 +2496,7 @@ async def _run_dynamic_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "failed"
+            record.status = JobStatus.FAILED
             record.error = f"dynamic run failed: {exc}"
             record.finished_at = _now()
         try:
@@ -2537,7 +2537,7 @@ async def _run_template_job(
         async with jobs_lock:
             terminal_before_start = record.status in TERMINAL_JOB_STATUSES
             if not terminal_before_start:
-                record.status = "running"
+                record.status = JobStatus.RUNNING
                 record.started_at = _now()
         if terminal_before_start:
             return
@@ -2608,7 +2608,7 @@ async def _run_template_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} failed to build: {exc}"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2637,7 +2637,7 @@ async def _run_template_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = str(exc)
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2652,13 +2652,13 @@ async def _run_template_job(
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
                     if child_status == "cancelled":
-                        record.status = "cancelled"
+                        record.status = JobStatus.CANCELLED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
                             "was cancelled"
                         )
                     else:
-                        record.status = "failed"
+                        record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
                             f"terminated with status {child_status!r}"
@@ -2671,7 +2671,7 @@ async def _run_template_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} produced no result"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2735,7 +2735,7 @@ async def _run_template_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "completed"
+            record.status = JobStatus.COMPLETED
             record.finished_at = _now()
             record.progress.execution = ProgressStep(
                 completed=True,
@@ -2754,7 +2754,7 @@ async def _run_template_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "failed"
+            record.status = JobStatus.FAILED
             record.error = f"dynamic run failed: {exc}"
             record.finished_at = _now()
         try:
@@ -2822,7 +2822,7 @@ async def _run_job(
             terminal_before_start = True
         else:
             terminal_before_start = False
-            record.status = "running"
+            record.status = JobStatus.RUNNING
             record.started_at = _now()
             record.progress.queuing.completed = True
     if terminal_before_start:
@@ -2924,12 +2924,12 @@ async def _run_job(
                     record.clustering_seconds = clustering_seconds
                 record.finished_at = _now()
                 if validated_result.error_info:
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     summary = _summarize_error_info(validated_result.error_info)
                     if summary:
                         record.error = summary
                 else:
-                    record.status = "completed"
+                    record.status = JobStatus.COMPLETED
                     do_dump = True
         if not already_terminal:
             await asyncio.to_thread(_job_storage.save, record)
@@ -2976,14 +2976,14 @@ async def _run_job(
         logger.info("Job %s cancelled", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
-                record.status = "cancelled"
+                record.status = JobStatus.CANCELLED
                 record.finished_at = _now()
         return
     except Exception as exc:  # pragma: no cover
         logger.exception("Job %s failed with exception", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
-                record.status = "failed"
+                record.status = JobStatus.FAILED
                 if not record.error:
                     record.error = str(exc)
                 record.finished_at = _now()
@@ -3761,7 +3761,7 @@ async def submit_job(
 
     record = JobRecord(
         job_id=job_id,
-        status="pending",
+        status=JobStatus.PENDING,
         submitted_at=_now(),
         inputs=resolved_inputs,
         output_location=output_locations,
@@ -3964,7 +3964,7 @@ async def cancel_job(
                     job_id=job_id,
                 ).model_dump(),
             )
-        record.status = "cancelled"
+        record.status = JobStatus.CANCELLED
         if not record.error:
             record.error = "cancelled by user"
         record.finished_at = _now()
@@ -3986,7 +3986,7 @@ async def cancel_job(
             child = jobs.get(child_id)
             if child is None or child.status in TERMINAL_JOB_STATUSES:
                 continue
-            child.status = "cancelled"
+            child.status = JobStatus.CANCELLED
             if not child.error:
                 child.error = "cancelled by parent"
             child.finished_at = _now()
@@ -3996,7 +3996,7 @@ async def cancel_job(
                 await server.cancel_request(child_id)
             except Exception as exc:
                 async with jobs_lock:
-                    child.status = "failed"
+                    child.status = JobStatus.FAILED
                     child.error = f"cancellation failed: {exc}"
                     child.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, child)

@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 
 from lumilake_server.records import JobRecord, JobStatus
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage, _record_payload
 
 
@@ -16,15 +16,15 @@ def _record(job_id: str, status: JobStatus, submitted_at: str) -> JobRecord:
         status=status,
         submitted_at=submitted_at,
         inputs={},
-        output_location={"graph": S3Location(type="s3", prefix="out.txt")},
+        output_location={"graph": S3Location(type=LocationType.S3, prefix="out.txt")},
     )
 
 
 def test_list_summaries_filters_by_status() -> None:
     storage = InMemoryJobStorage()
-    storage.save(_record("job-1", "pending", "2026-02-20T00:00:00+00:00"))
-    storage.save(_record("job-2", "completed", "2026-02-21T00:00:00+00:00"))
-    storage.save(_record("job-3", "running", "2026-02-22T00:00:00+00:00"))
+    storage.save(_record("job-1", JobStatus.PENDING, "2026-02-20T00:00:00+00:00"))
+    storage.save(_record("job-2", JobStatus.COMPLETED, "2026-02-21T00:00:00+00:00"))
+    storage.save(_record("job-3", JobStatus.RUNNING, "2026-02-22T00:00:00+00:00"))
 
     items, total = storage.list_summaries(
         org_id="test-org",
@@ -41,9 +41,9 @@ def test_list_summaries_filters_by_status() -> None:
 
 def test_list_summaries_paginates_descending_by_submission_time() -> None:
     storage = InMemoryJobStorage()
-    storage.save(_record("job-1", "pending", "2026-02-20T00:00:00+00:00"))
-    storage.save(_record("job-2", "pending", "2026-02-21T00:00:00+00:00"))
-    storage.save(_record("job-3", "pending", "2026-02-22T00:00:00+00:00"))
+    storage.save(_record("job-1", JobStatus.PENDING, "2026-02-20T00:00:00+00:00"))
+    storage.save(_record("job-2", JobStatus.PENDING, "2026-02-21T00:00:00+00:00"))
+    storage.save(_record("job-3", JobStatus.PENDING, "2026-02-22T00:00:00+00:00"))
 
     page_1, total = storage.list_summaries(
         org_id="test-org",
@@ -68,7 +68,7 @@ def test_list_summaries_paginates_descending_by_submission_time() -> None:
 
 
 def test_record_payload_stores_every_record_field() -> None:
-    record = _record("job-1", "pending", "2026-02-20T00:00:00+00:00")
+    record = _record("job-1", JobStatus.PENDING, "2026-02-20T00:00:00+00:00")
 
     assert set(_record_payload(record)) == {f.name for f in fields(JobRecord)}
 
@@ -79,7 +79,9 @@ def test_record_rejects_invalid_status() -> None:
         "status": "queued",
         "submitted_at": "2026-02-20T00:00:00+00:00",
         "inputs": {},
-        "output_location": {"graph": S3Location(type="s3", prefix="out.txt")},
+        "output_location": {
+            "graph": S3Location(type=LocationType.S3, prefix="out.txt")
+        },
     }
     with pytest.raises(ValueError, match="unknown job status"):
         JobRecord(**payload)
@@ -87,9 +89,9 @@ def test_record_rejects_invalid_status() -> None:
 
 def test_list_summaries_filters_by_job_ids_before_pagination() -> None:
     storage = InMemoryJobStorage()
-    storage.save(_record("job-1", "pending", "2026-02-20T00:00:00+00:00"))
-    storage.save(_record("job-2", "pending", "2026-02-21T00:00:00+00:00"))
-    storage.save(_record("job-3", "pending", "2026-02-22T00:00:00+00:00"))
+    storage.save(_record("job-1", JobStatus.PENDING, "2026-02-20T00:00:00+00:00"))
+    storage.save(_record("job-2", JobStatus.PENDING, "2026-02-21T00:00:00+00:00"))
+    storage.save(_record("job-3", JobStatus.PENDING, "2026-02-22T00:00:00+00:00"))
 
     page_1, total = storage.list_summaries(
         org_id="test-org",
@@ -115,9 +117,9 @@ def test_list_summaries_filters_by_job_ids_before_pagination() -> None:
 
 def test_iter_summaries_filters_by_status() -> None:
     storage = InMemoryJobStorage()
-    storage.save(_record("job-1", "pending", "2026-02-20T00:00:00+00:00"))
-    storage.save(_record("job-2", "running", "2026-02-21T00:00:00+00:00"))
-    storage.save(_record("job-3", "completed", "2026-02-22T00:00:00+00:00"))
+    storage.save(_record("job-1", JobStatus.PENDING, "2026-02-20T00:00:00+00:00"))
+    storage.save(_record("job-2", JobStatus.RUNNING, "2026-02-21T00:00:00+00:00"))
+    storage.save(_record("job-3", JobStatus.COMPLETED, "2026-02-22T00:00:00+00:00"))
 
     in_flight = {s.job_id for s in storage.iter_summaries({"pending", "running"})}
     assert in_flight == {"job-1", "job-2"}

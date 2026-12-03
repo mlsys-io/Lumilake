@@ -20,7 +20,7 @@ from support.runtime_server import (
 import lumilake_server.runtime.runtime_manager as fm_mod
 from lumilake import envs
 from lumilake_hook import DataProfileResultRow
-from lumilake_server.data_specs import Column, DataFrame, ListData
+from lumilake_server.data_specs import Column, DataFrame, DataType, ListData
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.job_manager.base import BatchSelection
 from lumilake_server.runtime.optimizer.base import Schedule
@@ -1487,10 +1487,10 @@ def _install_rowwise_python_downstream_build_and_schedule(
             row_op = dataclasses.replace(
                 row_op,
                 data_spec=DataFrame(
-                    type="dataframe",
+                    type=DataType.DATAFRAME,
                     columns=[
                         Column(
-                            data=ListData(type="list", items=["NVDA", "AAPL"]),
+                            data=ListData(type=DataType.LIST, items=["NVDA", "AAPL"]),
                         ),
                         Column(node=lambda_id, path="items"),
                     ],

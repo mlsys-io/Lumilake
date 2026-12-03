@@ -1,7 +1,7 @@
 """The ``ParseOp``: parse one value per row, marking a row it cannot parse."""
 
 import re
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -11,13 +11,13 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import ParseDescription
+from lumilake_server.data_specs import ParseDescription, ParseFormat, ParseOnFail
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import FunctionalOp, Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 PARSE_OP = "ParseOp"
-MARKER: Literal["marker", "raw"] = "marker"
+MARKER = ParseOnFail.MARKER
 FLAGS = "ism"
 
 
@@ -26,8 +26,8 @@ class ParseSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    format: Literal["json", "regex"] = "json"
-    on_fail: Literal["marker", "raw"] = MARKER
+    format: ParseFormat = ParseFormat.JSON
+    on_fail: ParseOnFail = MARKER
     pattern: StrictStr | None = None
     require: list[StrictStr] | None = None
     flags: StrictStr | None = None

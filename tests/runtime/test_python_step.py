@@ -13,6 +13,7 @@ from lumilake_server.common import GenerationConfig, Message
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
     GpuRequest,
+    PlanKind,
     PythonData,
     PythonMode,
     build_column_table,
@@ -1111,7 +1112,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     assert "def materialize(" not in specs[0]["code"]
 
     too_many: python_step.ColumnPlan = [
-        ColumnPlanEntry(kind="literal", values=[f"literal-{i}"] * 200)
+        ColumnPlanEntry(kind=PlanKind.LITERAL, values=[f"literal-{i}"] * 200)
         for i in range(python_step.MAX_BLOBS_PER_TASK)
     ]
     with pytest.raises(ValueError, match="limit of 16 per task"):

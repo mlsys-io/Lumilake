@@ -2,7 +2,7 @@
 
 import datetime as dt
 from dataclasses import dataclass, field
-from typing import Literal
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
@@ -11,14 +11,18 @@ from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import IOLocation
 from lumilake_server.schemas.progress import JobProgress
 
-JobStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
-JOB_STATUS_VALUES: tuple[JobStatus, ...] = (
-    "pending",
-    "running",
-    "completed",
-    "failed",
-    "cancelled",
-)
+
+class JobStatus(StrEnum):
+    """A job's lifecycle status."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+JOB_STATUS_VALUES: tuple[JobStatus, ...] = tuple(JobStatus)
 JOB_STATUS_DESCRIPTION = (
     "Job lifecycle status: `pending` (queued), `running` (executing), "
     "`completed` (finished successfully), `failed` (finished with error), "
@@ -26,7 +30,7 @@ JOB_STATUS_DESCRIPTION = (
 )
 
 TERMINAL_JOB_STATUSES: frozenset[JobStatus] = frozenset(
-    {"completed", "failed", "cancelled"}
+    {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
 )
 
 IO_LOCATION_ADAPTER: TypeAdapter[IOLocation] = TypeAdapter(IOLocation)

@@ -8,6 +8,7 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     DataSpecModel,
     ListData,
+    PlanKind,
     PythonData,
     PythonMode,
 )
@@ -81,12 +82,12 @@ class _DerivedBuilder(_VisionBuilder):
     @staticmethod
     def _stage_plan(values: list[str] | OpOutput) -> ColumnPlanEntry:
         if not isinstance(values, OpOutput):
-            return ColumnPlanEntry(kind="literal", values=values or [])
+            return ColumnPlanEntry(kind=PlanKind.LITERAL, values=values or [])
         path = None
         if not values.needs_flatten and values.path:
             path = re.sub(r"\[(\d+)\]", r".\1", item_relative_path(values.path))
         return ColumnPlanEntry(
-            kind="stage",
+            kind=PlanKind.STAGE,
             node=values.node,
             flatten=True if values.needs_flatten else None,
             path=path,
@@ -103,7 +104,11 @@ class _DerivedBuilder(_VisionBuilder):
                 mode=PythonMode.FLATTEN_STEP,
                 # No path: the worker's flatten branch expands both shapes —
                 # a local group's ``output`` list and API ``rows``.
-                plan=[ColumnPlanEntry(kind="stage", node=upstream.node, flatten=True)],
+                plan=[
+                    ColumnPlanEntry(
+                        kind=PlanKind.STAGE, node=upstream.node, flatten=True
+                    )
+                ],
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
             ),
             model_spec={},

@@ -8,6 +8,7 @@ from lumilake_server.data_specs import (
     Column,
     DataFrame,
     DataSpecModel,
+    DataType,
     FormatArgument,
     FormatConfig,
     FormatStep,
@@ -397,7 +398,9 @@ class _LLMBuilder(_EmbeddingBuilder):
         return self._create_runtime_op(
             name=llm_op_id,
             task_type=task_type,
-            data_spec=GraphTemplateData(type="graph_template", template=template_spec),
+            data_spec=GraphTemplateData(
+                type=DataType.GRAPH_TEMPLATE, template=template_spec
+            ),
             model_spec=self._build_model_spec(llm_op.config, backend),
             inference_spec=inference_spec,
             output_enforcement=output_enforcement,
@@ -491,7 +494,9 @@ class _LLMBuilder(_EmbeddingBuilder):
             llm_op_id=llm_op_id,
             llm_op=llm_op,
             api_config=api_config,
-            data_spec=GraphTemplateData(type="graph_template", template=template_spec),
+            data_spec=GraphTemplateData(
+                type=DataType.GRAPH_TEMPLATE, template=template_spec
+            ),
             dependencies=merged_dependencies or None,
             output_spec=output_spec,
             condition=condition,
@@ -639,7 +644,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         ]
         messages.append(Message(role="user", content=llm_op.rowwise_template))
         return (
-            DataFrame(type="dataframe", columns=columns, messages=messages),
+            DataFrame(type=DataType.DATAFRAME, columns=columns, messages=messages),
             dependencies,
         )
 
@@ -778,7 +783,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             *base_columns,
             Column(
                 label="df",
-                data=DataFrame(type="dataframe", columns=table_columns),
+                data=DataFrame(type=DataType.DATAFRAME, columns=table_columns),
             ),
         ]
         merged_column_labels = {
@@ -806,7 +811,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             rendered_steps.append(step.model_copy(update={"arguments": arguments}))
 
         data_spec = GraphTemplateData(
-            type="graph_template",
+            type=DataType.GRAPH_TEMPLATE,
             template=GraphTemplate(
                 name="format",
                 columns=merged_columns,
