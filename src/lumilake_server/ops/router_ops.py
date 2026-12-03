@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.ops.spec_validation import read_entry_head, validate_fields
 from lumilake_server.ops.util_ops import LambdaMode
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
 
@@ -221,12 +221,11 @@ def expand_routers(
     expanded: list[dict[str, Any]] = []
     cleared: set[str] = set()
     for entry in ops:
-        if not isinstance(entry, dict) or entry.get("op") != ROUTER_OP:
+        head = read_entry_head(entry)
+        if head is None or head.op != ROUTER_OP:
             expanded.append(entry)
             continue
-        router = validate_fields(
-            RouterSpec, entry, f"RouterOp '{entry.get('id', '?')}'"
-        )
+        router = validate_fields(RouterSpec, entry, f"RouterOp '{head.id or '?'}'")
         if router.id not in copied and not _NAME_RE.match(router.id):
             raise ValueError(
                 f"RouterOp '{router.id}' id: must be letters, digits or underscores,"
