@@ -2,7 +2,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any, Self, TypeVar, overload
 
-from lumilake_server.ops import InputOp, Op, OutputOp
+from lumilake_server.ops import InputOp, Op, OutputOp, RecordKey
 from lumilake_server.utils.graph import topological_sort
 
 OpType = TypeVar("OpType", bound=Op)
@@ -98,6 +98,8 @@ class Graph:
         for op_id, op_data in json_graph.items():
             op_cls = Op.registry.get_class(op_data["_op"])
             op = op_cls.from_json(op_data, graph)
+            if op.key is not None:
+                _refuse_unread_key_node(op.key, op_id, op_data, json_graph)
             graph[op_id] = op
         return cls(graph)
 
@@ -166,3 +168,32 @@ class CompiledGraph:
 
     def dependencies(self) -> dict[Op, set[Op]]:
         return self.graph.dependencies()
+
+
+def _refuse_unread_key_node(
+    key: RecordKey,
+    op_id: str,
+    op_data: dict[str, Any],
+    json_graph: dict[str, Any],
+) -> None:
+    """Refuse a key naming an op it does not read; an unlisted input still keys."""
+    node = key.node
+    if node not in json_graph:
+        raise ValueError(
+            f"op '{op_data.get('_declared_id') or op_id}' key references unknown id"
+            f" '{node}'"
+        )
+    declared_inputs: list[str] = op_data.get("_inputs", [])
+    source_cls = Op.registry.get_class(json_graph[node]["_op"])
+    if issubclass(source_cls, InputOp) or node in declared_inputs:
+        return
+    named = f"op '{op_data.get('_declared_id') or op_id}'"
+    raise ValueError(
+        f"{named} key reads '{_declared_name(node, json_graph)}', which is not one of"
+        " its inputs; list it in inputs: so the key is read from the rows it feeds"
+    )
+
+
+def _declared_name(node: str, json_graph: dict[str, Any]) -> str:
+    """The name an error reports for a key's node: its declared id, else its id."""
+    return json_graph[node].get("_declared_id") or node

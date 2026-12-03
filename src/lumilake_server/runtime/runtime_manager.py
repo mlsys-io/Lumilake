@@ -64,6 +64,7 @@ from lumilake_server.runtime.flowmesh_client import (
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
+from lumilake_server.runtime.record_writer import RecordWriter
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
@@ -84,7 +85,7 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
-from lumilake_server.utils.job_storage import get_job_storage
+from lumilake_server.utils.job_storage import ArchiveError, get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
@@ -1732,6 +1733,7 @@ class FlowmeshRuntimeManager:
             poll_timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
             poll_interval = envs.LUMILAKE_POLL_INTERVAL_SECONDS
             downloaded_tasks: set[str] = set()
+            stored_responses: dict[str, Any] = {}
             output_terminal = False
             output_task_status: dict[str, str] = {}
             start_time = time.time()
@@ -1764,6 +1766,8 @@ class FlowmeshRuntimeManager:
                         self._assert_rows_one(
                             request_info.runtime_graph, node_id, task_result
                         )
+                        if request_info.store_records:
+                            stored_responses[tid] = task_result.model_dump(mode="json")
                         downloaded_tasks.add(tid)
 
                 # Count statuses for all nodes and output nodes
@@ -1920,11 +1924,53 @@ class FlowmeshRuntimeManager:
                 prompts[output_op_id] = output_prompts
 
         self.logger.info(f"Aggregated {len(flat_outputs)} output results.")
+        if request_info.store_records and stored_responses:
+            await self._write_records(
+                request_info,
+                runtime_graph=request_info.runtime_graph,
+                node_task_map=node_task_map,
+                results=stored_responses,
+            )
         return {
             "flat_outputs": flat_outputs,
             "chat_histories": prompts,
             "task_node_map": dict(raw_task_node_map),
         }
+
+    async def _write_records(
+        self,
+        request_info: RequestInfo,
+        *,
+        runtime_graph: RuntimeGraph,
+        node_task_map: Mapping[str, str],
+        results: Mapping[str, Any],
+    ) -> None:
+        """Write this batch's records once; an archive or keying error is
+        logged and the job continues."""
+        writer = RecordWriter(
+            storage=get_job_storage(),
+            enabled=request_info.store_records,
+            logger=self.logger,
+        )
+        job_ids = sorted(request_info.member_request_ids) or [request_info.request_id]
+        try:
+            await writer.write(
+                job_id=job_ids[0],
+                member_job_ids=job_ids,
+                round_number=request_info.round_number,
+                runtime_graph=runtime_graph,
+                node_task_map=node_task_map,
+                results=results,
+                member_store=request_info.member_store,
+                member_rounds=request_info.member_rounds,
+                node_owners=request_info.task_owner_members,
+            )
+        except (ArchiveError, ValueError, IndexError) as exc:
+            self.logger.warning(
+                "Record store write failed for job %s (%s); job results are unaffected",
+                job_ids[0],
+                exc,
+            )
 
     async def _build_task_spec(
         self,

@@ -100,6 +100,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..ops import RecordKey, record_key
 from ..ops.router_ops import expand_routers
 from ..ops.seed_spec import Pairing, SeedKey
 from ..ops.spec_validation import validate_fields
@@ -363,6 +364,7 @@ def _compile_workflow(
         op_id = _make_id(scope, "input", input_name)
         graph_ops[op_id] = {
             "_id": op_id,
+            "_declared_id": input_name,
             "_op": "InputOp",
             "_max_iter": None,
             "_inputs": [],
@@ -428,6 +430,7 @@ def _compile_workflow(
             raise ValueError(f"duplicate output id derived for '{out.name}'")
         out_dict: dict[str, Any] = {
             "_id": op_id,
+            "_declared_id": out.name,
             "_op": "OutputOp",
             "_max_iter": None,
             "_inputs": [refs[out.ref]],
@@ -462,12 +465,14 @@ def _parse_op_entry(entry: Any, idx: int, functions: WorkflowFunctions) -> OpEnt
     fields = spec.op_fields()
     if spec.uses:
         fields["code"] = functions.include(spec.uses, spec.id, spec.code)
+    raw_key = fields.pop("key", None)
     return OpEntry(
         id=spec.id,
         op=spec.op,
         inputs=spec.inputs,
         fields=fields,
         max_iter=spec.max_iter,
+        key=None if raw_key is None else record_key(raw_key, spec.id),
     )
 
 
@@ -514,6 +519,7 @@ def _build_op_dict(
 
     op_dict: dict[str, Any] = {
         "_id": internal_id,
+        "_declared_id": entry.id,
         "_op": entry.op,
         "_max_iter": entry.max_iter,
         "_inputs": input_ids,
@@ -530,4 +536,11 @@ def _build_op_dict(
         copies=copies or {},
     )
     EMITTERS[entry.op].emit(op_dict, ctx)
+    if entry.key is not None:
+        node_ref = entry.key.node
+        if node_ref not in user_id_to_internal:
+            raise ValueError(f"op '{entry.id}' key references unknown id '{node_ref}'")
+        op_dict["key"] = RecordKey(
+            node=user_id_to_internal[node_ref], path=entry.key.path
+        ).model_dump()
     return op_dict

@@ -58,6 +58,7 @@ class JobRecord:
     parent_job_id: str | None = None
     child_job_ids: list[str] = field(default_factory=list)
     lumid_job_id: str | None = None
+    store: bool = False
 
     def __post_init__(self) -> None:
         if self.status not in JOB_STATUS_VALUES:

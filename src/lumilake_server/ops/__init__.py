@@ -38,9 +38,12 @@ from lumilake_server.ops.llm_ops import (
 )
 from lumilake_server.ops.ops import (
     FunctionalOp,
+    KeyPaths,
     Op,
+    RecordKey,
     RowShape,
     SingleDtype,
+    record_key,
 )
 from lumilake_server.ops.parse_ops import ParseOp, parse_op
 from lumilake_server.ops.util_ops import (
@@ -66,6 +69,7 @@ __all__ = [
     "ImageGenerationOp",
     "InputOp",
     "JoinOp",
+    "KeyPaths",
     "LLMChatOp",
     "LLMCompletionOp",
     "LLMOp",
@@ -77,6 +81,7 @@ __all__ = [
     "OpMessage",
     "OutputOp",
     "ParseOp",
+    "RecordKey",
     "RowShape",
     "RowwiseMessages",
     "RowwiseSeed",
@@ -95,4 +100,5 @@ __all__ = [
     "llm_vision",
     "message_data",
     "parse_op",
+    "record_key",
 ]

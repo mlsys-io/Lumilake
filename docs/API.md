@@ -21,6 +21,7 @@ Versioned API routes live under `/api/v1`.
 | `GET /api/v1/jobs/{job_id}/progress` | Fetch job progress details. |
 | `GET /api/v1/jobs/{job_id}/result` | Fetch the stored result for a completed job. |
 | `GET /api/v1/jobs/{job_id}/inputs` | Fetch the resolved job inputs. |
+| `GET /api/v1/jobs/{job_id}/lineage?op=&record=&round=` | Return the stored records at that op, key and round, each followed by the records it read. Each entry carries `digest`, `op`, `record`, `round`, `status`, the job and the physical FlowMesh `task_id` that computed it; the worker, timings and spans of that task are read from FlowMesh by that id. Submitting a workflow with `store: true` is what writes these records; see `docs/WORKFLOWS.md`. `record` is omitted for an op stored as one whole-op entry, and `round` defaults to the newest round the job's store index lists. For an op stored as one whole-op entry, a job that ran it over several sets of input rows has one record per set; the read starts from each, in index order, and lists a record that several of them read once. Returns 404 when the job or the record is not in the store. Records are shared across tenants. |
 | `GET /api/v1/jobs/{job_id}/artifact?path=...` | Download a stored artifact referenced by the job result. |
 | `GET /api/v1/jobs/{job_id}/workflows` | List FlowMesh workflows associated with the job (one per execution batch). |
 | `GET /api/v1/jobs/{job_id}/workflows/{workflow_id}/logs?limit&before&after` | Fetch one page of logs for a job's FlowMesh workflow. |
