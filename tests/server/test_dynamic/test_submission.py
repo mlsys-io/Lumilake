@@ -25,6 +25,7 @@ from lumilake_server.dynamic.driver import (
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import OutputOp
+from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -972,7 +973,7 @@ async def test_dynamic_prestart_cancel_persists_zero_usage(
     terminal contract."""
     record = job_routes_module.JobRecord(
         job_id="dyn-prestart-cancel",
-        status="cancelled",
+        status=JobStatus.CANCELLED,
         submitted_at="2026-01-01T00:00:00+00:00",
         finished_at="2026-01-01T00:00:01+00:00",
         inputs={},

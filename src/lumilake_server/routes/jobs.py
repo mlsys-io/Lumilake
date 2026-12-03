@@ -1400,7 +1400,12 @@ async def recover_in_flight_jobs_until_done(
 def _record_from_payload(loaded: dict[str, Any]) -> JobRecord:
     """Rebuild a record from storage, treating a record already terminal as
     usage-finalized since its stored usage is the whole story."""
-    finalized = loaded["status"] in TERMINAL_JOB_STATUSES
+    try:
+        status = JobStatus(loaded["status"])
+    except ValueError:
+        raise ValueError(f"unknown job status {loaded['status']!r}") from None
+    loaded["status"] = status
+    finalized = status in TERMINAL_JOB_STATUSES
     return JobRecord(**{"terminal_usage_finalized": finalized, **loaded})
 
 
@@ -2324,7 +2329,7 @@ async def _run_dynamic_job(
                 return
             async with jobs_lock:
                 child = jobs[child_job_id]
-                child_status = JobStatus(child.status)
+                child_status = child.status
             if child_status is not JobStatus.COMPLETED:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
@@ -2645,7 +2650,7 @@ async def _run_template_job(
                 return
             async with jobs_lock:
                 child = jobs[child_job_id]
-                child_status = JobStatus(child.status)
+                child_status = child.status
             if child_status is not JobStatus.COMPLETED:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
@@ -4037,7 +4042,7 @@ async def get_job_progress(
         hook_logger,
     )
 
-    if record.status == JobStatus.CANCELLED:
+    if record.status is JobStatus.CANCELLED:
         cancelled_progress = record.progress.model_copy(deep=True)
         return {
             "ok": True,
@@ -4145,7 +4150,7 @@ async def get_job_result(
         hook_logger,
     )
 
-    if record.status == JobStatus.CANCELLED:
+    if record.status is JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",
@@ -4236,7 +4241,7 @@ async def get_job_artifact(
         hook_logger,
     )
 
-    if record.status == JobStatus.CANCELLED:
+    if record.status is JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",

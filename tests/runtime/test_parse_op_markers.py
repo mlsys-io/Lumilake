@@ -394,7 +394,7 @@ def test_an_expand_that_fails_an_empty_parent_is_a_marker_source() -> None:
 
 def test_a_drop_expand_over_a_parse_op_passes_its_markers_to_a_model() -> None:
     """A default (drop) expand of a marker source carries the marker on, so a model op
-    that reads it is refused; the fail policy is caught the same way."""
+    that reads it is refused."""
     expand = _lower(
         mode="expand",
         id="E",

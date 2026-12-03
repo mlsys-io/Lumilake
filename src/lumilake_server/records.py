@@ -38,7 +38,7 @@ IO_LOCATION_ADAPTER: TypeAdapter[IOLocation] = TypeAdapter(IOLocation)
 @dataclass
 class JobRecord:
     job_id: str
-    status: JobStatus | str
+    status: JobStatus
     submitted_at: str
     inputs: dict[str, dict[str, list[str]]]
     output_location: dict[str, IOLocation]

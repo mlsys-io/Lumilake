@@ -15,7 +15,7 @@ import pytest
 from lumid_hooks import PrincipalContext
 
 import lumilake_server.routes.jobs as job_routes_module
-from lumilake_server.records import JobRecord
+from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes.jobs import _run_job
 from lumilake_server.runtime.protocol import Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -30,7 +30,7 @@ def anyio_backend() -> str:
 def _make_record(job_id: str) -> JobRecord:
     return JobRecord(
         job_id=job_id,
-        status="running",
+        status=JobStatus.RUNNING,
         submitted_at="2026-01-01T00:00:00+00:00",
         started_at="2026-01-01T00:00:00+00:00",
         finished_at=None,
@@ -59,7 +59,7 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
     def _fake_store_artifacts(_job_id: str, payload: Any) -> Any:
         # Simulate the cancel_job HTTP handler firing during the unlocked
         # I/O window: flip status + finished_at as cancel_job would.
-        record.status = "cancelled"
+        record.status = JobStatus.CANCELLED
         record.error = "cancelled by user"
         record.finished_at = cancel_finished_at
         return payload
@@ -177,7 +177,7 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
     ``WorkflowUsage`` (not null) so ``GET /jobs/{id}/progress`` reports zero
     model calls rather than unavailable usage."""
     record = _make_record("job-prestart-cancel")
-    record.status = "cancelled"
+    record.status = JobStatus.CANCELLED
     record.finished_at = "2026-06-12T12:00:00+00:00"
 
     class _FakeServer:
