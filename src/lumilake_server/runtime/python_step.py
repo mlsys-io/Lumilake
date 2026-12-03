@@ -16,8 +16,8 @@ from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
-    ColumnRole,
     ParseDescription,
+    PlanRole,
     PythonData,
     PythonMode,
 )
@@ -685,7 +685,7 @@ def wrapper_source(
         by=by,
         on_fail=on_fail,
         on_empty=on_empty,
-        seed_role=json.dumps(ColumnRole.SEED.value),
+        seed_role=json.dumps(PlanRole.SEED.value),
     )
 
 

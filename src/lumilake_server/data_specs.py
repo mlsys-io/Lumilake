@@ -57,7 +57,7 @@ class JoinHow(StrEnum):
     FULL = "full"
 
 
-class ColumnRole(StrEnum):
+class PlanRole(StrEnum):
     """A plan entry's extra meaning beside the data it carries."""
 
     SEED = "seed"
@@ -260,7 +260,7 @@ class ColumnPlanEntry(DataSpecModel):
     node: str | None = None
     path: str | None = None
     flatten: Literal[True] | None = None
-    role: ColumnRole | None = None
+    role: PlanRole | None = None
     values: list[Any] | None = None
     label: str | None = None
     grouped: bool | None = None
