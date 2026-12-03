@@ -6,8 +6,7 @@ The whole description rides in ``_JOIN``, so its source holds no user code.
 import json
 
 from lumilake_server.data_specs import ColumnPlanEntry, JoinDescription
-from lumilake_server.runtime.scripts.join_program import JOIN_PROGRAM
-from lumilake_server.runtime.scripts.render import render
+from lumilake_server.runtime.scripts.render import program, render
 
 
 def join_source(
@@ -18,7 +17,7 @@ def join_source(
 ) -> str:
     """The python-task code for one lowered join."""
     return render(
-        JOIN_PROGRAM,
+        program("join_task"),
         {
             "__OP_ID__": op_id,
             "__MODULE__": "lumilake_runtime",

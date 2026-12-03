@@ -1,6 +1,7 @@
-"""Generated-source templates for standalone python tasks.
+"""Generated-source programs for standalone python tasks.
 
-Each program is plain Python text with quoted ``__NAME__`` slots; :func:`render`
-fills them so the emitted task source is byte-identical to the prior inline
-templates, while the templates themselves live in ordinary linted modules.
+Each program is a real module with quoted ``__NAME__`` slots. The server never
+imports one: :func:`~lumilake_server.runtime.scripts.render.program` reads its
+text and splices in the shared runtime-mount preamble, and ``render`` fills the
+slots so the emitted task source is one standalone script.
 """

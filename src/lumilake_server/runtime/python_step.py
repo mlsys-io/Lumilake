@@ -25,19 +25,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops.util_ops import LambdaOp
 from lumilake_server.runtime import join_step, lambda_task_helpers
-from lumilake_server.runtime.scripts.python_programs import (
-    FLATTEN,
-    FLATTEN_STEP,
-    PAIRS,
-    PARSE,
-    REGROUP,
-    WRAPPER_ALIGNED,
-    WRAPPER_EXPAND,
-    WRAPPER_LIST,
-    WRAPPER_REDUCE,
-    WRAPPER_ROW,
-)
-from lumilake_server.runtime.scripts.render import render
+from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.lumid_data_client import encode_blob_key
 
@@ -52,11 +40,11 @@ DEFAULT_TIMEOUT_SECONDS = 600
 MAX_BLOBS_PER_TASK = 16
 
 _WRAPPER_PROGRAMS = {
-    PythonMode.ROW: WRAPPER_ROW,
-    PythonMode.LIST: WRAPPER_LIST,
-    PythonMode.ALIGNED: WRAPPER_ALIGNED,
-    PythonMode.EXPAND: WRAPPER_EXPAND,
-    PythonMode.REDUCE: WRAPPER_REDUCE,
+    PythonMode.ROW: "wrapper_row",
+    PythonMode.LIST: "wrapper_list",
+    PythonMode.ALIGNED: "wrapper_aligned",
+    PythonMode.EXPAND: "wrapper_expand",
+    PythonMode.REDUCE: "wrapper_reduce",
 }
 
 # Column plan entries: a stage reads an upstream node, a literal carries values.
@@ -81,7 +69,7 @@ class PublishedBlob:
 def flatten_source(node_id: str, plan: ColumnPlan, template: str) -> str:
     """The python-task code for a flatten step: one rendered prompt per image."""
     return render(
-        FLATTEN,
+        program("flatten_task"),
         {
             "__OP_ID__": node_id,
             "__MODULE__": TASK_RUNTIME_MODULE,
@@ -96,7 +84,7 @@ def flatten_step_source(node_id: str, plan: ColumnPlan) -> str:
     """The python-task code for expanding a grouped upstream column to one
     value per row."""
     return render(
-        FLATTEN_STEP,
+        program("flatten_step_task"),
         {
             "__OP_ID__": node_id,
             "__MODULE__": TASK_RUNTIME_MODULE,
@@ -109,7 +97,7 @@ def flatten_step_source(node_id: str, plan: ColumnPlan) -> str:
 def pairs_source(node_id: str, plan: ColumnPlan) -> str:
     """The python-task code for reshaping query and candidate columns to pairs."""
     return render(
-        PAIRS,
+        program("pairs_task"),
         {
             "__OP_ID__": node_id,
             "__MODULE__": TASK_RUNTIME_MODULE,
@@ -123,7 +111,7 @@ def regroup_source(node_id: str, plan: ColumnPlan) -> str:
     """The python-task code for a regroup step: outputs back to one item per
     symbol."""
     return render(
-        REGROUP,
+        program("regroup_task"),
         {
             "__OP_ID__": node_id,
             "__MODULE__": TASK_RUNTIME_MODULE,
@@ -234,7 +222,7 @@ def _blob_entry(blob: PublishedBlob) -> dict[str, Any]:
 def parse_source(op_id: str, plan: ColumnPlan, parse_spec: ParseDescription) -> str:
     """The python-task code for a ParseOp: one parsed record per row."""
     return render(
-        PARSE,
+        program("parse_task"),
         {
             "__OP_ID__": op_id,
             "__MODULE__": TASK_RUNTIME_MODULE,
@@ -258,7 +246,7 @@ def wrapper_source(
     on_empty: ExpandOnEmpty = LambdaOp.ON_EMPTY_DROP,
 ) -> str:
     """The python-task code for one standalone LambdaOp."""
-    program = _WRAPPER_PROGRAMS.get(mode, WRAPPER_ROW)
+    program_name = _WRAPPER_PROGRAMS.get(mode, "wrapper_row")
     slots: dict[str, Any] = {
         "__OP_ID__": op_id,
         "__MODULE__": TASK_RUNTIME_MODULE,
@@ -272,7 +260,7 @@ def wrapper_source(
         slots["__ON_FAIL__"] = on_fail.value
     elif mode is PythonMode.EXPAND:
         slots["__ON_EMPTY__"] = on_empty.value
-    return render(program, slots)
+    return render(program(program_name), slots)
 
 
 def _required[T](value: T | None, field: str, mode: PythonMode) -> T:
