@@ -29,6 +29,7 @@ from lumilake_server.ops import (
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.n8n import parse_n8n_payload
+from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
 
@@ -1877,11 +1878,19 @@ def _row_lambda_fn(row: tuple) -> str:
     return str(row[0]).upper()
 
 
-def test_prefixed_row_step_below_a_list_lambda_is_a_fanout_node() -> None:
-    """The node prefix must keep the list mode a ``PythonMode`` member, so a
-    row step reading only that Lambda stays in its fan-out."""
+@pytest.mark.parametrize("mode", sorted(WHOLE_RESULT_MODES))
+def test_prefixed_row_step_below_a_whole_result_lambda_is_a_fanout_node(
+    mode: PythonMode,
+) -> None:
+    """The node prefix must keep each whole-result mode a ``PythonMode`` member,
+    so a row step reading only that Lambda stays in its fan-out."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _explode_fn, mode=PythonMode.LIST)
+    explode = LambdaOp(
+        [stock],
+        _explode_fn,
+        mode=mode,
+        by="value" if mode is PythonMode.REDUCE else None,
+    )
     shout = LambdaOp([explode], fn=_row_lambda_fn)
     compiled = Graph.from_ops([as_output("shouted", shout)]).compile(
         Stock=["NVDA", "AAPL"]
@@ -1893,7 +1902,7 @@ def test_prefixed_row_step_below_a_list_lambda_is_a_fanout_node() -> None:
     (shout_id,) = runtime_graph.dsl_to_runtime[shout.id]
     explode_spec = runtime_graph.nodes[explode_id].data_spec
     assert isinstance(explode_spec, PythonData)
-    assert explode_spec.mode is PythonMode.LIST
+    assert explode_spec.mode is mode
     assert shout_id in runtime_graph.own_row_count_nodes()
 
 

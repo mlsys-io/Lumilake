@@ -1984,8 +1984,8 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
 ) -> None:
     """A row-mode python step downstream of a whole-result Lambda runs once per
     upstream element or group and emits one output per element. Its output must
-    surface every value (one per input row), not be forced into the one-whole-list
-    path and rejected as a length mismatch. A step that also
+    surface every value (one per input row), not be forced into the
+    one-whole-list path and rejected as a length mismatch. A step that also
     reads the job's input rows keeps the input's row count across slices."""
     server = server_factory()
     server.runtime_manager = cast(
