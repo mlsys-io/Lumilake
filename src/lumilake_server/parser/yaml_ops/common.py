@@ -21,6 +21,8 @@ class OpEntry:
     inputs: list[str] = field(default_factory=list)
     fields: dict[str, Any] = field(default_factory=dict)
     max_iter: int | None = None
+    rowwise_template: str | None = None
+    config: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -33,6 +35,14 @@ class EmitContext:
     round_number: int | None = None
     template_ids: dict[str, str] = field(default_factory=dict)
     copies: dict[str, CopyIdentity] = field(default_factory=dict)
+
+    def template_id(self, op_id: str) -> str:
+        """The id a template body wrote for ``op_id``, or ``op_id`` itself."""
+        return self.template_ids[op_id] if op_id in self.template_ids else op_id
+
+    def copy_of(self, op_id: str) -> CopyIdentity | None:
+        """The repeat copy ``op_id`` is, or None when it is no copy."""
+        return self.copies[op_id] if op_id in self.copies else None
 
 
 Emitter = Callable[[dict[str, Any], EmitContext], None]
@@ -101,18 +111,18 @@ def emit_keyed_seed(
         entry.id,
         seed,
         op_kind,
-        entry.fields.get("rowwise_template"),
-        entry.fields.get("config", {}),
+        entry.rowwise_template,
+        entry.config,
     )
     node_id = seed_input_id(entry.id, node_ref, ctx, op_kind)
-    template_id = ctx.template_ids.get(entry.id, entry.id)
+    template_id = ctx.template_id(entry.id)
     round_number = ctx.round_number
-    copy = ctx.copies.get(entry.id)
+    copy = ctx.copy_of(entry.id)
     if copy is not None:
         if round_number is None:
             template_id, round_number = copy.body_id, copy.iteration
         else:
-            repeat_id = ctx.template_ids.get(copy.repeat_id, copy.repeat_id)
+            repeat_id = ctx.template_id(copy.repeat_id)
             template_id = f"{repeat_id}.{copy.iteration}.{copy.body_id}"
     seed_dict = keyed_seed.seed_op(
         entry.id,

@@ -102,7 +102,7 @@ from pydantic import (
 
 from ..ops.router_ops import expand_routers
 from ..ops.seed_spec import Pairing, SeedKey
-from ..ops.spec_validation import validate_fields
+from ..ops.spec_validation import read_entry_head, validate_fields
 from ..ops.util_ops import CLEARS_KEY
 from . import keyed_seed
 from .common import make_id as _make_id
@@ -203,14 +203,12 @@ def parse_yaml_payload(
         ValueError: on any schema / reference / duplicate id problem.
     """
     spec_dict = _coerce_to_dict(payload)
-    graph_name = _get_graph_name(spec_dict)
-
-    if "ops" not in spec_dict:
-        raise ValueError("YAML workflow must declare an 'ops:' list at the top level")
+    workflow = _read_workflow(spec_dict)
+    graph_name = _get_graph_name(workflow)
 
     job_seed = _get_job_seed(spec_dict)
     compiled_ops = _compile_workflow(
-        spec_dict,
+        workflow,
         graph_name,
         job_seed,
         cleared_ids=cleared_ids,
@@ -268,13 +266,55 @@ def _coerce_to_dict(payload: dict | str) -> dict[str, Any]:
     raise ValueError("YAML workflow payload must be a string or dict")
 
 
-def _get_graph_name(spec: dict[str, Any]) -> str:
-    name = spec.get("name")
-    if name is None:
-        return "yaml_workflow"
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("workflow 'name' must be a non-empty string")
-    return name.strip()
+class _WorkflowSpec(BaseModel):
+    """The top-level YAML workflow fields this parser reads itself."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: StrictStr | None = None
+    ops: Any
+    inputs: Any = None
+    outputs: Any = None
+    functions: Any = None
+
+    @field_validator("name")
+    @classmethod
+    def _named(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value.strip() if value is not None else None
+
+
+def _read_field(spec: dict[str, Any], key: str, empty: Any) -> Any:
+    """One top-level field, ``empty`` when the workflow leaves it out or null."""
+    return (spec[key] if key in spec else empty) or empty
+
+
+def _read_workflow(spec: dict[str, Any]) -> _WorkflowSpec:
+    """The workflow's top-level fields, each checked as the parser reads it."""
+    if "ops" not in spec:
+        raise ValueError("YAML workflow must declare an 'ops:' list at the top level")
+    workflow = validate_fields(
+        _WorkflowSpec,
+        {
+            **spec,
+            "ops": _read_field(spec, "ops", []),
+            "inputs": _read_field(spec, "inputs", {}),
+            "outputs": _read_field(spec, "outputs", []),
+        },
+        "workflow",
+    )
+    if not isinstance(workflow.ops, list):
+        raise ValueError("'ops' must be a list")
+    if not isinstance(workflow.inputs, dict):
+        raise ValueError("'inputs' must be a mapping of name -> list[str]")
+    if not isinstance(workflow.outputs, list):
+        raise ValueError("'outputs' must be a list")
+    return workflow
+
+
+def _get_graph_name(workflow: _WorkflowSpec) -> str:
+    return "yaml_workflow" if workflow.name is None else workflow.name
 
 
 def _get_job_seed(spec: dict[str, Any]) -> int:
@@ -286,28 +326,28 @@ def check_keyed_seed_duplicates(
     spec: dict[str, Any], inputs: dict[str, list[str]]
 ) -> None:
     """Refuse a repeated key over the whole input set, before slicing."""
-    ops_block = spec.get("ops")
+    ops_block = spec["ops"] if "ops" in spec else None
     if not isinstance(ops_block, list):
         return
     literal: dict[str, list[Any]] = {}
     declared: list[tuple[str, str, SeedKey, Pairing]] = []
     for op in ops_block:
-        if not isinstance(op, dict):
+        head = read_entry_head(op)
+        if head is None:
             continue
-        op_kind = op.get("op")
-        data = op.get("data")
-        if op_kind == "DataOp" and isinstance(op.get("id"), str):
+        if head.op == "DataOp" and head.id is not None:
+            data = op["data"] if "data" in op else None
             if isinstance(data, list):
-                literal[op["id"]] = data
-        if op_kind not in ("LLMChatOp", "LambdaOp"):
+                literal[head.id] = data
+        if head.op not in ("LLMChatOp", "LambdaOp"):
             continue
-        field = "seed" if op_kind == "LambdaOp" else "rowwise_seed"
-        op_id = str(op.get("id"))
-        entry = op.get(field)
+        field = "seed" if head.op == "LambdaOp" else "rowwise_seed"
+        op_id = "" if head.id is None else head.id
+        entry = op[field] if field in op else None
         if not isinstance(entry, dict) or "key" not in entry:
             continue
-        seed = keyed_seed.read_key_seed(op_id, op_kind, field, entry)
-        declared.append((op_id, op_kind, seed.key, seed.pairing))
+        seed = keyed_seed.read_key_seed(op_id, head.op, field, entry)
+        declared.append((op_id, head.op, seed.key, seed.pairing))
     for op_id, op_kind, key, pairing in declared:
         values = inputs.get(key.node, literal.get(key.node))
         if values is None:
@@ -321,7 +361,7 @@ def check_keyed_seed_duplicates(
 
 
 def _compile_workflow(
-    spec: dict[str, Any],
+    workflow: _WorkflowSpec,
     scope: str,
     job_seed: int,
     *,
@@ -329,19 +369,12 @@ def _compile_workflow(
     round_number: int | None = None,
     template_ids: dict[str, str] | None = None,
 ) -> _YamlGraphSpec:
-    inputs_block = spec.get("inputs", {}) or {}
-    ops_block = spec.get("ops", []) or []
-    outputs_block = spec.get("outputs", []) or []
-
-    if not isinstance(inputs_block, dict):
-        raise ValueError("'inputs' must be a mapping of name -> list[str]")
-    if not isinstance(ops_block, list):
-        raise ValueError("'ops' must be a list")
-    if not isinstance(outputs_block, list):
-        raise ValueError("'outputs' must be a list")
+    ops_block = workflow.ops
+    outputs_block = workflow.outputs if workflow.outputs is not None else []
+    inputs_block = workflow.inputs if workflow.inputs is not None else {}
 
     inputs = _validate_inputs(inputs_block)
-    functions = parse_functions(spec.get("functions"))
+    functions = parse_functions(workflow.functions)
     unrolled = unroll_repeats(ops_block, set(inputs))
     expanded, cleared = expand_routers(unrolled.ops, unrolled.copied_routers)
     cleared = cleared | frozenset(cleared_ids)
@@ -462,16 +495,20 @@ def _parse_op_entry(entry: Any, idx: int, functions: WorkflowFunctions) -> OpEnt
     fields = spec.op_fields()
     if spec.uses:
         fields["code"] = functions.include(spec.uses, spec.id, spec.code)
+    config = fields["config"] if "config" in fields else {}
+    template = fields["rowwise_template"] if "rowwise_template" in fields else None
     return OpEntry(
         id=spec.id,
         op=spec.op,
         inputs=spec.inputs,
         fields=fields,
         max_iter=spec.max_iter,
+        rowwise_template=template if isinstance(template, str) else None,
+        config=config if isinstance(config, dict) else {},
     )
 
 
-def _entry_where(entry: dict[str, Any], idx: int) -> str:
+def _entry_where(entry: Any, idx: int) -> str:
     """Name an op entry by its id once it gives one, and by its index before."""
     user_id = entry.get("id")
     if isinstance(user_id, str) and user_id.strip():
