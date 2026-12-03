@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from lumilake import envs
+from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, as_output
 from lumilake_server.ops.util_ops import SubmittedFunction
@@ -547,13 +548,19 @@ def _run_inlined(body: str, row: str) -> str:
     payload = payload.replace(shout + "          return greeting.upper()", body)
     nodes = _build(payload).nodes.values()
     reply = next(n for n in nodes if n.task_type == "inference")
-    steps = reply.data_spec.model_dump(exclude_none=True)["template"]["options"][
-        "format"
-    ]["steps"]
-    function = next(s["function"] for s in steps if s.get("function"))
+    data = reply.data_spec
+    assert isinstance(data, GraphTemplateData)
+    options = data.template.options.format
+    step = next(step for step in options.steps or [] if step.function is not None)
+    function = step.function
+    assert function is not None
     local: dict[str, Any] = {}
     safe = {n: getattr(builtins, n) for n in lambda_runtime._SAFE_BUILTIN_BASE_NAMES}
-    exec(function, {"__builtins__": safe, "json": json, "re": re, "math": math}, local)
+    exec(
+        function,
+        {"__builtins__": safe, "json": json, "re": re, "math": math},
+        local,
+    )
     assert list(local) == ["adapt"]
     assert isinstance(result := local["adapt"]((row,)), str)
     return result
@@ -595,7 +602,10 @@ def test_inline_wrapper_and_shared_decoder_agree(value: Any) -> None:
     assert namespace["_decode"](value) == decode(value)
 
 
-def test_decoder_source_carries_no_import_the_inline_namespace_lacks() -> None:
-    tree = ast.parse(lambda_runtime.decoder_source())
-    assert not [node for node in tree.body if not isinstance(node, ast.FunctionDef)]
-    assert "_decode" in {f.name for f in tree.body if isinstance(f, ast.FunctionDef)}
+def test_decoder_source_is_the_functions_the_wrapper_inlines() -> None:
+    source = lambda_runtime.decoder_source()
+    tree = ast.parse(source)
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+    assert len(functions) == len(tree.body)
+    assert {f.name for f in functions} == lambda_runtime.decoder_names()
+    assert source == source.rstrip("\n") + "\n"
