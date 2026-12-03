@@ -852,6 +852,28 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == [7, 9]
 
 
+def test_forward_seed_without_a_path_reads_the_upstream_value_itself():
+    # A literal input's seed takes no ``path``: the round forwards it unchanged
+    # and the seed reads the producer's value itself.
+    seed_id = "s3"
+    subgraph = [
+        {
+            "id": "q8",
+            "op": "LLMChatOp",
+            "inputs": [seed_id],
+            "config": {"model": "m"},
+            "messages": [{"role": "user", "content": "x"}],
+            "rowwise_template": "{p}",
+            "rowwise_columns": [{"label": "p", "data": {"type": "list", "items": []}}],
+            "rowwise_seed": {"node": seed_id},
+        }
+    ]
+    configs = {seed_id: _llm_config(seed_id), "q8": _llm_config("q8")}
+    ops, inputs = forward_refs(subgraph, {seed_id: [{"output": 7}]}, configs, rows=1)
+    assert ops[0]["rowwise_seed"] == {"node": seed_id}
+    assert inputs == {seed_id: ["7"]}
+
+
 def test_forward_aligned_materializers_are_row_cardinality():
     # A forwarded round where News Report reads two materializers compiles as a
     # multi-row group: the materializer runtime nodes are aligned (not list),

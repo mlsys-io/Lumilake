@@ -574,7 +574,7 @@ def forward_refs(
         refs = SubgraphOpRefs.model_validate(op)
         for ref in refs.ref_entries():
             _bind_ref(ref, results, consumer, bind_explicit)
-        if refs.rowwise_seed is not None:
+        if isinstance(refs.rowwise_seed, _RefTableEntry):
             _bind_ref(refs.rowwise_seed, results, consumer, bind_explicit)
         ops.append(refs.model_dump(exclude_unset=True))
     ops.extend(materializers)
@@ -613,16 +613,17 @@ class _DataSpecRefs(BaseModel):
 class SubgraphOpRefs(BaseModel):
     """The ref-bearing fields of one subgraph op, read once.
 
-    A table entry that names both ``node`` and ``path`` is a reference; Pydantic's
-    smart union picks it over a plain column entry. Every other op key rides
-    along through ``extra="allow"`` and is dumped back unchanged.
+    A table entry or seed that names both ``node`` and ``path`` is a reference;
+    Pydantic's smart union picks it over a plain entry. A seed without a ``path``
+    reads a whole upstream list, so it stays a plain entry. Every other op key
+    rides along through ``extra="allow"`` and is dumped back unchanged.
     """
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
     aggregate_table: list[_RefTableEntry | _ColumnEntry] | None = None
     rowwise_columns: list[_RefTableEntry | _ColumnEntry] | None = None
-    rowwise_seed: _RefTableEntry | None = None
+    rowwise_seed: _RefTableEntry | _ColumnEntry | None = None
     data_spec: _DataSpecRefs | None = None
 
     def ref_entries(self) -> list[_RefTableEntry]:
