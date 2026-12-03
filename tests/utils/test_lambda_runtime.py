@@ -1,5 +1,6 @@
 """Submitted LambdaOp code is parsed by the server, never executed by it."""
 
+import ast
 import builtins
 import inspect
 import json
@@ -590,5 +591,11 @@ _VALUES += [{"table": "not json"}, {"df": json.dumps({"n": {"a": 1, "b": 2}})}]
 @pytest.mark.parametrize("value", _VALUES)
 def test_inline_wrapper_and_shared_decoder_agree(value: Any) -> None:
     namespace: dict[str, Any] = {"json": json}
-    exec(lambda_runtime.DECODER_SOURCE, namespace)
+    exec(lambda_runtime.decoder_source(), namespace)
     assert namespace["_decode"](value) == decode(value)
+
+
+def test_decoder_source_carries_no_import_the_inline_namespace_lacks() -> None:
+    tree = ast.parse(lambda_runtime.decoder_source())
+    assert not [node for node in tree.body if not isinstance(node, ast.FunctionDef)]
+    assert "_decode" in {f.name for f in tree.body if isinstance(f, ast.FunctionDef)}

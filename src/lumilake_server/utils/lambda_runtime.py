@@ -31,12 +31,14 @@ the server validates against.
 
 import ast
 import builtins
+import importlib.resources
 import json
 import math
 import re
 import symtable
 import types
 from collections.abc import Callable
+from functools import cache
 from typing import Any
 
 _SAFE_BUILTIN_BASE_NAMES = (
@@ -102,59 +104,25 @@ NAMESPACE_GLOBAL_NAMES = frozenset(("json", "re", "math", "Message", "ops"))
 
 _SOURCE_NAME = "<lambda_op>"
 
-# The same decode as ``lambda_task_helpers``, in the form FlowMesh's inline namespace
-# can evaluate; a test pins the two decoders to agree.
-DECODER_SOURCE = """\
-def _serialized_table(value):
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except:
-            return None
-    if (
-        isinstance(value, dict)
-        and list(value) == ["df"]
-        and isinstance(value["df"], str)
-    ):
-        try:
-            table = json.loads(value["df"])
-        except:
-            return None
-        if isinstance(table, dict):
-            return table
-    return None
 
+@cache
+def decoder_source() -> str:
+    """The inline decode functions, read from their module so lint reaches them.
 
-def _table_rows(table):
-    rows = {}
-    for name, column in table.items():
-        if isinstance(column, dict):
-            for index, value in column.items():
-                rows.setdefault(index, {})[name] = value
-    try:
-        indexes = sorted(rows, key=int)
-    except:
-        indexes = list(rows)
-    return [rows[index] for index in indexes]
-
-
-def _decode(value):
-    if isinstance(value, str):
-        try:
-            decoded = json.loads(value)
-        except:
-            return value
-        if isinstance(decoded, (dict, list)):
-            return _decode(decoded)
-        return value
-    if isinstance(value, dict):
-        table = _serialized_table(value)
-        if table is None and "table" in value:
-            table = _serialized_table(value["table"])
-        if table is not None:
-            return _table_rows(table)
-    return value
-"""
+    The module's own imports and docstring stay out: the wrapper runs in a
+    namespace that already binds ``json`` and has no import statement.
+    """
+    text = (
+        importlib.resources.files("lumilake_server.utils")
+        .joinpath("inline_decoder.py")
+        .read_text(encoding="utf-8")
+    )
+    tree = ast.parse(text)
+    return "\n\n".join(
+        ast.get_source_segment(text, node) or ""
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+    )
 
 
 def _top_level_bindings(code: str) -> set[str]:
@@ -185,7 +153,7 @@ def inline_lambda_source(code: str, fn_name: str) -> str:
         "    row = tuple(_decode(v) for v in args)\n"
         f"    value = {call}\n"
         "    return value if isinstance(value, str) else json.dumps(value)\n"
-        "\n\n" + DECODER_SOURCE + "\n\n" + src + "\n"
+        "\n\n" + decoder_source() + "\n\n" + src + "\n"
     )
 
 
@@ -427,7 +395,7 @@ def validate_inline_source(code: str, fn_name: str | None = None) -> str:
 
 def _inline_names() -> frozenset[str]:
     """The names the inline wrapper binds around the op's code."""
-    tree = ast.parse(DECODER_SOURCE)
+    tree = ast.parse(decoder_source())
     return frozenset(
         (
             "adapt",
