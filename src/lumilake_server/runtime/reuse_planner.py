@@ -19,6 +19,7 @@ from lumilake_server.data_specs import (
     DataFrame,
     NodeRead,
     PythonData,
+    PythonMode,
     parse_data_spec,
 )
 from lumilake_server.ops import KeyPaths, RecordKey
@@ -46,13 +47,12 @@ from lumilake_server.runtime.record_writer import (
     grouped_local_chat,
     input_nodes,
     input_values,
-    key_path,
     literal_rows,
-    logical_names,
     position_inputs,
     read_entry,
     reads_unversioned,
     realization,
+    resolve_plans,
     served_declared_keys,
     typed_row_step,
 )
@@ -113,7 +113,7 @@ class ReusePlan(BaseModel):
     outputs: dict[str, str] = Field(default_factory=dict)
     """Node id -> its output name, so a fully answered request rebuilds every
     hit output without the graph it planned from."""
-    key_paths: dict[str, str | Sequence[str]] = Field(default_factory=dict)
+    key_paths: dict[str, str | KeyPaths] = Field(default_factory=dict)
     """Node id -> the record-key path or paths it plans with, so a dispatched op
     keeps the key it inherited from a served input even after that input left
     the graph."""
@@ -155,21 +155,14 @@ class ReusePlanner:
         content_values: Mapping[str, NodeRecords] | None = None,
     ) -> tuple[ReusePlan, RuntimeGraph]:
         """Decide every op in topological order and return the graph to dispatch."""
-        names = logical_names(runtime_graph)
         decision = ReusePlan(outputs=runtime_graph.output_node_map.copy())
         misses: set[str] = set()
+        order = runtime_graph.topological_order()
         stored: dict[str, list[RecordEntry]] = {}
-        plans: dict[str, RecordPlan] = {}
+        plans = resolve_plans(runtime_graph, order)
         content = {} if content_values is None else content_values
         content_keys = set(content)
         for node_id in runtime_graph.topological_order(_seed_edges(runtime_graph)):
-            plans[node_id] = RecordPlan(
-                op=runtime_graph.nodes[node_id],
-                op_name=names.get(node_id, node_id),
-                key_path=key_path(runtime_graph, node_id, plans),
-                declared=runtime_graph.record_keys.get(node_id),
-                logical_names=names,
-            )
             plan = plans[node_id]
             if plan.key_path is not None:
                 decision.key_paths[node_id] = plan.key_path
@@ -380,7 +373,9 @@ def output_shape(plan: RecordPlan, path: str | None) -> OutputShape | None:
     if plan.op.task_type in _PROMPT_TASKS:
         return None
     spec = plan.op.data_spec
-    whole_list = isinstance(spec, PythonData) and spec.mode == "list" and not plan.keyed
+    whole_list = (
+        isinstance(spec, PythonData) and spec.mode is PythonMode.LIST and not plan.keyed
+    )
     if path is None or path == "items" or path == "":
         return OutputShape(whole_list=whole_list)
     field = _stored_path(path)
@@ -750,11 +745,6 @@ def _without_hits(runtime_graph: RuntimeGraph, plan: ReusePlan) -> RuntimeGraph:
     )
 
 
-def _declared_path(path: str | Sequence[str]) -> str | KeyPaths:
-    """A key path as ``RecordKey`` holds it: one string, or the paths in a tuple."""
-    return path if isinstance(path, str) else tuple(path)
-
-
 def _dispatch_record_keys(
     runtime_graph: RuntimeGraph, plan: ReusePlan, nodes: Mapping[str, RuntimeOp]
 ) -> dict[str, RecordKey]:
@@ -774,7 +764,7 @@ def _dispatch_record_keys(
             if node in plan.hits and plan.key_paths.get(node) is not None
         ]
         if len(served) == 1:
-            keys[node_id] = RecordKey(node=served[0], path=_declared_path(path))
+            keys[node_id] = RecordKey(node=served[0], path=path)
     return keys
 
 
@@ -877,9 +867,7 @@ def _content_input(records: ContentRecords) -> _Input:
     )
 
 
-def _literal_input(
-    values: Sequence[Any], key_path: str | Sequence[str] | None
-) -> _Input:
+def _literal_input(values: Sequence[Any], key_path: str | KeyPaths | None) -> _Input:
     """One literal rows list, named per value and keyed by the op's key path."""
     return _Input(
         named=RecordInput(

@@ -65,15 +65,14 @@ from lumilake_server.runtime.flowmesh_client import (
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
-from lumilake_server.runtime.record_store import row_key
 from lumilake_server.runtime.record_writer import (
     NodeRecords,
     RecordWriter,
     content_addressed,
-    record_values,
-    typed_row_step,
+    read_back_records,
 )
 from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.retrieval_key_check import key_problem
 from lumilake_server.runtime.reuse_planner import (
     ReusePlan,
     ReusePlanner,
@@ -100,6 +99,7 @@ from lumilake_server.schemas.progress import (
     RuntimeStatus,
 )
 from lumilake_server.utils.job_storage import ArchiveError, get_job_storage
+from lumilake_server.utils.retrieval_key import retrieval_key_column
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
@@ -413,31 +413,6 @@ def _sub_graph(runtime_graph: RuntimeGraph, node_ids: Sequence[str]) -> RuntimeG
         },
         op_names=runtime_graph.op_names.copy(),
     )
-
-
-def _read_back_records(
-    runtime_graph: RuntimeGraph,
-    node_task_map: Mapping[str, str],
-    results: Mapping[str, Any],
-) -> dict[str, NodeRecords]:
-    """One sub-run's finished values, shaped as a consumer reads them."""
-    records: dict[str, NodeRecords] = {}
-    for node_id, task_id in node_task_map.items():
-        response = results.get(task_id)
-        if response is None:
-            continue
-        values = record_values(response, typed_row_step(runtime_graph.nodes[node_id]))
-        key_path = runtime_graph.record_keys.get(node_id)
-        records[node_id] = NodeRecords(
-            keyed=key_path is not None,
-            values=values,
-            keys=(
-                [row_key(value, key_path.path) for value in values]
-                if key_path is not None
-                else None
-            ),
-        )
-    return records
 
 
 _TRANSIENT_FLOWMESH_STATUS = frozenset({502, 503, 504})
@@ -1621,6 +1596,25 @@ class FlowmeshRuntimeManager:
         )
         return result
 
+    def _assert_retrieval_key(
+        self,
+        runtime_graph: RuntimeGraph,
+        node_ids: list[str],
+        items: list[dict[str, Any]] | None,
+    ) -> None:
+        """Fail a keyed retrieval whose result breaks its declared key,
+        naming the op, the key column and both row positions of a repeat."""
+        for node_id in node_ids:
+            node = runtime_graph.nodes.get(node_id)
+            if node is None or node.task_type != "data_retrieval":
+                continue
+            column = retrieval_key_column(node.data_spec)
+            if column is None:
+                continue
+            problem = key_problem(node_id, items, column)
+            if problem is not None:
+                raise RuntimeError(problem)
+
     def _assert_rows_one(
         self,
         runtime_graph: RuntimeGraph,
@@ -1888,6 +1882,11 @@ class FlowmeshRuntimeManager:
                         )
                         self._assert_rows_one(
                             request_info.runtime_graph, node_id, task_result
+                        )
+                        self._assert_retrieval_key(
+                            request_info.runtime_graph,
+                            [node_id],
+                            _result_items(task_result),
                         )
                         if request_info.store_records:
                             stored_responses[tid] = task_result.model_dump(mode="json")
@@ -2202,12 +2201,16 @@ class FlowmeshRuntimeManager:
                 reason = self._task_failure_reason(task_id, node_task_map)
                 raise RuntimeError(f"unversioned read {node_id} failed{reason}")
             results[task_id] = await self._read_task_result(task_id)
+        for node_id, task_id in node_task_map.items():
+            self._assert_retrieval_key(
+                read_graph, [node_id], results[task_id].get("items")
+            )
         self._reuse_read_responses[request_info.request_id] = {
             node_id: (results[task_id], read_graph.output_paths.get(node_id))
             for node_id, task_id in node_task_map.items()
             if node_id in read_graph.output_node_map
         }
-        return _read_back_records(read_graph, node_task_map, results)
+        return read_back_records(read_graph, node_task_map, results)
 
     async def _aggregate_read_outputs(
         self, request_info: RequestInfo
@@ -2263,8 +2266,7 @@ class FlowmeshRuntimeManager:
         served: Mapping[str, NodeRecords] | None = None,
         content_nodes: Collection[str] = (),
     ) -> None:
-        """Write this batch's records once; an archive or keying error is
-        logged and the job continues."""
+        """Write this batch's records once; a write error never fails the job."""
         writer = RecordWriter(
             storage=get_job_storage(),
             enabled=request_info.store_records,

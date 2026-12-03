@@ -72,7 +72,7 @@ ops:
 
 ### Per-record store keys
 
-Any op may declare `key: {node, path}` to name its records' logical keys, so a job submitted with `store: true` writes one entry per key. `node` names an op or input of the workflow, and `path` drills into its rows; `path` may also name several paths, and the key is then the values at those paths in order, the way a join's composite `by` forms its key. A row-mode or `aligned` `LambdaOp`, a `ParseOp` or a one-row-in-one-row-out model op needs no declaration: it inherits its single keyed input's key by position, and one keyed on an input reads it from the literal column that input feeds it. A `list` `LambdaOp` decides how many records it has only by running, so on an unchanged resubmission it misses with the reason `records decided at run time` rather than probing keys its input never carried.
+Any op may declare `key: {node, path}` to name its records' logical keys, so a job submitted with `store: true` writes one entry per key instead of one for the whole op. `node` names an op or input of the workflow, and `path` drills into its rows; `path` may also name several paths, and the key is then the values at those paths in order, the way a join's composite `by` forms its key. A row-mode or `aligned` `LambdaOp`, a `ParseOp` or a one-row-in-one-row-out model op needs no declaration: it inherits its single keyed input's key by position, and one keyed on an input reads it from the literal column that input feeds it. An expand, a reduce and a join key their own records from their children, groups and `by` values; a `key:` on one is refused at submit. An op that is not one-to-one over rows (a `list` `LambdaOp`, or a list, pairs, regroup or reduce model op) decides how many records it has only by running, so an unchanged resubmission misses it with the reason `records decided at run time` when it declares `key:` on another node.
 
 ```yaml
   - id: Answer
@@ -414,6 +414,24 @@ A `LambdaOp` with `gpu` is placed on a GPU worker that advertises the `python` t
 
 When a job's input slices are coalesced into one workflow, the task runs their rows in sequence, so Lumilake coalesces only as many slices as keep `expected_runtime_s` times the rows within `timeout_s`; the rest run as separate copies of the workflow in the same batch. A slice whose row count is unknown before it runs is never coalesced.
 
+### DataRetrievalOp
+
+A retrieval may declare the record key of the rows it emits as `key: {column: <name>}`. The named column's value is each emitted row's record key, and a consumer reads it at `items.table.<name>` like any other column; a join's `by` and a keyed `rowwise_seed` read it there without a second key form. Without the declaration a row has no logical key, and a position is the only thing that names it.
+
+```yaml
+- id: Cases
+  op: DataRetrievalOp
+  data_spec:
+    type: lumid
+    mode: sql
+    template: SELECT case_id, text FROM cases ORDER BY case_id
+    key: {column: case_id}
+```
+
+The key is declared on a `sql` retrieval only, since only it emits one row per table row: an `s3` or `agent` retrieval is refused at submit. A submitted `key` naming no column, or naming more than a column, is refused at submit too.
+
+The key is checked when each retrieval task's result arrives. A row whose column is missing, a row whose key is null, and two rows carrying the same key each fail the job, naming the op, the key column and, for a repeat, both row positions within that task's batch; a table the check cannot read as a column table fails it too, since nothing can be checked on it. One retrieval emits one record per key, so a query that repeats a key must first group by it or declare a column that is unique. The check covers one task's result: a parametrized retrieval whose parameter rows are split across tasks is not checked across the tasks, so a key repeated in two slices of one run is not seen.
+
 ### RouterOp
 
 `RouterOp` partitions one source op's rows into named branches, one ordinary node per branch named `<id>.<branch>` that a consumer lists in `inputs:`. The first rule that matches wins; `match` is `contains`, `equals` or `empty`, optional `path` selects the field tested, and `default_branch` keeps unmatched rows. `error_branch: true` adds an `error` branch that receives the [failed records](#failed-records); every other branch skips them. Each branch is a list-mode `LambdaOp`, so a `path` walks its decoded row.
@@ -439,6 +457,13 @@ A first-input row carrying a failed record makes its output row that marker, and
 `on_missing` governs an attach source only and defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key the declared `cardinality` does not allow, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
 
 `row_key` (one dotted path or a list, naming every `by` path) goes with `cardinality: one_to_many` and lets the first input hold several rows per `by` key, each unique by its `row_key` value. Each keeps its own output row, and every further input's row for that key reaches all of them, under every `how`. An attach over the first input fills its own row; any other attach value reaches every row of its key. A duplicate `row_key` fails the job, and a marked first-input row passes through as its marker.
+
+- `null_fill` leaves out fields a further input or attach source does not carry and fails the job on a further-input key the first input lacks, an unpaired attach column, or a field two inputs disagree on.
+- `fail_row` marks the rows lacking a key instead of failing the job.
+
+A duplicate key and an attach length mismatch fail the job under either policy.
+
+`row_key` (one dotted path or a list, naming every `by` path) lets the first input hold several rows per `by` key, each unique by its `row_key` value. Each keeps its own output row, and every further input's row for that key reaches all of them. An attach over the first input fills its own row; any other attach value reaches every row of its key. A duplicate `row_key` fails the job, and a marked first-input row passes through as its marker. A stored broadcast join keys each output row by its `row_key` value, so rows sharing a `by` value keep their own records.
 
 ```yaml
 ops:

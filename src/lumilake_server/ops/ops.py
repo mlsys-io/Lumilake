@@ -72,8 +72,7 @@ class Op(ABC):
     inputs: list[AnyOp]
     registry: OpRegistry = OpRegistry()
     declared_id: str | None = None
-    """The id the workflow declared for this op, when it declared one; it
-    survives the graph's scope and slicing."""
+    """The id the workflow declared for this op, surviving scope and slicing."""
 
     @property
     def row_shape(self) -> RowShape:
@@ -100,6 +99,11 @@ class Op(ABC):
         """The input whose rows this op emits one output row per, or ``None``
         when the row count is not the input's."""
         return None
+
+    @property
+    def keys_own_records(self) -> bool:
+        """Whether the op gives each of its own records a key."""
+        return False
 
     def __init__(self, inputs: list[AnyOp] | None = None) -> None:
         self.id = unique_id()
