@@ -78,6 +78,40 @@ def test_rows_one_checks_its_bound() -> None:
     manager._assert_rows_one(runtime, node_id, DataRetrievalResult(items=[{}]))
 
 
+@pytest.mark.parametrize(
+    ("param", "inputs", "skips"),
+    [
+        ('node: "Symbols"\n          path: "items.output.s"', "[Stock, Symbols]", True),
+        ('node: "Stock"', "[Stock, Symbols]", False),
+        ("data: {type: list, items: [a, b]}", "[Stock, Symbols]", False),
+        ('node: "Stock"', "[Stock, Other]", False),
+    ],
+    ids=["upstream-node", "workflow-input", "literal", "unused-dependency"],
+)
+def test_the_skip_flag_follows_a_param_bound_to_an_upstream_node(
+    param: str, inputs: str, skips: bool
+) -> None:
+    doc = (
+        "name: skip\ninputs:\n  Stock: [NVDA]\nops:\n"
+        '  - id: "Symbols"\n    op: LambdaOp\n    mode: list\n    fn_name: symbols\n'
+        '    code: |\n      def symbols(items):\n          return [{"s": "NVDA"}]\n'
+        '  - id: "Other"\n    op: LambdaOp\n    mode: list\n    fn_name: other\n'
+        "    code: |\n      def other(items):\n          return []\n"
+        f'  - id: "Retrieve"\n    op: DataRetrievalOp\n    inputs: {inputs}\n'
+        "    data_spec:\n      type: lumid\n      mode: sql\n"
+        '      template: "SELECT a FROM t WHERE b = {s} ORDER BY a"\n'
+        "      params:\n        - label: s\n          " + param + "\n"
+    )
+    graph = Graph.from_json(parse_yaml_payload(doc)["skip"]["graph"])
+    runtime = RuntimeGraphBuilder().build(graph.compile(Stock=["NVDA"]))
+    (node,) = [n for n in runtime.nodes.values() if n.task_type == "data_retrieval"]
+    spec = node.to_flowmesh_node()["spec"]
+
+    assert ("skipWhenAllInputsEmpty" in spec) is skips
+    if skips:
+        assert spec["data"]["params"][0]["path"] == "value.items.output.s"
+
+
 @pytest.mark.parametrize("template", ["SELECT a FROM t", "SELECT a FROM t ORDER BY a"])
 def test_rows_table_carries_the_whole_result(template: str) -> None:
     runtime = RuntimeGraphBuilder().build(
