@@ -155,6 +155,7 @@ def _without_data_data_spec(
                     else _without_data(entry, logical_names)
                 )
                 for entry in item
+                if not (isinstance(entry, Mapping) and entry.get("role") == "served")
             ]
             continue
         kept[key] = _drop_literal_rows(_without_data(item, logical_names))
@@ -163,10 +164,11 @@ def _without_data_data_spec(
 
 def _without_values(entry: Mapping[str, Any], logical_names: Mapping[str, str]) -> Any:
     """A plan entry without the rows it reads, its node reference named by the
-    logical op."""
+    logical op so a sliced graph hashes the same."""
     kept: dict[str, Any] = {}
     for key, item in entry.items():
-        if key == "values":
+        if key == "values" or item is None:
+            # A plan's rows differ per run.
             continue
         if key == "node" and isinstance(item, str):
             kept[key] = logical_names.get(item, item)

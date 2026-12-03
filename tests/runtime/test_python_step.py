@@ -810,12 +810,11 @@ def test_wrapper_reduce_mode_groups_rows_in_first_appearance_order() -> None:
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": rows}]
     out = _run_wrapper(code, plan, {}, fn_name="best", mode=PythonMode.REDUCE, by="id")
     scores = [[row[0]["s"] for row in item["output"]] for item in out["items"]]
-    assert scores == [[7, 5], [9], [2], [3]]
+    assert scores == [[7, 5], [9], [3, 2]]
     assert [(item["key"], item["members"]) for item in out["items"]] == [
         ("p1", [0, 2, 5]),
         ("p2", [1]),
-        (1, [3]),
-        ("1", [4]),
+        ("1", [3, 4]),
     ]
 
 
@@ -1168,6 +1167,46 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
             PythonData(code="def f(i):\n    return i\n", fn_name="f", plan=too_many),
             _published_blobs(too_many),
         )
+
+
+def _materialize(spec: dict[str, Any], published: dict[str, Any], root: Path) -> Any:
+    """Run a generated step with its blobs written under ``root``."""
+    for blob in spec["blobs"]:
+        body = next(b for b in published.values() if b.sha256 == blob["sha256"])
+        target = root / blob["mountPath"].removeprefix("/mnt/blobs/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body.body)
+    namespace: dict[str, Any] = {}
+    exec(spec["code"].replace("/mnt/blobs", str(root)), namespace)
+    return namespace["main"]
+
+
+def test_a_stage_entry_inline_values_above_the_cutoff_are_mounted(
+    tmp_path: Path,
+) -> None:
+    """A served column reaches its step as a stage entry carrying inline values;
+    one above the inline cutoff travels in a mounted blob, so the dispatched
+    code does not grow with the values and, read at its declared path, the task
+    reads the same rows."""
+    ids = [f"row-{i}-" + "x" * 20 for i in range(100)]
+    plan = [ColumnPlanEntry(kind="stage", node="rows", path="id", values=ids)]
+    published = _published_blobs(plan)
+    spec = python_step.flowmesh_spec(
+        "step",
+        PythonData(code="def pick(i):\n    return i[0]\n", fn_name="pick", plan=plan),
+        published,
+    )
+
+    (mounted,) = [
+        blob
+        for blob in spec["blobs"]
+        if blob["mountPath"].startswith(python_step.LITERAL_MOUNT_ROOT)
+    ]
+    assert mounted["sha256"] in {blob.sha256 for blob in published.values()}
+    assert ids[0] not in spec["code"]
+
+    main = _materialize(spec, published, tmp_path / "blobs")
+    assert main({}) == {"items": [{"output": i, "value": i} for i in ids]}
 
 
 @pytest.mark.parametrize("bad", [1, "yes", 0.0])

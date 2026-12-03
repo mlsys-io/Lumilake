@@ -2,16 +2,24 @@
 already holds and dispatches the rest."""
 
 import asyncio
+import atexit
 import json
 import logging
+import posixpath
+import shutil
+import tempfile
 import threading
+from collections.abc import Callable, Mapping
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from flowmesh.models.result import PythonResult
+import yaml
+from flowmesh.models.result import DataRetrievalResult, PythonResult
+from flowmesh.models.tasks import TaskStatusPage
 
 from lumilake import envs
 from lumilake_server.common import GenerationConfig
@@ -43,6 +51,7 @@ from lumilake_server.runtime.record_store import (
     RecordSource,
     digest_of,
     entry_object_name,
+    is_marker,
 )
 from lumilake_server.runtime.record_writer import (
     Draft,
@@ -50,6 +59,7 @@ from lumilake_server.runtime.record_writer import (
     RecordWriter,
     read_entry,
     read_index,
+    resolve_plans,
 )
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.reuse_planner import (
@@ -167,13 +177,22 @@ async def _run(
     content_nodes: frozenset[str] = frozenset(),
     task_ids: dict[str, str] | None = None,
     items: dict[str, list[Any]] | None = None,
+    fail: Callable[[str, Mapping[str, Any]], str | None] | None = None,
 ) -> None:
-    """Write one job's finished tasks the way dispatch does; ``items`` are raw items."""
+    """Write one job's finished tasks the way dispatch does; ``items`` are raw
+    items, and ``fail`` names the records whose task failed, written as a marker
+    carrying the reason it returns."""
     graph = _runtime_graph(workflow) if graph is None else graph
+    names = _names(graph)
+    raw = items or {}
+    if fail is not None:
+        raw = {
+            n: [_markered(names[n], item, fail) for item in v] for n, v in raw.items()
+        }
     tasks = {
         f"task-{n}": {"items": [{"output": r} for r in v]} for n, v in results.items()
     }
-    tasks |= {f"task-{n}": {"items": v} for n, v in (items or {}).items()}
+    tasks |= {f"task-{n}": {"items": v} for n, v in raw.items()}
     await RecordWriter(storage=storage, enabled=True, logger=_LOG).write(
         job_id=job_id,
         member_job_ids=[job_id],
@@ -181,12 +200,26 @@ async def _run(
         runtime_graph=graph,
         node_task_map=task_ids
         or {
-            _node(graph, name): f"task-{name}" for name in {**results, **(items or {})}
+            node: f"task-{name}"
+            for node, name in names.items()
+            if name in {**results, **raw}
         },
         results=tasks,
         served=served,
         content_nodes=content_nodes,
     )
+
+
+def _markered(
+    op: str,
+    item: Mapping[str, Any],
+    fail: Callable[[str, Mapping[str, Any]], str | None],
+) -> Mapping[str, Any]:
+    """One task item with its output replaced by a marker when ``fail`` names it."""
+    reason = fail(op, item)
+    if reason is None:
+        return item
+    return {**item, "output": {"_fail": {"op": op, "reason": reason}}}
 
 
 def _reusing(graph: Any) -> RequestInfo:
@@ -232,6 +265,134 @@ def _planned(storage: InMemoryJobStorage, graph: Any, job_id="req-2", **kw: Any)
     return _planner(storage).plan(
         runtime_graph=graph, round_number=0, job_id=job_id, **kw
     )
+
+
+class _Cycle:
+    """One storage across the three runs a reuse test needs: a full run that
+    stores, a changed run that plans, computes its dispatched steps as a worker
+    does and stores, and an unchanged run that plans again."""
+
+    def __init__(self, storage: InMemoryJobStorage) -> None:
+        self.storage = storage
+        self.run = 0
+        self.items: dict[str, list[Any]] = {}
+
+    async def full(
+        self,
+        workflow: dict[str, Any],
+        fail: Callable[[str, Mapping[str, Any]], str | None] | None = None,
+    ) -> Any:
+        """Run 1: every python step of the workflow, run as its worker does over
+        its upstreams, written the way dispatch writes it. ``fail(op, item)``
+        names the records whose task failed, which the writer receives as a
+        marker carrying the reason it returns."""
+        self.run += 1
+        self.items = self._steps(_runtime_graph(workflow))
+        await self._write(_runtime_graph(workflow), workflow, fail=fail)
+        return self.plan(workflow)
+
+    def plan(self, workflow: dict[str, Any]) -> Any:
+        """Plan ``workflow`` against what the runs so far stored."""
+        return _planned(
+            self.storage, _runtime_graph(workflow), job_id=f"req-{self.run + 1}"
+        )
+
+    def serves(self, workflow: dict[str, Any], op: str, whole: bool = False) -> None:
+        """Assert the next plan answers ``op`` whole; ``whole`` adds that it
+        dispatches nothing."""
+        plan, dispatched = self.plan(workflow)
+        node = _node(_runtime_graph(workflow), op)
+        assert plan.hits.get(node), _decisions(plan)
+        assert node not in dispatched.nodes
+        if whole:
+            assert dispatched.nodes == {}
+
+    async def rerun(self, workflow: dict[str, Any]) -> Any:
+        """Run 2: plan, run every step the plan left in the graph over its
+        upstreams as its worker does, and store this run's own items under the
+        live keys."""
+        plan, dispatched = self.plan(workflow)
+        self.run += 1
+        items = self._steps(dispatched)
+        self.items |= items
+        await self._write(dispatched, workflow, writer_records(plan, {}))
+        return plan, dispatched, items
+
+    async def _write(
+        self,
+        graph: Any,
+        workflow: dict[str, Any],
+        served: dict[str, Any] | None = None,
+        fail: Callable[[str, Mapping[str, Any]], str | None] | None = None,
+    ) -> None:
+        await _run(
+            self.storage,
+            workflow,
+            {},
+            f"req-{self.run}",
+            graph=graph,
+            served=served,
+            items=self.items,
+            task_ids={node: f"task-{node}" for node in self.items},
+            fail=fail,
+        )
+
+    def _steps(self, graph: Any) -> dict[str, list[Any]]:
+        """Every python step of ``graph``, run in dependency order as its worker
+        does, by node id."""
+        ran: dict[str, list[Any]] = {}
+        for node in graph.topological_order():
+            if node not in graph.nodes:
+                continue
+            op = graph.nodes[node]
+            if not isinstance(op.data_spec, PythonData):
+                continue
+            upstreams = {dep: ran[dep] for dep in op.dependencies if dep in ran}
+            ran[node] = _run_step(op, upstreams)
+        return ran
+
+
+def _names(graph: Any) -> dict[str, str]:
+    """Each dispatched node's op name."""
+    return {node: graph.op_names.get(node, node) for node in graph.nodes}
+
+
+def _run_step(op: Any, inputs: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """Run one dispatched op's generated step as its worker does, over upstreams,
+    staging each upstream's items as a finished task reads them back."""
+    plan = op.data_spec.plan
+    blobs = [python_step.runtime_blob(), *python_step.literal_blobs(plan).values()]
+    spec = python_step.flowmesh_spec(
+        op.node_id, op.data_spec, {b.key: b for b in blobs}
+    )
+    for mounted in blobs:
+        relative = mounted.mount_path.removeprefix(_BLOBS_ROOT).lstrip("/")
+        path = _mount_root() / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(mounted.body)
+    staged: dict[str, str] = {}
+    for node, items in inputs.items():
+        directory = Path(tempfile.mkdtemp(dir=_mount_root()))
+        (directory / "results.json").write_text(
+            json.dumps({"task_id": "t", "result": {"items": items}})
+        )
+        staged[node] = str(directory)
+    namespace: dict[str, Any] = {}
+    exec(spec["code"].replace(_BLOBS_ROOT, str(_mount_root())), namespace)
+    return namespace["main"](staged)["items"]
+
+
+_BLOBS_ROOT = posixpath.dirname(python_step.TASK_RUNTIME_MOUNT)
+_MOUNT: dict[str, Path] = {}
+
+
+def _mount_root() -> Path:
+    """A mount root under the system temp dir for the blobs a generated step reads."""
+    if "root" not in _MOUNT:
+        root = Path(tempfile.mkdtemp(prefix="lumilake-step-mounts-"))
+        atexit.register(shutil.rmtree, root, True)
+        _MOUNT["root"] = root
+    return _MOUNT["root"]
 
 
 @pytest.mark.asyncio
@@ -807,12 +968,32 @@ def _lambda(op_id: str, src: list[str], fn: str, code: str) -> dict[str, Any]:
     return {"id": op_id, "op": "LambdaOp", "inputs": src, "fn_name": fn, "code": code}
 
 
+def _op(op_id: str, src: list[str], fn: str, code: str, mode: str) -> dict[str, Any]:
+    """One Lambda op in the given mode as YAML names it."""
+    return {**_lambda(op_id, src, fn, code), "mode": mode}
+
+
+def _pipeline(
+    name: str,
+    ops: list[dict[str, Any]],
+    output: str,
+    rows: list[str] | None = None,
+) -> dict[str, Any]:
+    """A one-input workflow whose ops are ``ops`` and whose output is ``output``."""
+    return {
+        "name": name,
+        "inputs": {"Rows": rows or ['{"id": "p1"}', '{"id": "p2"}']},
+        "ops": ops,
+        "outputs": [{"name": name, "ref": output}],
+    }
+
+
 _DECODE = "lambda c: [json.loads(v) for v in c[0]]"
-_NOTES = {**_lambda("Notes", ["Rows"], "notes", _DECODE), "mode": "row"}
-_NOTES["key"] = {"node": "Rows", "path": ["pid", "nctid"]}
+_NOTES = {**_op("Notes", ["Rows"], "notes", _DECODE, "row")}
+_NOTES |= {"key": {"node": "Rows", "path": ["pid", "nctid"]}}
 _NOTE = "lambda c: [r['note'] for r in c[0]]"
-_ASK = {**_lambda("Ask", ["Notes"], "ask", _NOTE), "mode": "row"}
-_ASK["key"] = {"node": "Notes", "path": "nctid"}
+_ASK = {**_op("Ask", ["Notes"], "ask", _NOTE, "row")}
+_ASK |= {"key": {"node": "Notes", "path": "nctid"}}
 
 
 def _ask(op: str, inputs: list[str], **fields: Any) -> dict[str, Any]:
@@ -943,6 +1124,88 @@ def _keyed_read_graph() -> Any:
         "outputs": [{"name": "answer", "ref": "Ask"}],
     }
     return _runtime_graph(workflow)
+
+
+_KEYED_TAG: dict[str, Any] = {
+    "name": "keyed-tag",
+    "ops": [
+        {
+            **_READ,
+            "data_spec": {
+                **_SQL,
+                "template": "SELECT case_id, t FROM cases ORDER BY case_id",
+                "key": {"column": "case_id"},
+            },
+        },
+        {
+            "id": "Tag",
+            "op": "LambdaOp",
+            "inputs": ["Read"],
+            "mode": "row",
+            "fn_name": "tag",
+            "code": (
+                "def tag(c):\n    import json\n"
+                "    return json.loads(c[0][0])['t'].upper()\n"
+            ),
+            "key": {"node": "Read", "path": "case_id"},
+        },
+    ],
+    "outputs": [{"name": "tag", "ref": "Tag"}],
+}
+
+
+def _keyed_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """A keyed retrieval's response, one table column set per row key."""
+    columns: dict[str, dict[str, str]] = {}
+    for position, row in enumerate(rows):
+        for name, value in row.items():
+            columns.setdefault(name, {})[str(position)] = value
+    return {"items": [{"table": {"df": json.dumps(columns)}}]}
+
+
+def _keyed_content(
+    read: str, rows: list[dict[str, Any]], *, per_row: bool = True
+) -> dict[str, Any]:
+    """A keyed read re-run, handing one item per record or one holding every one."""
+    return {
+        read: NodeRecords(
+            keyed=True,
+            values=rows,
+            keys=[r["case_id"] for r in rows],
+            items=(
+                [_keyed_table([row])["items"][0] for row in rows]
+                if per_row
+                else _keyed_table(rows)["items"]
+            ),
+        )
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_read_versions_its_consumer_per_row() -> None:
+    """A keyed retrieval is versioned per row, so a changed row's consumer
+    misses on that key alone while every other key's record still hits. A read
+    that hands one item holding every record keys none of them, so its reader is
+    computed whole rather than served from one row's identity."""
+    rows = [{"case_id": "c1", "t": "x"}, {"case_id": "c2", "t": "y"}]
+    changed = [rows[0], {"case_id": "c2", "t": "y!"}]
+    graph = _runtime_graph(_KEYED_TAG)
+    read = _node(graph, "Read")
+    storage = InMemoryJobStorage()
+    await _run(
+        storage,
+        _KEYED_TAG,
+        {"Tag": ["X", "Y"]},
+        "req-1",
+        items={"Read": _keyed_table(rows)["items"]},
+    )
+    plan, _ = _planned(storage, graph, content_values=_keyed_content(read, rows))
+    assert _decisions(plan)["Tag"] == ("hit", None), _decisions(plan)
+    plan, _ = _planned(storage, graph, content_values=_keyed_content(read, changed))
+    assert _decisions(plan)["Tag"] == ("miss", "partial records"), _decisions(plan)
+    whole = _keyed_content(read, changed, per_row=False)
+    plan, _ = _planned(storage, graph, content_values=whole)
+    assert _decisions(plan)["Tag"] == ("miss", "unkeyed row"), _decisions(plan)
 
 
 @pytest.mark.asyncio
@@ -1147,6 +1410,629 @@ async def test_a_read_with_an_upstream_stays_in_the_main_graph(
         _reusing(graph), Schedule({"w": [key, read]})
     )
     assert reads == {}
+
+
+def _tag_workflow(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """One keyed row step over a literal input, so its own step reads the rows."""
+    tag = _op("Tag", ["Rows"], "tag", "lambda c: c[0]['t'].upper()", "row")
+    tag["key"] = {"node": "Rows", "path": "id"}
+    return _pipeline("tag", [tag], "Tag", [json.dumps(row) for row in rows])
+
+
+@pytest.mark.asyncio
+async def test_a_partial_runs_spec_digest_equals_a_full_runs() -> None:
+    """A literal column's extra fields, and the served slot beside it, stay out of
+    one rule, so a partial run's op digests the same op a full run would."""
+    rows = [{"id": "a", "t": "x"}, {"id": "b", "t": "y"}]
+    amended = [rows[0], {"id": "b", "t": "y!"}]
+    storage = InMemoryJobStorage()
+    stored = _with_tag_entry(_tag_workflow(rows))
+    await _run(
+        storage,
+        _tag_workflow(rows),
+        {"Tag": ["X", "Y"]},
+        "req-1",
+        graph=stored,
+    )
+    graph = _with_tag_entry(_tag_workflow(amended))
+    tag = _node(graph, "Tag")
+    plan, dispatched = _planned(storage, graph)
+    assert _decisions(plan)["Tag"] == ("miss", "partial records"), _decisions(plan)
+    full = resolve_plans(graph, graph.topological_order())[tag].spec_digest
+    partial = resolve_plans(dispatched, dispatched.topological_order())[tag].spec_digest
+    assert partial == full
+
+
+def _with_tag_entry(workflow: dict[str, Any]) -> Any:
+    """The tag graph with a labelled, flattening literal entry a slot could clone."""
+    graph = _runtime_graph(workflow)
+    tag = _node(graph, "Tag")
+    spec = graph.nodes[tag].data_spec
+    assert isinstance(spec, PythonData)
+    entry = spec.plan[0].model_copy(update={"label": "v", "flatten": True})
+    graph.nodes[tag] = replace(
+        graph.nodes[tag], data_spec=spec.model_copy(update={"plan": [entry]})
+    )
+    return graph
+
+
+_REDUCE_OPS: list[dict[str, Any]] = [
+    {**_op("Tag", ["Rows"], "tag", "lambda row: row[0]", "row")}
+    | {"key": {"node": "Rows", "path": "id"}},
+    {
+        **_op(
+            "Rank", ["Tag"], "rank", "lambda rows: [r[0]['id'] for r in rows]", "reduce"
+        ),
+        "by": "patient",
+    },
+]
+_REDUCE_ROWS = [
+    {"id": "t1", "patient": "p1", "meta": {"p": 1}},
+    {"id": "t2", "patient": "p2", "meta": {"p": 2}},
+    {"id": "t3", "patient": "p3", "meta": {"p": 3}},
+]
+
+
+def _reduce_workflow(
+    rows: list[dict[str, Any]], by: str = "patient", changed: bool = False
+) -> dict[str, Any]:
+    """The reduce fixture over ``rows``, grouped by ``by``, with a per-row
+    literal list beside it so every column must stay at live width; ``changed``
+    alters the last literal, which changes one group's inputs alone."""
+    tag, rank = _REDUCE_OPS
+    weights = ["w1", "w2", "w3!"] if changed else ["w1", "w2", "w3"]
+    return _pipeline(
+        "reduce-reuse",
+        [
+            tag,
+            {"id": "Weights", "op": "DataOp", "inputs": [], "data": weights},
+            {**rank, "by": by, "inputs": ["Tag", "Weights"]},
+        ],
+        "Rank",
+        [json.dumps(row) for row in rows],
+    )
+
+
+@pytest.mark.parametrize("by", ["patient", "meta"])
+@pytest.mark.asyncio
+async def test_a_reduce_cycle_merges_one_changed_group(by: str) -> None:
+    """A reduce over a served input whose last per-row literal changes: run 2
+    recomputes that row's group only and emits every live group in group order,
+    so its output equals a full run's and it stores that group, and run 3 serves
+    the reduce whole. ``by`` spells a group key as a string and as an object,
+    which take different spelling paths, and the literal stays at live width
+    beside the served column. Covers findings 1, 4, 5 and 8."""
+    rows = _REDUCE_ROWS
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(_reduce_workflow(rows, by))
+    changed = _reduce_workflow(rows, by, changed=True)
+    plan, _, items = await cycle.rerun(changed)
+    rank_id = _node(_runtime_graph(_reduce_workflow(rows, by)), "Rank")
+    assert _decisions(plan)["Rank"] == ("miss", "partial group records"), _decisions(
+        plan
+    )
+    slots = plan.partial[rank_id].groups
+    assert slots is not None
+    assert [slot.served is not None for slot in slots] == [True, True, False]
+    full_graph = _runtime_graph(changed)
+    tag_id = _node(full_graph, "Tag")
+    full = _run_step(
+        full_graph.nodes[rank_id],
+        {tag_id: _run_step(full_graph.nodes[tag_id], {})},
+    )
+    assert [(item["key"], item["output"]) for item in items[rank_id]] == [
+        (item["key"], item["output"]) for item in full
+    ]
+    cycle.serves(changed, "Rank")
+    moved = [*rows[:2], {**rows[2], "id": "t3b"}]
+    plan, _ = _planned(
+        cycle.storage, _runtime_graph(_reduce_workflow(moved, by, changed=True))
+    )
+    assert _decisions(plan)["Rank"] == ("miss", "input dispatched"), _decisions(plan)
+
+
+@pytest.mark.parametrize("variant", ["changed_parent", "empty_parent"])
+@pytest.mark.asyncio
+async def test_an_expand_cycle_decides_each_parent(variant: str) -> None:
+    """Two expand cycle variants. A changed parent's row is partially served, so
+    the expand misses whole as an upstream miss and a third run over the same
+    rows answers it: the level-by-level limit beside the expand's hit path. A
+    parent that expands to nothing is served on an unchanged rerun instead."""
+    if variant == "changed_parent":
+        rows = ['{"id": "p1"}', '{"id": "p2"}']
+        changed = ['{"id": "p1"}', '{"id": "p2", "v": 2}']
+        cycle = _Cycle(InMemoryJobStorage())
+        await cycle.full(_expand_workflow(rows))
+        plan, _, _ = await cycle.rerun(_expand_workflow(changed))
+        assert _decisions(plan)["Split"] == ("miss", "upstream miss"), _decisions(plan)
+        cycle.serves(_expand_workflow(changed), "Split")
+        return
+    workflow = _expand_workflow(
+        children="[] if row[0]['id'] == 'p2' else row[0]['id'] + 'a'"
+    )
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(workflow)
+    cycle.serves(workflow, "Split", whole=True)
+
+
+@pytest.mark.asyncio
+async def test_an_expand_a_chat_reads_serves_it_its_children() -> None:
+    """A chat reads an expand's children one scalar per prompt row, so the expand
+    is served whole and the dispatched chat carries those stored children."""
+    workflow = _expand_workflow()
+    workflow["ops"].append(
+        _ask(
+            "LLMChatOp",
+            ["Split"],
+            messages=[_SPEAK],
+            rowwise_template="{v}",
+            rowwise_columns=[{"label": "v", "node": "Split", "path": "items.output"}],
+        )
+        | {"id": "Ask"}
+    )
+    workflow["outputs"] = [{"name": "split", "ref": "Ask"}]
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(workflow)
+    plan, dispatched = cycle.plan(workflow)
+    assert _decisions(plan)["Split"] == ("hit", None), _decisions(plan)
+    graph = _runtime_graph(workflow)
+    assert _node(graph, "Split") not in dispatched.nodes
+    spec = dispatched.nodes[_node(graph, "Ask")].data_spec
+    assert spec.columns[0].data.items == ["p1a", "p1b", "p2a", "p2b"]
+
+
+@pytest.mark.asyncio
+async def test_an_expand_cycle_keys_by_its_parent_beside_a_served_list() -> None:
+    """An expand reading a keyed parent and an unkeyed whole-op list keys its
+    children under that parent while the list is served and the parent reruns,
+    so its next run answers those children instead of missing an unkeyed parent."""
+    workflow = _expand_workflow(fixed=True)
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(workflow)
+    changed = _expand_workflow(['{"id": "p1"}', '{"id": "p2", "v": 2}'], fixed=True)
+    plan, _, _ = await cycle.rerun(changed)
+    assert _decisions(plan)["Fill"] == ("miss", "partial records"), _decisions(plan)
+    assert _decisions(plan)["Const"] == ("hit", None), _decisions(plan)
+    cycle.serves(changed, "Split")
+
+
+@pytest.mark.asyncio
+async def test_a_row_cycle_stores_every_record_and_a_third_run_hits() -> None:
+    """A row op whose two live keys miss in the middle: run 2 computes just those
+    and writes every key, so run 3 serves the op whole. Covers finding 4."""
+    rows = [
+        {"id": "a", "t": "x"},
+        {"id": "b", "t": "y"},
+        {"id": "c", "t": "z"},
+    ]
+    amended = [rows[0], {"id": "b", "t": "y!"}, {"id": "c", "t": "z!"}]
+    cycle, workflow = _Cycle(InMemoryJobStorage()), _tag_workflow(amended)
+    await cycle.full(_tag_workflow(rows))
+    plan, _, items = await cycle.rerun(workflow)
+    assert _decisions(plan)["Tag"] == ("miss", "partial records"), _decisions(plan)
+    stored = [_stored_entry(cycle.storage, "req-2", "Tag", r) for r in "abc"]
+    tag = _node(_runtime_graph(workflow), "Tag")
+    assert {item["key"] for item in items[tag]} == {"a", "b", "c"}
+    full = _run_step(_runtime_graph(workflow).nodes[tag], {})
+    by_key = {str(entry.address.record): entry.value for entry in stored}
+    assert [by_key[record] for record in sorted(by_key)] == [
+        item["value"] for item in full
+    ]
+    cycle.serves(workflow, "Tag", whole=True)
+
+
+def _parse_chain_workflow(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """A keyed row step's text through a parse step and a scoring row step, so
+    the chain below a partially served row step is keyed only by inheritance."""
+    text = "def text(c):\n    return c[0]['payload']\n"
+    score = "def score(c):\n    return str(c[0]['n'] * 10)\n"
+    ops = [
+        {**_lambda("Texts", ["Rows"], "text", text), "key": _ROWS_KEY},
+        {"id": "Parsed", "op": "ParseOp", "inputs": ["Texts"]},
+        {**_lambda("Score", ["Parsed"], "score", score), "mode": "row"},
+    ]
+    return _pipeline(
+        "parse-chain",
+        ops,
+        "Score",
+        [json.dumps({"id": row["id"], "payload": row["payload"]}) for row in rows],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chain_below_a_partially_served_row_step_serves_on_a_third_run() -> (
+    None
+):
+    """One row fails in run 1 and is fixed in run 2, so run 2's row step is
+    partially served; the parse and row steps below it store their records
+    under the keys they inherit, exactly as a full run writes them, so run 3
+    serves the whole chain."""
+    rows = [
+        {"id": "s1", "payload": '{"n": 1}'},
+        {"id": "s2", "payload": '{"n": 2}'},
+        {"id": "s3", "payload": "not-json"},
+        {"id": "s4", "payload": '{"n": 4}'},
+    ]
+    fixed = [*rows[:2], {"id": "s3", "payload": '{"n": 3}'}, rows[3]]
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(_parse_chain_workflow(rows))
+    plan, _, _ = await cycle.rerun(_parse_chain_workflow(fixed))
+    assert _decisions(plan)["Texts"] == ("miss", "partial records"), _decisions(plan)
+    for op in ("Parsed", "Score"):
+        index = read_index(cycle.storage, "req-2")
+        assert index is not None
+        assert {e.record for e in index.entries if e.op == op} == {
+            "s1",
+            "s2",
+            "s3",
+            "s4",
+        }
+    again, _ = cycle.plan(_parse_chain_workflow(fixed))
+    assert _decisions(again) == {
+        "Texts": ("hit", None),
+        "Parsed": ("hit", None),
+        "Score": ("hit", None),
+    }, _decisions(again)
+
+
+@pytest.mark.parametrize("make", ["reduce", "expand", "empty_expand", "unkeyed_expand"])
+@pytest.mark.asyncio
+async def test_a_served_reduce_or_expand_output_is_one_whole_run_value(
+    make: str, monkeypatch: pytest.MonkeyPatch, job_storage: InMemoryJobStorage
+) -> None:
+    """A reduce or expand that is also the workflow output stores one record per
+    group, child or parent, yet a whole run archives it as one value over all of
+    them. A run the store answers completely rebuilds exactly that one value, so
+    the output merge finds one value where a full run produces one, whether the
+    records are groups, children, an unkeyed parent's children or a parent that
+    expanded to nothing."""
+    workflow = (
+        _expand_workflow(children="[] if row[0]['id'] == 'p2' else row[0]['id'] + 'a'")
+        if make == "empty_expand"
+        else _reduce_workflow(_REDUCE_ROWS) if make == "reduce" else _expand_workflow()
+    )
+    if make == "unkeyed_expand":
+        del workflow["ops"][0]["key"]
+    graph = _runtime_graph(workflow)
+    cycle = _Cycle(job_storage)
+    await cycle.full(workflow)
+    (output,) = graph.output_node_map
+
+    async def _never(*_: Any) -> tuple[str, list[str]]:
+        raise AssertionError("an all-hit request must submit nothing")
+
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_submit_workflow", _never)
+    answers = await FlowmeshRuntimeManager().process_request(
+        _reusing(graph), Schedule(worker_assignment={"w": list(graph.nodes)}), ["w"]
+    )
+    whole = [item["output"] for item in cycle.items[output]]
+    assert answers["flat_outputs"] == {output: [json.dumps(whole)]}
+
+
+@pytest.mark.parametrize("make", ["reduce", "expand"])
+@pytest.mark.asyncio
+async def test_an_items_output_of_a_whole_run_op_runs(make: str) -> None:
+    """An output that names the whole item archives every item as a whole run
+    emits it, envelope and all, which no stored value holds, so the op runs."""
+    workflow = (
+        _reduce_workflow(_REDUCE_ROWS) if make == "reduce" else _expand_workflow()
+    )
+    workflow["outputs"][0]["path"] = "items"
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(workflow)
+    plan, dispatched = cycle.plan(workflow)
+    output = _node(_runtime_graph(workflow), "Rank" if make == "reduce" else "Split")
+    assert output in dispatched.nodes
+    assert _decisions(plan)[_names(_runtime_graph(workflow))[output]] == (
+        "miss",
+        "value not servable",
+    )
+
+
+def _collected_reduce_workflow(changed: bool = False) -> dict[str, Any]:
+    """The reduce fixture with a list-mode collector above it as the output, so
+    a live reader reads the partially served reduce's every group."""
+    workflow = _reduce_workflow(_REDUCE_ROWS, changed=changed)
+    collect = _lambda(
+        "Collect",
+        ["Rank"],
+        "collect",
+        "def collect(c):\n    return ['<'.join(map(str, c[0]))]\n",
+    ) | {"mode": "list"}
+    return {
+        **workflow,
+        "ops": [*workflow["ops"], collect],
+        "outputs": [{"name": "collected", "ref": "Collect"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_collector_above_a_partially_served_reduce_serves_a_third_run() -> None:
+    """A list-mode collector reads every group of a reduce its run only partly
+    serves; the served groups' stored entries answer the collector's column at
+    their positions, so it computes, and the next run serves the collector
+    instead of truncating its input and reporting a partial reduce again."""
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(_collected_reduce_workflow())
+    plan, dispatched, items = await cycle.rerun(_collected_reduce_workflow(True))
+    assert _decisions(plan)["Rank"] == ("miss", "partial group records"), _decisions(
+        plan
+    )
+    graph = _runtime_graph(_collected_reduce_workflow(True))
+    (whole,) = [item["output"] for item in items[_node(graph, "Collect")]]
+    assert whole.count("<") == 2 and whole.startswith("['t1']")
+    stored = _stored_entry(cycle.storage, "req-2", "Collect", None)
+    assert stored.value == [whole]
+    again, served = cycle.plan(_collected_reduce_workflow(True))
+    assert _decisions(again)["Collect"] == ("hit", None), _decisions(again)
+    assert served.nodes == {}
+
+
+@pytest.mark.parametrize(
+    ("make", "served"),
+    [("expand_reduce", ["Split", "Fold"]), ("unkeyed", ["Rank"])],
+)
+@pytest.mark.asyncio
+async def test_an_unchanged_reduce_over_a_mixed_input_serves(
+    make: str, served: list[str]
+) -> None:
+    """An unchanged replay serves a reduce that reads a mixed input: an expand the
+    store answers whole is its stored source, so it decides its groups rather than
+    missing as ``input dispatched``, and a reduce whose group reads an unkeyed
+    value beside its keyed rows serves too because the planner names the group's
+    inputs the way the writer does. Covers findings 2 and 6."""
+    workflow = (
+        _expand_reduce_workflow()
+        if make == "expand_reduce"
+        else _reduce_unkeyed_workflow()
+    )
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(workflow)
+    for op in served:
+        cycle.serves(workflow, op)
+
+
+def _expand_reduce_workflow() -> dict[str, Any]:
+    """A keyed row step, an expand over it, and a reduce that groups the children
+    by each child's own ``parent`` field."""
+    fill, split = _expand_workflow()["ops"]
+    split = {
+        **split,
+        "code": "lambda row: [{'parent': row[0]['id'], 'x': s} for s in 'ab']",
+    }
+    fold = _lambda("Fold", ["Split"], "fold", "lambda rows: [r[0] for r in rows]")
+    fold |= {"mode": "reduce", "by": "parent"}
+    return _pipeline("expand-reduce", [fill, split, fold], "Fold")
+
+
+def _reduce_unkeyed_workflow() -> dict[str, Any]:
+    """A keyed row step whose two rows share a group, a whole-op list step, and a
+    reduce that groups the keyed input and reads the whole-op value as an
+    unkeyed input."""
+    tag, rank = _REDUCE_OPS
+    globals_op = _op("Globals", ["Rows"], "globs", "lambda c: [len(c[0])]", "list")
+    rank = {**rank, "inputs": ["Tag", "Globals"]}
+    rows = [{"id": "t1", "patient": "p1"}, {"id": "t2", "patient": "p1"}]
+    return _pipeline(
+        "reduce-unkeyed", [globals_op, tag, rank], "Rank", [json.dumps(r) for r in rows]
+    )
+
+
+_SLOTS = [{"children", "parent"}, {"parent"}]
+
+
+def _fails_p2_group(name: str, item: Mapping[str, Any]) -> str | None:
+    """Fail the reduce group keyed ``p2``."""
+    return "boom" if (name, item.get("key")) == ("Rank", "p2") else None
+
+
+def _fails_p2_child(name: str, item: Mapping[str, Any]) -> str | None:
+    """Fail the expand's second child under the ``p2`` parent."""
+    return (
+        "boom"
+        if (name, item.get("parent"), item.get("child")) == ("Split", 1, 1)
+        else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("op", "record", "reason", "fail", "slots"),
+    [
+        ("Rank", "p2", "partial group records", _fails_p2_group, None),
+        ("Split", "p2\x1f1", "partial children", _fails_p2_child, _SLOTS),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_failed_record_is_recomputed_and_then_served(
+    op: str,
+    record: str,
+    reason: str,
+    fail: Callable[[str, Mapping[str, Any]], str | None],
+    slots: list[set[str]] | None,
+) -> None:
+    """A reduce group and an expand child whose task fails in run 1 are stored as
+    markers, so run 2 recomputes each; the computed value lands under the success
+    key, so run 3 serves the op whole."""
+    workflow = _reduce_workflow(_REDUCE_ROWS) if slots is None else _expand_workflow()
+    cycle = _Cycle(InMemoryJobStorage())
+    await cycle.full(workflow, fail=fail)
+    assert is_marker(_stored_entry(cycle.storage, "req-1", op, record).value)
+    plan, dispatched, _ = await cycle.rerun(workflow)
+    assert _decisions(plan)[op] == ("miss", reason), _decisions(plan)
+    spec = dispatched.nodes[_node(_runtime_graph(workflow), op)].data_spec
+    assert isinstance(spec, PythonData)
+    if slots is not None:
+        assert [set(slot) for slot in spec.plan[-1].values or []] == slots
+    stored = _stored_entry(cycle.storage, "req-2", op, record)
+    assert not is_marker(stored.value), stored.value
+    cycle.serves(workflow, op)
+
+
+def _stored_entry(
+    storage: InMemoryJobStorage, job_id: str, op: str, record: str | None
+) -> RecordEntry:
+    """One job's stored entry for one record."""
+    index = read_index(storage, job_id)
+    assert index is not None
+    (found,) = index.find(op=op, record=record, round_number=0)
+    entry = read_entry(storage, found.digest)
+    assert entry is not None
+    return entry
+
+
+def _expand_workflow(
+    rows: list[str] | None = None,
+    fixed: bool = False,
+    children: str = "row[0]['id'] + 'b'",
+) -> dict[str, Any]:
+    """A keyed row step read by an expand that splits every row into two children;
+    ``fixed`` adds an unkeyed whole-op list beside the parent, and ``children``
+    builds each child."""
+    fill = _op("Fill", ["Rows"], "fill", "lambda row: row[0]", "row")
+    fill["key"] = {"node": "Rows", "path": "id"}
+    split = _op(
+        "Split",
+        ["Fill"],
+        "split",
+        f"lambda row: [row[0]['id'] + 'a', {children}]",
+        "expand",
+    )
+    if not fixed:
+        return _pipeline("expand-reuse", [fill, split], "Split", rows)
+    const = _op("Const", ["Fixed"], "const", "lambda c: [len(c)]", "list")
+    split |= {"inputs": ["Fill", "Const"], "fn_name": "split2"}
+    workflow = _pipeline("expand-reuse", [const, fill, split], "Split", rows)
+    workflow["inputs"]["Fixed"] = ["1", "2"]
+    return workflow
+
+
+def _read_cycle_workflow(rows: list[str]) -> Any:
+    """A keyed unversioned read whose one item holds a whole column table,
+    feeding an expand of the table's rows, then a row step."""
+    read = {
+        "id": "Read",
+        "op": "DataRetrievalOp",
+        "data_spec": {**_SQL, "key": {"column": "id"}},
+    }
+    split = _op(
+        "Split", ["Read"], "split", "def split(value):\n    return value[0]\n", "expand"
+    )
+    tag = _op("Tag", ["Split"], "tag", "lambda c: c[0]['t'].upper()", "row")
+    return _pipeline("read-cycle", [read, split, tag], "Tag", rows)
+
+
+def _read_items(rows: list[dict[str, Any]], per_row: bool) -> list[dict[str, Any]]:
+    """A retrieval's task items: one per record, or one holding the whole table."""
+    if not per_row:
+        return _keyed_table(rows)["items"]
+    return [_keyed_table([row])["items"][0] for row in rows]
+
+
+@pytest.mark.parametrize("per_row", [False, True])
+@pytest.mark.asyncio
+async def test_a_read_a_reusing_job_reruns_feeds_an_expand(
+    monkeypatch: pytest.MonkeyPatch, job_storage: InMemoryJobStorage, per_row: bool
+) -> None:
+    """An unversioned read a reusing job re-runs hands its expand the items a full
+    run gives it. Its children are served only when it hands one item per record:
+    then an unchanged run serves them and a changed row re-expands that parent.
+    One item holding every record leaves the children unserved, so a run that
+    changes any row re-expands the whole table instead of serving a stale one,
+    and each recomputed child reaches the row step as its new value."""
+    graph = _runtime_graph(_read_cycle_workflow([]))
+    read, split, tag = (_node(graph, name) for name in ("Read", "Split", "Tag"))
+    state: dict[str, Any] = {"rows": [], "column": None, "done": {}, "graph": graph}
+
+    async def _submit(_self: Any, task_yaml: str, _id: str) -> tuple[str, list[str]]:
+        nodes = [n["name"] for n in yaml.safe_load(task_yaml)["spec"]["graph"]["nodes"]]
+        for node in nodes:
+            op = state["graph"].nodes[node]
+            steps = getattr(op.data_spec, "plan", [])
+            stages = [e.node for e in steps if e.kind == "stage" and not e.values]
+            items = (
+                _read_items(state["rows"], per_row)
+                if node == read
+                else _run_step(op, {n: state["done"][n] for n in stages})
+            )
+            state["done"][node] = items
+            state[f"task-{node}"] = {"items": items}
+        return f"wf-{len(nodes)}", [f"task-{n}" for n in nodes]
+
+    async def _retrieve(task_id: str) -> DataRetrievalResult:
+        return DataRetrievalResult.model_validate(state[task_id])
+
+    async def _done(_self: Any, status: dict[str, str], _id: str) -> bool:
+        status.update(dict.fromkeys(status, "DONE"))
+        return True
+
+    async def _statuses(_self: Any, workflow_id: str, **_: Any) -> Any:
+        rows = [
+            {"task_id": t, "status": "DONE", "graph_node_name": t[5:]}
+            for t in state
+            if t.startswith("task-")
+        ]
+        return TaskStatusPage(rows=rows, next_cursor="0")
+
+    fm = SimpleNamespace(results=SimpleNamespace(retrieve=_retrieve))
+    build = FlowmeshRuntimeManager._build_task_spec
+
+    async def _build(self: Any, info: Any, planned: Any, schedule: Any = None):
+        if split in planned.nodes:
+            state["column"] = planned.nodes[split].data_spec.plan[0].values
+            state["graph"] = planned
+        return await build(self, info, planned, schedule)
+
+    for name, value in (
+        ("_build_task_spec", _build),
+        ("_submit_workflow", _submit),
+        ("update_task_status", _done),
+        ("fetch_workflow_task_statuses", _statuses),
+        ("fm", property(lambda _self: fm)),
+    ):
+        monkeypatch.setattr(FlowmeshRuntimeManager, name, value)
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.0)
+
+    async def once(rows: list[dict[str, Any]], job: str, reuse: bool):
+        state["rows"], state["done"], state["graph"] = rows, {}, graph
+        info = _reusing(graph)
+        info.request_id, info.member_reuse = job, {job: reuse}
+        info.reuse_records = reuse
+        info.runtime_graph = graph
+        out = await FlowmeshRuntimeManager().process_request(
+            info, Schedule({"w": list(graph.nodes)}), ["w"]
+        )
+        return {d.op: (d.decision, d.reason) for d in out["reuse_decisions"]}
+
+    def computed(op: str) -> list[Any]:
+        return [
+            i["output"]["t"]
+            for i in state[f"task-{op}"]["items"]
+            if not i.get("served")
+        ]
+
+    rows = [{"id": "a1", "t": "x"}, {"id": "a2", "t": "x"}]
+    await once(rows, "req-1", False)
+    assert {i["parent"] for i in state[f"task-{split}"]["items"]} == (
+        {0, 1} if per_row else {0}
+    )
+    index = read_index(job_storage, "req-1")
+    assert index is not None
+    stored = {e.record for e in index.entries if e.op == "Split"}
+    if per_row:
+        assert stored == {"a1\x1f0", "a1\x1fcount", "a2\x1f0", "a2\x1fcount"}
+    else:
+        assert stored == set()
+    assert (await once(rows, "req-2", True))["Split"] == (
+        ("hit", None) if per_row else ("miss", "unkeyed row")
+    )
+    changed = [rows[0], {"id": "a2", "t": "z"}]
+    plan = await once(changed, "req-3", True)
+    assert state["column"] == _read_items(changed, per_row)
+    assert plan["Split"] == (
+        ("miss", "partial children") if per_row else ("miss", "unkeyed row")
+    )
+    assert computed(split) == (["z"] if per_row else ["x", "z"])
+    assert sorted(i["output"] for i in state[f"task-{tag}"]["items"]) == ["X", "Z"]
 
 
 @pytest.mark.asyncio

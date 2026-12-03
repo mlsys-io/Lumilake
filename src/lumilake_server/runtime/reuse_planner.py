@@ -18,12 +18,15 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     DataFrame,
     NodeRead,
+    PlanRole,
     PythonData,
     PythonMode,
     parse_data_spec,
 )
 from lumilake_server.ops import KeyPaths, RecordKey
+from lumilake_server.runtime import python_step
 from lumilake_server.runtime.lambda_task_helpers import items_column
+from lumilake_server.runtime.record_keys import child_count_key, child_key
 from lumilake_server.runtime.record_store import (
     EffectVersions,
     RecordAddress,
@@ -35,6 +38,7 @@ from lumilake_server.runtime.record_store import (
     digest_of,
     entry_digest,
     is_marker,
+    key_text,
     row_key,
 )
 from lumilake_server.runtime.record_writer import (
@@ -43,7 +47,7 @@ from lumilake_server.runtime.record_writer import (
     RecordPlan,
     _decoded,
     _one_to_one,
-    content_value,
+    content_input,
     grouped_local_chat,
     input_nodes,
     input_values,
@@ -54,6 +58,7 @@ from lumilake_server.runtime.record_writer import (
     realization,
     resolve_plans,
     served_declared_keys,
+    split_inputs,
     typed_row_step,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -61,9 +66,31 @@ from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.schemas.record import DecisionState, OpDecision
 from lumilake_server.utils.job_storage import JobStorage
 
+_PLACEABLE_MODES = frozenset({None, PythonMode.ROW, PythonMode.PARSE})
+"""A python step's modes whose rows a merge step can place back by key."""
+
 _SERVED_TASKS = frozenset({"python", "inference", "classification", "embedding"})
 """Task types whose stored value a served op carries whole; an api, diffusion
 or fetch task archives its value as an artifact instead."""
+
+_MISSED = "\x00lumilake-missed"
+"""The slot a partially served op's dispatched run fills; the merge step reads
+it back as the position of a computed row."""
+
+
+def _served_entry(values: list[Any]) -> ColumnPlanEntry:
+    """The slot list a partial run reads back: one entry, its own literal, so no
+    plan entry clones a stage reference into a data column."""
+    return ColumnPlanEntry(kind="literal", role=PlanRole.SERVED, values=values)
+
+
+def _partially_servable(plan: RecordPlan) -> bool:
+    """Whether an op can run on only its missed records and be merged back: a
+    keyed one-to-one python step, whose rows a merge step can place by key."""
+    if not plan.keyed or plan.op.task_type != PYTHON_TASK_TYPE:
+        return False
+    spec = plan.op.data_spec
+    return isinstance(spec, PythonData) and spec.mode in _PLACEABLE_MODES
 
 
 @dataclass(frozen=True)
@@ -73,10 +100,16 @@ class OutputShape:
     path: str | None = None
     """The stored value's own field to archive, when the output names one."""
     whole_list: bool = False
+    """An unkeyed list-mode output stores every item as its one record; a hit
+    that finds a keyed record or a value that is not a list is not that shape,
+    so it runs."""
+    whole_run: bool = False
+    """A list, reduce or expand emits one value over all its records, whatever
+    records the store holds, so a hit rebuilds that one value."""
 
     def archived(self, values: Sequence[Any]) -> list[str]:
         selected = [_value_at_path(value, self.path) for value in values]
-        if self.whole_list:
+        if self.whole_run:
             return [_output_text(selected)]
         return [_output_text(value) for value in selected]
 
@@ -97,9 +130,63 @@ class ContentRecords(BaseModel):
     keyed: bool = False
     values: list[Any] = Field(default_factory=list)
     keys: list[str | None] = Field(default_factory=list)
+    items: list[Any] = Field(default_factory=list)
+    """One entry per item the read's task returned, as its readers take them."""
 
     def value_at(self, position: int) -> Any:
         return self.values[position] if self.keyed else self.values
+
+    @property
+    def lines_up(self) -> bool:
+        """Whether the read hands one item per record, so its rows and the items
+        its readers take stand at the same positions; one item for several
+        records leaves them unkeyed."""
+        return len(self.items) == len(self.values)
+
+
+class GroupSlot(BaseModel):
+    """One live group of a partially served reduce: its key, its live member
+    positions, and the output the store holds for it, or ``None`` to compute."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    members: list[int] = Field(default_factory=list)
+    served: Any = None
+
+
+class ParentSlot(BaseModel):
+    """One live parent of a partially served expand: its live position, the
+    store's count entry for it, and the children the store holds for it, or
+    ``None`` to re-expand."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parent: int
+    children: list[Any] | None = None
+    count: RecordEntry | None = Field(default=None, exclude=True)
+    """The count entry the run indexes for this parent; the step never reads it."""
+
+
+class PartialRecords(BaseModel):
+    """A partially served op: every live record slot, the ones the store
+    answered, and the positions the dispatched op must compute."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    keys: list[str | None] = Field(default_factory=list)
+    """Every live record's key, in the order the op emits them."""
+    served: list[Any] = Field(default_factory=list)
+    """Each slot's stored value, or the missed marker for one it must compute."""
+    missed: list[int] = Field(default_factory=list)
+    """The live positions the dispatched op computes, for the plan's record count."""
+    groups: list[GroupSlot] | None = None
+    """A reduce's live groups in group order; ``None`` for an op of records."""
+    children: list[ParentSlot] | None = None
+    """An expand's live parents in parent order, each with the children the
+    store holds for it, or ``None`` for a parent this run re-expands."""
+    stored: list[RecordEntry] = Field(default_factory=list)
+    """The entries the store answered for this op, so the run indexes them."""
 
 
 class ReusePlan(BaseModel):
@@ -126,6 +213,8 @@ class ReusePlan(BaseModel):
     output_shapes: dict[str, OutputShape] = Field(default_factory=dict)
     """Node id -> how its archived output reads its stored values, for every
     output node the plan serves."""
+    partial: dict[str, PartialRecords] = Field(default_factory=dict)
+    """Node id -> the records a partially served op keeps and the ones it runs."""
 
     def served_nodes(self) -> set[str]:
         return {*self.hits, *self.content_served}
@@ -137,6 +226,16 @@ class _Input:
 
     named: RecordInput
     keys: Sequence[str | None]
+
+
+@dataclass(frozen=True)
+class _Decision:
+    """One op's outcome: a reason it misses whole, its entries when it hits, or
+    the earlier records a partially served op keeps."""
+
+    reason: str | None = None
+    entries: list[RecordEntry] | None = None
+    partial: PartialRecords | None = None
 
 
 class ReusePlanner:
@@ -170,8 +269,118 @@ class ReusePlanner:
                 self._serve_content(decision, plan, content[node_id], runtime_graph)
                 continue
             inputs = _planner_inputs(plan, decision, plans, content)
+            expanded = self._expand_outcome(
+                plan, decision, inputs, stored, round_number=round_number
+            )
+            if expanded is not None:
+                children, missed_parents, counts = expanded
+                if missed_parents:
+                    missed = set(missed_parents)
+                    decision.partial[node_id] = PartialRecords(
+                        children=[
+                            ParentSlot(
+                                parent=position,
+                                children=(
+                                    None
+                                    if position in missed
+                                    else [entry.value for entry in children[position]]
+                                ),
+                                count=counts.get(position),
+                            )
+                            for position in range(len(children))
+                        ],
+                        stored=[entry for group in children for entry in group],
+                    )
+                    decision.decisions.append(
+                        RecordDecision(
+                            op=plan.op_name,
+                            node=node_id,
+                            decision=DecisionState.MISS,
+                            reason="partial children",
+                            records=len(missed_parents),
+                        )
+                    )
+                    misses.add(node_id)
+                    continue
+                answered_children = [entry for group in children for entry in group]
+                decision.decisions.append(
+                    RecordDecision(
+                        op=plan.op_name,
+                        node=node_id,
+                        decision=DecisionState.HIT,
+                        records=len(answered_children),
+                    )
+                )
+                if not answered_children:
+                    decision.decisions[-1] = decision.decisions[-1].model_copy(
+                        update={"decision": DecisionState.MISS, "reason": "no children"}
+                    )
+                    misses.add(node_id)
+                    continue
+                if not self._accept_hit(
+                    decision, plan, node_id, answered_children, runtime_graph
+                ):
+                    misses.add(node_id)
+                    continue
+                decision.hits[node_id] = answered_children
+                stored[node_id] = answered_children
+                continue
+            grouped = self._reduce_outcome(
+                plan,
+                inputs,
+                _reduce_rows(plan, decision, stored),
+                round_number=round_number,
+            )
+            if grouped is not None:
+                group_reason, slots, answered = grouped
+                hit_groups = [slot.key for slot in slots if slot.served is not None]
+                missed_groups = [slot.key for slot in slots if slot.served is None]
+                if group_reason != "partial group records":
+                    decision.decisions.append(
+                        RecordDecision(
+                            op=plan.op_name,
+                            node=node_id,
+                            decision=DecisionState.MISS,
+                            reason=group_reason,
+                        )
+                    )
+                    misses.add(node_id)
+                    continue
+                if missed_groups:
+                    decision.partial[node_id] = PartialRecords(
+                        groups=slots,
+                        stored=[answered[key] for key in hit_groups],
+                    )
+                    decision.decisions.append(
+                        RecordDecision(
+                            op=plan.op_name,
+                            node=node_id,
+                            decision=DecisionState.MISS,
+                            reason=group_reason,
+                            records=len(missed_groups),
+                        )
+                    )
+                    misses.add(node_id)
+                    continue
+                answered_hit = [answered[key] for key in hit_groups]
+                decision.decisions.append(
+                    RecordDecision(
+                        op=plan.op_name,
+                        node=node_id,
+                        decision=DecisionState.HIT,
+                        records=len(answered_hit),
+                    )
+                )
+                if not self._accept_hit(
+                    decision, plan, node_id, answered_hit, runtime_graph
+                ):
+                    misses.add(node_id)
+                    continue
+                decision.hits[node_id] = answered_hit
+                stored[node_id] = answered_hit
+                continue
             records = _record_keys(plan, inputs)
-            reason, hit = self._decide(
+            outcome = self._decide(
                 plan,
                 inputs,
                 records,
@@ -183,6 +392,20 @@ class ReusePlanner:
                 runtime_graph=runtime_graph,
                 node_id=node_id,
             )
+            reason, hit = outcome.reason, outcome.entries
+            if outcome.partial is not None:
+                decision.partial[node_id] = outcome.partial
+                decision.decisions.append(
+                    RecordDecision(
+                        op=plan.op_name,
+                        node=node_id,
+                        decision=DecisionState.MISS,
+                        reason="partial records",
+                        records=len(outcome.partial.missed),
+                    )
+                )
+                misses.add(node_id)
+                continue
             decision.decisions.append(
                 RecordDecision(
                     op=plan.op_name,
@@ -199,25 +422,9 @@ class ReusePlanner:
             if hit is None:
                 misses.add(node_id)
                 continue
-            unserved = _unserved_reader_reason(runtime_graph, decision, plan.op, hit)
-            if unserved is not None:
-                decision.decisions[-1] = decision.decisions[-1].model_copy(
-                    update={"decision": DecisionState.MISS, "reason": unserved}
-                )
+            if not self._accept_hit(decision, plan, node_id, hit, runtime_graph):
                 misses.add(node_id)
                 continue
-            if node_id in runtime_graph.output_node_map:
-                shape = output_shape(plan, runtime_graph.output_paths.get(node_id))
-                if shape is None or output_runs(shape, hit):
-                    decision.decisions[-1] = decision.decisions[-1].model_copy(
-                        update={
-                            "decision": DecisionState.MISS,
-                            "reason": "value not servable",
-                        }
-                    )
-                    misses.add(node_id)
-                    continue
-                decision.output_shapes[node_id] = shape
             decision.hits[node_id] = hit
             stored[node_id] = hit
         _keep_seed_nodes_dispatched(runtime_graph, decision)
@@ -228,6 +435,30 @@ class ReusePlanner:
             len(decision.decisions) - len(decision.hits),
         )
         return decision, _without_hits(runtime_graph, decision)
+
+    def _accept_hit(
+        self,
+        decision: ReusePlan,
+        plan: RecordPlan,
+        node_id: str,
+        hit: Sequence[RecordEntry],
+        runtime_graph: RuntimeGraph,
+    ) -> bool:
+        """Whether a hit may leave the graph: every reader takes the stored values
+        and an output archives them; else the decision becomes a miss."""
+        unserved = _unserved_reader_reason(runtime_graph, decision, plan.op, hit)
+        if unserved is None and node_id in runtime_graph.output_node_map:
+            shape = output_shape(plan, runtime_graph.output_paths.get(node_id))
+            if shape is None or output_runs(shape, hit):
+                unserved = "value not servable"
+            else:
+                decision.output_shapes[node_id] = shape
+        if unserved is None:
+            return True
+        decision.decisions[-1] = decision.decisions[-1].model_copy(
+            update={"decision": DecisionState.MISS, "reason": unserved}
+        )
+        return False
 
     def _serve_content(
         self,
@@ -257,9 +488,167 @@ class ReusePlanner:
                 if records.keyed
                 else []
             ),
+            items=records.items.copy(),
         )
         if _content_servable(runtime_graph, decision, plan.op.node_id):
             decision.content_served.add(plan.op.node_id)
+
+    def _decide_children(
+        self,
+        plan: RecordPlan,
+        parent_keys: Sequence[str],
+        inputs: Sequence[_Input],
+        *,
+        round_number: int,
+    ) -> tuple[list[list[RecordEntry]], list[int], dict[int, RecordEntry]]:
+        """Each live parent's stored children, in child order, the parent
+        positions the store does not answer, and each answered parent's count
+        entry.
+
+        A child's key is its parent key and its index, so each is probed by its
+        own address: a parent is served when its own count entry answers and
+        every child the count names answers, so a parent that expands to nothing
+        is answered too."""
+        named = [item.named for item in inputs]
+        served: list[list[RecordEntry]] = [[] for _ in parent_keys]
+        missed: list[int] = []
+        counts: dict[int, RecordEntry] = {}
+        for position, parent_key in enumerate(parent_keys):
+            read_digests, read_values = position_inputs(named, position, keyed=True)
+            count = read_entry(
+                self._storage,
+                entry_digest(
+                    spec_digest=plan.spec_digest,
+                    address=RecordAddress(
+                        op=plan.op_name,
+                        record=child_count_key(parent_key),
+                        round=round_number,
+                    ),
+                    input_digests=read_digests,
+                    input_values=read_values,
+                    realization=RecordRealization(),
+                    versions=EffectVersions(),
+                ),
+            )
+            children: list[RecordEntry] = []
+            if (
+                count is not None
+                and _entry_miss_reason(count) is None
+                and isinstance(count.value, int)
+            ):
+                for index in range(count.value):
+                    child = read_entry(
+                        self._storage,
+                        entry_digest(
+                            spec_digest=plan.spec_digest,
+                            address=RecordAddress(
+                                op=plan.op_name,
+                                record=child_key(parent_key, index),
+                                round=round_number,
+                            ),
+                            input_digests=read_digests,
+                            input_values=read_values,
+                            realization=RecordRealization(),
+                            versions=EffectVersions(),
+                        ),
+                    )
+                    if child is None or _entry_miss_reason(child) is not None:
+                        break
+                    children.append(child)
+            if count is None or len(children) != count.value:
+                missed.append(position)
+                continue
+            served[position] = children
+            counts[position] = count
+        return served, missed, counts
+
+    def _expand_outcome(
+        self,
+        plan: RecordPlan,
+        decision: ReusePlan,
+        inputs: Sequence[_Input],
+        stored: Mapping[str, Sequence[RecordEntry]],
+        *,
+        round_number: int,
+    ) -> tuple[list[list[RecordEntry]], list[int], dict[int, RecordEntry]] | None:
+        """An expand's ``(served children per parent, missed parents, answered
+        counts by parent)``, or ``None`` when it is not an expand or its parent
+        runs in this batch."""
+        spec = plan.op.data_spec
+        if not isinstance(spec, PythonData) or spec.mode is not PythonMode.EXPAND:
+            return None
+        parent_keys = _expand_parent_keys(plan, stored)
+        if parent_keys is None:
+            parent_keys = _content_parent_keys(plan, decision)
+        if parent_keys is None:
+            return None
+        return self._decide_children(
+            plan, parent_keys, inputs, round_number=round_number
+        )
+
+    def _reduce_outcome(
+        self,
+        plan: RecordPlan,
+        inputs: Sequence[_Input],
+        rows: Sequence[Any] | None,
+        *,
+        round_number: int,
+    ) -> tuple[str, list[GroupSlot], dict[str, RecordEntry]] | None:
+        """A reduce's ``(reason, live groups, answered entries)`` or ``None`` when
+        it is not a reduce; all groups hitting serves the op, the rest dispatch it."""
+        spec = plan.op.data_spec
+        if not isinstance(spec, PythonData) or spec.mode is not PythonMode.REDUCE:
+            return None
+        if rows is None:
+            # The input is dispatched in this batch, so its groups are not known yet.
+            return "input dispatched", [], {}
+        decided = self._decide_groups(plan, inputs, rows, round_number=round_number)
+        if isinstance(decided, str):
+            return decided, [], {}
+        slots, answered = decided
+        return "partial group records", slots, answered
+
+    def _decide_groups(
+        self,
+        plan: RecordPlan,
+        inputs: Sequence[_Input],
+        rows: Sequence[Any] | None,
+        *,
+        round_number: int,
+    ) -> tuple[list[GroupSlot], dict[str, RecordEntry]] | str:
+        """A reduce's live groups in group order, each holding the output the
+        store answers it with, and the entries that answered, by group key."""
+        groups = _group_members(plan, rows)
+        if groups is None:
+            return "unkeyed row"
+        slots: list[GroupSlot] = []
+        entries: dict[str, RecordEntry] = {}
+        for group_key, members in groups:
+            input_digests, input_values = _group_inputs(inputs, members)
+            entry = read_entry(
+                self._storage,
+                entry_digest(
+                    spec_digest=plan.spec_digest,
+                    address=RecordAddress(
+                        op=plan.op_name, record=group_key, round=round_number
+                    ),
+                    input_digests=input_digests,
+                    input_values=input_values,
+                    realization=RecordRealization(),
+                    versions=EffectVersions(),
+                ),
+            )
+            answered = _entry_miss_reason(entry) is None
+            if answered and entry is not None:
+                entries[group_key] = entry
+            slots.append(
+                GroupSlot(
+                    key=group_key,
+                    members=members,
+                    served=entry.value if answered and entry is not None else None,
+                )
+            )
+        return slots, entries
 
     def _decide(
         self,
@@ -274,26 +663,30 @@ class ReusePlanner:
         stored: Mapping[str, list[RecordEntry]],
         runtime_graph: RuntimeGraph,
         node_id: str,
-    ) -> tuple[str | None, list[RecordEntry] | None]:
-        """One op's ``(first miss reason, stored entries)``."""
+    ) -> _Decision:
+        """One op's outcome: a miss reason, its entries, or its kept records."""
         if reads_unversioned(plan.op):
-            return "unversioned upstream", None
+            return _Decision("unversioned upstream")
         if plan.op.task_type not in _SERVED_TASKS:
-            return "value not servable", None
+            return _Decision("value not servable")
         if any(node in misses for node in input_nodes(plan)):
-            return "upstream miss", None
+            return _Decision("upstream miss")
         if _decides_its_own_records(plan):
-            return "records decided at run time", None
+            return _Decision("records decided at run time")
         if records is None:
-            return "unkeyed row", None
+            return _Decision("unkeyed row")
         named = [item.named for item in inputs]
         entries: list[RecordEntry] = []
         source = RecordSource(job=job_id, round=round_number, task_id="")
         seeded = _seeded_records(plan, stored, runtime_graph, decision.key_paths)
+        served = _partially_servable(plan)
+        first_reason: str | None = None
+        slots: list[Any] = []
+        missed: list[int] = []
         for position, record in enumerate(records):
             draw = _planned_realization(plan, records, position, source, seeded)
             if draw is None:
-                return "no realization", None
+                return _Decision("no realization")
             input_digests, input_value_digests = position_inputs(
                 named, position, keyed=plan.keyed
             )
@@ -311,10 +704,75 @@ class ReusePlanner:
                 ),
             )
             reason = _entry_miss_reason(entry)
-            if reason is not None or entry is None:
-                return reason, None
-            entries.append(entry)
-        return None, entries
+            found = None if reason is not None else entry
+            if found is not None:
+                entries.append(found)
+                slots.append(found.value)
+                continue
+            if not served:
+                return _Decision(reason)
+            if first_reason is None:
+                first_reason = reason
+            missed.append(position)
+            slots.append(_MISSED)
+        if not missed:
+            return _Decision(entries=entries)
+        if len(missed) == len(records):
+            # No record of this op survives, so it re-runs whole.
+            return _Decision(first_reason)
+        return _Decision(
+            partial=PartialRecords(keys=list(records), served=slots, missed=missed)
+        )
+
+
+def _reduce_rows(
+    plan: RecordPlan,
+    decision: ReusePlan,
+    stored: Mapping[str, Sequence[RecordEntry]],
+) -> list[Any] | None:
+    """The rows a reduce groups: its one keyed input's records, served or
+    stored, in the order the worker zips them; ``None`` when no input is known."""
+    sources = [node for node in input_nodes(plan) if node in stored]
+    if sources:
+        rows = [entry.value for entry in stored[sources[0]]]
+        return rows if rows else None
+    # A reduce whose input runs in this batch groups that input's own rows, which its
+    # spec read names; those group keys are not known until that input finishes.
+    return None
+
+
+def _expand_parent_keys(
+    plan: RecordPlan,
+    stored: Mapping[str, Sequence[RecordEntry]],
+) -> list[str] | None:
+    """A live parent key per row an expand reads, from its served parent's keys;
+    ``None`` when that parent runs in this batch, whole or in part, since a
+    parent this run computes has no recorded identity to probe its children at."""
+    sources = [node for node in input_nodes(plan) if node in stored]
+    if not sources:
+        return None
+    source = sources[0]
+    keys = [entry.address.record for entry in stored[source]]
+    if not keys or any(key is None for key in keys):
+        return None
+    return [str(key) for key in keys]
+
+
+def _content_parent_keys(plan: RecordPlan, decision: ReusePlan) -> list[str] | None:
+    """A live parent key per row an expand reads, from an unversioned read the
+    plan re-ran and its rows read keyed; ``None`` when that read is not its one
+    keyed input."""
+    keyed = [
+        node
+        for node in input_nodes(plan)
+        if node in decision.content and decision.content[node].keyed
+    ]
+    if len(keyed) != 1 or not decision.content[keyed[0]].lines_up:
+        return None
+    keys = decision.content[keyed[0]].keys
+    if not keys or any(key is None for key in keys):
+        return None
+    return [str(key) for key in keys]
 
 
 def rebuilt_output(plan: ReusePlan, node_id: str) -> list[str]:
@@ -334,7 +792,9 @@ def _output_text(value: Any) -> str:
 
 
 def served_records(plan: ReusePlan) -> dict[str, NodeRecords]:
-    """The records every hit serves, shaped as the writer reads a finished node."""
+    """The records every hit serves, shaped as the writer reads a finished node,
+    plus the groups a partial reduce and the children and child counts a partial
+    expand already holds, so the run indexes them."""
     served: dict[str, NodeRecords] = {}
     for node_id, entries in plan.hits.items():
         keyed = entries[0].address.record is not None
@@ -352,6 +812,21 @@ def served_records(plan: ReusePlan) -> dict[str, NodeRecords]:
                 entry.digest,
                 entry.value_digest,
             )
+        served[node_id] = records
+    for node_id, partial in plan.partial.items():
+        entries = partial.stored.copy()
+        if partial.children is not None:
+            entries = [
+                slot.count for slot in partial.children if slot.count is not None
+            ] + entries
+        if not entries:
+            continue
+        records = NodeRecords(
+            keyed=True,
+            values=[entry.value for entry in entries],
+            keys=[entry.address.record for entry in entries],
+            entries=entries,
+        )
         served[node_id] = records
     return served
 
@@ -372,16 +847,23 @@ def output_shape(plan: RecordPlan, path: str | None) -> OutputShape | None:
     """How a hit output archives its records; ``None`` if no stored value holds it."""
     if plan.op.task_type in _PROMPT_TASKS:
         return None
+    if path == "items":
+        # An ``items`` output archives each whole item, envelope and all, which no
+        # stored value holds.
+        return None
     spec = plan.op.data_spec
     whole_list = (
         isinstance(spec, PythonData) and spec.mode is PythonMode.LIST and not plan.keyed
     )
-    if path is None or path == "items" or path == "":
-        return OutputShape(whole_list=whole_list)
+    whole_run = (
+        isinstance(spec, PythonData) and spec.mode in python_step.WHOLE_RESULT_MODES
+    )
+    if path is None or path == "":
+        return OutputShape(whole_list=whole_list, whole_run=whole_run)
     field = _stored_path(path)
     if field is None:
         return None
-    return OutputShape(path=field, whole_list=whole_list)
+    return OutputShape(path=field, whole_list=whole_list, whole_run=whole_run)
 
 
 def output_runs(shape: OutputShape, entries: Sequence[RecordEntry]) -> bool:
@@ -398,13 +880,18 @@ def output_runs(shape: OutputShape, entries: Sequence[RecordEntry]) -> bool:
 def _rewritten(
     op: RuntimeOp, plan: ReusePlan, runtime_graph: RuntimeGraph
 ) -> RuntimeOp:
-    """An op reading its served inputs' values, each entry gaining values."""
+    """An op reading its served inputs' values, each entry gaining values; a
+    partially served op keeps every column at its live width and gains a slot
+    list that tells its step which records it computes."""
+    partial = plan.partial.get(op.node_id)
+    if partial is not None:
+        return _rewritten_slots(op, partial, plan, runtime_graph)
     served = [node for node in op.dependencies if _served_node(plan, node)]
     if not served:
         return op
     spec = op.data_spec
     if isinstance(spec, PythonData) and spec.plan:
-        return _rewritten_plan(op, spec, plan, runtime_graph)
+        return replace(op, data_spec=_rewritten_plan(op, spec, plan, runtime_graph))
     if _reads_literal_lists(op):
         literals = _replace_with_literals(data_spec_dict(op), plan, runtime_graph)
         return replace(op, data_spec=parse_data_spec(op.task_type, literals))
@@ -416,7 +903,7 @@ def _rewritten_plan(
     spec: PythonData,
     plan: ReusePlan,
     runtime_graph: RuntimeGraph,
-) -> RuntimeOp:
+) -> PythonData:
     """A python step whose plan entries read the values of served inputs."""
     rewritten: list[ColumnPlanEntry] = []
     for entry in spec.plan:
@@ -428,7 +915,43 @@ def _rewritten_plan(
         if column is None:
             raise ValueError(f"op '{op.node_id}' cannot rebuild a served column")
         rewritten.append(entry.model_copy(update={"values": column}))
-    return replace(op, data_spec=spec.model_copy(update={"plan": rewritten}))
+    return spec.model_copy(update={"plan": rewritten})
+
+
+def _rewritten_slots(
+    op: RuntimeOp,
+    partial: PartialRecords,
+    plan: ReusePlan,
+    runtime_graph: RuntimeGraph,
+) -> RuntimeOp:
+    """A partially served op as its step reads it: every column keeps its live
+    width, so a literal or served column names each record by the position the
+    writer keys it at, and the slot list tells the step what it computes and in
+    what order to emit it."""
+    spec = op.data_spec
+    if not isinstance(spec, PythonData) or not spec.plan:
+        raise ValueError(f"op '{op.node_id}' cannot rewrite a partial run")
+    rewritten = _rewritten_plan(op, spec, plan, runtime_graph)
+    slots = _partial_slots(partial)
+    return replace(
+        op, data_spec=rewritten.model_copy(update={"plan": [*rewritten.plan, slots]})
+    )
+
+
+def _partial_slots(partial: PartialRecords) -> ColumnPlanEntry:
+    """The served slot entry for a partial op: one per group or child, else one
+    record per live position."""
+    if partial.groups is not None:
+        return _served_entry(
+            [slot.model_dump(exclude_none=True) for slot in partial.groups]
+        )
+    if partial.children is not None:
+        return _served_entry(
+            [slot.model_dump(exclude_none=True) for slot in partial.children]
+        )
+    return _served_entry(
+        [[key, value] for key, value in zip(partial.keys, partial.served)]
+    )
 
 
 def _reads_literal_lists(op: RuntimeOp) -> bool:
@@ -559,11 +1082,13 @@ def _reader_takes_content(plan: ReusePlan, node_id: str, reader: RuntimeOp) -> b
 def _content_column(
     plan: ReusePlan, node: str, entry: ColumnPlanEntry
 ) -> list[Any] | None:
-    """The column a python reader takes from a re-ran read."""
+    """The column a python reader takes from a re-ran read: its items, which a
+    full run's task hands it one cell per, not one cell per stored record."""
+    content = plan.content[node]
     try:
         return items_column(
             entry.model_dump(exclude_none=True, exclude={"values"}),
-            plan.content[node].values,
+            content.items,
             _as_is,
             "served",
         )
@@ -717,7 +1242,8 @@ def _dispatched_seed_readers(
 
 
 def _without_hits(runtime_graph: RuntimeGraph, plan: ReusePlan) -> RuntimeGraph:
-    """The graph to dispatch, with every served node reading its value instead."""
+    """The graph to dispatch, with every served node reading its value instead
+    and every partial op carrying the slots its run has to fill."""
     nodes: dict[str, RuntimeOp] = {}
     for node_id in runtime_graph.node_order:
         if node_id in plan.served_nodes():
@@ -754,17 +1280,19 @@ def _dispatch_record_keys(
         for node_id, key in runtime_graph.record_keys.items()
         if node_id in nodes
     }
+    # Only a served input declares a key: a dispatched producer hands its rows' keys
+    # down by position, as a full run does, whatever path its op declares.
     for node_id, op in nodes.items():
         path = plan.key_paths.get(node_id)
         if node_id in keys or path is None:
             continue
-        served = [
+        sources = [
             node
             for node in op.dependencies
-            if node in plan.hits and plan.key_paths.get(node) is not None
+            if node not in nodes and plan.key_paths.get(node)
         ]
-        if len(served) == 1:
-            keys[node_id] = RecordKey(node=served[0], path=path)
+        if len(sources) == 1:
+            keys[node_id] = RecordKey(node=sources[0], path=path)
     return keys
 
 
@@ -843,25 +1371,64 @@ def _served_input(
         )
     return _Input(
         named=RecordInput(
-            keyed=True,
+            keyed=records[0].address.record is not None,
             records=[(entry.digest, entry.value_digest or "") for entry in records],
         ),
         keys=keys,
     )
 
 
+def _group_members(
+    plan: RecordPlan, rows: Sequence[Any] | None
+) -> list[tuple[str, list[int]]] | None:
+    """A reduce's groups as ``(by value, member positions)`` in first-appearance
+    order, from the rows it groups; ``None`` when those rows are not known
+    before the op runs, so the group is a whole-op miss.
+
+    Members are positions in the op's rows, so they name the same input records
+    the writer zips into each group."""
+    spec = plan.op.data_spec
+    if not isinstance(spec, PythonData) or not spec.by or rows is None:
+        return None
+    groups: dict[str, list[int]] = {}
+    for position, row in enumerate(rows):
+        found = _value_at_path(_decoded(row), spec.by)
+        if found is _UNSET:
+            return None
+        groups.setdefault(key_text(found), []).append(position)
+    return list(groups.items())
+
+
+def _group_inputs(
+    inputs: Sequence[_Input], members: Sequence[int]
+) -> tuple[list[str], list[str]]:
+    """What one reduce group read, named in the order the writer names it: each
+    keyed input's record at each member, then every whole input once."""
+    keyed, whole = split_inputs([item.named for item in inputs])
+    digests: list[str] = []
+    values: list[str] = []
+    for member in members:
+        read_digests, read_values = position_inputs(keyed, member, keyed=True)
+        digests.extend(read_digests)
+        values.extend(read_values)
+    whole_digests, whole_values = position_inputs(whole, 0, keyed=False)
+    digests.extend(whole_digests)
+    values.extend(whole_values)
+    return digests, values
+
+
 def _content_input(records: ContentRecords) -> _Input:
-    """An unversioned read the plan re-ran, named by the value it returned."""
+    """An unversioned read the plan re-ran, named by the writer's own rule: each
+    row by the value the read returned, so the two sides share one identity."""
+    named = content_input(
+        NodeRecords(keyed=records.keyed, values=records.values, keys=records.keys)
+    )
     positions = range(len(records.values)) if records.keyed else range(1)
-    named: list[tuple[str, str] | None] = []
-    for position in positions:
-        value = content_value(records.value_at(position))
-        named.append((digest_of({"value": value}), digest_of(value)))
     return _Input(
-        named=RecordInput(keyed=records.keyed, records=named),
+        named=named,
         keys=(
             [records.keys[position] for position in positions]
-            if records.keyed
+            if records.keyed and records.lines_up
             else [None]
         ),
     )

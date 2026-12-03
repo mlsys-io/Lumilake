@@ -21,12 +21,17 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     DataFrame,
     JoinDescription,
+    PlanRole,
     PythonData,
     PythonMode,
 )
 from lumilake_server.ops import KeyPaths, RecordKey
 from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_rows
-from lumilake_server.runtime.record_keys import child_key, composite_key
+from lumilake_server.runtime.record_keys import (
+    child_count_key,
+    child_key,
+    composite_key,
+)
 from lumilake_server.runtime.record_store import (
     EffectVersions,
     RecordAddress,
@@ -163,6 +168,14 @@ class NodeRecords:
         its whole value list."""
         return self.values[position] if self.keyed else self.values
 
+    @property
+    def lines_up(self) -> bool:
+        """Whether the node hands one item per record, so a reader may take its
+        keys by position. A node the store served has one entry per record; a
+        produced node lines up when it has one item per value, so a read whose
+        one item holds several records carries no row identity to hand down."""
+        return bool(self.entries) or len(self.items) == len(self.values)
+
     def identity_at(self, position: int, round_number: int) -> tuple[str, str] | None:
         """The record at ``position`` as a consumer at ``round_number`` names
         it: its two digests, or ``None`` when the row has no record. A node
@@ -287,7 +300,7 @@ class RecordWriter:
         if not self._enabled:
             return 0
         order = runtime_graph.topological_order()
-        plans = _resolve_plans(runtime_graph, order)
+        plans = _resolve_plans(runtime_graph, order, served)
         records, items_of = _collect_node_records(
             runtime_graph, plans, order, node_task_map, results, served
         )
@@ -554,12 +567,19 @@ class RecordWriter:
         source: RecordSource,
     ) -> list[Draft]:
         """One draft per expand child, keyed by its parent's key and its index
-        among that parent's children, as the step reports them."""
+        among that parent's children, as the step reports them, and one per
+        parent this run expanded, holding how many children it has, so a parent
+        that expands to nothing still has a record the next run can serve."""
         entries: list[Draft] = []
         for item in items:
+            if item.get("served"):
+                # The store answered this parent's child; the plan indexes its entry.
+                continue
             parent_index = _index_field(item, "parent")
             parent_key = (
-                None if parent is None else record_key_at(parent.keys, parent_index)
+                None
+                if parent is None or not parent.lines_up
+                else record_key_at(parent.keys, parent_index)
             )
             if parent_key is None:
                 continue
@@ -596,6 +616,75 @@ class RecordWriter:
                     node_records=node_records,
                 )
             )
+        entries.extend(
+            self._count_entries(
+                plan=plan,
+                node_records=node_records,
+                records=records,
+                inputs=inputs,
+                items=items,
+                parent=parent,
+                versions=versions,
+                source=source,
+            )
+        )
+        return entries
+
+    def _count_entries(
+        self,
+        *,
+        plan: RecordPlan,
+        node_records: NodeRecords,
+        records: Mapping[str, NodeRecords],
+        inputs: Sequence[RecordInput],
+        items: Sequence[Mapping[str, Any]],
+        parent: NodeRecords | None,
+        versions: EffectVersions,
+        source: RecordSource,
+    ) -> list[Draft]:
+        """One draft per live parent holding its child count, so a parent that
+        expanded to nothing is still answered from the store."""
+        if parent is None or not parent.lines_up:
+            return []
+        counts: dict[int, int] = {}
+        served: set[int] = set()
+        for item in items:
+            parent_index = _index_field(item, "parent")
+            if item.get("served"):
+                served.add(parent_index)
+                continue
+            counts[parent_index] = counts.get(parent_index, 0) + 1
+        entries: list[Draft] = []
+        for parent_index in range(len(parent.keys or [])):
+            parent_key = record_key_at(parent.keys or [], parent_index)
+            if parent_key is None or parent_index in served:
+                continue
+            count = counts.get(parent_index, 0)
+            input_digests, input_values = _position_inputs(
+                inputs, parent_index, keyed=True
+            )
+            entries.append(
+                self._draft(
+                    plan=plan,
+                    record=child_count_key(parent_key),
+                    value=count,
+                    value_hash=digest_of(count),
+                    failed=False,
+                    input_digests=input_digests,
+                    input_values=input_values,
+                    realization=_realization(
+                        plan,
+                        node_records,
+                        records,
+                        parent_index,
+                        source,
+                        unversioned=False,
+                    ),
+                    versions=versions,
+                    source=source,
+                    node_records=node_records,
+                )
+            )
         return entries
 
     def _group_entries(
@@ -614,6 +703,9 @@ class RecordWriter:
         keyed, whole = _split_inputs(inputs)
         entries: list[Draft] = []
         for item in items:
+            if item.get("served"):
+                # The store answered this group; the plan indexes its own entry.
+                continue
             record = _group_key(item, groups)
             if record is None:
                 continue
@@ -1053,6 +1145,14 @@ def _position_inputs(
     return digests, values
 
 
+def split_inputs(
+    inputs: Sequence[RecordInput],
+) -> tuple[list[RecordInput], list[RecordInput]]:
+    """A reduce's inputs split into the ones it reads one row of per member and
+    the ones it reads whole."""
+    return _split_inputs(inputs)
+
+
 def _split_inputs(
     inputs: Sequence[RecordInput],
 ) -> tuple[list[RecordInput], list[RecordInput]]:
@@ -1366,6 +1466,7 @@ def _literal_entries(plan: RecordPlan) -> list[Mapping[str, Any]]:
         for entry in entries
         if isinstance(entry, Mapping)
         and entry.get("kind") == "literal"
+        and entry.get("role") != PlanRole.SERVED
         and isinstance(entry.get("values"), list)
     ]
 
@@ -1373,12 +1474,6 @@ def _literal_entries(plan: RecordPlan) -> list[Mapping[str, Any]]:
 def _input_nodes(plan: RecordPlan) -> Sequence[str]:
     """The nodes a node reads, in its declared order."""
     return plan.op.dependencies
-
-
-def _reads_unversioned(plan: RecordPlan) -> bool:
-    """A retrieval or fetch reads a source that records no snapshot, so its
-    value is not reusable and neither is anything computed from it."""
-    return plan.op.task_type in _UNVERSIONED_TASKS
 
 
 def _row_versions(
@@ -1462,18 +1557,24 @@ def _draw_unique_to(source: RecordSource, seed: int | None = None) -> RecordReal
 
 
 def resolve_plans(
-    runtime_graph: RuntimeGraph, order: Sequence[str]
+    runtime_graph: RuntimeGraph,
+    order: Sequence[str],
+    served: Mapping[str, NodeRecords] | None = None,
 ) -> dict[str, RecordPlan]:
     """Every node's plan, in the given order."""
-    return _resolve_plans(runtime_graph, order)
+    return _resolve_plans(runtime_graph, order, served)
 
 
 def _resolve_plans(
-    runtime_graph: RuntimeGraph, order: Sequence[str]
+    runtime_graph: RuntimeGraph,
+    order: Sequence[str],
+    served: Mapping[str, NodeRecords] | None = None,
 ) -> dict[str, RecordPlan]:
     """Resolve every node's plan, deriving a 1:1 node's key from its keyed
-    input in dependency order."""
+    input in dependency order; ``served`` names the records the store answers,
+    so an expand keys by its real parent rather than by what is dispatched."""
     names = _logical_names(runtime_graph)
+    records = {} if served is None else served
     plans: dict[str, RecordPlan] = {}
     for node_id in order:
         op = runtime_graph.nodes[node_id]
@@ -1488,7 +1589,7 @@ def _resolve_plans(
             join_attaches=join_attach_nodes(op),
             column=retrieval_key_column(op.data_spec),
             groups_keyed=_groups_keyed(op),
-            expand_source=_mode_source(runtime_graph, node_id, plans),
+            expand_source=_mode_source(runtime_graph, node_id, plans, records),
             inherits_key=_inherits_input(runtime_graph, node_id, plans),
             declared=runtime_graph.record_keys.get(node_id),
             logical_names=names,
@@ -1578,13 +1679,23 @@ def _keyed_input(
 
 
 def _mode_source(
-    runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
+    runtime_graph: RuntimeGraph,
+    node_id: str,
+    plans: Mapping[str, RecordPlan],
+    served: Mapping[str, NodeRecords],
 ) -> str | None:
-    """The single keyed node an expand reads its input rows from."""
+    """The single keyed parent an expand reads its input rows from. A dependency
+    the store serves is keyed only when its served records are, so a served
+    whole-op side input never counts as a second parent."""
     op = runtime_graph.nodes[node_id]
     if _mode_of(op) is not PythonMode.EXPAND:
         return None
-    keyed = [node for node in op.dependencies if node in plans and plans[node].keyed]
+    keyed = [
+        node
+        for node in op.dependencies
+        if (node in plans and plans[node].keyed)
+        or (node in served and served[node].keyed)
+    ]
     if len(keyed) != 1:
         return None
     return keyed[0]
@@ -1658,6 +1769,18 @@ def _collect_node_records(
             paths=plan.key_path,
             items=items_of.get(node_id) or [],
         )
+    # A partially served op keeps the store's groups or children beside the ones it
+    # computes, and a reader names every one of them by its record, so the store's own
+    # entries answer at their positions too.
+    for node_id, node_records in (served or {}).items():
+        produced_records = records.get(node_id)
+        if produced_records is None or node_id not in produced:
+            continue
+        for entry in node_records.entries:
+            produced_records.digests[entry.address.record, entry.address.round] = (
+                entry.digest,
+                entry.value_digest,
+            )
     _keyed_mode_records(runtime_graph, plans, order, items_of, produced, records)
     _inherit_input_keys(order, plans, runtime_graph, records)
     return records, items_of
@@ -1702,7 +1825,7 @@ def _keyed_mode_records(
             groups = _first_input(plan, records)
             node_records.keys = [_group_key(item, groups) for item in items_of[node_id]]
             continue
-        node_records.keys = _node_keys(
+        node_records.keys = _reuse_keys(items_of.get(node_id, [])) or _node_keys(
             runtime_graph, plans, plan, node_records.values, produced, records
         )
     _key_marked_join_rows(records, plans)
@@ -1713,7 +1836,7 @@ def _child_record_key(
 ) -> str | None:
     """One expand child's record key: its parent's key and its index among that
     parent's children, or ``None`` when the parent row carries no key."""
-    if parent is None:
+    if parent is None or not parent.lines_up:
         return None
     parent_key = record_key_at(parent.keys, _index_field(item, "parent"))
     if parent_key is None:
@@ -1767,6 +1890,15 @@ def _join_row_key(
     return found if found is not None else fallback
 
 
+def _reuse_keys(items: Sequence[Mapping[str, Any]]) -> list[str | None] | None:
+    """The keys a merged partial run's items carry, or ``None`` when the run did
+    not merge, so a partial op's records land on the live keys they address."""
+    keys = [item.get("key") for item in items]
+    if not keys or any(key is None for key in keys):
+        return None
+    return [str(key) for key in keys]
+
+
 def _node_keys(
     runtime_graph: RuntimeGraph,
     plans: Mapping[str, RecordPlan],
@@ -1800,7 +1932,7 @@ def _node_keys(
     if own is not None:
         return _own_keys(own, plan, records)
     inherited = None if plan.inherits_key is None else records.get(plan.inherits_key)
-    if inherited is None or inherited.keys is None:
+    if inherited is None or inherited.keys is None or not inherited.lines_up:
         return None
     if len(inherited.keys) != len(values):
         return None
@@ -1813,7 +1945,7 @@ def _own_keys(
     """A 1:1 node's own keys, each None taken from its keyed input at the same
     position when the counts match."""
     inherited = None if plan.inherits_key is None else records.get(plan.inherits_key)
-    if inherited is None or inherited.keys is None:
+    if inherited is None or inherited.keys is None or not inherited.lines_up:
         return own
     if len(inherited.keys) != len(own):
         return own
@@ -1838,7 +1970,7 @@ def _declared_keys(
     if rows is not None:
         return [composite_key(row, declared.path) for row in rows]
     served = records.get(declared.node)
-    if served is not None:
+    if served is not None and served.lines_up:
         return served_declared_keys(
             declared.path, served.paths, served.keys, served.values
         )
@@ -1910,7 +2042,7 @@ def _inherit_input_keys(
         if node_records is None or node_records.keys is None or source is None:
             continue
         inherited = records.get(source)
-        if inherited is None or inherited.keys is None:
+        if inherited is None or inherited.keys is None or not inherited.lines_up:
             continue
         if len(inherited.keys) != len(node_records.keys):
             continue

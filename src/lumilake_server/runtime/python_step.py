@@ -64,6 +64,7 @@ _SPEC = importlib.util.spec_from_file_location({module!r}, {mount!r})
 _RUNTIME = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_RUNTIME)
 text = _RUNTIME.text
+_canonical_json = _RUNTIME._canonical_json
 _column = _RUNTIME._column
 decode = _RUNTIME.decode
 _walk_path = _RUNTIME._walk_path
@@ -78,6 +79,25 @@ _USER_CODE = {code!r}
 _FN_NAME = {fn_name!r}
 _NODE = {op_id!r}
 _PLAN = json.loads({plan!r})
+
+_ROLE_SEED = "seed"
+_ROLE_SERVED = "served"
+
+
+def _role(entry):
+    return entry.get("role")
+
+
+def _is_seed(entry):
+    return _role(entry) == _ROLE_SEED
+
+
+def _is_served(entry):
+    return _role(entry) == _ROLE_SERVED
+
+
+def _is_data(entry):
+    return _role(entry) not in (_ROLE_SEED, _ROLE_SERVED)
 """
 
 _RESHAPE_PRELUDE = """\
@@ -179,9 +199,9 @@ def main(inputs):
 _ROW_MAIN = """\
 
 def main(inputs):
-    (seed_entry,) = [e for e in _PLAN if e.get("role") == "seed"] or [None]
+    (seed_entry,) = [e for e in _PLAN if _is_seed(e)] or [None]
     fn = materialize(_USER_CODE, _FN_NAME, 1 if seed_entry is None else 2)
-    data = [entry for entry in _PLAN if entry.get("role") != "seed"]
+    data = [entry for entry in _PLAN if _is_data(entry)]
     columns = [_column(entry, inputs, decode) for entry in data]
     n = max((len(c) for c in columns), default=1)
     for entry, col in zip(data, columns):
@@ -207,21 +227,54 @@ def main(inputs):
                 "%s: seed column has %d rows; expected one per row, so %d"
                 % ({op_id!r}, len(seeds), n)
             )
+    served = _served_slots(inputs)
+    if served is None:
+        computed = _compute_rows(rows, cells, seeds, fn)
+        return {{"items": [{{"output": out, "value": val}} for out, val in computed]}}
+    # A partial run reads its every live row at its own position and computes only the
+    # slots the store did not answer, so each row keeps its own live key.
+    if len(served) != len(rows):
+        raise ValueError(
+            "%s: %d slot(s) for %d live row(s)" % ({op_id!r}, len(served), len(rows))
+        )
     items = []
+    for (key, slot), row in zip(served, rows):
+        if slot == _MISSED:
+            out, val = _compute_rows([row], cells, seeds, fn, len(items))[0]
+        else:
+            out, val = text(slot), slot
+        items.append({{"output": out, "value": val, "key": key}})
+    return {{"items": items}}
+
+
+def _compute_rows(rows, cells, seeds, fn, offset=0):
+    computed = []
     for i, row in enumerate(rows):
         marked = next(
             (value for value in map(failure_of, row) if value is not None), None
         )
-        if marked is None and seeds is not None and seeds[i] is None:
-            marked = failure_of(cells[i])
+        if marked is None and seeds is not None and seeds[offset + i] is None:
+            marked = failure_of(cells[offset + i])
         if marked is not None:
             # A marked row keeps its position and passes the marker on.
-            items.append({{"output": marked, "value": marked}})
+            computed.append((marked, marked))
             continue
-        value = fn(row) if seeds is None else fn(row, seeds[i])
+        value = fn(row) if seeds is None else fn(row, seeds[offset + i])
         reject_reserved_key(value, _NODE)
-        items.append({{"output": text(value), "value": value}})
-    return {{"items": items}}
+        computed.append((text(value), value))
+    return computed
+
+
+_MISSED = "\\x00lumilake-missed"
+
+
+def _served_slots(inputs):
+    # A partial reuse run's slot list: a served value per live position, the marker
+    # where this run computes the row, and None for a run that serves no slot.
+    (entry,) = [e for e in _PLAN if _is_served(e)] or [None]
+    if entry is None:
+        return None
+    return _column(entry, inputs, lambda v: v)
 """
 
 _LIST_MAIN = """\
@@ -289,9 +342,9 @@ _EXPAND_MAIN = """\
 _ON_EMPTY = {on_empty!r}
 
 def main(inputs):
-    (seed_entry,) = [e for e in _PLAN if e.get("role") == "seed"] or [None]
+    (seed_entry,) = [e for e in _PLAN if _is_seed(e)] or [None]
     fn = materialize(_USER_CODE, _FN_NAME, 1 if seed_entry is None else 2)
-    data = [entry for entry in _PLAN if entry.get("role") != "seed"]
+    data = [entry for entry in _PLAN if _is_data(entry)]
     columns = [_column(entry, inputs, decode) for entry in data]
     rows = _rows(columns, data, {op_id!r})
     cells = None
@@ -311,13 +364,33 @@ def main(inputs):
                 % ({op_id!r}, len(seeds), len(rows))
             )
     items = []
+    parents = _served_parents(inputs)
+    missing = None
+    if parents is not None:
+        missing = {{slot["parent"] for slot in parents if slot.get("children") is None}}
+        # A served parent's children keep their own order under its live position, so
+        # this run neither runs nor loses them.
+        for slot in parents:
+            for child, output in enumerate(slot.get("children") or []):
+                items.append(
+                    {{
+                        "output": output,
+                        "parent": slot["parent"],
+                        "child": child,
+                        "served": True,
+                    }}
+                )
     for index, row in enumerate(rows):
+        if missing is not None and index not in missing:
+            # A parent the store answered re-emits its own children above.
+            continue
         marked = carried_marker(row)
         if marked is None and seeds is not None and seeds[index] is None:
             marked = failure_of(cells[index])
+        live = index
         if marked is not None:
             # A marked row keeps one defined slot, so no child is run or lost.
-            items.append({{"output": marked, "parent": index, "child": 0}})
+            items.append({{"output": marked, "parent": live, "child": 0}})
             continue
         values = fn(row) if seeds is None else fn(row, seeds[index])
         if not isinstance(values, list):
@@ -332,16 +405,27 @@ def main(inputs):
                     "output": {{
                         "_fail": {{"op": {op_id!r}, "reason": "empty expansion"}}
                     }},
-                    "parent": index,
+                    "parent": live,
                     "child": 0,
                 }}
             )
             continue
         items.extend(
-            {{"output": v, "parent": index, "child": child}}
+            {{"output": v, "parent": live, "child": child}}
             for child, v in enumerate(values)
         )
+    if parents is not None:
+        items.sort(key=lambda item: item["parent"])
     return {{"items": items}}
+
+
+def _served_parents(inputs):
+    # A partial run's live parent slots in order: each one's live position and its
+    # stored children in child order, or None for a parent this run re-expands.
+    (entry,) = [e for e in _PLAN if _is_served(e)] or [None]
+    if entry is None:
+        return None
+    return _column(entry, inputs, lambda v: v)
 """
 
 
@@ -353,8 +437,9 @@ _ON_FAIL = {on_fail!r}
 
 def main(inputs):
     fn = materialize(_USER_CODE, _FN_NAME)
-    columns = [_column(entry, inputs, decode) for entry in _PLAN]
-    decoded_rows = _rows(columns, _PLAN, {op_id!r})
+    data = [entry for entry in _PLAN if not _is_served(entry)]
+    columns = [_column(entry, inputs, decode) for entry in data]
+    decoded_rows = _rows(columns, data, {op_id!r})
     entries = []
     by_key = {{}}
     for i, row in enumerate(decoded_rows):
@@ -376,17 +461,26 @@ def main(inputs):
         if marker is not None:
             entries.append((None, None, [i], marker))
             continue
-        key = json.dumps(value, sort_keys=True)
+        key = _group_text(value)
         if key not in by_key:
             by_key[key] = len(entries)
             entries.append((key, value, [], None))
         entries[by_key[key]][2].append(i)
+    slots = _served_groups(inputs)
     items = []
     for _, by_value, members, own in entries:
+        if _served_group(slots, by_value) is not None:
+            continue
         if own is not None:
             # The group is the one row without a key, and it emits its marker, which
             # names the op that failed rather than this one.
-            items.append({{"output": own, "key": by_value, "members": members}})
+            items.append(
+                {{
+                    "output": own,
+                    "key": by_value,
+                    "members": members,
+                }}
+            )
             continue
         rows = [decoded_rows[i] for i in members]
         markers = [m for m in map(carried_marker, rows) if m is not None]
@@ -416,8 +510,72 @@ def main(inputs):
                     }}
                 )
                 continue
-        items.append({{"output": fn(rows), "key": by_value, "members": members}})
-    return {{"items": items}}
+        items.append(
+            {{
+                "output": fn(rows),
+                "key": _group_text(by_value),
+                "members": members,
+            }}
+        )
+    if slots is None:
+        return {{"items": items}}
+    # A partial run emits every live group in group order: a served one holds the
+    # store's own output, a missed one the item this run computed for it.
+    computed = iter(items)
+    merged = []
+    for slot in slots:
+        if slot.get("served") is not None:
+            merged.append(_served_item(slot))
+            continue
+        item = next(computed, None)
+        if item is None:
+            raise ValueError("%s: no computed group for %r" % (_NODE, slot["key"]))
+        merged.append(item)
+    rest = list(computed)
+    if rest:
+        raise ValueError(
+            "%s: %d computed group(s) over %d live group(s)"
+            % (_NODE, len(items), len(slots))
+        )
+    return {{"items": merged}}
+
+
+def _served_groups(inputs):
+    # A partial run's live groups in order: each one's key and live members, and the
+    # store's own output for a group it answered.
+    (entry,) = [e for e in _PLAN if _is_served(e)] or [None]
+    if entry is None:
+        return None
+    return _column(entry, inputs, lambda v: v)
+
+
+def _group_text(value):
+    # The planner spells a group key with the record store's canonical JSON, and this
+    # step compares that spelling, so a slot matches its own group.
+    return value if isinstance(value, str) else _canonical_json(value)
+
+
+def _served_group(slots, by_value):
+    if slots is None:
+        return None
+    record = _group_text(by_value)
+    return next(
+        (
+            slot
+            for slot in slots
+            if slot["key"] == record and slot.get("served") is not None
+        ),
+        None,
+    )
+
+
+def _served_item(slot):
+    return {{
+        "output": slot["served"],
+        "key": slot["key"],
+        "members": slot["members"],
+        "served": True,
+    }}
 """
 
 
@@ -526,7 +684,9 @@ def runtime_blob() -> PublishedBlob:
 
 
 def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:
-    """The mounted blob for one literal entry, or None when it stays inline."""
+    """The mounted blob for one entry's values, or None when they stay inline."""
+    if entry.values is None:
+        return None
     encoded = json.dumps(entry.values, ensure_ascii=False).encode("utf-8")
     if len(encoded) <= LITERAL_INLINE_MAX_BYTES:
         return None
@@ -543,11 +703,9 @@ def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:
 
 
 def literal_blobs(plan: ColumnPlan) -> dict[str, PublishedBlob]:
-    """Content-addressed JSON blobs for literal payloads above the inline cutoff."""
+    """Content-addressed JSON blobs for plan values above the inline cutoff."""
     blobs: dict[str, PublishedBlob] = {}
     for entry in plan:
-        if entry.kind != "literal":
-            continue
         blob = literal_blob(entry)
         if blob is not None:
             blobs[blob.key] = blob
@@ -565,7 +723,7 @@ def resolve_plan(
     plan: ColumnPlan,
     published: Mapping[str, PublishedBlob],
 ) -> tuple[ColumnPlan, list[PublishedBlob]]:
-    """Return a final plan with large literals mounted, plus its blobs.
+    """Return a final plan with large values mounted, plus its blobs.
 
     Every entry that resolves to the same digest points at one shared mount,
     because FlowMesh rejects a task spec that mounts a path twice.
@@ -573,8 +731,6 @@ def resolve_plan(
     task_plan = [entry.model_copy() for entry in plan]
     mounts: dict[str, PublishedBlob] = {}
     for entry in task_plan:
-        if entry.kind != "literal":
-            continue
         blob = literal_blob(entry)
         if blob is None:
             continue
@@ -764,7 +920,7 @@ def flowmesh_spec(
         dict.fromkeys(
             entry.node
             for entry in plan
-            if entry.kind == "stage" and entry.values is None
+            if entry.kind == "stage" and entry.values is None and entry.file is None
         )
     )
     if stages:

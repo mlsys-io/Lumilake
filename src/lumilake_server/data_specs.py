@@ -255,6 +255,13 @@ class GraphTemplateData(DataSpecModel):
     image_embedding: NodeRead | None = None
 
 
+class PlanRole(StrEnum):
+    """What one column-plan entry is for: a seed cell, or a value the store served."""
+
+    SEED = "seed"
+    SERVED = "served"
+
+
 class ColumnPlanEntry(DataSpecModel):
     """One python plan entry: an upstream stage read or literal values."""
 
@@ -262,7 +269,7 @@ class ColumnPlanEntry(DataSpecModel):
     node: str | None = None
     path: str | None = None
     flatten: Literal[True] | None = None
-    role: Literal["seed"] | None = None
+    role: PlanRole | None = None
     values: list[Any] | None = None
     label: str | None = None
     grouped: bool | None = None

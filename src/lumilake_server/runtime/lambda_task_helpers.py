@@ -118,6 +118,14 @@ def _identity(value: Any) -> Any:
     return value
 
 
+def _canonical_json(value: Any) -> str:
+    """One spelling for a JSON value, the record store's own, so a group key the
+    planner stored matches the key this step reads."""
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+
+
 def _raw_seed(value: Any, op_id: str, index: int) -> int:
     """One row's seed: an integer or JSON integer text, refused otherwise."""
     decoded = value
@@ -294,9 +302,11 @@ def _column(
         if "path" in entry:
             return entry["values"]
         return [read(v) for v in entry["values"]]
-    if entry["kind"] == "literal":
+    if "file" in entry:
         with open(entry["file"], encoding="utf-8") as fh:
             values = json.load(fh)
+        if "path" in entry:
+            return values
         return [read(v) for v in values]
     with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
         envelope = json.load(fh)
