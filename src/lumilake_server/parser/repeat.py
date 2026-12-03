@@ -252,8 +252,13 @@ def _iteration_copy(
     seed = _literal_seed(entry, repeat_id)
     if seed is None:
         return copy
-    redrawn = _iteration_seed(seed, entry["id"], index)
-    return {**copy, "config": {**entry["config"], "seed": redrawn}}
+    return {
+        **copy,
+        "config": {
+            **entry["config"],
+            "seed": _iteration_seed(seed, entry["id"], index),
+        },
+    }
 
 
 def _literal_seed(entry: dict[str, Any], repeat_id: str) -> int | None:
