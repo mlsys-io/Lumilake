@@ -240,14 +240,12 @@ def wrapper_source(
     fn_name: str,
     user_code: str,
     plan: ColumnPlan,
+    on_fail: ReduceOnFail,
+    on_empty: ExpandOnEmpty,
     mode: PythonMode = PythonMode.ROW,
     by: str | None = None,
-    on_fail: ReduceOnFail | None = None,
-    on_empty: ExpandOnEmpty | None = None,
 ) -> str:
     """The python-task code for one standalone LambdaOp."""
-    on_fail = on_fail if on_fail is not None else LambdaOp.ON_FAIL_DEFAULT
-    on_empty = on_empty if on_empty is not None else LambdaOp.ON_EMPTY_DEFAULT
     program_name = _WRAPPER_PROGRAMS[mode]
     slots: dict[str, Any] = {
         "__OP_ID__": op_id,
@@ -305,10 +303,10 @@ def flowmesh_spec(
             _required(data_spec.fn_name, "fn_name", mode),
             _required(data_spec.code, "code", mode),
             plan,
+            data_spec.on_fail or LambdaOp.ON_FAIL_DEFAULT,
+            data_spec.on_empty or LambdaOp.ON_EMPTY_DEFAULT,
             mode,
             data_spec.by,
-            data_spec.on_fail,
-            data_spec.on_empty,
         )
     spec: dict[str, Any] = {
         "taskType": PYTHON_TASK_TYPE,

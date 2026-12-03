@@ -425,7 +425,14 @@ def _run_wrapper(
     runtime_mount = _materialize_task_runtime()
     exec(
         python_step.wrapper_source(
-            "op-1", declared, code, _entries(plan), mode, by
+            "op-1",
+            declared,
+            code,
+            _entries(plan),
+            LambdaOp.ON_FAIL_DEFAULT,
+            LambdaOp.ON_EMPTY_DEFAULT,
+            mode,
+            by,
         ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),
         namespace,
     )

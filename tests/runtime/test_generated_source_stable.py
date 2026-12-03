@@ -13,6 +13,7 @@ import pytest
 
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
+    ExpandOnEmpty,
     JoinDescription,
     JoinHow,
     OnMissing,
@@ -21,6 +22,7 @@ from lumilake_server.data_specs import (
     ParseOnFail,
     PlanKind,
     PythonMode,
+    ReduceOnFail,
 )
 from lumilake_server.runtime import join_step, python_step
 
@@ -56,19 +58,44 @@ SOURCES = {
         ParseDescription(format=ParseFormat.JSON, on_fail=ParseOnFail.MARKER),
     ),
     "wrapper_row": lambda: python_step.wrapper_source(
-        "W", "fn", _CODE, _PLAN, PythonMode.ROW
+        "W", "fn", _CODE, _PLAN, ReduceOnFail.FAIL_GROUP, ExpandOnEmpty.DROP
     ),
     "wrapper_list": lambda: python_step.wrapper_source(
-        "W", "fn", _CODE, _PLAN, PythonMode.LIST
+        "W",
+        "fn",
+        _CODE,
+        _PLAN,
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
+        PythonMode.LIST,
     ),
     "wrapper_aligned": lambda: python_step.wrapper_source(
-        "W", "fn", _CODE, _PLAN, PythonMode.ALIGNED
+        "W",
+        "fn",
+        _CODE,
+        _PLAN,
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
+        PythonMode.ALIGNED,
     ),
     "wrapper_expand": lambda: python_step.wrapper_source(
-        "W", "fn", _CODE, _PLAN, PythonMode.EXPAND
+        "W",
+        "fn",
+        _CODE,
+        _PLAN,
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
+        PythonMode.EXPAND,
     ),
     "wrapper_reduce": lambda: python_step.wrapper_source(
-        "W", "fn", _CODE, _PLAN, PythonMode.REDUCE, by="k"
+        "W",
+        "fn",
+        _CODE,
+        _PLAN,
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
+        PythonMode.REDUCE,
+        by="k",
     ),
 }
 
@@ -78,7 +105,7 @@ DIGESTS = {
     "flatten_step": "9f1af2e8a1368bd20a11",
     "pairs": "e50efabd8bfdcb7f1881",
     "regroup": "09b35f07b01333a9c48d",
-    "parse": "1c887e74e30d91a21c21",
+    "parse": "421ebe150f355db9bb84",
     "wrapper_row": "e151927a0246e97ee189",
     "wrapper_list": "ec26e269e842ef2624dd",
     "wrapper_aligned": "6cd42dd4238206ed0e9e",
@@ -98,7 +125,15 @@ def test_a_slot_token_in_a_filled_value_is_left_alone() -> None:
     """Every slot is filled in one pass, so user text that spells a later slot
     token is not rewritten by it."""
     user_code = "def fn(row):\n    return '__PLAN__'\n"
-    source = python_step.wrapper_source("W", "fn", user_code, _PLAN, PythonMode.ROW)
+    source = python_step.wrapper_source(
+        "W",
+        "fn",
+        user_code,
+        _PLAN,
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
+        PythonMode.ROW,
+    )
     assigned = {
         node.targets[0].id: node.value.value
         for node in ast.parse(source).body

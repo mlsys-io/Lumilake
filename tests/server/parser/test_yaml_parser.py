@@ -700,9 +700,9 @@ def test_lambda_op_gpu_request_round_trips_and_rejects_a_bad_count() -> None:
     graph = Graph.from_json(specs["lambda_gpu"]["graph"])
     (op,) = [op for op in graph.iter_ops() if isinstance(op, LambdaOp)]
     assert op.gpu == GpuRequest(count=1, memory="24Gi")
-    with pytest.raises(ValueError, match="'gpu' is invalid"):
+    with pytest.raises(ValueError, match="gpu.count: Input should be greater"):
         parse_yaml_payload(_gpu_lambda_yaml("{count: 0}"))
-    with pytest.raises(ValueError, match="'gpu' is invalid"):
+    with pytest.raises(ValueError, match="gpu.memory: String should match"):
         parse_yaml_payload(_gpu_lambda_yaml("{count: 1, memory: 24G}"))
 
 

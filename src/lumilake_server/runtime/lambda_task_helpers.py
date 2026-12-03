@@ -113,10 +113,14 @@ class ParseOnFail(StrEnum):
 
 
 class ParsePayload(TypedDict):
-    """The JSON a ParseOp task carries: its format, policy and pattern."""
+    """The JSON a ParseOp task carries: its format, policy and pattern.
 
-    format: ParseFormat
-    on_fail: ParseOnFail
+    The task crosses as JSON, so ``format`` and ``on_fail`` hold their enum's
+    wire values; ``parse_row`` reads them through the enum.
+    """
+
+    format: str
+    on_fail: str
     pattern: NotRequired[str]
     require: NotRequired[list[str]]
     flags: NotRequired[str]

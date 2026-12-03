@@ -1,6 +1,8 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op
@@ -13,26 +15,31 @@ class ClassificationBackend(StrEnum):
     TRANSFORMERS = "transformers"
 
 
-@dataclass(frozen=True)
-class ClassificationConfig:
+class ClassificationConfig(BaseModel):
     """Model and backend settings for a FlowMesh classification task."""
+
+    model_config = ConfigDict(frozen=True)
 
     model: str
     backend: ClassificationBackend = ClassificationBackend.VLLM
-    vllm: dict[str, Any] = field(default_factory=dict)
+    vllm: dict[str, Any] = Field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.model, str) or not self.model.strip():
+    @field_validator("model")
+    @classmethod
+    def _model_named(cls, value: str) -> str:
+        if not value.strip():
             raise ValueError("ClassificationOp config.model must be a non-empty string")
-        # The dataclass is frozen, so the normalized enum is set through the object.
+        return value
+
+    @field_validator("backend")
+    @classmethod
+    def _known_backend(cls, value: Any) -> ClassificationBackend:
         try:
-            object.__setattr__(self, "backend", ClassificationBackend(self.backend))
+            return ClassificationBackend(value)
         except ValueError:
             raise ValueError(
                 "ClassificationOp config.backend must be vllm or transformers"
             ) from None
-        if not isinstance(self.vllm, dict):
-            raise ValueError("ClassificationOp config.vllm must be a mapping")
 
     def to_dict(self) -> dict[str, Any]:
         return {

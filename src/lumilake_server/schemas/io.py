@@ -1,7 +1,7 @@
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, field_validator
 
 
 class LocationType(StrEnum):
@@ -11,21 +11,41 @@ class LocationType(StrEnum):
     S3 = "s3"
 
 
-class DBLocation(BaseModel):
+class _Location(BaseModel):
+    """A location whose ``type`` pins the one member it can carry."""
+
     model_config = ConfigDict(extra="forbid")
 
+    _discriminator: ClassVar[LocationType | None] = None
+
+    type: LocationType
+
+    @field_validator("type")
+    @classmethod
+    def _pin_discriminator(cls, value: LocationType) -> LocationType:
+        expected = cls._discriminator
+        if expected is not None and value is not expected:
+            raise ValueError(f"expected {expected.value!r}, got {value.value!r}")
+        return value
+
+
+class DBLocation(_Location):
+    _discriminator: ClassVar[LocationType | None] = LocationType.DB
+
     type: LocationType = Field(
-        description="Location type. Always `db` for database table/column targets."
+        default=LocationType.DB,
+        description="Location type. Always `db` for database table/column targets.",
     )
     table: str = Field(description="Table name (optionally schema-qualified).")
     column: str = Field(description="Column name.")
 
 
-class S3Location(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class S3Location(_Location):
+    _discriminator: ClassVar[LocationType | None] = LocationType.S3
 
     type: LocationType = Field(
-        description="Location type. Always `s3` for object storage prefixes."
+        default=LocationType.S3,
+        description="Location type. Always `s3` for object storage prefixes.",
     )
     prefix: str = Field(
         description=(
@@ -35,11 +55,13 @@ class S3Location(BaseModel):
     )
 
 
-def _location_kind(value: Any) -> Any:
-    """The tag a location's ``type`` names, so the union picks one member."""
-    if isinstance(value, dict):
-        return value.get("type")
-    return getattr(value, "type", None)
+def _location_kind(value: dict[str, Any] | _Location) -> Any:
+    """The ``type`` a location names, so the union picks one member.
+
+    Pydantic reads the tag from the raw payload, and from a model instance when
+    a caller passes one.
+    """
+    return value["type"] if isinstance(value, dict) else value.type
 
 
 IOLocation = Annotated[

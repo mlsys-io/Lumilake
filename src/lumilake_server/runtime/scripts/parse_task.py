@@ -14,6 +14,7 @@ from .preamble import (
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
 _PARSER = json.loads("__PARSER__")
+_ON_FAIL = ParseOnFail(_PARSER["on_fail"])
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
@@ -28,7 +29,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         try:
             parsed = parse_row(_PARSER, value)
         except ValueError as exc:
-            if ParseOnFail(_PARSER["on_fail"]) is ParseOnFail.RAW:
+            if _ON_FAIL is ParseOnFail.RAW:
                 # The row keeps its text as an ordinary value.
                 items.append({"output": value, "value": value})
                 continue
@@ -38,7 +39,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             continue
         if isinstance(parsed, dict) and FAIL_KEY in parsed:
             # Model output cannot forge a marker with its own _fail key.
-            if ParseOnFail(_PARSER["on_fail"]) is ParseOnFail.RAW:
+            if _ON_FAIL is ParseOnFail.RAW:
                 items.append({"output": value, "value": value})
                 continue
             failed = {FAIL_KEY: {"op": _NODE, "reason": "reserved key '_fail'"}}
