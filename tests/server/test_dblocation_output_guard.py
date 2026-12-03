@@ -199,6 +199,30 @@ async def test_db_output_location_rejected_at_submit(
     assert "DBLocation output is not supported" in resp.json()["detail"]
 
 
+@pytest.mark.anyio
+async def test_output_location_without_a_type_is_rejected_at_submit(
+    app: FastAPI,
+) -> None:
+    """A location payload with no ``type`` is a validation error, so the submit
+    answers 422 rather than failing to pick a union member."""
+    body = {
+        "data": [
+            {
+                "name": "g",
+                "workflow": "{}",
+                "inputs": {"x": ["hello"]},
+                "output_location": {"table": "public.results", "column": "val"},
+            }
+        ]
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs", json=body, headers={"Authorization": "Bearer token"}
+        )
+    assert resp.status_code == 422
+
+
 # ---- DB input validates via acatalog_column_exists ----
 
 

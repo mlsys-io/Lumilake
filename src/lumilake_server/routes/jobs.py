@@ -782,9 +782,6 @@ def _validate_optimizer_type(optimizer_type: str) -> None:
     )
 
 
-_IO_LOCATION_TYPES = {"db", "s3"}
-
-
 def _validate_inputs_shape(data: Any) -> None:
     """Validate raw inputs before Pydantic union parsing to give clear errors."""
     if not isinstance(data, dict):
@@ -804,7 +801,7 @@ def _validate_inputs_shape(data: Any) -> None:
                 f" {type(value).__name__}"
             )
         if isinstance(value, dict):
-            if value.get("type") not in _IO_LOCATION_TYPES:
+            if value.get("type") not in set(LocationType):
                 raise ValueError(
                     f"inputs['{key}']: expected a list of strings or an IO location "
                     f'({{"type": "db"|"s3", ...}}), got a dict with keys '

@@ -33,8 +33,7 @@ class DBLocation(_Location):
     _discriminator: ClassVar[LocationType | None] = LocationType.DB
 
     type: LocationType = Field(
-        default=LocationType.DB,
-        description="Location type. Always `db` for database table/column targets.",
+        description="Location type. Always `db` for database table/column targets."
     )
     table: str = Field(description="Table name (optionally schema-qualified).")
     column: str = Field(description="Column name.")
@@ -44,8 +43,7 @@ class S3Location(_Location):
     _discriminator: ClassVar[LocationType | None] = LocationType.S3
 
     type: LocationType = Field(
-        default=LocationType.S3,
-        description="Location type. Always `s3` for object storage prefixes.",
+        description="Location type. Always `s3` for object storage prefixes."
     )
     prefix: str = Field(
         description=(
@@ -55,13 +53,15 @@ class S3Location(_Location):
     )
 
 
-def _location_kind(value: dict[str, Any] | _Location) -> Any:
+def _location_kind(value: Any) -> Any:
     """The ``type`` a location names, so the union picks one member.
 
-    Pydantic reads the tag from the raw payload, and from a model instance when
-    a caller passes one.
+    A raw payload without the key yields ``None``, which Pydantic reports as a
+    missing tag (a validation error) rather than raising here.
     """
-    return value["type"] if isinstance(value, dict) else value.type
+    if isinstance(value, _Location):
+        return value.type
+    return value.get("type") if isinstance(value, dict) else None
 
 
 IOLocation = Annotated[
