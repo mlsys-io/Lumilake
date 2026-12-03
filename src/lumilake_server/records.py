@@ -62,10 +62,6 @@ class JobRecord:
     lumid_job_id: str | None = None
 
     def __post_init__(self) -> None:
-        try:
-            self.status = JobStatus(self.status)
-        except ValueError:
-            raise ValueError(f"unknown job status {self.status!r}") from None
         if not self.output_location:
             raise ValueError("output_location is required")
         self.progress = JobProgress.model_validate(self.progress)

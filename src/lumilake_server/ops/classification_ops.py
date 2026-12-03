@@ -31,16 +31,6 @@ class ClassificationConfig(BaseModel):
             raise ValueError("ClassificationOp config.model must be a non-empty string")
         return value
 
-    @field_validator("backend")
-    @classmethod
-    def _known_backend(cls, value: Any) -> ClassificationBackend:
-        try:
-            return ClassificationBackend(value)
-        except ValueError:
-            raise ValueError(
-                "ClassificationOp config.backend must be vllm or transformers"
-            ) from None
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "model": self.model,

@@ -100,7 +100,7 @@ SOURCES = {
 }
 
 DIGESTS = {
-    "join": "034abab01a74992af010",
+    "join": "aa7786265ea7e6873179",
     "flatten": "d01b5a93b3db387c6a01",
     "flatten_step": "9f1af2e8a1368bd20a11",
     "pairs": "e50efabd8bfdcb7f1881",

@@ -1,7 +1,4 @@
 from dataclasses import fields
-from typing import Any
-
-import pytest
 
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.schemas.io import LocationType, S3Location
@@ -71,20 +68,6 @@ def test_record_payload_stores_every_record_field() -> None:
     record = _record("job-1", JobStatus.PENDING, "2026-02-20T00:00:00+00:00")
 
     assert set(_record_payload(record)) == {f.name for f in fields(JobRecord)}
-
-
-def test_record_rejects_invalid_status() -> None:
-    payload: dict[str, Any] = {
-        "job_id": "job-bad",
-        "status": "queued",
-        "submitted_at": "2026-02-20T00:00:00+00:00",
-        "inputs": {},
-        "output_location": {
-            "graph": S3Location(type=LocationType.S3, prefix="out.txt")
-        },
-    }
-    with pytest.raises(ValueError, match="unknown job status"):
-        JobRecord(**payload)
 
 
 def test_list_summaries_filters_by_job_ids_before_pagination() -> None:

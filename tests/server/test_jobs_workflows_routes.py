@@ -2279,6 +2279,20 @@ async def test_a_terminal_progress_read_computes_the_usage_it_finalizes(
     assert record.terminal_usage_finalized is True
 
 
+def test_a_stored_payload_with_an_unknown_status_is_refused() -> None:
+    """The storage boundary converts the stored status, so an unknown one is a
+    ValueError naming it rather than a record with a stray value."""
+    payload = {
+        "job_id": "job-bad",
+        "status": "queued",
+        "submitted_at": "2026-02-20T00:00:00+00:00",
+        "inputs": {},
+        "output_location": {"graph": S3Location(type=LocationType.S3, prefix="x/y")},
+    }
+    with pytest.raises(ValueError, match="unknown job status"):
+        job_routes_module._record_from_payload(payload)
+
+
 @pytest.mark.anyio
 async def test_result_of_a_cancelled_job_is_refused_after_a_storage_reload(
     app: FastAPI, job_routes: Any
