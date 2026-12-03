@@ -143,14 +143,13 @@ def build_lambda_spec(
 
 def check_seed_mode(mode: LambdaMode, where: str = "") -> None:
     """Refuse a seed on a mode whose function does not run once per row."""
-    if mode in SEED_MODES:
-        return
-    modes = ", ".join(seeded.value for seeded in LambdaMode if seeded in SEED_MODES)
-    detail = (
-        f"seed is available in modes ({modes}), where the function runs once per row"
-        f" (got mode {mode.value!r})"
-    )
-    raise ValueError(f"{where}: {detail}" if where else detail)
+    if mode not in SEED_MODES:
+        modes = ", ".join(seeded.value for seeded in LambdaMode if seeded in SEED_MODES)
+        detail = (
+            f"seed is available in modes ({modes}), where the function runs once per"
+            f" row (got mode {mode.value!r})"
+        )
+        raise ValueError(f"{where}: {detail}" if where else detail)
 
 
 def _serialize_fn(fn: Callable[..., Any]) -> str:
