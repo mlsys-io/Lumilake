@@ -403,7 +403,11 @@ A first-input row carrying a failed record makes its output row that marker, and
 
 `on_missing` governs an attach source only and defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key the declared `cardinality` does not allow, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
 
-`row_key` (one dotted path or a list, naming every `by` path) goes with `cardinality: one_to_many` and lets the first input hold several rows per `by` key, each unique by its `row_key` value. Each keeps its own output row, and every further input's row for that key reaches all of them, under every `how`. An attach over the first input fills its own row; any other attach value reaches every row of its key. A duplicate `row_key` fails the job, and a marked first-input row passes through as its marker.
+`row_key` (one dotted path or a list, naming every `by` path) goes with `cardinality: one_to_many` and lets the first input hold several rows per `by` key, each unique by its `row_key` value.
+
+Each of those rows keeps its own output row, and every further input's row for that key reaches all of them, under every `how`.
+
+An attach over the first input fills its own row; any other attach value reaches every row of its key. A duplicate `row_key` fails the job, and a marked first-input row passes through as its marker.
 
 ```yaml
 ops:
