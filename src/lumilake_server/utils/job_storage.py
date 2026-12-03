@@ -135,6 +135,8 @@ def _record_payload(record: JobRecord) -> dict[str, Any]:
         "child_job_ids": record.child_job_ids.copy(),
         "lumid_job_id": record.lumid_job_id,
         "store": record.store,
+        "reuse": record.reuse,
+        "reuse_decisions": [row.model_dump() for row in record.reuse_decisions],
         "inputs": _normalize_payload(record.inputs),
         "output_location": {
             key: location.model_dump()

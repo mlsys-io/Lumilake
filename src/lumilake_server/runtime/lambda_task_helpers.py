@@ -289,12 +289,14 @@ def _column(
         # A whole-cell column keeps each upstream value as it stands, so the function
         # renders the same text a rowwise chat renders for it.
         read = _identity
+    if "values" in entry:
+        # A literal with a path is a served record, which keeps its value as it is.
+        if "path" in entry:
+            return entry["values"]
+        return [read(v) for v in entry["values"]]
     if entry["kind"] == "literal":
-        if "file" in entry:
-            with open(entry["file"], encoding="utf-8") as fh:
-                values = json.load(fh)
-        else:
-            values = entry["values"]
+        with open(entry["file"], encoding="utf-8") as fh:
+            values = json.load(fh)
         return [read(v) for v in values]
     with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
         envelope = json.load(fh)
@@ -306,11 +308,22 @@ def _column(
         items = [{"output": result["text"]}]
     if not isinstance(items, list):
         raise ValueError(f"upstream {entry['node']!r} produced no items")
+    return items_column(entry, items, read, entry["node"])
+
+
+def items_column(
+    entry: dict[str, Any],
+    items: list[Any],
+    read: Callable[[Any], Any],
+    node: str,
+) -> list[Any]:
+    """One upstream item list as the entry declares it: a field of every item,
+    the entry's flattened values, or one output per item."""
     path = entry.get("path")
     if path:
         parts = path.split(".")
         return [
-            _walk_path(i, parts, f"{entry['node']} item {idx} path {path}")
+            _walk_path(i, parts, f"{node} item {idx} path {path}")
             for idx, i in enumerate(items)
         ]
     if entry.get("flatten"):

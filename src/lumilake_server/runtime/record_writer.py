@@ -2,15 +2,16 @@
 ``records/<digest>.json``, then one index object per member job."""
 
 import asyncio
+import functools
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from weakref import WeakValueDictionary
 
 from lumilake.log import Logger
 from lumilake_server.data_specs import DataFrame, PythonData, PythonMode
-from lumilake_server.ops import KeyPaths
+from lumilake_server.ops import KeyPaths, RecordKey
 from lumilake_server.runtime.record_store import (
     EffectVersions,
     RecordAddress,
@@ -20,6 +21,7 @@ from lumilake_server.runtime.record_store import (
     RecordRealization,
     RecordSource,
     RecordStatus,
+    canonical_json,
     data_spec_dict,
     declared_seed,
     digest_of,
@@ -49,6 +51,12 @@ _UNVERSIONED_TASKS = frozenset({"data_retrieval", "api"})
 _INDEX_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 """One lock per job id, held across a batch's load-merge-save of its index."""
 
+_DIGEST_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+"""One lock per record digest, held across its probe, fork decision and save, so
+two writers of one digest cannot both find it absent. It holds within this
+server process: a store written by several processes needs a create-if-absent
+put to close the race between them."""
+
 
 class RecordInput:
     """One input node as a consumer reads it: whether its records are keyed,
@@ -65,10 +73,38 @@ class RecordInput:
         self.records = records
 
 
+class Draft:
+    """One record's entry before it is saved: the entry at its canonical digest,
+    and the signature it was signed with, so a fork re-signs the same fields with
+    another realization."""
+
+    def __init__(
+        self,
+        *,
+        entry: RecordEntry,
+        failed: bool,
+        sign: Callable[..., str],
+    ) -> None:
+        self.entry = entry
+        self.failed = failed
+        self.sign = sign
+        """The signature bound to this draft's spec, address and inputs; called
+        with ``realization``."""
+
+    def resigned(self, realization: RecordRealization) -> RecordEntry:
+        """The entry at the digest ``realization`` gives it."""
+        return self.entry.model_copy(
+            update={
+                "digest": self.sign(realization=realization),
+                "realization": realization,
+            }
+        )
+
+
 class NodeRecords:
-    """One node's records: its values, the key of each, the raw result item
-    each value came from, and (once written) each one's digest and value
-    digest, per round it was stored at."""
+    """One node's records: its values, the key of each, the path each key is at,
+    the raw result item each value came from, and (once written) each one's
+    digest and value digest, per round it was stored at."""
 
     def __init__(
         self,
@@ -76,13 +112,19 @@ class NodeRecords:
         keyed: bool,
         values: list[Any],
         keys: list[str | None] | None,
-        items: list[Any],
+        paths: str | Sequence[str] | None = None,
+        items: list[Any] | None = None,
+        entries: list[RecordEntry] | None = None,
     ) -> None:
         self.keyed = keyed
         self.values = values
         self.keys = keys
-        self.items = items
+        self.paths = paths
+        self.items: list[Any] = [] if items is None else items
         self.digests: dict[tuple[str | None, int], tuple[str, str | None]] = {}
+        self.entries: list[RecordEntry] = entries if entries is not None else []
+        """The entries this node's records were read from, when no task wrote
+        them: a reuse plan's served entries, listed in the job's index."""
 
     def value_at(self, position: int) -> Any:
         """The value of the record at ``position``; a node's unkeyed record is
@@ -134,11 +176,13 @@ class RecordPlan:
         op: RuntimeOp,
         op_name: str,
         key_path: str | KeyPaths | None,
+        declared: RecordKey | None,
         logical_names: Mapping[str, str],
     ) -> None:
         self.op = op
         self.op_name = op_name
         self.key_path = key_path
+        self.declared = declared
         self.spec_digest = op_spec_digest(op, logical_names)
 
     @property
@@ -172,15 +216,24 @@ class RecordWriter:
         member_store: Mapping[str, bool] | None = None,
         member_rounds: Mapping[str, int] | None = None,
         node_owners: Mapping[str, set[str]] | None = None,
+        served: Mapping[str, NodeRecords] | None = None,
     ) -> int:
-        """Write the records of every node this batch produced and return how
-        many. Only a member job that asked for the store indexes an entry."""
-        if not self._enabled or not results:
+        """Write the records of every node this batch produced and return how many.
+
+        ``served`` holds the records a reuse plan answered without a task; they
+        enter each storing member's index too."""
+        if not self._enabled:
             return 0
         order = runtime_graph.topological_order()
         plans = _resolve_plans(runtime_graph, order)
         records = _collect_node_records(
-            runtime_graph, plans, order, node_task_map, results, self.logger
+            runtime_graph,
+            plans,
+            order,
+            node_task_map,
+            results,
+            served,
+            self.logger,
         )
         store = {} if member_store is None else member_store
         rounds_of = {} if member_rounds is None else member_rounds
@@ -200,8 +253,8 @@ class RecordWriter:
             )
             if not storing:
                 continue
-            if plan.op.task_type in _UNVERSIONED_TASKS or any(
-                node in unversioned for node in _input_nodes(plan)
+            if reads_unversioned(plan) or any(
+                node in unversioned for node in input_nodes(plan)
             ):
                 unversioned.add(node_id)
             versions = EffectVersions(unversioned=node_id in unversioned)
@@ -215,9 +268,8 @@ class RecordWriter:
                     task_id=task_id,
                     member_jobs=member_job_ids,
                 )
-                written.extend(
-                    (entry, [(member, member_round) for member in members])
-                    for entry in self._node_entries(
+                node_written = await self._commit_drafts(
+                    self._node_entries(
                         plan=plan,
                         node_records=node_records,
                         records=records,
@@ -226,11 +278,17 @@ class RecordWriter:
                         source=source,
                     )
                 )
+                for entry in node_written:
+                    node_records.digests[entry.address.record, member_round] = (
+                        entry.digest,
+                        entry.value_digest,
+                    )
+                written.extend(
+                    (entry, [(member, member_round) for member in members])
+                    for entry in node_written
+                )
         entries = [entry for entry, _ in written]
         if entries:
-            await asyncio.gather(
-                *(asyncio.to_thread(self._save_entry_once, entry) for entry in entries)
-            )
             indexed = {member for _, targets in written for member, _ in targets}
             for member in sorted(indexed):
                 await self._write_index(
@@ -248,13 +306,72 @@ class RecordWriter:
                 ", ".join(sorted(indexed)),
                 round_number,
             )
+        await self._index_served(
+            member_job_ids,
+            served or {},
+            store=store,
+            rounds=rounds_of,
+            owners=owners_of,
+        )
         return len(entries)
 
-    def _save_entry_once(self, entry: RecordEntry) -> None:
-        """Write an entry unless its object already exists. Best effort: a
-        concurrent writer of the same digest writes the same body."""
-        if read_entry(self._storage, entry.digest) is not None:
-            return
+    async def _index_served(
+        self,
+        member_job_ids: list[str],
+        served: Mapping[str, NodeRecords],
+        *,
+        store: Mapping[str, bool],
+        rounds: Mapping[str, int],
+        owners: Mapping[str, set[str]],
+    ) -> None:
+        """List the entries a reuse plan served in each storing member's index."""
+        for node_id, node_records in served.items():
+            if not node_records.entries:
+                continue
+            members = _storing_owners(
+                node_id, member_job_ids, store=store, owners=owners
+            )
+            for member in members:
+                await self._write_index(
+                    member,
+                    [
+                        (entry, rounds.get(member, entry.address.round))
+                        for entry in node_records.entries
+                    ],
+                )
+
+    async def _commit_drafts(self, drafts: Sequence[Draft]) -> list[RecordEntry]:
+        """Save one node's drafts concurrently and return the entry each one
+        registered, in draft order. Each draft holds its own digest's lock for
+        its probe, fork decision and save, so a second writer of the same digest
+        finds the first writer's object instead of storing a second value under
+        one digest."""
+        return await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
+
+    async def _commit_draft(self, draft: Draft) -> RecordEntry:
+        """Save one draft under its digest's lock. The store is write-once: a
+        draft whose digest already holds an object registers that stored entry,
+        and one whose digest holds another value is re-signed with this
+        production's unique draw and stored at that digest instead."""
+        async with _DIGEST_LOCKS.setdefault(draft.entry.digest, asyncio.Lock()):
+            held = await asyncio.to_thread(
+                read_entry, self._storage, draft.entry.digest
+            )
+            if held is not None and (
+                draft.failed or held.value_digest == draft.entry.value_digest
+            ):
+                return held
+            entry = draft.entry
+            if held is not None:
+                entry = draft.resigned(
+                    _draw_unique_to(draft.entry.source, draft.entry.realization.seed)
+                )
+            await asyncio.to_thread(self._save_entry, entry)
+            return entry
+
+    def _save_entry(self, entry: RecordEntry) -> None:
+        """Save one probed entry: a fresh digest its probe found absent, or a
+        fork of one that holds another value."""
         self._storage.save_blob(
             entry_object_name(entry.digest),
             entry.body(),
@@ -270,10 +387,11 @@ class RecordWriter:
         inputs: Sequence[RecordInput],
         versions: EffectVersions,
         source: RecordSource,
-    ) -> list[RecordEntry]:
-        """One entry per record of this node: one per key, or one whole-op."""
+    ) -> list[Draft]:
+        """One draft per record of this node: one per key, or one whole-op, at
+        the signature its inputs decide. ``write`` probes each draft's digest."""
         positions = range(len(node_records.keys or [])) if plan.keyed else range(1)
-        entries: list[RecordEntry] = []
+        drafts: list[Draft] = []
         for position in positions:
             record = record_key_at(node_records.keys, position) if plan.keyed else None
             if plan.keyed and record is None:
@@ -284,10 +402,10 @@ class RecordWriter:
             if failed and not is_marker(value):
                 value = _decoded(value)
             value_hash = None if failed else digest_of(value)
-            input_digests, input_values = _position_inputs(
+            input_digests, input_value_digests = position_inputs(
                 inputs, position, keyed=plan.keyed
             )
-            realization = _realization(
+            draw = realization(
                 plan,
                 node_records,
                 records,
@@ -295,32 +413,34 @@ class RecordWriter:
                 source,
                 unversioned=versions.unversioned,
             )
-            signature = failed_record_digest if failed else entry_digest
-            digest = signature(
+            sign = functools.partial(
+                failed_record_digest if failed else entry_digest,
                 spec_digest=plan.spec_digest,
                 address=address,
                 input_digests=input_digests,
-                input_values=input_values,
-                realization=realization,
+                input_values=input_value_digests,
                 versions=versions,
             )
-            node_records.digests[record, source.round] = (digest, value_hash)
-            entries.append(
-                RecordEntry(
-                    digest=digest,
-                    address=address,
-                    status=RecordStatus.FAILED if failed else RecordStatus.OK,
-                    value=redact_sensitive(value),
-                    value_digest=value_hash,
-                    input_digests=input_digests,
-                    input_values=input_values,
-                    realization=realization,
-                    versions=versions,
-                    source=source,
-                    written_at=time.time(),
+            drafts.append(
+                Draft(
+                    sign=sign,
+                    entry=RecordEntry(
+                        digest=sign(realization=draw),
+                        address=address,
+                        status=RecordStatus.FAILED if failed else RecordStatus.OK,
+                        value=redact_sensitive(value),
+                        value_digest=value_hash,
+                        input_digests=input_digests,
+                        input_values=input_value_digests,
+                        realization=draw,
+                        versions=versions,
+                        source=source,
+                        written_at=time.time(),
+                    ),
+                    failed=failed,
                 )
             )
-        return entries
+        return drafts
 
     async def _write_index(
         self, job_id: str, additions: Sequence[tuple[RecordEntry, int]]
@@ -429,7 +549,7 @@ def _members_by_round(
     return sorted((member_round, members) for member_round, members in grouped.items())
 
 
-def _position_inputs(
+def position_inputs(
     inputs: Sequence[RecordInput], position: int, *, keyed: bool
 ) -> tuple[list[str], list[str]]:
     """What one record read, in its inputs' declared order: at its position for
@@ -458,7 +578,7 @@ def _record_inputs(
     """The inputs a node reads, in its declared order, at ``round_number``, each
     literal rows list included at the row's position."""
     inputs: list[RecordInput] = []
-    for node in _input_nodes(plan):
+    for node in input_nodes(plan):
         produced = records.get(node)
         if produced is not None:
             positions = range(len(produced.values)) if produced.keyed else range(1)
@@ -472,7 +592,7 @@ def _record_inputs(
                 )
             )
             continue
-        values = _input_values(plan.op, node)
+        values = input_values(plan.op, node)
         inputs.append(
             RecordInput(
                 keyed=False,
@@ -481,7 +601,7 @@ def _record_inputs(
                 ],
             )
         )
-    for rows in _literal_rows(plan):
+    for rows in literal_rows(plan):
         inputs.append(
             RecordInput(
                 keyed=True,
@@ -493,7 +613,7 @@ def _record_inputs(
     return inputs
 
 
-def _literal_rows(plan: RecordPlan) -> list[list[Any]]:
+def literal_rows(plan: RecordPlan) -> list[list[Any]]:
     """Every literal rows list the op carries: its python plan's literal
     entries, then the lists its data spec holds outside a plan."""
     return [entry["values"] for entry in _literal_entries(plan)] + literal_lists(
@@ -515,12 +635,18 @@ def _literal_entries(plan: RecordPlan) -> list[Mapping[str, Any]]:
     ]
 
 
-def _input_nodes(plan: RecordPlan) -> list[str]:
+def input_nodes(plan: RecordPlan) -> list[str]:
     """The nodes a node reads, in its declared order."""
     return list(plan.op.dependencies)
 
 
-def _realization(
+def reads_unversioned(plan: RecordPlan) -> bool:
+    """A retrieval or fetch reads a source that records no snapshot, so its
+    value is not reusable and neither is anything computed from it."""
+    return plan.op.task_type in _UNVERSIONED_TASKS
+
+
+def realization(
     plan: RecordPlan,
     node_records: NodeRecords,
     records: Mapping[str, NodeRecords],
@@ -587,22 +713,26 @@ def _resolve_plans(
 ) -> dict[str, RecordPlan]:
     """Resolve every node's plan, deriving a 1:1 node's key from its keyed
     input in dependency order."""
-    names = _logical_names(runtime_graph)
+    names = logical_names(runtime_graph)
     plans: dict[str, RecordPlan] = {}
     for node_id in order:
         op = runtime_graph.nodes[node_id]
         plans[node_id] = RecordPlan(
             op=op,
             op_name=names.get(node_id, node_id),
-            key_path=_key_path(runtime_graph, node_id, plans),
+            key_path=key_path(runtime_graph, node_id, plans),
+            declared=runtime_graph.record_keys.get(node_id),
             logical_names=names,
         )
     return plans
 
 
-def _logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
-    """Each runtime node's op name, so every address and spec digest carries
-    the op name alone, free of job ids, prefixes, slice suffixes and scopes."""
+def logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
+    """Each runtime node's op name, so no record address or spec digest carries
+    a job id, a prefix, a slice suffix or a graph scope.
+
+    A node takes the name its workflow declares; a node whose op the workflow
+    did not name (an implicit step, a lowering helper) takes its DSL op id."""
     names: dict[str, str] = {}
     for op_name, node_ids in runtime_graph.dsl_to_runtime.items():
         for node_id in node_ids:
@@ -610,7 +740,7 @@ def _logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
     return names
 
 
-def _key_path(
+def key_path(
     runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
 ) -> str | KeyPaths | None:
     """A node's record-key path or paths: the ones its op declares, else the
@@ -625,7 +755,7 @@ def _key_path(
     return plans[source].key_path
 
 
-_ROW_MODES = frozenset({PythonMode.ROW, PythonMode.PARSE})
+_ROW_MODES = frozenset({PythonMode.ROW, PythonMode.PARSE, PythonMode.ALIGNED})
 """Lambda modes that emit one output row per input row."""
 
 _WHOLE_OP_MODES = frozenset(
@@ -635,7 +765,9 @@ _WHOLE_OP_MODES = frozenset(
 
 
 def _one_to_one(op: RuntimeOp) -> bool:
-    """Whether the op maps each input row to exactly one output row."""
+    """Whether the op maps each input row to exactly one output row: a lambda
+    whose ``row``, ``parse``, ``aligned`` or default mode returns one value per
+    input row, and any model op but a list, reduce, pairs or regroup one."""
     spec = op.data_spec
     mode = spec.mode if isinstance(spec, PythonData) else None
     if op.task_type == _LAMBDA_TASK_TYPE:
@@ -646,17 +778,18 @@ def _one_to_one(op: RuntimeOp) -> bool:
 def _keyed_input(
     runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
 ) -> str | None:
-    """The single keyed node a 1:1 node reads, if it reads exactly one."""
+    """The single keyed node a 1:1 node reads, if it reads exactly one; a
+    dependency this batch did not plan is a served record."""
     op = runtime_graph.nodes[node_id]
     if not _one_to_one(op):
         return None
-    keyed = [node for node in op.dependencies if plans[node].keyed]
+    keyed = [node for node in op.dependencies if node in plans and plans[node].keyed]
     if len(keyed) != 1:
         return None
     return keyed[0]
 
 
-def _input_values(op: RuntimeOp, node: str) -> Any:
+def input_values(op: RuntimeOp, node: str) -> Any:
     """The spec side of an input read from a node that produced no stored
     records (a literal, an input op, a node outside the stored graph)."""
     spec = data_spec_dict(op)
@@ -678,9 +811,11 @@ def _collect_node_records(
     order: Sequence[str],
     node_task_map: Mapping[str, str],
     results: Mapping[str, Any],
+    served: Mapping[str, NodeRecords] | None,
     logger: Logger,
 ) -> dict[str, NodeRecords]:
-    """Read every finished node's records in the order it produced them."""
+    """Read every finished node's records in the order it produced them, and the
+    records a reuse plan served, so a keyed node reads a served input's keys."""
     produced: dict[str, list[Any]] = {}
     raw_items: dict[str, list[Any]] = {}
     for node_id, task_id in node_task_map.items():
@@ -690,19 +825,32 @@ def _collect_node_records(
         found = _record_values(response, plans[node_id])
         produced[node_id] = [value for value, _ in found]
         raw_items[node_id] = [item for _, item in found]
-    records: dict[str, NodeRecords] = {}
+    records: dict[str, NodeRecords] = {
+        node_id: node_records
+        for node_id, node_records in (served or {}).items()
+        if node_id not in produced
+    }
     for node_id, values in produced.items():
         plan = plans[node_id]
         key_path = plan.key_path
         keys = (
             None
             if key_path is None
-            else _record_keys(runtime_graph, plan, key_path, values, produced, logger)
+            else _record_keys(
+                runtime_graph,
+                plan,
+                key_path,
+                values,
+                produced,
+                records,
+                logger,
+            )
         )
         records[node_id] = NodeRecords(
             keyed=plan.keyed,
             values=values,
             keys=keys,
+            paths=key_path,
             items=raw_items[node_id],
         )
     _inherit_input_keys(order, plans, runtime_graph, records)
@@ -715,6 +863,7 @@ def _record_keys(
     key_path: str | KeyPaths,
     values: Sequence[Any],
     produced: Mapping[str, Sequence[Any]],
+    records: Mapping[str, NodeRecords],
     logger: Logger,
 ) -> list[str | None]:
     """One key per row of one keyed node, in row order; a one-to-one op reads a
@@ -725,19 +874,64 @@ def _record_keys(
         return own
     if not _one_to_one(plan.op):
         return own
-    rows = produced.get(declared.node)
-    if rows is None:
-        rows = _declared_rows(plan, declared.path, len(values), logger)
-    if rows is None:
+    source = _declared_keys(plan, declared, len(values), produced, records, logger)
+    if source is None:
         return own
     return [
-        (
-            row_key(rows[position], declared.path)
-            if key is None and position < len(rows)
-            else key
-        )
+        source[position] if key is None and position < len(source) else key
         for position, key in enumerate(own)
     ]
+
+
+def _declared_keys(
+    plan: RecordPlan,
+    declared: RecordKey,
+    count: int,
+    produced: Mapping[str, Sequence[Any]],
+    records: Mapping[str, NodeRecords],
+    logger: Logger,
+) -> Sequence[str | None] | None:
+    """The key each row of a declared input carries, read from its rows: the
+    value at the declared path in the rows it produced, in the values a reuse
+    plan served for it, or in its literal rows. A served node answers by
+    ``served_declared_keys``, so its records keep the path the writer used."""
+    rows = produced.get(declared.node)
+    if rows is not None:
+        return [row_key(row, declared.path) for row in rows]
+    served = records.get(declared.node)
+    if served is not None:
+        return served_declared_keys(
+            declared.path, served.paths, served.keys, served.values
+        )
+    literal = _declared_rows(plan, declared.path, count, logger)
+    return None if literal is None else [row_key(row, declared.path) for row in literal]
+
+
+def served_declared_keys(
+    declared: str | Sequence[str],
+    paths: str | Sequence[str] | None,
+    keys: Sequence[str | None] | None,
+    values: Sequence[Any],
+) -> Sequence[str | None]:
+    """The key each record a served node answers carries at the path its reader
+    declares: the node's own keys where that path is their path, one component
+    of each key where it names one of a several-path key's paths, and its
+    values' key at that path otherwise. The plan probes a served input by this
+    rule, so a reader finds the records its writer stored at that path."""
+    parts = (paths,) if isinstance(paths, str) else (paths or ())
+    wanted = (declared,) if isinstance(declared, str) else declared
+    if not declared or tuple(wanted) == tuple(parts):
+        return keys or []
+    if isinstance(declared, str) and declared in parts:
+        part = parts.index(declared)
+        return [key if key is None else _key_part(key, part) for key in keys or []]
+    return [row_key(value, declared) for value in values]
+
+
+def _key_part(key: str, position: int) -> str:
+    """One component of a several-path key, spelled as ``row_key`` spells it."""
+    part = json.loads(key)[position]
+    return part if isinstance(part, str) else canonical_json(part)
 
 
 def _declared_rows(
@@ -747,7 +941,7 @@ def _declared_rows(
     its lists holds ``count`` rows that all carry a key at ``path``."""
     matching = [
         rows
-        for rows in _literal_rows(plan)
+        for rows in literal_rows(plan)
         if len(rows) == count and all(row_key(row, path) is not None for row in rows)
     ]
     if len(matching) > 1:

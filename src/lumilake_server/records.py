@@ -10,6 +10,7 @@ from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import IOLocation
 from lumilake_server.schemas.progress import JobProgress
+from lumilake_server.schemas.record import OpDecision
 
 JobStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
 JOB_STATUS_VALUES: tuple[JobStatus, ...] = (
@@ -59,6 +60,9 @@ class JobRecord:
     child_job_ids: list[str] = field(default_factory=list)
     lumid_job_id: str | None = None
     store: bool = False
+    reuse: bool = False
+    reuse_decisions: list[OpDecision] = field(default_factory=list)
+    """The reuse plan's per-op decisions, empty when the job did not reuse."""
 
     def __post_init__(self) -> None:
         if self.status not in JOB_STATUS_VALUES:
@@ -70,6 +74,9 @@ class JobRecord:
             self.result = LumilakeResponse.model_validate(self.result)
         self.workflow_dispatches = [
             WorkflowDispatch.model_validate(row) for row in self.workflow_dispatches
+        ]
+        self.reuse_decisions = [
+            OpDecision.model_validate(row) for row in self.reuse_decisions
         ]
         self.output_location = {
             key: IO_LOCATION_ADAPTER.validate_python(loc)

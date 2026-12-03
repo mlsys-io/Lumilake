@@ -322,6 +322,23 @@ async def test_failed_record_keys_on_its_own_inputs(graph: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_record_already_stored_is_not_rewritten() -> None:
+    """A failed record's digest names its inputs, so two jobs failing an op alike
+    share it; the second job registers the stored object instead of overwriting
+    it with its own source."""
+    graph = _runtime_graph(_payload())
+    fail = {"_fail": {"op": "Join", "reason": "boom"}}
+    rows: dict[str, list[Any]] = {"Mark": [{"id": "a", "text": "ONE"}], "Join": [fail]}
+    storage, _ = await _write(graph, rows)
+    join = _declared_name(graph, "Join")
+    first = next(e for e in _entries(storage) if e.address.op == join)
+    assert first.status == "failed"
+    await _write(graph, rows, storage=storage, job_id="req-2")
+    kept = read_entry(storage, first.digest)
+    assert kept is not None and kept.source.job == "req-1"
+
+
+@pytest.mark.asyncio
 async def test_a_1_to_1_node_takes_its_input_keys_only_when_it_declares_none() -> None:
     """A parse step keeps its keyed input's keys; a node with its own key does
     not take them for a row that lacks the field it declares."""
