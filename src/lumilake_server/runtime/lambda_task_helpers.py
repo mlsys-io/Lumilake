@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, NotRequired, TypedDict
 
 FAIL_KEY = "_fail"
@@ -34,7 +34,7 @@ def failure_of(value: Any) -> dict[str, Any] | None:
     return None
 
 
-def carried_marker(row: tuple[Any, ...] | list[Any]) -> dict[str, Any] | None:
+def carried_marker(row: Iterable[Any]) -> dict[str, Any] | None:
     """The first marker a row's cells or object fields carry, or ``None``."""
     for cell in row:
         marked = failure_of(cell)

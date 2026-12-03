@@ -80,18 +80,16 @@ class ParseOp(FunctionalOp):
 
     spec: ParseSpec
 
-    def __init__(self, inputs: list[str] | list[Op] | Op, spec: ParseSpec) -> None:
-        if isinstance(inputs, (Op, str)):
-            inputs = [inputs]
-        if len(inputs) != 1:
-            raise ValueError(f"ParseOp takes exactly one input, got {len(inputs)}")
+    def __init__(
+        self, inputs: list[str] | list[Op] | Op | str, spec: ParseSpec
+    ) -> None:
+        entries: list[str | Op] = (
+            [inputs] if isinstance(inputs, (Op, str)) else list(inputs)
+        )
+        if len(entries) != 1:
+            raise ValueError(f"ParseOp takes exactly one input, got {len(entries)}")
         input_ops = [
-            (
-                inp
-                if isinstance(inp, Op)
-                else DataOp([inp] if isinstance(inp, str) else inp)
-            )
-            for inp in inputs
+            entry if isinstance(entry, Op) else DataOp([entry]) for entry in entries
         ]
         super().__init__(input_ops)
         self.spec = spec
