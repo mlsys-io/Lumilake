@@ -48,10 +48,15 @@ CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaOp.clears_markers``."""
 
 
-class LambdaSpec(BaseModel):
-    """The YAML `LambdaOp` entry fields, built by every source of the op."""
+class LambdaEntry(BaseModel):
+    """The fields a user writes on a `LambdaOp` entry.
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    ``extra="forbid"`` closes the entry: a user key this model does not name is
+    a validation error rather than a silently dropped field, and the
+    parser-owned ``clears_markers`` is not one of them.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     fn_name: StrictStr
     code: StrictStr = Field(alias="_code")
@@ -67,7 +72,6 @@ class LambdaSpec(BaseModel):
     cache: StrictBool | None = None
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
-    clears_markers: StrictBool | None = Field(default=None, alias="_clears_markers")
 
     @field_validator("image")
     @classmethod
@@ -122,6 +126,15 @@ class LambdaSpec(BaseModel):
                 f" {self.expected_runtime_s}"
             )
         return self
+
+
+class LambdaSpec(LambdaEntry):
+    """A serialized `LambdaOp`, with the parser-owned marker flag and the op's own
+    serialized keys, which a user entry cannot carry."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    clears_markers: StrictBool | None = Field(default=None, alias="_clears_markers")
 
 
 def build_lambda_spec(

@@ -197,14 +197,14 @@ def test_a_model_op_reading_marked_values_is_refused(
 
 
 def test_a_router_branch_clears_markers_only_where_its_own_expansion_set_it() -> None:
-    # The flag is set on the branches a router's expansion produced, so a user graph
-    # cannot declare it: its own ids never appear in the parser's set.
+    # The flag is set on the branches a router's expansion produced, so it is not a
+    # field a user entry can write: the op entry is refused and names it.
     values = {"Answer": ['{"a": 1}']}
     router = _router(inputs=["L"], error_branch=True)
     ops = [_parse(format="json"), _lower(), router, _model_reading("R.ok")]
     assert _build(ops, values) is not None
     user = _lower(_clears_markers=True)
-    with pytest.raises(ValueError, match="rule or default"):
+    with pytest.raises(ValueError, match="_clears_markers: Extra inputs"):
         _build([_parse(format="json"), user, _model_reading("L")], values)
 
 
