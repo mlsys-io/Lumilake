@@ -314,8 +314,8 @@ def _validate_rowwise_seed(
     rowwise_template: str | None,
     config: GenerationConfig,
 ) -> None:
-    """A per-row seed column ref only fits a rowwise chat op on a backend that
-    accepts one seed per prompt."""
+    """A per-row seed column ref fits a rowwise chat op, which is the only op
+    that emits one value per row for a seed to pair with."""
     if rowwise_seed is None:
         return
     if rowwise_template is None:
@@ -328,11 +328,6 @@ def _validate_rowwise_seed(
         raise ValueError(
             "rowwise_seed is not supported with num_beams > 1: the beam path"
             " takes no per-row seed"
-        )
-    if config.api is not None:
-        raise ValueError(
-            "rowwise_seed is available only for local vLLM generation, not API"
-            " mode, which takes no per-row seed"
         )
 
 

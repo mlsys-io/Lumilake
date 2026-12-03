@@ -90,7 +90,6 @@ def _seed_from_a_text_chat(payload: dict[str, Any]) -> None:
     [
         (lambda p: p["ops"][1].pop("rowwise_template"), "rowwise_template"),
         (lambda p: p["ops"][1]["config"].update(num_beams=3), "num_beams"),
-        (lambda p: p["ops"][1]["config"].update(api={"url": "x"}), "API"),
         (lambda p: p["ops"][1]["inputs"].remove("Seeds"), "in the op's inputs"),
         (_seed_from_a_format, "one value per row"),
         (_seed_from_a_text_chat, "one value per row"),
@@ -116,3 +115,16 @@ def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
 def test_native_seed_refuses_a_blank_node() -> None:
     with pytest.raises(ValueError, match="must be a non-empty string"):
         _load_native({"node": " ", "path": ""})
+
+
+def test_an_api_backend_rowwise_chat_binds_the_seed_too() -> None:
+    def api_backend(payload: dict[str, Any]) -> None:
+        payload["ops"][1]["config"].update(
+            api={"url": "https://llm.example/v1", "authorization": "Bearer t"}
+        )
+
+    node = _build(api_backend)
+    assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
+        "node": next(dep for dep in node.dependencies if "Seeds" in dep),
+        "path": "value.items.output",
+    }
