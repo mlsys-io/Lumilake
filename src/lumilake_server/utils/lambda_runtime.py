@@ -104,6 +104,42 @@ NAMESPACE_GLOBAL_NAMES = frozenset(("json", "re", "math", "Message", "ops"))
 
 _SOURCE_NAME = "<lambda_op>"
 
+LAMBDA_NAME = "<lambda>"
+"""The ``__name__`` a lambda expression carries; source names come from ``def``."""
+
+_INLINE_ENTRY_NAME = "adapt"
+"""The function name the FlowMesh worker calls in an inlined step."""
+
+_INLINE_EXPRESSION_NAME = "_op"
+"""The name an inlined lambda-expression source binds."""
+
+_DECODE_NAME = "_decode"
+"""The decoder module's function that decodes one value before the call."""
+
+
+@cache
+def _inline_decoder_source() -> str:
+    """The decoder module's text, read so lint reaches the same source."""
+    return (
+        importlib.resources.files("lumilake_server.utils")
+        .joinpath("inline_decoder.py")
+        .read_text(encoding="utf-8")
+    )
+
+
+@cache
+def _decoder_functions() -> tuple[ast.FunctionDef, ...]:
+    """The decoder module's top-level functions, parsed for their names."""
+    text = _inline_decoder_source()
+    return tuple(
+        node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef)
+    )
+
+
+def decoder_names() -> set[str]:
+    """The names the embedded decoder source binds."""
+    return {node.name for node in _decoder_functions()}
+
 
 @cache
 def decoder_source() -> str:
@@ -112,16 +148,9 @@ def decoder_source() -> str:
     The module's own imports and docstring stay out: the wrapper runs in a
     namespace that already binds ``json`` and has no import statement.
     """
-    text = (
-        importlib.resources.files("lumilake_server.utils")
-        .joinpath("inline_decoder.py")
-        .read_text(encoding="utf-8")
-    )
-    tree = ast.parse(text)
+    text = _inline_decoder_source()
     return "\n\n".join(
-        ast.get_source_segment(text, node) or ""
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
+        ast.get_source_segment(text, node) or "" for node in _decoder_functions()
     )
 
 
@@ -140,17 +169,17 @@ def inline_lambda_source(code: str, fn_name: str) -> str:
     src = code.strip()
     tree = _parse(src)
     if isinstance(tree, ast.Expression):
-        src = f"_op = (\n{src}\n)"
-        globals_ = {"_op"}
-        call = "_op(row)"
+        src = f"{_INLINE_EXPRESSION_NAME} = (\n{src}\n)"
+        globals_ = {_INLINE_EXPRESSION_NAME}
+        call = f"{_INLINE_EXPRESSION_NAME}(row)"
     else:
         globals_ = _top_level_bindings(src)
         call = f"{fn_name}(row)"
-    globals_ |= {"_decode", "_serialized_table", "_table_rows"}
+    globals_ |= decoder_names()
     return (
         "global " + ", ".join(sorted(globals_)) + "\n"
-        "def adapt(args):\n"
-        "    row = tuple(_decode(v) for v in args)\n"
+        f"def {_INLINE_ENTRY_NAME}(args):\n"
+        f"    row = tuple({_DECODE_NAME}(v) for v in args)\n"
         f"    value = {call}\n"
         "    return value if isinstance(value, str) else json.dumps(value)\n"
         "\n\n" + decoder_source() + "\n\n" + src + "\n"
@@ -160,7 +189,7 @@ def inline_lambda_source(code: str, fn_name: str) -> str:
 def callable_source(fn: Callable[..., Any], code: str) -> str:
     """The function source behind an SDK callable, or ``""`` when unreadable."""
     stripped = code.strip()
-    if fn.__name__ != "<lambda>":
+    if fn.__name__ != LAMBDA_NAME:
         return stripped
     try:
         tree = ast.parse(stripped, mode="exec")
@@ -254,7 +283,7 @@ def _check_lambda(tree: ast.Expression) -> str:
         raise ValueError("LambdaOp code is not a lambda expression")
     if _param_count(tree.body.args) != 1:
         raise ValueError("Function must accept exactly 1 parameter (a tuple)")
-    return "<lambda>"
+    return LAMBDA_NAME
 
 
 def _check_def(stmt: ast.FunctionDef) -> str:
@@ -395,14 +424,7 @@ def validate_inline_source(code: str, fn_name: str | None = None) -> str:
 
 def _inline_names() -> frozenset[str]:
     """The names the inline wrapper binds around the op's code."""
-    tree = ast.parse(decoder_source())
-    return frozenset(
-        (
-            "adapt",
-            "_op",
-            *(f.name for f in tree.body if isinstance(f, ast.FunctionDef)),
-        )
-    )
+    return frozenset({_INLINE_ENTRY_NAME, _INLINE_EXPRESSION_NAME} | decoder_names())
 
 
 _INLINE_WRAPPER_NAMES = _inline_names()

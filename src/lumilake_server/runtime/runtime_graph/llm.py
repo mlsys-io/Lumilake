@@ -1261,12 +1261,13 @@ class _LLMBuilder(_EmbeddingBuilder):
                             " task"
                         )
                     # Inlined steps run in the FlowMesh worker's safe_eval namespace,
-                    # which is stricter than a standalone python task.
+                    # which is stricter than a standalone python task. A lambda
+                    # expression has no declared name, so it labels itself only.
+                    fn_name: str | None = op.fn.__name__
+                    if fn_name == lambda_runtime.LAMBDA_NAME:
+                        fn_name = None
                     try:
-                        lambda_runtime.validate_inline_source(
-                            code,
-                            None if op.fn.__name__ == "<lambda>" else op.fn.__name__,
-                        )
+                        lambda_runtime.validate_inline_source(code, fn_name)
                     except ValueError as exc:
                         raise ValueError(f"Invalid LambdaOp '{op.id}': {exc}") from exc
                     label = f"lambda_{op.id}"
