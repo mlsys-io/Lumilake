@@ -166,7 +166,7 @@ class NodeRecords:
         keyed: bool,
         values: list[Any],
         keys: Sequence[str | None] | None,
-        paths: str | Sequence[str] | None = None,
+        paths: str | KeyPaths | None = None,
         items: list[Any] | None = None,
         entries: list[RecordEntry] | None = None,
         content: bool = False,
@@ -355,15 +355,16 @@ class RecordWriter:
         served: Mapping[str, NodeRecords] | None = None,
         content_nodes: Collection[str] = (),
         alias: Mapping[str, str] | None = None,
-    ) -> int:
-        """Write the records of every node this batch produced and return how many.
+    ) -> dict[str, list[RecordEntry]]:
+        """Write the records of every node this batch produced and return the
+        entries written for each producing node, by node id.
 
         ``served`` holds the records a reuse plan answered without a task; they
         enter each storing member's index too. ``alias`` maps every generated step a
         partial run inserted to what it stands for: a merge step to its partially
         served op, a pass-through to its producer."""
         if not self._enabled:
-            return 0
+            return {}
         aliases = {} if alias is None else alias
         order = runtime_graph.topological_order()
         plans = _resolve_plans(runtime_graph, order, served)
@@ -377,6 +378,7 @@ class RecordWriter:
         owners_of = {} if node_owners is None else node_owners
         unversioned: set[str] = set()
         written: list[tuple[RecordEntry, list[tuple[str, int]]]] = []
+        per_node: dict[str, list[RecordEntry]] = {}
         written_ops = set()
         for node_id in order:
             target = aliases.get(node_id, node_id)
@@ -429,6 +431,7 @@ class RecordWriter:
                 )
                 _refuse_duplicate_keys(node_records, plan, drafts)
                 node_written = await self._commit_drafts(drafts)
+                per_node.setdefault(target, []).extend(node_written)
                 for entry in node_written:
                     _register(
                         node_records,
@@ -468,7 +471,7 @@ class RecordWriter:
             rounds=rounds_of,
             owners=owners_of,
         )
-        return len(entries)
+        return per_node
 
     async def _write_addresses(self, entries: Sequence[RecordEntry]) -> None:
         """Point each written record's address at its newest entry, concurrently."""
@@ -978,7 +981,9 @@ class RecordWriter:
                         digest=digest,
                         inputs=inputs,
                     )
-                    for (op, record, round_, inputs), digest in sorted(listed.items())
+                    for (op, record, round_, inputs), digest in sorted(
+                        listed.items(), key=_index_order
+                    )
                 ],
             )
             await asyncio.to_thread(
@@ -987,6 +992,19 @@ class RecordWriter:
                 index.body(),
                 "application/json",
             )
+
+
+def _index_order(
+    item: tuple[tuple[str, str | None, int, str | None], str],
+) -> tuple[str, int, str, int, str]:
+    """A record index's sort key, by op, record, round and input identity, as an
+    index lists them.
+
+    A whole-op record carries no key, and ``None`` compares with no string, so
+    it sorts ahead of every keyed record of the same op rather than failing; its
+    several rows over different inputs follow in their input identity's order."""
+    (op, record, round_, inputs), _ = item
+    return (op, 0 if record is None else 1, record or "", round_, inputs or "")
 
 
 def _refuse_duplicate_keys(
@@ -1205,13 +1223,6 @@ def literal_entry(plan: RecordPlan, index: int) -> int | None:
 def logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
     """Each runtime node's op name."""
     return _logical_names(runtime_graph)
-
-
-def key_path(
-    runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
-) -> str | KeyPaths | None:
-    """A node's record-key path or paths."""
-    return _key_path(runtime_graph, node_id, plans)
 
 
 def realization(
@@ -1844,7 +1855,7 @@ def _resolve_plans(
         plans[node_id] = RecordPlan(
             op=op,
             op_name=names.get(node_id, node_id),
-            key_path=_key_path(runtime_graph, node_id, plans),
+            key_path=_key_path(runtime_graph, node_id, plans, records),
             key_paths=[] if join is None else join.by,
             row_key_paths=[] if join is None else join.row_key or [],
             join_inputs=join_input_nodes(op),
@@ -1852,7 +1863,7 @@ def _resolve_plans(
             column=retrieval_key_column(op.data_spec),
             groups_keyed=_groups_keyed(op),
             expand_source=_mode_source(runtime_graph, node_id, plans, records),
-            inherits_key=_inherits_input(runtime_graph, node_id, plans),
+            inherits_key=_inherits_input(runtime_graph, node_id, plans, records),
             declared=runtime_graph.record_keys.get(node_id),
             logical_names=names,
         )
@@ -1860,12 +1871,34 @@ def _resolve_plans(
 
 
 def _inherits_input(
-    runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
+    runtime_graph: RuntimeGraph,
+    node_id: str,
+    plans: Mapping[str, RecordPlan],
+    records: Mapping[str, NodeRecords],
 ) -> str | None:
-    """The keyed input a node takes its rows' keys from by position."""
+    """The one keyed input a node takes its rows' keys from by position. A keyed
+    input the store answers counts beside the graph's own, so a phase step keys
+    off the served step a trimmed graph leaves out of ``plans``."""
     if runtime_graph.record_keys.get(node_id) is not None:
         return None
-    return _keyed_input(runtime_graph, node_id, plans)
+    op = runtime_graph.nodes[node_id]
+    if not _one_to_one(op):
+        return None
+    keyed = _keyed_dependencies(op, plans, records)
+    return keyed[0] if len(keyed) == 1 else None
+
+
+def _keyed_dependencies(
+    op: RuntimeOp, plans: Mapping[str, RecordPlan], served: Mapping[str, NodeRecords]
+) -> list[str]:
+    """The dependencies that carry record keys: the graph's own, or the ones the
+    store serves keyed. A served whole-op side input never counts."""
+    return [
+        node
+        for node in op.dependencies
+        if (node in plans and plans[node].keyed)
+        or (node in served and served[node].keyed)
+    ]
 
 
 def _groups_keyed(op: RuntimeOp) -> bool:
@@ -1888,18 +1921,27 @@ def _logical_names(runtime_graph: RuntimeGraph) -> dict[str, str]:
 
 
 def _key_path(
-    runtime_graph: RuntimeGraph, node_id: str, plans: Mapping[str, RecordPlan]
+    runtime_graph: RuntimeGraph,
+    node_id: str,
+    plans: Mapping[str, RecordPlan],
+    records: Mapping[str, NodeRecords],
 ) -> str | KeyPaths | None:
     """A node's record-key path or paths: the ones its op declares, else the
-    path of the single keyed input a 1:1 node reads by position, else ``None``
-    (whole-op). An input keyed by a mode passes no path: its consumer takes
-    those keys by position."""
+    path of the single keyed input a 1:1 node reads by position, a served input
+    counting beside the graph's own, else ``None`` (whole-op). An input keyed
+    by a mode passes no path: its consumer takes those keys by position."""
     declared = runtime_graph.record_keys.get(node_id)
     if declared is not None:
         return declared.path
-    source = _keyed_input(runtime_graph, node_id, plans)
-    if source is None:
+    op = runtime_graph.nodes[node_id]
+    if not _one_to_one(op):
         return None
+    keyed = _keyed_dependencies(op, plans, records)
+    if len(keyed) != 1:
+        return None
+    source = keyed[0]
+    if source not in plans or not plans[source].keyed:
+        return records[source].paths
     if plans[source].mode in _KEYED_MODES:
         return None
     return plans[source].key_path
@@ -1953,18 +1995,11 @@ def _mode_source(
     plans: Mapping[str, RecordPlan],
     served: Mapping[str, NodeRecords],
 ) -> str | None:
-    """The single keyed parent an expand reads its input rows from. A dependency
-    the store serves is keyed only when its served records are, so a served
-    whole-op side input never counts as a second parent."""
+    """The single keyed parent an expand reads its input rows from."""
     op = runtime_graph.nodes[node_id]
     if _mode_of(op) is not PythonMode.EXPAND:
         return None
-    keyed = [
-        node
-        for node in op.dependencies
-        if (node in plans and plans[node].keyed)
-        or (node in served and served[node].keyed)
-    ]
+    keyed = _keyed_dependencies(op, plans, served)
     if len(keyed) != 1:
         return None
     return keyed[0]

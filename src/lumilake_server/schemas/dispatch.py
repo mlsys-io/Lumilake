@@ -42,7 +42,8 @@ class WorkflowDispatch(BaseModel):
         description=(
             "FlowMesh workflow ids the batch was submitted as, in dispatch order, "
             "once known. A reusing job's batch submits several: its structural "
-            "phase or its unversioned reads, then the planned run."
+            "phase, each model level it dispatched, then the planned run for what "
+            "is left."
         ),
     )
 

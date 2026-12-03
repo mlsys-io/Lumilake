@@ -2543,12 +2543,11 @@ class LumilakeServer:
 
         The FlowMesh workflow ids are only known after submit, so they are
         patched onto the existing rows (never a second row). A reusing job's
-        batch submits more than one workflow (its structural phase or its
-        unversioned reads, then the planned run), so the row lists them in
-        dispatch order. The runtime manager keys its map by
+        batch submits more than one workflow (its structural phase, each model
+        level it dispatched, then the planned run for what is left), so the row
+        lists them in dispatch order. The runtime manager keys its map by
         ``(execution_request_id, batch_id)``. The list is mutated on the
-        runtime's runner thread, so snapshot it via
-        ``.copy()``.
+        runtime's runner thread, so snapshot it via ``.copy()``.
         """
         workflow_ids = self.runtime_manager._batch_workflow_id.copy().get(
             (execution_request_id, batch_id)

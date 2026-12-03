@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -65,6 +65,8 @@ from lumilake_server.runtime.flowmesh_client import (
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
+from lumilake_server.runtime.record_keys import is_child_count_key
+from lumilake_server.runtime.record_store import RecordEntry
 from lumilake_server.runtime.record_writer import (
     NodeRecords,
     RecordWriter,
@@ -76,10 +78,13 @@ from lumilake_server.runtime.record_writer import (
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.retrieval_key_check import key_problem
 from lumilake_server.runtime.reuse_planner import (
+    RecordDecision,
     ReusePlan,
     ReusePlanner,
+    _hit_values,
     _partially_servable,
     rebuilt_output,
+    without_hits,
     writer_records,
 )
 from lumilake_server.runtime.runtime_graph import (
@@ -101,11 +106,16 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
+from lumilake_server.schemas.record import DecisionState
 from lumilake_server.utils.job_storage import ArchiveError, get_job_storage
 from lumilake_server.utils.retrieval_key import retrieval_key_column
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
+_MAX_MODEL_LEVELS = 8
+"""How many model depths a reusing job plans and dispatches, one round each:
+the model ops that share a depth run in that round's one sub-run, so a chain
+that keeps finding a deeper level cannot loop without bound."""
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
 
 
@@ -141,6 +151,60 @@ def _rewrite_data_credentials(value: Any, credential: DataCredential) -> None:
     elif isinstance(value, list):
         for item in value:
             _rewrite_data_credentials(item, credential)
+
+
+@dataclass(frozen=True)
+class _PhaseRecords:
+    """What a structural phase hands the plan: the re-ran reads' content values,
+    and the entries each phase step holds, served or written, by node id. A
+    partly served step is left for the plan to probe."""
+
+    content: dict[str, NodeRecords] = field(default_factory=dict)
+    written: dict[str, list[RecordEntry]] = field(default_factory=dict)
+
+
+def _keyed_entries(
+    planned: RuntimeGraph, stored: Mapping[str, NodeRecords]
+) -> dict[str, list[RecordEntry]]:
+    """A phase's served steps' own records, by node id: the entries a plan
+    serves answer per record, so a step the store holds whole stays a probe.
+
+    A child count entry is not a record of its step, so it leaves the step
+    keyed by the children it does hold."""
+    return {
+        node_id: keyed
+        for node_id, node_records in stored.items()
+        if node_id in planned.nodes
+        and node_records.keyed
+        and (keyed := _own_records(node_records))
+    }
+
+
+def _own_records(node_records: NodeRecords) -> list[RecordEntry]:
+    """The entries that name a step's own records, without an expand's counts."""
+    return [
+        entry
+        for entry in node_records.entries
+        if not is_child_count_key(entry.address.record)
+    ]
+
+
+def _own_written(
+    written: dict[str, list[RecordEntry]],
+) -> dict[str, list[RecordEntry]]:
+    """A fresh write's entries by node id, without an expand's counts: a count
+    entry is not a record of its step, so no reader takes it for a row."""
+    return {
+        node_id: own
+        for node_id, entries in written.items()
+        if (
+            own := [
+                entry
+                for entry in entries
+                if not is_child_count_key(entry.address.record)
+            ]
+        )
+    }
 
 
 def _batch_reuses_as_one(request_info: RequestInfo) -> bool:
@@ -433,22 +497,189 @@ def _sub_run_structure(runtime_graph: RuntimeGraph) -> list[str]:
 def _below_all_run(
     nodes: Mapping[str, RuntimeOp], node_id: str, phase: Collection[str]
 ) -> bool:
-    """Whether every node a step reads, at any depth, runs in the phase."""
-    stack = list(nodes[node_id].dependencies)
-    seen: set[str] = set()
+    """Whether every node in the graph a step reads runs in the phase."""
+    return all(dep in phase or dep not in nodes for dep in nodes[node_id].dependencies)
+
+
+def _first_level(
+    planned: RuntimeGraph,
+    outputs: Collection[str],
+    refused: Collection[str] = (),
+    content: Collection[str] = (),
+) -> list[str]:
+    """The first model level a plan still dispatches: every model op this round
+    can run, the python steps that read into them, and their own python
+    ancestry up to the next model op.
+
+    A model op joins the level once no model op below it is left to run, so
+    two chats over the same served rows run in one sub-run rather than two.
+    A model op that is a workflow output stays out, so the main run dispatches
+    it in full and keeps its chat history. So does one that reads an
+    unversioned source, which a level would dispatch without its read, and one
+    that reads a read the phase re-ran (``content``), which a level would read
+    a second time. A step that only feeds a later model op stays out, so the
+    round that plans that op runs it exactly once and no step is dispatched in
+    two levels. So does a plan's ``refused`` op, whose records a reader
+    rejects, so the main run dispatches it once with every reader it has. A
+    model op with a refused op below it stays out too, since a level would
+    dispatch that op a second time as the model op's input."""
+    nodes = planned.nodes
+    below_model: dict[str, bool] = {}
+    below_refused: dict[str, bool] = {}
+    for node_id in planned.topological_order():
+        below_model[node_id] = any(
+            below_model.get(dep, False) or nodes[dep].task_type in _MODEL_TASK_TYPES
+            for dep in nodes[node_id].dependencies
+            if dep in nodes
+        )
+        below_refused[node_id] = node_id in refused or any(
+            below_refused.get(dep, False) for dep in nodes[node_id].dependencies
+        )
+    wave = {
+        node_id
+        for node_id in planned.node_order
+        if nodes[node_id].task_type in _MODEL_TASK_TYPES
+        and node_id not in outputs
+        and node_id not in refused
+        and not reads_unversioned(nodes[node_id])
+        and not below_model[node_id]
+        and not any(dep in content for dep in nodes[node_id].dependencies)
+        and not below_refused[node_id]
+    }
+    stack = [dep for node_id in wave for dep in nodes[node_id].dependencies]
     while stack:
         dep = stack.pop()
-        if dep in seen or dep not in nodes:
-            continue
-        seen.add(dep)
-        if dep in phase:
+        if dep in wave or dep not in nodes:
             continue
         if nodes[dep].task_type in _MODEL_TASK_TYPES:
-            return False
-        if nodes[dep].task_type == PYTHON_TASK_TYPE:
-            return False
+            continue
+        wave.add(dep)
         stack.extend(nodes[dep].dependencies)
+    return [node_id for node_id in planned.node_order if node_id in wave]
+
+
+def _feeds_only_model(runtime_graph: RuntimeGraph, node_id: str) -> bool:
+    """Whether every op ``node_id`` feeds reaches a model op through python
+    steps alone, so it belongs to the gap before the next model level rather
+    than to a reader the main run dispatches."""
+    readers = [
+        reader
+        for reader, op in runtime_graph.nodes.items()
+        if node_id in op.dependencies
+    ]
+    if not readers:
+        return False
+    stack = readers
+    seen: set[str] = set()
+    while stack:
+        reader = stack.pop()
+        if reader in seen or reader not in runtime_graph.nodes:
+            continue
+        seen.add(reader)
+        op = runtime_graph.nodes[reader]
+        if op.task_type in _MODEL_TASK_TYPES:
+            continue
+        if op.task_type != PYTHON_TASK_TYPE:
+            return False
+        stack.extend(
+            other
+            for other, other_op in runtime_graph.nodes.items()
+            if reader in other_op.dependencies
+        )
     return True
+
+
+def _served_for_level(
+    plan: ReusePlan,
+    written: dict[str, list[RecordEntry]],
+    graph: RuntimeGraph,
+) -> dict[str, NodeRecords]:
+    """The records a level's writer reads a served producer through: the store's
+    hits and the entries this run wrote, each shaped as the writer reads a
+    finished node. The level graph holds a pass-through in place of the
+    producer, so the writer names the producer's records, not the step's."""
+    served: dict[str, NodeRecords] = {}
+    for node_id, entries in {**plan.hits, **written}.items():
+        if node_id in graph.nodes or not entries:
+            continue
+        node_records = NodeRecords(
+            keyed=entries[0].address.record is not None,
+            values=_hit_values(entries),
+            keys=[entry.address.record for entry in entries],
+            paths=plan.key_paths.get(node_id),
+            entries=entries.copy(),
+        )
+        for entry in entries:
+            node_records.digests[entry.address.record, entry.address.round] = (
+                entry.digest,
+                entry.value_digest,
+            )
+        served[node_id] = node_records
+    return served
+
+
+def _with_generated(
+    planned: RuntimeGraph, plan: ReusePlan, wave: Sequence[str]
+) -> list[str]:
+    """A level's nodes with the generated steps its dispatch reads: the
+    pass-throughs that carry a served producer's rows into the wave and the
+    merge step that rebuilds a wave op. A generated step another op reads stays
+    in the main run with that op."""
+    level = set(wave)
+    kept = set(level)
+    read = {
+        dep
+        for reader in level
+        for dep in planned.nodes[reader].dependencies
+        if reader in planned.nodes
+    }
+    for node_id in planned.node_order:
+        if node_id in plan.aliases:
+            if plan.aliases[node_id] in level:
+                kept.add(node_id)
+        elif node_id in plan.pass_throughs and node_id in read:
+            kept.add(node_id)
+    return [node_id for node_id in planned.node_order if node_id in kept]
+
+
+def _with_between_steps(
+    planned: RuntimeGraph, nodes: Sequence[str], plan: ReusePlan
+) -> list[str]:
+    """A level's nodes with the python steps that read its ops and feed only a
+    later model op, so the plan after them reads their stored rows. A step a
+    model op also feeds, or one the level already holds, stays out; so does one
+    a reader refuses, which the main run dispatches with that reader.
+
+    ``planned`` is the level's graph, where a partly served wave op's readers
+    name its merge step, so a step here reads a node the level already holds.
+    The steps join in topological order, each once every input it reads is in
+    the level or served, so a chain of steps between two levels lands whole and
+    a step with an input the level leaves out stays with its reader."""
+    kept = set(nodes)
+    served = plan.served_nodes()
+    for node_id in planned.topological_order():
+        if node_id in kept or planned.nodes[node_id].task_type != PYTHON_TASK_TYPE:
+            continue
+        dependencies = planned.nodes[node_id].dependencies
+        if (
+            dependencies
+            and node_id not in plan.refused
+            and all(dep in kept or dep in served for dep in dependencies)
+            and _feeds_only_model(planned, node_id)
+        ):
+            kept.add(node_id)
+    return [node_id for node_id in planned.node_order if node_id in kept]
+
+
+def _report_level_runs(
+    plan: ReusePlan, level_runs: Mapping[str, RecordDecision]
+) -> None:
+    """Put every dispatched level's miss back into the plan's decisions, so a run
+    that computed a level reports why instead of the hit its own records answer
+    on the next round."""
+    plan.decisions = [
+        level_runs.get(decision.node, decision) for decision in plan.decisions
+    ]
 
 
 def _generated_steps(plan: ReusePlan) -> dict[str, str]:
@@ -672,6 +903,9 @@ class FlowmeshRuntimeManager:
         self._reuse_read_responses: dict[str, dict[str, tuple[Any, str | None]]] = {}
         # The outputs such reads export, as their own run would.
         self._reuse_read_outputs: dict[str, dict[str, list[str]]] = {}
+        # Every FlowMesh workflow one request submitted, so an abort after a
+        # sub-run fails or times out stops that sub-run's tasks too.
+        self._request_submits: dict[str, list[str]] = {}
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -1816,6 +2050,7 @@ class FlowmeshRuntimeManager:
             - prompts: dict[op_id, prompt_metadata] for history tracking
         """
         submitted: list[str] = []
+        self._request_submits[request_info.request_id] = submitted
         try:
             return await self._process_request(
                 request_info, schedule, worker_ids, submitted
@@ -1825,6 +2060,7 @@ class FlowmeshRuntimeManager:
                 await self._abort_workflow(workflow_id)
             raise
         finally:
+            self._request_submits.pop(request_info.request_id, None)
             self._reuse_content_reads.pop(request_info.request_id, None)
             self._reuse_read_responses.pop(request_info.request_id, None)
             self._reuse_read_outputs.pop(request_info.request_id, None)
@@ -2264,26 +2500,33 @@ class FlowmeshRuntimeManager:
     async def _plan_reuse(
         self, request_info: RequestInfo, schedule: Schedule, worker_ids: Sequence[str]
     ) -> ReusePlan | None:
-        """Answer the batch from the store and dispatch only what it missed; a
-        failure keeps the job's full run."""
+        """Answer the batch from the store and dispatch only what it missed.
+
+        An archive or value error leaves the job its full run. When the error
+        comes after a level already dispatched, that run dispatches the level
+        again: the levels' records are the only witness to what ran, and the
+        plan has no way to serve the rest without them."""
         if not _batch_reuses_as_one(request_info):
             return None
         try:
+            level_runs: dict[str, RecordDecision] = {}
             if _sub_run_structure(
                 request_info.runtime_graph
             ) and _has_partial_candidate(request_info.runtime_graph):
-                content_values = await self._run_structure(request_info, schedule)
+                content_values, plan, planned_graph, level_runs = (
+                    await self._plan_levels(request_info, schedule, worker_ids)
+                )
             else:
                 content_values = await self._run_unversioned_reads(
                     request_info, schedule
                 )
-            plan, planned_graph = await asyncio.to_thread(
-                ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
-                runtime_graph=request_info.runtime_graph,
-                round_number=request_info.round_number,
-                job_id=request_info.request_id,
-                content_values=content_values,
-            )
+                plan, planned_graph = await asyncio.to_thread(
+                    ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
+                    runtime_graph=request_info.runtime_graph,
+                    round_number=request_info.round_number,
+                    job_id=request_info.request_id,
+                    content_values=content_values,
+                )
         except (ArchiveError, ValueError) as exc:
             self.logger.warning(
                 "Record reuse plan failed for job %s (%s); running the full job",
@@ -2291,6 +2534,7 @@ class FlowmeshRuntimeManager:
                 exc,
             )
             return None
+        _report_level_runs(plan, level_runs)
         request_info.runtime_graph = planned_graph
         _follow_generated_steps(request_info, plan)
         self._reuse_content_reads[request_info.request_id] = content_values
@@ -2310,6 +2554,138 @@ class FlowmeshRuntimeManager:
             request_info.gpu_worker_ids,
         )
         return plan
+
+    async def _plan_levels(
+        self, request_info: RequestInfo, schedule: Schedule, worker_ids: Sequence[str]
+    ) -> tuple[
+        dict[str, NodeRecords], ReusePlan, RuntimeGraph, dict[str, RecordDecision]
+    ]:
+        """Run the structural phase, then plan and dispatch one model level at a
+        time, so every level's expands and joins have this run's stored rows
+        before the next level plans.
+
+        The phase writes the structural steps above the first model op. Each
+        round then plans over the whole graph on what is stored and dispatches
+        the first model level with its own python ancestry, so the round after
+        probes the level below on those records and its keyed model ops decide
+        per record. ``level_runs`` holds each dispatched op's miss, so the
+        report keeps the reason it ran rather than the hit its own records then
+        answer."""
+        source = request_info.runtime_graph
+        phase = await self._run_structure(request_info, schedule)
+        content_values, written = phase.content, phase.written
+        level_runs: dict[str, RecordDecision] = {}
+        ran: set[str] = set()
+        """The model ops a level already dispatched, so the loop never picks one
+        again; a step stays out of it, so a later level keeps the step it reads."""
+        plan = ReusePlan(outputs=source.output_node_map.copy())
+        planned = source
+        for _ in range(_MAX_MODEL_LEVELS):
+            plan, planned = await asyncio.to_thread(
+                ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
+                runtime_graph=source,
+                round_number=request_info.round_number,
+                job_id=request_info.request_id,
+                content_values=content_values,
+                written=written,
+            )
+            wave = [
+                node_id
+                for node_id in _first_level(
+                    planned, source.output_node_map, plan.refused, content_values
+                )
+                if node_id not in ran
+            ]
+            if not wave:
+                break
+            ran.update(
+                node_id
+                for node_id in wave
+                if planned.nodes[node_id].task_type in _MODEL_TASK_TYPES
+            )
+            for decision in plan.decisions:
+                if decision.node in wave:
+                    level_runs[decision.node] = decision.model_copy(
+                        update={"decision": DecisionState.MISS}
+                    )
+            written, content_values = await self._run_level(
+                request_info,
+                schedule,
+                source,
+                plan,
+                wave,
+                worker_ids,
+                written,
+                content_values,
+            )
+        else:
+            # The cap ended the loop after a dispatch, so plan once more and hand
+            # the main run what is left rather than the graph before that level.
+            plan, planned = await asyncio.to_thread(
+                ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
+                runtime_graph=source,
+                round_number=request_info.round_number,
+                job_id=request_info.request_id,
+                content_values=content_values,
+                written=written,
+            )
+        return content_values, plan, planned, level_runs
+
+    async def _run_level(
+        self,
+        request_info: RequestInfo,
+        schedule: Schedule,
+        source: RuntimeGraph,
+        plan: ReusePlan,
+        wave: Sequence[str],
+        worker_ids: Sequence[str],
+        written: dict[str, list[RecordEntry]],
+        content: dict[str, NodeRecords],
+    ) -> tuple[dict[str, list[RecordEntry]], dict[str, NodeRecords]]:
+        """Dispatch one model level and store its records; return the entries this
+        run now holds, with the content-addressed reads among them.
+
+        The level's sub-run comes from the plan's own graph, so a partly served
+        op dispatches with the merge step and the pass-throughs that carry its
+        rows, and the writer stores the op's records under the op itself. The
+        level also carries the python steps that read its ops and feed only a
+        later model op, so the plan after them probes the next level on their
+        stored rows: a join or expand between two levels is not partly
+        servable, and a plan before this sub-run would miss the next level."""
+        graph = without_hits(source, plan)
+        nodes = _with_generated(graph, plan, wave)
+        nodes = _with_between_steps(graph, nodes, plan)
+        graph = _sub_graph(graph, nodes)
+        level_schedule = _sub_schedule(schedule, graph.node_order)
+        _assign_generated_steps(
+            level_schedule, graph, worker_ids, request_info.gpu_worker_ids
+        )
+        results, node_task_map = await self._submit_sub_run(
+            request_info, level_schedule, graph.node_order, "model level", graph
+        )
+        self._record_reads(request_info, graph, results, node_task_map)
+        wrote = await self._write_records(
+            request_info,
+            runtime_graph=graph,
+            node_task_map=node_task_map,
+            results=results,
+            alias=_generated_steps(plan),
+            content_nodes=set(plan.content),
+            served=_served_for_level(plan, written, graph),
+        )
+        self.logger.info(
+            "Record reuse ran %d node(s) of job %s before planning: %s",
+            len(wave),
+            request_info.request_id,
+            ", ".join(wave),
+        )
+        records = read_back_records(graph, node_task_map, results)
+        held = {
+            node_id: rec
+            for node_id, rec in records.items()
+            if node_id in node_task_map and content_addressed(graph.nodes[node_id])
+        }
+        return {**written, **wrote}, {**content, **held}
 
     async def _run_unversioned_reads(
         self, request_info: RequestInfo, schedule: Schedule
@@ -2338,16 +2714,24 @@ class FlowmeshRuntimeManager:
         results: Mapping[str, Any],
         node_task_map: Mapping[str, str],
     ) -> None:
-        """Check each re-ran read's key and keep the responses its outputs need."""
+        """Check each re-ran read's key and keep the responses its outputs need.
+
+        A phase's reads and a later level's add to the same map, so a level
+        never drops a read the phase re-ran, and only a content-addressed read
+        is kept: a level's own output nodes are not reads."""
         for node_id, task_id in node_task_map.items():
             self._assert_retrieval_key(
                 read_graph, [node_id], results[task_id].get("items")
             )
-        self._reuse_read_responses[request_info.request_id] = {
-            node_id: (results[task_id], read_graph.output_paths.get(node_id))
-            for node_id, task_id in node_task_map.items()
-            if node_id in read_graph.output_node_map
-        }
+        responses = self._reuse_read_responses.setdefault(request_info.request_id, {})
+        responses.update(
+            {
+                node_id: (results[task_id], read_graph.output_paths.get(node_id))
+                for node_id, task_id in node_task_map.items()
+                if node_id in read_graph.output_node_map
+                and content_addressed(read_graph.nodes[node_id])
+            }
+        )
 
     async def _submit_sub_run(
         self,
@@ -2373,6 +2757,9 @@ class FlowmeshRuntimeManager:
         }
         task_yaml, _ = await asyncio.to_thread(_dump_task_spec_yaml, task_spec)
         workflow_id, task_ids = await self._submit_workflow(task_yaml, uuid.uuid4().hex)
+        self._request_submits.setdefault(request_info.request_id, []).append(
+            workflow_id
+        )
         async with self._task_status_lock:
             self._batch_workflow_id.setdefault(
                 (request_info.request_id, request_info.batch_id), []
@@ -2387,7 +2774,7 @@ class FlowmeshRuntimeManager:
         )
         status = {task_id: "PENDING" for task_id in task_ids}
         try:
-            await self._await_tasks(status, workflow_id, request_info.request_id)
+            await self._await_tasks(status, workflow_id, request_info.request_id, label)
         finally:
             self._workflow_status_cursors.pop(workflow_id, None)
         results: dict[str, Any] = {}
@@ -2405,83 +2792,82 @@ class FlowmeshRuntimeManager:
         return results, node_task_map
 
     async def _stored_steps(
-        self, request_info: RequestInfo, node_ids: Collection[str]
-    ) -> tuple[dict[str, NodeRecords], RuntimeGraph]:
+        self,
+        request_info: RequestInfo,
+        node_ids: Collection[str],
+        content: Mapping[str, NodeRecords],
+    ) -> tuple[dict[str, NodeRecords], RuntimeGraph, ReusePlan]:
         """The steps among ``node_ids`` a plan over the whole graph answers from the
-        store, so a phase dispatches only the ones this run owes, and the
+        store, so a phase dispatches only the ones this run owes, the
         graph a partial run dispatches, so a kept step reads a stored producer's
-        values.
+        values, and the plan itself, so the phase runs the reads a missed step
+        still needs and writes its rows by the records that plan serves.
 
         The whole graph is planned, because a step's input identity names the
-        inputs it reads, which a trimmed graph would not carry. That pass reads
-        the store's index and entries once, which costs little next to the
-        FlowMesh round trip the phase makes next."""
+        inputs it reads, which a trimmed graph would not carry, and with the
+        re-ran reads' ``content``, so a step keyed off a read is answered or
+        keyed as the plain plan keys it. That pass reads the store's index and
+        entries once, which costs little next to the FlowMesh round trip the
+        phase makes next."""
         if not node_ids:
-            return {}, request_info.runtime_graph
+            return {}, request_info.runtime_graph, ReusePlan()
         plan, planned_graph = await asyncio.to_thread(
             ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
             runtime_graph=request_info.runtime_graph,
             round_number=request_info.round_number,
             job_id=request_info.request_id,
+            content_values=content,
         )
         stored = {
             node_id: records
-            for node_id, records in writer_records(plan, {}).items()
-            if node_id in node_ids
+            for node_id, records in writer_records(plan, content).items()
+            if node_id in plan.hits and node_id in node_ids
         }
-        return stored, planned_graph
-
-    def _read_records(
-        self,
-        request_info: RequestInfo,
-        graph: RuntimeGraph,
-        stored: Mapping[str, NodeRecords],
-    ) -> dict[str, NodeRecords]:
-        """The content records a phase that dispatched nothing contributes."""
-        return {
-            node_id: records
-            for node_id, records in stored.items()
-            if node_id in graph.nodes and content_addressed(graph.nodes[node_id])
-        }
+        return stored, planned_graph, plan
 
     async def _run_structure(
         self, request_info: RequestInfo, schedule: Schedule
-    ) -> dict[str, NodeRecords]:
+    ) -> _PhaseRecords:
         """Run and store the structural steps above this batch's model ops, so the
         plan that follows probes each model op on the rows they emit.
 
-        The steps and the unversioned reads they read run in one sub-run: a step
-        reading a read takes that read's rows the way 3b already inlines them.
-        Returns the read records, which the plan needs as its content values."""
-        structure = _sub_run_structure(request_info.runtime_graph)
+        The unversioned reads run first as their own sub-run, and the steps are
+        planned with the content those reads returned, so the plan answers every
+        step the store holds and keys the rest the way the plain plan does. Only
+        the steps it misses then dispatch. Returns the read records the plan
+        needs as its content values, and the entries each phase step holds, served
+        or written, so a reader keys by the writer's own addresses instead of
+        probing them again. A partly served step is left for the plan to probe."""
+        content = await self._run_unversioned_reads(request_info, schedule)
         if not request_info.store_records:
-            return await self._run_unversioned_reads(request_info, schedule)
-        phase = [
-            node_id
-            for node_id in request_info.runtime_graph.node_order
-            if node_id in structure
-            or node_id in _sub_run_reads(request_info.runtime_graph)
-        ]
-        stored, planned = await self._stored_steps(request_info, phase)
-        phase = [node_id for node_id in phase if node_id not in stored]
+            return _PhaseRecords(content)
+        structure = _sub_run_structure(request_info.runtime_graph)
+        stored, planned, plan = await self._stored_steps(
+            request_info, structure, content
+        )
+        phase = [node_id for node_id in structure if node_id not in stored]
         if not phase:
             # Every structural step the store already answers: no task is worth it.
-            return self._read_records(
-                request_info,
-                _sub_graph(request_info.runtime_graph, list(stored)),
-                stored,
-            )
-        graph = _sub_graph(planned, phase)
+            return _PhaseRecords(content, _keyed_entries(planned, stored))
+        reads = {
+            dep
+            for node_id in phase
+            for dep in planned.nodes[node_id].dependencies
+            if dep in content and dep not in plan.content_served
+        }
+        run = [node_id for node_id in planned.node_order if node_id in {*phase, *reads}]
+        graph = _sub_graph(planned, run)
         results, node_task_map = await self._submit_sub_run(
-            request_info, schedule, phase, "structural step", planned
+            request_info, schedule, run, "structural step", planned
         )
         self._record_reads(request_info, graph, results, node_task_map)
-        await self._write_records(
+        written = await self._write_records(
             request_info,
             runtime_graph=graph,
             node_task_map=node_task_map,
             results=results,
-            served=stored,
+            served=writer_records(plan, content),
+            content_nodes=set(content),
         )
         self.logger.info(
             "Record reuse ran %d step(s) of job %s before planning: %s",
@@ -2489,12 +2875,12 @@ class FlowmeshRuntimeManager:
             request_info.request_id,
             ", ".join(phase),
         )
-        records = read_back_records(graph, node_task_map, results)
-        return {
-            node_id: rec
-            for node_id, rec in records.items()
-            if node_id in node_task_map and content_addressed(graph.nodes[node_id])
+        computed = {
+            node_id: entries
+            for node_id, entries in written.items()
+            if node_id not in plan.partial
         }
+        return _PhaseRecords(content, {**_keyed_entries(planned, stored), **computed})
 
     async def _aggregate_read_outputs(
         self, request_info: RequestInfo
@@ -2526,9 +2912,10 @@ class FlowmeshRuntimeManager:
         return response.model_dump(mode="json")
 
     async def _await_tasks(
-        self, status: dict[str, str], workflow_id: str, request_id: str
+        self, status: dict[str, str], workflow_id: str, request_id: str, label: str
     ) -> None:
-        """Poll one sub-run's tasks until every one is terminal."""
+        """Poll one sub-run's tasks until every one is terminal; ``label`` names
+        the sub-run in a timeout."""
         poll_interval = envs.LUMILAKE_POLL_INTERVAL_SECONDS
         timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
         start = time.time()
@@ -2538,7 +2925,7 @@ class FlowmeshRuntimeManager:
             if await self.update_task_status(status, workflow_id):
                 return
             await asyncio.sleep(poll_interval)
-        raise RuntimeError(f"unversioned read timed out after {elapsed:.0f}s")
+        raise RuntimeError(f"{label} timed out after {elapsed:.0f}s")
 
     async def _write_records(
         self,
@@ -2550,8 +2937,10 @@ class FlowmeshRuntimeManager:
         served: Mapping[str, NodeRecords] | None = None,
         content_nodes: Collection[str] = (),
         alias: Mapping[str, str] | None = None,
-    ) -> None:
-        """Write this batch's records once; a write error never fails the job."""
+    ) -> dict[str, list[RecordEntry]]:
+        """Write this batch's records once; a write error never fails the job.
+        Returns the entries written for each producing node, by node id, with an
+        expand's child counts left out: they are not a record of its step."""
         writer = RecordWriter(
             storage=get_job_storage(),
             enabled=request_info.store_records,
@@ -2559,7 +2948,7 @@ class FlowmeshRuntimeManager:
         )
         job_ids = sorted(request_info.member_request_ids) or [request_info.request_id]
         try:
-            await writer.write(
+            written = await writer.write(
                 job_id=job_ids[0],
                 member_job_ids=job_ids,
                 round_number=request_info.round_number,
@@ -2579,6 +2968,8 @@ class FlowmeshRuntimeManager:
                 job_ids[0],
                 exc,
             )
+            return {}
+        return _own_written(written)
 
     async def _build_task_spec(
         self,

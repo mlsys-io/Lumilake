@@ -265,6 +265,9 @@ class ReusePlan(BaseModel):
     pass_throughs: dict[str, str] = Field(default_factory=dict)
     """Pass-through step id -> the served producer whose rows it carries, so a reader
     names that producer's records and the writer never stores the step."""
+    refused: set[str] = Field(default_factory=set)
+    """The ops whose stored records a reader refuses, so the plan misses them
+    though the store answers them; a level leaves each to the main run."""
 
     def served_nodes(self) -> set[str]:
         return {*self.hits, *self.content_served}
@@ -310,6 +313,10 @@ class _Decision:
     outcomes: list[RecordOutcome] = field(default_factory=list)
 
 
+_NO_WRITTEN: dict[str, list[RecordEntry]] = {}
+"""No entries written yet, so a plan with no phase seeds nothing."""
+
+
 class ReusePlanner:
     """Decides, before dispatch, which ops of a reusing job the store answers."""
 
@@ -324,13 +331,19 @@ class ReusePlanner:
         round_number: int,
         job_id: str,
         content_values: Mapping[str, NodeRecords] | None = None,
+        written: dict[str, list[RecordEntry]] = _NO_WRITTEN,
     ) -> tuple[ReusePlan, RuntimeGraph]:
-        """Decide every op in topological order and return the graph to dispatch."""
+        """Decide every op in topological order and return the graph to dispatch.
+
+        ``written`` holds the entries this run stored for a structural phase's
+        own steps, so the plan keys every reader by the writer's addresses
+        rather than probing them again, and a step that declared another node's
+        key agrees with the writer by construction."""
         decision = ReusePlan(outputs=runtime_graph.output_node_map.copy())
         missing: dict[str, str] = {}
         """Each missed node's own first reason, so what it feeds names that."""
         order = runtime_graph.topological_order()
-        stored: dict[str, list[RecordEntry]] = {}
+        stored: dict[str, list[RecordEntry]] = written.copy()
         plans = resolve_plans(runtime_graph, order)
         content = {} if content_values is None else content_values
         content_keys = set(content)
@@ -340,6 +353,11 @@ class ReusePlanner:
                 decision.key_paths[node_id] = plan.key_path
             if node_id in content_keys:
                 self._serve_content(decision, plan, content[node_id], runtime_graph)
+                continue
+            if node_id in stored:
+                self._serve_written(
+                    decision, plan, stored[node_id], runtime_graph, missing
+                )
                 continue
             inputs = _planner_inputs(plan, decision, plans, content)
             expanded = self._expand_outcome(
@@ -494,19 +512,47 @@ class ReusePlanner:
             if outcome.partial is not None:
                 merge_step = _merge_step(plan.op.task_type, outcome.partial)
                 carries = not merge_step or node_id not in runtime_graph.output_node_map
-                if carries:
+                unserved = (
+                    _unserved_reader_reason(
+                        runtime_graph, decision, plan.op, outcome.entries or []
+                    )
+                    if carries
+                    else None
+                )
+                if unserved is not None:
+                    decision.refused.add(node_id)
+                refusal = unserved if merge_step else None
+                if carries and refusal is None:
                     decision.partial[node_id] = outcome.partial
                 decision.decisions.append(
                     RecordDecision(
                         op=plan.op_name,
                         node=node_id,
                         decision=DecisionState.MISS,
-                        reason="partial records" if carries else "value not servable",
-                        records=len(outcome.partial.missed),
-                        outcomes=outcomes,
+                        reason=(
+                            refusal
+                            or ("partial records" if carries else "value not servable")
+                        ),
+                        records=(
+                            len(outcomes)
+                            if refusal is not None
+                            else len(outcome.partial.missed)
+                        ),
+                        outcomes=(
+                            outcomes
+                            if refusal is None
+                            else [
+                                RecordOutcome(
+                                    record=row.record,
+                                    decision=DecisionState.MISS,
+                                    reason=refusal,
+                                )
+                                for row in outcomes
+                            ]
+                        ),
                     )
                 )
-                missing[node_id] = reason or "no entry"
+                missing[node_id] = refusal or reason or "no entry"
                 continue
             decision.decisions.append(
                 RecordDecision(
@@ -527,6 +573,7 @@ class ReusePlanner:
                 continue
             unserved = _unserved_reader_reason(runtime_graph, decision, plan.op, hit)
             if unserved is not None:
+                decision.refused.add(node_id)
                 decision.decisions[-1] = decision.decisions[-1].model_copy(
                     update={
                         "decision": DecisionState.MISS,
@@ -564,7 +611,7 @@ class ReusePlanner:
             len(decision.hits),
             len(decision.decisions) - len(decision.hits),
         )
-        return decision, _without_hits(runtime_graph, decision)
+        return decision, without_hits(runtime_graph, decision)
 
     def _accept_hit(
         self,
@@ -585,6 +632,7 @@ class ReusePlanner:
                 decision.output_shapes[node_id] = shape
         if unserved is None:
             return True
+        decision.refused.add(node_id)
         decision.decisions[-1] = decision.decisions[-1].model_copy(
             update={
                 "decision": DecisionState.MISS,
@@ -646,6 +694,56 @@ class ReusePlanner:
         )
         if _content_servable(runtime_graph, decision, plan.op.node_id):
             decision.content_served.add(plan.op.node_id)
+
+    def _serve_written(
+        self,
+        decision: ReusePlan,
+        plan: RecordPlan,
+        entries: list[RecordEntry],
+        runtime_graph: RuntimeGraph,
+        missing: dict[str, str],
+    ) -> None:
+        """Record one structural step whose entries this run already wrote, so
+        its readers take the writer's own addresses instead of a re-probe.
+
+        The step is a hit whose every record answers; a step that wrote no
+        entry or a failed one stays a miss, so its readers name it as an
+        upstream miss rather than reading a record this run never stored."""
+        keys = [entry.address.record for entry in entries]
+        missed = next(
+            (entry for entry in entries if _entry_miss_reason(entry) is not None), None
+        )
+        if not entries or missed is not None:
+            reason = _entry_miss_reason(missed) or "no entry"
+            decision.decisions.append(
+                RecordDecision(
+                    op=plan.op_name,
+                    node=plan.op.node_id,
+                    decision=DecisionState.MISS,
+                    reason=reason,
+                    records=len(keys),
+                    outcomes=[
+                        RecordOutcome(
+                            record=key, decision=DecisionState.MISS, reason=reason
+                        )
+                        for key in keys
+                    ],
+                )
+            )
+            missing[plan.op.node_id] = reason
+            return
+        decision.decisions.append(
+            RecordDecision(
+                op=plan.op_name,
+                node=plan.op.node_id,
+                decision=DecisionState.HIT,
+                records=len(entries),
+            )
+        )
+        if self._accept_hit(decision, plan, plan.op.node_id, entries, runtime_graph):
+            decision.hits[plan.op.node_id] = entries
+        else:
+            missing[plan.op.node_id] = decision.decisions[-1].reason or "no entry"
 
     def _decide_children(
         self,
@@ -956,6 +1054,7 @@ class ReusePlanner:
             # No record of this op survives, so it re-runs whole.
             return _Decision(first_reason, outcomes=outcomes)
         return _Decision(
+            entries=entries,
             partial=PartialRecords(keys=list(records), served=slots, missed=missed),
             outcomes=outcomes,
         )
@@ -1036,9 +1135,7 @@ def served_records(plan: ReusePlan) -> dict[str, NodeRecords]:
         keyed = entries[0].address.record is not None
         records = NodeRecords(
             keyed=keyed,
-            values=(
-                [entry.value for entry in entries] if keyed else entries[0].value.copy()
-            ),
+            values=_hit_values(entries),
             keys=[entry.address.record for entry in entries],
             paths=plan.key_paths.get(node_id),
             entries=entries.copy(),
@@ -1476,7 +1573,7 @@ def _dispatched_seed_readers(
     return {node_id: readers[node_id] for node_id in plan.hits if node_id in readers}
 
 
-def _without_hits(runtime_graph: RuntimeGraph, plan: ReusePlan) -> RuntimeGraph:
+def without_hits(runtime_graph: RuntimeGraph, plan: ReusePlan) -> RuntimeGraph:
     """The graph to dispatch, with every served node reading its value instead
     and every partial op carrying the slots its run has to fill."""
     nodes: dict[str, RuntimeOp] = {}
@@ -1854,7 +1951,7 @@ def _served_input(
     name: str,
     node: str,
     key: RecordKey | None,
-    key_paths: Mapping[str, str | Sequence[str]],
+    key_paths: Mapping[str, str | KeyPaths],
 ) -> _Input:
     """A served input, named by the entry each record read, its rows keyed at
     the path the reader declares on it: the keys its writer tested each row
@@ -2130,7 +2227,7 @@ def _planned_records(
                 node_records.digests[None, round_number] = found
             records[node] = node_records
             continue
-        keys = item.keys if item.keys is not None else [None] * len(named.records)
+        keys = list(item.keys) if item.keys is not None else [None] * len(named.records)
         stored_keys = item.record_keys if item.record_keys is not None else keys
         node_records = NodeRecords(
             keyed=named.keyed,
@@ -2161,7 +2258,7 @@ def _seeded_records(
     plan: RecordPlan,
     stored: Mapping[str, list[RecordEntry]],
     runtime_graph: RuntimeGraph,
-    key_paths: Mapping[str, str | Sequence[str]],
+    key_paths: Mapping[str, str | KeyPaths],
 ) -> dict[str, NodeRecords]:
     """The planned records a node-bound seed column reads, in the seed node's items."""
     spec = plan.op.data_spec
