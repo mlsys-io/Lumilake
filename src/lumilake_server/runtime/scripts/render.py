@@ -1,9 +1,10 @@
 """Fill a generated-source program's quoted ``__NAME__`` slots.
 
 Each program is a real module in this package, linted and type-checked like any
-other. The server never imports one; :func:`program` reads its text and splices
-the shared runtime-mount preamble in place of the ``.preamble`` import, so the
-emitted task source is one standalone script.
+other: its functions are annotated so mypy checks their bodies. The server never
+imports one; :func:`program` reads its text and splices the shared
+runtime-mount preamble in place of the ``.preamble`` import, so the emitted task
+source is one standalone script.
 """
 
 import re
