@@ -1,6 +1,8 @@
 """A rowwise chat op derives each row's seed from that row's key."""
 
+import ast
 import copy
+import inspect
 import json
 from typing import Any
 
@@ -9,7 +11,7 @@ import pytest
 from lumilake_server.dynamic.driver import build_round
 from lumilake_server.dynamic.template import DriverTemplate, plan_for_round
 from lumilake_server.graphs import Graph
-from lumilake_server.parser import parse_yaml_payload, yaml_parser
+from lumilake_server.parser import parse_yaml_payload, seed_fn_template, yaml_parser
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import SEED_FN_NAME, rewrite_native_keys, seed_op
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -84,6 +86,31 @@ def _round_build(
         template_ids=plan.template_ids,
         symbols=symbols or [],
     )
+
+
+def test_the_rendered_source_is_the_module_function() -> None:
+    """The rendered task source is the module's function, values filled in.
+
+    Header aside, every line but the filled-in values is the module's text, so
+    the task runs exactly the function the module holds.
+    """
+    rendered = seed_op("Answer", "Cases", "items.output.case_id", 7, None, "LLMChatOp")[
+        "_code"
+    ].splitlines()
+    module = inspect.getsource(seed_fn_template)
+    function = next(
+        node
+        for node in ast.parse(module).body
+        if isinstance(node, ast.FunctionDef) and node.name == SEED_FN_NAME
+    )
+    body = module.splitlines()[function.lineno - 1 : function.end_lineno]
+    start = next(
+        index for index, line in enumerate(rendered) if line.startswith("def ")
+    )
+    assert len(rendered) - start == len(body)
+    for kept, source in zip(rendered[start:], body):
+        if "__" not in source:
+            assert kept == source
 
 
 def test_the_parsed_step_draws_the_documented_seed_by_key() -> None:

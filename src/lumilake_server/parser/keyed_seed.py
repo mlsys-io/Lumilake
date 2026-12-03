@@ -1,7 +1,10 @@
 """Deriving a per-row seed from a row key, through a generated row LambdaOp."""
 
+import ast
+import inspect
 import json
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
@@ -15,6 +18,7 @@ from lumilake_server.ops.seed_spec import (
 )
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.ops.util_ops import LambdaMode
+from lumilake_server.parser import seed_fn_template as seed_module
 from lumilake_server.parser.common import make_id
 
 SEED_SUFFIX = "__seed"
@@ -41,45 +45,6 @@ def read_seed_spec(
     if isinstance(entry, dict) and "key" in entry:
         return read_key_seed(op_id, op_kind, field, entry)
     return validate_fields(ColumnSeed, entry, f"{op_kind} '{op_id}' {field}")
-
-
-_SEED_FN = """\
-import hashlib
-import json
-
-_SEEN = {{}}
-
-
-def {fn_name}(row):
-    value = row[0]
-    if isinstance(value, str):
-        try:
-            decoded = json.loads(value)
-        except ValueError:
-            decoded = value
-        if isinstance(decoded, (dict, list)):
-            value = decoded
-    for part in {parts!r}:
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        else:
-            raise ValueError({missing!r} % (row[0],))
-    if value is None:
-        raise ValueError({null!r} % (row[0],))
-    if {unique!r}:
-        identity = json.dumps(value, sort_keys=True, separators=(",", ":"))
-        seen = _SEEN.get(identity)
-        if seen is not None:
-            raise ValueError({duplicate!r} % (seen, len(_SEEN)))
-        _SEEN[identity] = len(_SEEN)
-    payload = json.dumps(
-        [{job_seed!r}, {template_id!r}, {round_number!r}, value],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % {modulus}
-"""
 
 
 def key_parts(path: str) -> list[str]:
@@ -155,24 +120,59 @@ def seed_source(
     """The source of a keyed-seed row function, which returns one row's seed."""
     named = f"{op_kind} '{template_id}'"
     columns = ".".join(parts) or "<the value itself>"
-    return _SEED_FN.format(
-        fn_name=fn_name,
-        parts=parts,
-        missing=_seed_message(
-            f"{named} has no row key in the value with path {columns}:"
+    source = _template_source()
+    source = source.replace("def seed_for_row(", f"def {fn_name}(", 1)
+    for placeholder, value in (
+        ("__KEY_PARTS__", repr(parts)),
+        (
+            "__MISSING__",
+            repr(
+                _seed_message(
+                    f"{named} has no row key in the value with path {columns}:"
+                )
+            ),
         ),
-        null=_seed_message(f"{named} has a null row key in {columns}:"),
-        duplicate=_duplicate_message(named),
-        unique=not shared,
-        job_seed=job_seed,
-        template_id=template_id,
-        round_number=round_number,
-        modulus=SEED_MODULUS,
+        ("__NULL__", repr(_seed_message(f"{named} has a null row key in {columns}:"))),
+        ("__DUPLICATE__", repr(_duplicate_message(named))),
+        ("__UNIQUE__", repr(not shared)),
+        ("__JOB_SEED__", repr(job_seed)),
+        ("__TEMPLATE_ID__", repr(template_id)),
+        ("__ROUND_NUMBER__", repr(round_number)),
+        ("__MODULUS__", repr(SEED_MODULUS)),
+    ):
+        source = source.replace(placeholder, value, 1)
+    return source
+
+
+@cache
+def _template_source() -> str:
+    """The task source: the module's imports, its state, and the row function.
+
+    The slice keeps the exact text the task ran before; only the annotations
+    lint requires leave, since the task's namespace has no dict for them.
+    """
+    source = inspect.getsource(seed_module)
+    tree = ast.parse(source)
+    start = next(
+        node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
+    )
+    function = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "seed_for_row"
+    )
+    lines = source.splitlines(keepends=True)
+    return "".join(lines[start.lineno - 1 : function.end_lineno]).replace(
+        "_SEEN: dict[str, int] = {}", "_SEEN = {}"
     )
 
 
 def _seed_message(message: str) -> str:
-    """One runtime message with its value placeholder appended."""
+    """One runtime message with its value placeholder appended.
+
+    The rendered source interpolates it with ``%``, so a literal ``%`` in the
+    message is escaped for that interpolation.
+    """
     return message.replace("%", "%%") + " %s"
 
 
