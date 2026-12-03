@@ -269,7 +269,7 @@ def test_join_reads_a_workflow_input_as_its_first_column(tmp_path: Path) -> None
 
 
 def test_join_refuses_an_empty_key_or_one_that_is_not_a_field_name() -> None:
-    for by, match in [("[]", "requires 'by'"), ("[case_id, 3]", "dotted field")]:
+    for by, match in [("[]", "dotted field name"), ("[case_id, 3]", "dotted field")]:
         with pytest.raises(ValueError, match=f"Merge.*{match}"):
             _join_node(f"  - {{id: Merge, op: JoinOp, inputs: [State], by: {by}}}\n")
 

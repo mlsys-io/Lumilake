@@ -23,37 +23,17 @@ _FIELD_RE = re.compile(r"^\w+$")
 _PATH_RE = re.compile(r"^\w+(\.\w+)*$")
 
 
-def _key_paths(value: Any, field: str) -> list[str]:
-    """One key's dotted paths: a single dotted name, or a list of them."""
+def _key_paths(value: Any, field: str) -> Any:
+    """One key's dotted paths, from a single dotted name or a list of them."""
+    if value is None and field == "row_key":
+        return value
     paths = [value] if isinstance(value, str) else value
     if not isinstance(paths, list) or not paths:
-        raise ValueError(f"requires '{field}', a dotted field name or a list of them")
+        raise ValueError("must be a dotted field name or a list of them")
     for path in paths:
         if not isinstance(path, str) or not _PATH_RE.match(path):
-            raise ValueError(f"{field} must be dotted field names, got {path!r}")
+            raise ValueError(f"must be dotted field names, got {path!r}")
     return paths
-
-
-class JoinKeyPaths(BaseModel):
-    """A join entry's key paths before they are read into ``JoinSpec``."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    by: list[str]
-    row_key: list[str] | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _dotted_paths(cls, data: Any) -> Any:
-        """Take each key as its paths: one dotted field name, or several."""
-        if not isinstance(data, dict):
-            return data
-        paths_by_field = data.copy()
-        paths_by_field["by"] = _key_paths(data.get("by"), "by")
-        row_key = data.get("row_key")
-        if row_key is not None:
-            paths_by_field["row_key"] = _key_paths(row_key, "row_key")
-        return paths_by_field
 
 
 class JoinSpec(BaseModel):
@@ -69,14 +49,17 @@ class JoinSpec(BaseModel):
     attach: dict[StrictStr, StrictStr] = Field(default_factory=dict)
     on_missing: OnMissing = OnMissing.NULL_FILL
 
-    @model_validator(mode="before")
+    @field_validator("by", mode="before")
     @classmethod
-    def _dotted_paths(cls, data: Any) -> Any:
-        """Read each key as its dotted paths, from one name or a list."""
-        if not isinstance(data, dict):
-            return data
-        paths = JoinKeyPaths.model_validate(data)
-        return {**data, **paths.model_dump(exclude_none=True)}
+    def _by_paths(cls, value: Any) -> Any:
+        """Take the key as its dotted paths, from one name or a list."""
+        return _key_paths(value, "by")
+
+    @field_validator("row_key", mode="before")
+    @classmethod
+    def _row_key_paths(cls, value: Any) -> Any:
+        """Take the record key as its dotted paths, from one name or a list."""
+        return _key_paths(value, "row_key")
 
     @field_validator("attach")
     @classmethod
