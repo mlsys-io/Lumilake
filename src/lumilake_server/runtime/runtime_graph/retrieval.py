@@ -299,6 +299,9 @@ class _RetrievalBuilder(_LLMBuilder):
             backend="data_retrieval",
             model="data_retrieval",
             dependencies=dependencies if dependencies else None,
+            skip_when_all_inputs_empty=any(
+                param.node is not None for param in resolved_params
+            ),
             source_op=op,
         )
         return LoweringResult(nodes=[node])
