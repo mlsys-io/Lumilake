@@ -2,8 +2,9 @@
 
 import pytest
 
+from lumilake_server.data_specs import NodeColumn
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LambdaOp
+from lumilake_server.ops import JoinOp, LambdaOp, LLMChatOp
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 
@@ -133,21 +134,24 @@ def test_a_repeat_reads_a_router_branch_outside_it_beside_its_own_branch() -> No
     body = _router("$in") + _chat("Answer", "Status.fail") + _JOIN
     gate = _router("Start", "  ", "Gate")
     graph = _graph(gate + _repeat("3", "Gate.fail", "G", body), _OUTPUT)
-    ops = list(graph.values())
-    route_fails = [op for op in ops if op.get("fn_name") == "route_fail"]
-    fails = route_fails[1:]
-    chats = [op for op in ops if op["_op"] == "LLMChatOp"]
-    joins = [op for op in ops if op["_op"] == "JoinOp"]
+    typed = Graph.from_json(graph)
+    routed = [op for op in typed.iter_ops(LambdaOp) if op.spec.fn_name == "route_fail"]
+    fails = routed[1:]
+    chats = list(typed.iter_ops(LLMChatOp))
+    joins = list(typed.iter_ops(JoinOp))
     assert (len(fails), len(chats), len(joins)) == (3, 3, 3)
-    nodes = [column["node"] for op in chats for column in op["rowwise_columns"]]
-    assert nodes == [fail["_id"] for fail in fails]
-    source = [route_fails[0]["_id"]]
-    source += [join["_id"] for join in joins[:-1]]
-    expect = [
-        [head, fail["_id"], chat["_id"]]
-        for head, fail, chat in zip(source, fails, chats)
+    nodes = [
+        column.node
+        for op in chats
+        for column in (op.rowwise_columns or [])
+        if isinstance(column, NodeColumn)
     ]
-    assert [join["_inputs"] for join in joins] == expect
+    assert nodes == [fail.id for fail in fails]
+    source = [routed[0].id, *(join.id for join in joins[:-1])]
+    expect = [
+        [head, fail.id, chat.id] for head, fail, chat in zip(source, fails, chats)
+    ]
+    assert [[input_op.id for input_op in join.inputs] for join in joins] == expect
 
 
 @pytest.mark.parametrize(
