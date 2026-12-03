@@ -5,6 +5,7 @@ import pytest
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 
 _HEADER = "name: repeat\ninputs:\n  Start: ['seed']\n"
 _OUTPUT = "outputs:\n  - name: result\n    ref: R\n"
@@ -110,8 +111,11 @@ def _draws(round_number: int | None) -> list[str]:
     templates = {rendered: "R{{round}}"} if round_number else None
     text = f"{_HEADER}ops:\n{_repeat('2', 'Start', 'Ask', _KEYED, rendered)}"
     seeded = parse_yaml_payload(text, round_number=round_number, template_ids=templates)
-    seeds = seeded["repeat"]["graph"].values()
-    return [o["_code"] for o in seeds if o.get("fn_name") == "seed_for_row"]
+    return [
+        op.code
+        for op in Graph.from_json(seeded["repeat"]["graph"]).iter_ops(LambdaOp)
+        if op.spec.fn_name == SEED_FN_NAME
+    ]
 
 
 def test_a_body_keyed_seed_draws_apart_per_iteration_and_round() -> None:
@@ -130,13 +134,14 @@ def test_a_repeat_reads_a_router_branch_outside_it_beside_its_own_branch() -> No
     gate = _router("Start", "  ", "Gate")
     graph = _graph(gate + _repeat("3", "Gate.fail", "G", body), _OUTPUT)
     ops = list(graph.values())
-    fails = [op for op in ops if op.get("fn_name") == "route_fail"][1:]
+    route_fails = [op for op in ops if op.get("fn_name") == "route_fail"]
+    fails = route_fails[1:]
     chats = [op for op in ops if op["_op"] == "LLMChatOp"]
     joins = [op for op in ops if op["_op"] == "JoinOp"]
     assert (len(fails), len(chats), len(joins)) == (3, 3, 3)
     nodes = [column["node"] for op in chats for column in op["rowwise_columns"]]
     assert nodes == [fail["_id"] for fail in fails]
-    source = [next(op["_id"] for op in ops if op.get("fn_name") == "route_fail")]
+    source = [route_fails[0]["_id"]]
     source += [join["_id"] for join in joins[:-1]]
     expect = [
         [head, fail["_id"], chat["_id"]]

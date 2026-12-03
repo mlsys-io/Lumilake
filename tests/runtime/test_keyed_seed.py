@@ -138,6 +138,15 @@ def test_a_repeated_key_is_refused_unless_paired() -> None:
         _graph(literal)
 
 
+def test_a_keyed_seed_check_skips_an_entry_that_is_no_mapping() -> None:
+    """The duplicate pass reads only mapping entries and keeps its refusal."""
+    literal = _payload()
+    literal["ops"][1]["rowwise_seed"].pop("pairing")
+    entries = {"ops": ["not a mapping", *literal["ops"]]}
+    with pytest.raises(ValueError, match="Answer' .*rows 0 and 2 share the key"):
+        yaml_parser.check_keyed_seed_duplicates(entries, {})
+
+
 def test_the_key_form_is_refused() -> None:
     """A row with no key or a null key fails, as does a seed that fits no field."""
     bad, null = _payload(), _payload()
