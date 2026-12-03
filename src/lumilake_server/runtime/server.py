@@ -717,7 +717,8 @@ class LumilakeServer:
         A lumilake request fans out into one or more execution batches —
         each ``execution_request_id`` keys an entry in the runtime manager's
         ``_batch_workflow_id`` map. Resolve through the request → execution
-        index first, then collect the FM workflow ids from each execution.
+        index first, then collect the FM workflow ids from each execution, in
+        the order the batch submitted them.
 
         Called from the FastAPI event loop; ``runtime_manager._batch_workflow_id``
         is mutated on the runtime's ``_AsyncRunner`` thread, so snapshot via
@@ -728,7 +729,12 @@ class LumilakeServer:
         ) | self._request_execution_history_ids.get(request_id, set())
         batch_snapshot = self.runtime_manager._batch_workflow_id.copy()
         return list(
-            {wf for (rid, _), wf in batch_snapshot.items() if rid in execution_ids}
+            dict.fromkeys(
+                wf
+                for (rid, _), workflows in batch_snapshot.items()
+                if rid in execution_ids
+                for wf in workflows
+            )
         )
 
     def task_ids_for_request(self, request_id: str) -> dict[str, list[str]]:
@@ -2532,17 +2538,20 @@ class LumilakeServer:
         execution_request_id: str,
         member_request_ids: set[str],
     ) -> None:
-        """Fill ``flowmesh_workflow_id`` on the batch's dispatch rows.
+        """Fill ``flowmesh_workflow_ids`` on the batch's dispatch rows.
 
-        The FlowMesh workflow id is only known after submit, so it is patched
-        onto the existing rows (never a second row). The runtime manager keys
-        its map by ``(execution_request_id, batch_id)``. The map is mutated on
-        the runtime's runner thread, so snapshot via ``.copy()`` before use.
+        The FlowMesh workflow ids are only known after submit, so they are
+        patched onto the existing rows (never a second row). A reusing job's
+        batch submits more than one workflow (the unversioned reads it re-ran,
+        if any, then the planned run), so the row lists them in dispatch order.
+        The runtime manager keys its map by ``(execution_request_id, batch_id)``.
+        The list is mutated on the runtime's runner thread, so snapshot it via
+        ``.copy()``.
         """
-        workflow_id = self.runtime_manager._batch_workflow_id.copy().get(
+        workflow_ids = self.runtime_manager._batch_workflow_id.copy().get(
             (execution_request_id, batch_id)
         )
-        if workflow_id is None:
+        if not workflow_ids:
             return
         for request_id in member_request_ids:
             state = self._requests.get(request_id)
@@ -2553,7 +2562,7 @@ class LumilakeServer:
                     row.execution_request_id == execution_request_id
                     and row.batch_id == batch_id
                 ):
-                    row.flowmesh_workflow_id = workflow_id
+                    row.flowmesh_workflow_ids = workflow_ids.copy()
 
     def _record_optimizer_time(
         self,

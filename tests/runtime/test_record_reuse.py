@@ -8,22 +8,34 @@ import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-import yaml
 from flowmesh.models.result import PythonResult
 
+from lumilake import envs
+from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
     DataFrame,
+    GraphTemplateData,
+    ListData,
     NodeRead,
     PythonData,
     PythonMode,
     parse_data_spec,
 )
-from lumilake_server.ops import RecordKey
+from lumilake_server.graphs import Graph
+from lumilake_server.ops import (
+    LLMChatOp,
+    OpMessage,
+    RecordKey,
+    as_output,
+    input_placeholder,
+)
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.base import Schedule
+from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.record_store import (
     RecordAddress,
     RecordEntry,
@@ -34,6 +46,7 @@ from lumilake_server.runtime.record_store import (
 )
 from lumilake_server.runtime.record_writer import (
     Draft,
+    NodeRecords,
     RecordWriter,
     read_entry,
     read_index,
@@ -43,72 +56,51 @@ from lumilake_server.runtime.reuse_planner import (
     ItemWrapping,
     ReusePlan,
     ReusePlanner,
+    rebuilt_output,
     served_column,
     served_records,
+    writer_records,
 )
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.runtime.runtime_manager.conftest import job_storage as job_storage
 from tests.runtime.runtime_manager.conftest import serve
-from tests.runtime.test_record_store import _WORKFLOW, _runtime_graph
+from tests.runtime.test_record_store import _CODE_SECOND, _WORKFLOW, _runtime_graph
 
 _THIRD_CODE = (
     "def third(c):\n    import json\n    rows = [json.loads(v) for v in c[0]]\n"
     "    return [{'id': r['id'], 'text': r['text'] + '?'} for r in rows]\n"
 )
 _CHANGED_CODE = _THIRD_CODE.replace("+ '?'", "+ '!!'")
-_MARK_CODE = "lambda c: json.loads(c[0][0])"
-_GRADE_CODE = "lambda c: ['ok' for v in c[0]]"
-_FINAL: dict[str, Any] = {"id": "Final", "op": "LambdaOp", "inputs": ["Join"]}
-_FINAL |= {"fn_name": "third", "code": _THIRD_CODE}
-_FINAL |= {"mode": "row", "key": {"node": "Join", "path": "id"}}
-_FOUR_OPS = {**_WORKFLOW, "outputs": [{"name": "final", "ref": "Final"}]}
-_FOUR_OPS["ops"] = [*_WORKFLOW["ops"], _FINAL]
+_FOUR_OPS: dict[str, Any] = {
+    **_WORKFLOW,
+    "ops": [
+        *_WORKFLOW["ops"],
+        {
+            "id": "Final",
+            "op": "LambdaOp",
+            "inputs": ["Join"],
+            "fn_name": "third",
+            "mode": "row",
+            "code": _THIRD_CODE,
+            "key": {"node": "Join", "path": "id"},
+        },
+    ],
+    "outputs": [{"name": "final", "ref": "Final"}],
+}
 _ROWS = {
-    k: [{"id": i, "text": t} for i, t in (("a", "ONE" + m), ("b", "TWO" + m))]
-    for k, m in (("Mark", ""), ("Join", "!"), ("Final", "!?"))
+    "Mark": [{"id": "a", "text": "ONE"}, {"id": "b", "text": "TWO"}],
+    "Join": [{"id": "a", "text": "ONE!"}, {"id": "b", "text": "TWO!"}],
+    "Final": [{"id": "a", "text": "ONE!?"}, {"id": "b", "text": "TWO!?"}],
 }
 
 _LOG = logging.getLogger("t")
-_PARSE_TEXT = """\
-name: parse
-inputs: {Rows: %s}
-ops:
-  - {id: Mark, op: LambdaOp, inputs: [Rows], mode: row, fn_name: mark,
-     key: {node: Rows, path: id}, code: "lambda c: json.loads(c[0][0])"}
-  - {id: Parsed, op: ParseOp, inputs: [Mark], format: json}
-  - {id: Grade, op: LambdaOp, inputs: [Parsed], mode: row, fn_name: grade,
-     key: {node: Parsed, path: id}, code: "lambda c: ['ok' for v in c[0]]"}
-outputs: [{name: g, ref: Grade}]
-"""
-
-_OUT_TEXT = """\
-name: out
-inputs: {Rows: %s}
-ops:
-  - {id: Mark, op: LambdaOp, inputs: [Rows], mode: row, fn_name: mark,
-     key: {node: Rows, path: id}, code: "lambda c: json.loads(c[0][0])"}
-  - {id: Parsed, op: ParseOp, inputs: [Mark], format: json}
-  - {id: Out, op: LambdaOp, inputs: [Parsed], mode: row, fn_name: out,
-     code: "lambda c: [str(v) + '!' for v in c[0]]"}
-outputs: [{name: o, ref: Out}]
-"""
-
-
-_PATIENT_TEXT = """\
-name: patient
-inputs: {Rows: [%s]}
-ops:
-  - {id: Notes, op: LambdaOp, inputs: [Rows], mode: row, fn_name: Notes,
-     code: "lambda c: [json.loads(v) for v in c[0]]",
-     key: {node: Rows, path: [pid, nctid]}}
-  - {id: Ask, op: LambdaOp, inputs: [Notes], mode: row, fn_name: Ask, code:
-     "lambda c: [r['note'] for r in c[0]]", key: {node: Notes, path: %s}}
-outputs: [{name: o, ref: Ask}]
-"""
-
-
 _BASE_ROWS = [{"id": "a", "q": "one"}, {"id": "b", "q": "two"}]
+
+
+def _rows(rows: list[Any]) -> dict[str, list[str]]:
+    return {"Rows": [json.dumps(row) for row in rows]}
 
 
 def _changed(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -119,10 +111,12 @@ def _changed(workflow: dict[str, Any]) -> dict[str, Any]:
 
 def _stored(value: Any, op: str, record: str | None = None) -> RecordEntry:
     """One stored entry at ``op``, keyed by ``record`` when it names a row."""
-    source = RecordSource(job="req-1", round=0, task_id="")
-    address = RecordAddress(op=op, record=record, round=0)
     return RecordEntry(
-        digest="d", value=value, written_at=0.0, source=source, address=address
+        digest="d",
+        address=RecordAddress(op=op, record=record, round=0),
+        value=value,
+        source=RecordSource(job="req-1", round=0, task_id=""),
+        written_at=0.0,
     )
 
 
@@ -136,7 +130,7 @@ def _read_at(graph: Any, node: str, path: str) -> Any:
 
 
 def _node(graph: Any, name: str) -> str:
-    return next(n for n in graph.nodes if graph.op_names.get(n) == name)
+    return next(node for node in graph.nodes if graph.op_names.get(node) == name)
 
 
 def _chat_graph(rows: list[dict[str, Any]], seeds: list[int] | None = None) -> Any:
@@ -144,17 +138,20 @@ def _chat_graph(rows: list[dict[str, Any]], seeds: list[int] | None = None) -> A
     graph = _runtime_graph(_FOUR_OPS)
     join = _node(graph, "Join")
     items = [json.dumps(row) for row in rows]
-    column = {"label": "q", "data": {"type": "list", "items": items}}
-    message = {"role": "user", "content": "{q}"}
-    data_spec: dict[str, Any] = {"type": "dataframe", "columns": [column]}
-    data_spec |= {"messages": [message], "seeds": seeds}
+    data_spec: dict[str, Any] = {
+        "type": "dataframe",
+        "columns": [{"label": "q", "data": {"type": "list", "items": items}}],
+        "messages": [{"role": "user", "content": "{q}"}],
+    }
+    if seeds is not None:
+        data_spec["seeds"] = seeds
     graph.nodes[join] = replace(
         graph.nodes[join],
         dependencies=(),
         task_type="inference",
-        model_spec={},
-        inference_spec={"temperature": 0},
         data_spec=parse_data_spec("inference", data_spec),
+        inference_spec={"temperature": 0},
+        model_spec={},
     )
     return graph
 
@@ -167,20 +164,28 @@ async def _run(
     *,
     served: dict[str, Any] | None = None,
     graph: Any = None,
+    content_nodes: frozenset[str] = frozenset(),
+    task_ids: dict[str, str] | None = None,
     items: dict[str, list[Any]] | None = None,
 ) -> None:
-    """Write a job's finished tasks the way dispatch does; ``items`` gives raw items."""
+    """Write one job's finished tasks the way dispatch does; ``items`` are raw items."""
     graph = _runtime_graph(workflow) if graph is None else graph
-    raw = {n: {"items": [{"output": r} for r in v]} for n, v in results.items()}
-    raw |= {n: {"items": r} for n, r in (items or {}).items()}
+    tasks = {
+        f"task-{n}": {"items": [{"output": r} for r in v]} for n, v in results.items()
+    }
+    tasks |= {f"task-{n}": {"items": v} for n, v in (items or {}).items()}
     await RecordWriter(storage=storage, enabled=True, logger=_LOG).write(
         job_id=job_id,
         member_job_ids=[job_id],
         round_number=0,
         runtime_graph=graph,
+        node_task_map=task_ids
+        or {
+            _node(graph, name): f"task-{name}" for name in {**results, **(items or {})}
+        },
+        results=tasks,
         served=served,
-        node_task_map={_node(graph, n): f"task-{n}" for n in raw},
-        results={f"task-{n}": r for n, r in raw.items()},
+        content_nodes=content_nodes,
     )
 
 
@@ -194,9 +199,24 @@ def _reusing(graph: Any) -> RequestInfo:
         reuse_records=True,
         member_reuse={"req-2": True},
     )
-    info.runtime_graph, info.batch_id = graph, "batch-1"
+    info.runtime_graph = graph
+    info.batch_id = "batch-1"
     info.output_node_map = dict.fromkeys(graph.output_node_map, ("g", "x"))
     return info
+
+
+def _read_sub_run(monkeypatch: pytest.MonkeyPatch, graph: Any, response: Any = None):
+    """Patch a read sub-run over ``graph``: one read task, done, answering it."""
+    read = _node(graph, "Read")
+    serve(monkeypatch, {"task-read": "PENDING" if response is None else "DONE"})
+    names = ("_submit_workflow", "_resolve_task_node_maps", "_read_task_result")
+    answers = (("wf-sub", ["task-read"]), ({"task-read": read}, {read: "task-read"}))
+    for name, answer in zip(names, (*answers, response)):
+        monkeypatch.setattr(
+            FlowmeshRuntimeManager, name, AsyncMock(return_value=answer)
+        )
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.0)
+    return read
 
 
 def _decisions(plan: ReusePlan) -> dict[str, tuple[str, str | None]]:
@@ -207,9 +227,11 @@ def _planner(storage: InMemoryJobStorage) -> ReusePlanner:
     return ReusePlanner(storage=storage, logger=_LOG)
 
 
-def _planned(storage: InMemoryJobStorage, graph: Any, job_id: str = "req-2") -> Any:
-    """One plan over ``graph`` at round 0."""
-    return _planner(storage).plan(runtime_graph=graph, round_number=0, job_id=job_id)
+def _planned(storage: InMemoryJobStorage, graph: Any, job_id="req-2", **kw: Any):
+    """One plan over ``graph``, at round 0."""
+    return _planner(storage).plan(
+        runtime_graph=graph, round_number=0, job_id=job_id, **kw
+    )
 
 
 @pytest.mark.asyncio
@@ -221,11 +243,19 @@ async def test_one_changed_op_reruns_only_it_and_its_descendants() -> None:
     graph = _runtime_graph(changed)
     planner = _planner(storage)
     plan, dispatched = planner.plan(runtime_graph=graph, round_number=0, job_id="req-2")
-    the_miss = {"Final": ("miss", "no entry")}
-    assert _decisions(plan) == {"Mark": ("hit", None), "Join": ("hit", None)} | the_miss
+    assert _decisions(plan) == {
+        "Mark": ("hit", None),
+        "Join": ("hit", None),
+        "Final": ("miss", "no entry"),
+    }
     assert list(dispatched.nodes) == [_node(graph, "Final")]
-    served = served_records(plan)
-    await _run(storage, changed, {"Final": _ROWS["Final"]}, "req-2", served=served)
+    await _run(
+        storage,
+        changed,
+        {"Final": _ROWS["Final"]},
+        "req-2",
+        served=served_records(plan),
+    )
     again, _ = planner.plan(runtime_graph=graph, round_number=0, job_id="req-3")
     assert {d.decision for d in again.decisions} == {"hit"}
 
@@ -245,10 +275,13 @@ async def test_a_chat_op_hits_on_its_record_keys(
     seeds: list[int] | None,
     expected: tuple[str, str | None],
 ) -> None:
-    """A keyed chat hits; a changed, unkeyed or reseeded row misses."""
+    """The chat op hits when every row is keyed and its per-row seeds match; a
+    changed row, an unkeyed row or another seed misses."""
     storage = InMemoryJobStorage()
     await _run(storage, _FOUR_OPS, _ROWS, "req-1", graph=_chat_graph(_BASE_ROWS, seeds))
-    plan, _ = _planned(storage, _chat_graph(rows, seeds))
+    plan, _ = _planner(storage).plan(
+        runtime_graph=_chat_graph(rows, seeds), round_number=0, job_id="req-2"
+    )
     assert _decisions(plan)["Join"] == expected
 
 
@@ -289,8 +322,8 @@ async def test_a_row_steps_served_item_equals_its_live_item(value: Any) -> None:
     join = _node(graph, "Join")
     text = value if isinstance(value, str) else json.dumps(value)
     graph.nodes[join] = _read_at(graph, join, "value")
-    storage, items = InMemoryJobStorage(), None
     items = {"Mark": [{"output": text, "value": value}] * 2}
+    storage = InMemoryJobStorage()
     await _run(storage, _WORKFLOW, {"Mark": [value] * 2}, "req-1", items=items)
     plan, sent = _planned(storage, graph)
     served = sent.nodes[join].data_spec
@@ -299,13 +332,69 @@ async def test_a_row_steps_served_item_equals_its_live_item(value: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_row_steps_served_item_carries_its_typed_value() -> None:
+    """A row step's served item keeps a typed ``value`` under it."""
+    graph = _runtime_graph(_WORKFLOW)
+    join = _node(graph, "Join")
+    spec = graph.nodes[join].data_spec
+    assert isinstance(spec, PythonData)
+    entry = spec.plan[0].model_copy(update={"path": "value.text"})
+    spec = spec.model_copy(update={"plan": [entry]})
+    graph.nodes[join] = replace(graph.nodes[join], data_spec=spec)
+    await _run(
+        storage := InMemoryJobStorage(), _WORKFLOW, {"Mark": _ROWS["Mark"]}, "req-1"
+    )
+    plan, sent = _planner(storage).plan(
+        runtime_graph=graph, round_number=0, job_id="req-2"
+    )
+    served = sent.nodes[join].data_spec
+    assert _decisions(plan)["Mark"] == ("hit", None)
+    assert isinstance(served, PythonData) and served.plan[0].values == ["ONE", "TWO"]
+
+
+_MARK_OP: dict[str, Any] = {
+    "id": "Mark",
+    "op": "LambdaOp",
+    "inputs": ["Rows"],
+    "mode": "row",
+    "fn_name": "mark",
+    "code": "lambda c: json.loads(c[0][0])",
+    "key": {"node": "Rows", "path": "id"},
+}
+_PARSE_OP = {"id": "Parsed", "op": "ParseOp", "inputs": ["Mark"]}
+_CHANGED_PARSE = {**_PARSE_OP, "on_fail": "raw"}
+_DOC_MARK = {**_MARK_OP, "code": "lambda c: [json.loads(v)['doc'] for v in c[0]]"}
+_CODE_OUT = "def out(c):\n    return [str(v) + '!' for v in c[0]]\n"
+
+
+def _parse_workflow(rows: list[dict[str, Any]], *more: dict[str, Any]) -> Any:
+    """A keyed mark step, a parse step and further ops, over ``rows`` as rows."""
+    ops = [_MARK_OP, _PARSE_OP, *more]
+    ref = ops[-1]["id"]
+    return {
+        "name": "parse",
+        "inputs": {"Rows": [json.dumps(row) for row in rows]},
+        "ops": ops,
+        "outputs": [{"name": "o", "ref": ref}],
+    }
+
+
+@pytest.mark.asyncio
 async def test_a_parse_steps_field_is_served_under_reuse() -> None:
     """A parse step's stored record serves a reader of ``items.output.<field>``."""
-    text = _PARSE_TEXT % [json.dumps({"id": "a", "text": "one"})]
-    graph = _runtime_graph(yaml.safe_load(text))
+    rows = [{"id": "a", "text": "one"}]
+    grade = {
+        "id": "Grade",
+        "op": "LambdaOp",
+        "inputs": ["Parsed"],
+        "mode": "row",
+        "fn_name": "grade",
+        "key": {"node": "Parsed", "path": "id"},
+        "code": "lambda c: ['ok' for v in c[0]]",
+    }
+    graph = _runtime_graph(_parse_workflow(rows, grade))
     node = _node(graph, "Grade")
     graph.nodes[node] = _read_at(graph, node, "value.text")
-    rows = [{"id": "a", "text": "one"}]
     storage = InMemoryJobStorage()
     await _run(storage, {}, {"Mark": rows, "Parsed": rows}, "req-1", graph=graph)
     plan, _ = _planned(storage, graph)
@@ -317,10 +406,10 @@ async def test_a_reader_keeps_its_declared_path_on_a_served_input() -> None:
     """A reader declaring a path carried by its input's rows but absent from that
     node's own key probes the records its writer stored at that path, so an
     unchanged resubmission hits it."""
+    ask = {**_ASK, "key": {"node": "Notes", "path": "tag"}}
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
-    items = ", ".join(json.dumps(json.dumps(r)) for r in rows)
-    text = _PATIENT_TEXT % (items, '"tag"')
-    workflow = yaml.safe_load(text)
+    out = [{"name": "o", "ref": "Ask"}]
+    workflow = {"inputs": _rows(rows), "ops": [_NOTES, ask], "outputs": out}
     storage = InMemoryJobStorage()
     await _run(
         storage, workflow, {"Notes": rows, "Ask": [row["tag"] for row in rows]}, "req-1"
@@ -340,34 +429,30 @@ async def test_an_aligned_reader_hits_but_a_list_reader_misses_its_own_records()
     hits it at the declared path; a list step's record count is not fixed until
     it runs, so a plan over it misses with that reason."""
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
-    items = ", ".join(json.dumps(json.dumps(row)) for row in rows)
-    final = {
-        "id": "Final",
-        "op": "LambdaOp",
-        "inputs": ["Ask"],
-        "mode": "row",
-        "fn_name": "final",
-        "code": "lambda c: [r['tag'] for r in c[0]]",
+    final = _lambda("Final", ["Ask"], "final", "lambda c: [r['tag'] for r in c[0]]")
+    final["mode"] = "row"
+    aligned = {**_ASK, "mode": "aligned", "code": "lambda c: [dict(r) for r in c[0]]"}
+    aligned["key"] = {"node": "Notes", "path": "tag"}
+    alone = {
+        "inputs": _rows(rows),
+        "ops": [_NOTES, aligned, final],
+        "outputs": [{"name": "o", "ref": "Final"}],
     }
-    aligned = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
-    aligned["ops"][1] |= {
-        "mode": "aligned",
-        "code": "lambda c: [dict(r) for r in c[0]]",
-    }
-    aligned["ops"].append(final)
-    aligned["outputs"] = [{"name": "o", "ref": "Final"}]
     storage = InMemoryJobStorage()
-    await _run(storage, aligned, {"Notes": rows, "Ask": rows}, "req-1")
-    assert _decisions(_planned(storage, _runtime_graph(aligned))[0])["Ask"] == (
+    await _run(storage, alone, {"Notes": rows, "Ask": rows}, "req-1")
+    assert _decisions(_planned(storage, _runtime_graph(alone))[0])["Ask"] == (
         "hit",
         None,
     )
-    listed = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
-    listed["ops"][1] |= {"mode": "list", "code": "lambda c: [r['tag'] for r in c[0]]"}
-    listed["ops"].append(final)
-    listed["outputs"] = [{"name": "o", "ref": "Final"}]
-    await _run(storage, listed, {"Notes": rows}, "req-2")
-    plan, _ = _planned(storage, _runtime_graph(listed), job_id="req-3")
+    listed = {**_ASK, "mode": "list", "code": "lambda c: [r['tag'] for r in c[0]]"}
+    listed["key"] = {"node": "Notes", "path": "tag"}
+    workflow = {
+        "inputs": _rows(rows),
+        "ops": [_NOTES, listed, final],
+        "outputs": [{"name": "o", "ref": "Final"}],
+    }
+    await _run(storage, workflow, {"Notes": rows}, "req-2")
+    plan, _ = _planned(storage, _runtime_graph(workflow), job_id="req-3")
     assert _decisions(plan)["Ask"] == ("miss", "records decided at run time")
 
 
@@ -440,26 +525,28 @@ async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
 
 @pytest.mark.asyncio
 async def test_a_redispatched_parse_takes_a_served_inputs_keys() -> None:
-    """A parse step rerun while its keyed input is served stores under that
-    input's keys, so the next run hits it."""
-    rows = [{"id": i, "text": t} for i, t in (("a", "one"), ("b", "two"))]
-    parsed = [{"text": row["text"]} for row in rows]
-    text = _PARSE_TEXT % [json.dumps(row) for row in rows]
-    workflow, changed = yaml.safe_load(text), yaml.safe_load(text)
-    changed["ops"][1] = {**changed["ops"][1], "on_fail": "raw"}
+    """A parse step re-dispatched over a served keyed input stores under that
+    input's keys, though its values carry no id, so the next run hits it."""
+    rows = [{"id": f"n{n}", "doc": json.dumps({"text": f"t{n}"})} for n in (1, 2)]
+    docs, parsed = [row["doc"] for row in rows], [{"text": f"t{n}"} for n in (1, 2)]
+    workflow = {**_parse_workflow(rows), "ops": [_DOC_MARK, _PARSE_OP]}
+    changed = {**workflow, "ops": [_DOC_MARK, _CHANGED_PARSE]}
     storage = InMemoryJobStorage()
-    await _run(storage, workflow, {"Mark": parsed, "Parsed": parsed}, "req-1")
-    planner, graph = _planner(storage), _runtime_graph(changed)
-    plan, dispatched = planner.plan(runtime_graph=graph, round_number=0, job_id="req-2")
-    assert _decisions(plan)["Parsed"] == ("miss", "no entry"), _decisions(plan)
-    served = served_records(plan)
+    await _run(storage, workflow, {"Mark": docs, "Parsed": parsed}, "req-1")
+    plan, dispatched = _planned(storage, _runtime_graph(changed))
+    assert _decisions(plan)["Parsed"][0] == "miss", _decisions(plan)
     await _run(
-        storage, changed, {"Parsed": parsed}, "req-2", graph=dispatched, served=served
+        storage,
+        changed,
+        {"Parsed": parsed},
+        "req-2",
+        graph=dispatched,
+        served=served_records(plan),
     )
     entries = read_index(storage, "req-2")
     assert entries is not None
-    assert {e.record for e in entries.entries if e.op == "Parsed"} == {"a", "b"}
-    again, _ = planner.plan(runtime_graph=graph, round_number=0, job_id="req-3")
+    assert {e.record for e in entries.entries if e.op == "Parsed"} == {"n1", "n2"}
+    again, _ = _planned(storage, _runtime_graph(changed))
     assert _decisions(again)["Parsed"] == ("hit", None), _decisions(again)
 
 
@@ -469,21 +556,29 @@ async def test_a_second_redispatched_row_step_keeps_inheriting_keys() -> None:
     keys, so a third run hits it instead of missing with no entry."""
     rows = [{"id": i, "text": t} for i, t in (("a", "one"), ("b", "two"))]
     parsed, out = [{"text": row["text"]} for row in rows], ["one", "two"]
-    text = _OUT_TEXT % [json.dumps(row) for row in rows]
-    workflow, changed = yaml.safe_load(text), yaml.safe_load(text)
-    changed["ops"][1] = {**changed["ops"][1], "on_fail": "raw"}
+    out_op = {
+        "id": "Out",
+        "op": "LambdaOp",
+        "inputs": ["Parsed"],
+        "mode": "row",
+        "fn_name": "out",
+        "code": _CODE_OUT,
+    }
+    workflow = _parse_workflow(rows, out_op)
+    changed = {**workflow, "ops": [_MARK_OP, _CHANGED_PARSE, out_op]}
     storage = InMemoryJobStorage()
     await _run(storage, workflow, {"Mark": rows, "Parsed": parsed, "Out": out}, "req-1")
     planner, graph = _planner(storage), _runtime_graph(changed)
     plan, dispatched = planner.plan(runtime_graph=graph, round_number=0, job_id="req-2")
     assert _decisions(plan)["Parsed"] == ("miss", "no entry"), _decisions(plan)
+    served = served_records(plan)
     await _run(
         storage,
         changed,
         {"Parsed": parsed, "Out": out},
         "req-2",
         graph=dispatched,
-        served=served_records(plan),
+        served=served,
     )
     entries = read_index(storage, "req-2")
     assert entries is not None
@@ -498,21 +593,22 @@ async def test_a_bare_int_seed_op_is_served_under_reuse() -> None:
     graph = _chat_graph(_BASE_ROWS)
     join, mark = _node(graph, "Join"), _node(graph, "Mark")
     assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
-    read = NodeRead(node=mark, path="value.items.value")
+    seeds = NodeRead(node=mark, path="value.items.value")
     graph.nodes[join] = replace(
-        graph.nodes[join], data_spec=spec.model_copy(update={"seeds": read})
+        graph.nodes[join], data_spec=spec.model_copy(update={"seeds": seeds})
     )
     graph.record_keys.pop(mark)
-    items = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
+    ints = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
     storage = InMemoryJobStorage()
-    await _run(storage, _FOUR_OPS, _ROWS, "req-1", graph=graph, items=items)
+    rows = {"Join": _ROWS["Join"]}
+    await _run(storage, _FOUR_OPS, rows, "req-1", graph=graph, items=ints)
     plan, _ = _planned(storage, graph)
     assert _decisions(plan)["Join"] == ("hit", None), _decisions(plan)
     changed = _chat_graph(_BASE_ROWS)
     changed.nodes[join] = replace(
         changed.nodes[join],
         model_spec={"top_p": 0.9},
-        data_spec=spec.model_copy(update={"seeds": read}),
+        data_spec=graph.nodes[join].data_spec,
     )
     changed.record_keys.pop(mark)
     plan, dispatched = _planned(storage, changed)
@@ -520,6 +616,26 @@ async def test_a_bare_int_seed_op_is_served_under_reuse() -> None:
     assert {mark, join} <= set(dispatched.nodes)
     for node in dispatched.nodes.values():
         assert set(node.dependencies) <= set(dispatched.nodes)
+
+
+@pytest.mark.asyncio
+async def test_a_node_bound_seed_answers_a_chat_op_under_reuse() -> None:
+    """A chat seeded from a keyed node's records hits on an unchanged rerun."""
+    rows = [{"id": "a", "q": "one", "seed": 7}, {"id": "b", "q": "two", "seed": 9}]
+    graph = _chat_graph(rows)
+    join, mark = _node(graph, "Join"), _node(graph, "Mark")
+    spec = graph.nodes[join].data_spec
+    assert isinstance(spec, DataFrame)
+    seeds = NodeRead(node=mark, path="value.items.output.seed")
+    spec = spec.model_copy(update={"seeds": seeds})
+    graph.nodes[join] = replace(graph.nodes[join], data_spec=spec)
+    storage = InMemoryJobStorage()
+    stored = {"Mark": rows, "Join": ["A", "B"]}
+    await _run(storage, _FOUR_OPS, stored, "req-1", graph=graph)
+    plan, _ = _planner(storage).plan(
+        runtime_graph=graph, round_number=0, job_id="req-2"
+    )
+    assert _decisions(plan)["Join"] == ("hit", None)
 
 
 @pytest.mark.asyncio
@@ -538,16 +654,16 @@ async def test_a_list_mode_seed_op_is_served_under_reuse() -> None:
     )
     graph.record_keys.pop(mark)
     items = {"Mark": [{"output": 11}, {"output": 12}]}
+    rows = {"Join": _ROWS["Join"]}
     storage = InMemoryJobStorage()
-    await _run(storage, _FOUR_OPS, _ROWS, "req-1", graph=graph, items=items)
+    await _run(storage, _FOUR_OPS, rows, "req-1", graph=graph, items=items)
     plan, _ = _planned(storage, graph)
     assert _decisions(plan)["Join"] == ("hit", None), _decisions(plan)
 
 
 @pytest.mark.asyncio
 async def test_an_all_hit_request_dispatches_no_task(
-    monkeypatch: pytest.MonkeyPatch,
-    job_storage: InMemoryJobStorage,
+    monkeypatch: pytest.MonkeyPatch, job_storage: InMemoryJobStorage
 ) -> None:
     """A fully answered request submits nothing and indexes what it served."""
     graph = _runtime_graph(_WORKFLOW)
@@ -558,8 +674,9 @@ async def test_an_all_hit_request_dispatches_no_task(
         raise AssertionError("an all-hit request must submit nothing")
 
     monkeypatch.setattr(FlowmeshRuntimeManager, "_submit_workflow", _never)
-    reusing = _reusing(graph)
-    outputs = await FlowmeshRuntimeManager().process_request(reusing, schedule, ["w"])
+    outputs = await FlowmeshRuntimeManager().process_request(
+        _reusing(graph), schedule, worker_ids=["w"]
+    )
     index = read_index(job_storage, "req-2")
     assert schedule.worker_assignment == {}
     assert outputs["flat_outputs"] == {
@@ -571,46 +688,68 @@ async def test_an_all_hit_request_dispatches_no_task(
 
 
 def _list_workflow(consume_suffix: str) -> dict[str, Any]:
-    """A list-mode Lambda read whole by a second, so both are whole-op records."""
+    """A list-mode Lambda producing one output per element, read whole by a
+    second list-mode Lambda, so both ops are whole-op records."""
     expand = "def expand(c):\n    return [json.loads(v)['id'] for v in c[0]]\n"
     use = f"def consume(c):\n    return [str(v) + {consume_suffix!r} for v in c[0]]\n"
-    ops = [{"id": "Expand", "inputs": ["Rows"], "fn_name": "expand"}]
-    ops += [{"id": "Consume", "inputs": ["Expand"], "fn_name": "consume"}]
-    codes = (expand, use)
     ops = [
-        o | {"op": "LambdaOp", "mode": "list", "code": c} for o, c in zip(ops, codes)
+        {"id": "Expand", "inputs": ["Rows"], "fn_name": "expand", "code": expand},
+        {"id": "Consume", "inputs": ["Expand"], "fn_name": "consume", "code": use},
     ]
-    outs = [{"name": "consumed", "ref": "Consume"}]
-    inputs = {"Rows": ['{"id": "a"}', '{"id": "b"}']}
-    return {"name": "lists", "inputs": inputs, "ops": ops, "outputs": outs}
+    return {
+        "name": "lists",
+        "inputs": {"Rows": ['{"id": "a"}', '{"id": "b"}']},
+        "ops": [{"op": "LambdaOp", "mode": "list", **o} for o in ops],
+        "outputs": [{"name": "consumed", "ref": "Consume"}],
+    }
 
 
 @pytest.mark.asyncio
 async def test_a_whole_op_hit_feeds_its_consumer_the_same_column() -> None:
-    """A hit producer answers its consumer, flat or scored as the store holds it."""
-    storage = InMemoryJobStorage()
-    await _run(storage, _list_workflow("!"), {"Expand": ["ab", 3]}, "req-1")
+    """A list-mode producer hit answers its consumer with one value per item."""
+    ran = {"Expand": ["ab", 3]}
+    await _run(storage := InMemoryJobStorage(), _list_workflow("!"), ran, "req-1")
     graph = _runtime_graph(_list_workflow("?"))
     plan, dispatched = _planned(storage, graph)
     assert _decisions(plan) == dict(Expand=("hit", None), Consume=("miss", "no entry"))
     (consumer,) = dispatched.nodes.values()
     assert isinstance(consumer.data_spec, PythonData)
-    (entry,) = consumer.data_spec.plan
-    (hit,) = plan.hits.values()
+    (entry,), (hit,) = consumer.data_spec.plan, plan.hits.values()
     staged = ColumnPlanEntry(kind="stage", node="x")
     served = served_column(hit, staged, ItemWrapping.OUTPUT, False)
     assert entry.values == served == ["ab", 3]
     run = PythonData(plan=[entry], code="", fn_name="", timeout_s=60)
     blob = python_step.runtime_blob()
     assert "inputs" not in python_step.flowmesh_spec("Consume", run, {blob.key: blob})
-    flat, flatten = [_stored([["x", "y"]], "Expand")], staged.model_copy(
-        update={"flatten": True}
-    )
+
+
+def test_a_served_output_item_is_wrapped_as_a_live_read_sees_it() -> None:
+    """A stored item is wrapped back once, so a served read equals a live one."""
+    staged, row = ColumnPlanEntry(kind="stage", node="x"), {"output": 1, "x": 2}
+    entry = [_stored(row, "Final", "a")]
+    output = staged.model_copy(update={"path": "output"})
+    assert served_column(entry, output, ItemWrapping.OUTPUT, False) == [row]
+    assert served_column(entry, staged, ItemWrapping.OUTPUT, False) == [row]
+    flat = [_stored([["x", "y"]], "Expand")]
+    flatten = staged.model_copy(update={"flatten": True})
     assert served_column(flat, flatten, ItemWrapping.OUTPUT, False) == ["x", "y"]
-    score = staged.model_copy(update={"path": "score"})
-    assert served_column([_stored({"score": 0.5}, "E", "a")], score, None, False) == [
-        0.5
-    ]
+    scored, score = [_stored({"index": 0, "score": 0.5}, "E", "a")], {"path": "score"}
+    assert served_column(scored, staged.model_copy(update=score), None, False) == [0.5]
+
+
+@pytest.mark.asyncio
+async def test_a_list_mode_output_hit_rebuilds_its_whole_list() -> None:
+    """A list-mode Lambda's whole-list output exports its stored list unwrapped."""
+    workflow = {**_list_workflow("!"), "outputs": [{"name": "x", "ref": "Expand"}]}
+    await _run(
+        storage := InMemoryJobStorage(), workflow, {"Expand": ["ab", 3]}, "req-1"
+    )
+    graph = _runtime_graph(workflow)
+    (out,) = graph.output_node_map
+    plan, dispatched = _planned(storage, graph)
+    assert _decisions(plan)["Expand"] == ("hit", None)
+    assert rebuilt_output(plan, out) == [json.dumps(["ab", 3])]
+    assert out not in dispatched.nodes
 
 
 @pytest.mark.asyncio
@@ -619,8 +758,9 @@ async def test_a_hit_output_survives_a_partial_run(
 ) -> None:
     """Two outputs, one op changed: the hit output is rebuilt beside the miss."""
     outs = [{"name": "joined", "ref": "Join"}, {"name": "final", "ref": "Final"}]
-    await _run(job_storage, {**_FOUR_OPS, "outputs": outs}, _ROWS, "req-1")
-    graph = _runtime_graph(_changed({**_FOUR_OPS, "outputs": outs}))
+    workflow = {**_FOUR_OPS, "outputs": outs}
+    await _run(job_storage, workflow, _ROWS, "req-1")
+    graph = _runtime_graph(_changed(workflow))
     request_info = _reusing(graph)
     final_node, final_task = _node(graph, "Final"), "task-final"
 
@@ -632,22 +772,323 @@ async def test_a_hit_output_survives_a_partial_run(
 
     async def _retrieve(_: str) -> PythonResult:
         return PythonResult(
-            exit_code=0, value={"items": [{"output": r} for r in _ROWS["Final"]]}
+            exit_code=0, value={"items": [{"output": row} for row in _ROWS["Final"]]}
         )
 
     fm = SimpleNamespace(results=SimpleNamespace(retrieve=_retrieve))
     serve(monkeypatch, {final_task: "DONE"}, {final_task: final_node})
-    patch = monkeypatch.setattr
-    patch(FlowmeshRuntimeManager, "_submit_workflow", _submit)
-    patch(FlowmeshRuntimeManager, "_resolve_task_node_maps", _maps)
-    patch(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_submit_workflow", _submit)
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_resolve_task_node_maps", _maps)
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
     schedule = Schedule(worker_assignment={"w": [final_node]})
-    manager = FlowmeshRuntimeManager()
-    outputs = await manager.process_request(request_info, schedule, ["w"])
-    want = {
-        _node(graph, n): [json.dumps(r) for r in _ROWS[n]] for n in ("Join", "Final")
+    outputs = await FlowmeshRuntimeManager().process_request(
+        request_info, schedule, ["w"]
+    )
+    assert outputs["flat_outputs"] == {
+        _node(graph, name): [json.dumps(row) for row in _ROWS[name]]
+        for name in ("Join", "Final")
     }
-    assert outputs["flat_outputs"] == want
+
+
+_STEPS = "def prompt(c):\n    import json\n    rows = [json.loads(v) for v in c[0]]\n"
+_RETURN = "    return [{'id': r['id'], 'q': '/' + r['text']} for r in rows]\n"
+_CODE_PROMPT = _STEPS + _RETURN
+_LIST_PROMPT = _CODE_PROMPT.replace("'/' + r['text']", "[r['text']]")
+_ROW_LIST_PROMPT = _STEPS + "    return [[r['text']] for r in rows]\n"
+_KEY_CODE = "def key(c):\n    return [json.loads(v)['text'] for v in c[0]]\n"
+_INPUT = [json.dumps({"id": "a", "text": "one"})]
+_ROWS_KEY = {"node": "Rows", "path": "id"}
+_CONFIG, _SPEAK = {"model": "m", "temperature": 0}, {"role": "user", "content": "hi"}
+_READER, _ONE = {"role": "user", "content": "Read"}, [{"id": "a", "q": "/one"}]
+
+
+def _lambda(op_id: str, src: list[str], fn: str, code: str) -> dict[str, Any]:
+    """One row Lambda op as YAML names it."""
+    return {"id": op_id, "op": "LambdaOp", "inputs": src, "fn_name": fn, "code": code}
+
+
+_DECODE = "lambda c: [json.loads(v) for v in c[0]]"
+_NOTES = {**_lambda("Notes", ["Rows"], "notes", _DECODE), "mode": "row"}
+_NOTES["key"] = {"node": "Rows", "path": ["pid", "nctid"]}
+_NOTE = "lambda c: [r['note'] for r in c[0]]"
+_ASK = {**_lambda("Ask", ["Notes"], "ask", _NOTE), "mode": "row"}
+_ASK["key"] = {"node": "Notes", "path": "nctid"}
+
+
+def _ask(op: str, inputs: list[str], **fields: Any) -> dict[str, Any]:
+    """One model op over ``inputs`` as YAML names it."""
+    return {"op": op, "inputs": inputs, "config": _CONFIG, **fields}
+
+
+def _model_workflow(path: str | None, code: str) -> Any:
+    """A keyed python prompt step read by one model op at ``path``."""
+    prompt = {**_lambda("Prompt", ["Rows"], "prompt", code), "key": _ROWS_KEY}
+    ask = _ask("LLMCompletionOp", ["Prompt"], prompt="Prompt")
+    if path is not None:
+        ask = _ask(
+            "LLMChatOp",
+            ["Prompt"],
+            messages=[_SPEAK],
+            rowwise_template="{v}",
+            rowwise_columns=[{"label": "v", "node": "Prompt", "path": path}],
+        )
+    return {
+        "name": "model",
+        "inputs": {"Rows": _INPUT},
+        "ops": [prompt, {"id": "Ask", **ask}],
+        "outputs": [{"name": "answer", "ref": "Ask"}],
+    }
+
+
+_MODEL_CASES = [
+    ("items.output.q", _CODE_PROMPT, _ONE, ["/one"]),
+    (None, _CODE_PROMPT, _ONE, [json.dumps(row) for row in _ONE]),
+    ("items.output.q", _LIST_PROMPT, [{"id": "a", "q": ["one"]}], [["one"]]),
+    ("items.output", _ROW_LIST_PROMPT, [["one"]], None),
+]
+
+
+_SQL = {"type": "lumid", "mode": "sql", "template": "SELECT 1 ORDER BY 1"}
+_PARAM_SPEC = {
+    **_SQL,
+    "template": "SELECT 1 WHERE {k} ORDER BY 1",
+    "params": [{"label": "k"}],
+}
+_READ = {"id": "Read", "op": "DataRetrievalOp", "data_spec": _SQL}
+_READ_ASK = {"id": "Ask"} | _ask("LLMChatOp", ["Read"], messages=[_READER])
+_RAG: dict[str, Any] = {
+    "name": "rag",
+    "ops": [_READ, _READ_ASK],
+    "outputs": [{"name": "x", "ref": "Ask"}],
+}
+_CHAIN_ROWS = {"Read": _ROWS["Mark"], "Join": _ROWS["Join"], "Final": _ROWS["Final"]}
+
+_READ_CHAIN: dict[str, Any] = {
+    **_RAG,
+    "name": "read",
+    "ops": [
+        _READ,
+        _lambda("Join", ["Read"], "second", _CODE_SECOND),
+        _lambda("Final", ["Join"], "third", _THIRD_CODE),
+    ],
+    "outputs": [{"name": "final", "ref": "Final"}],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "code", "stored", "items"), _MODEL_CASES)
+async def test_a_served_prompt_feeds_a_model_op(
+    path: str | None, code: str, stored: list[Any], items: list[Any] | None
+) -> None:
+    """A served prompt fills the payload; a row Lambda returning a list stays out."""
+    workflow = _model_workflow(path, code)
+    await _run(storage := InMemoryJobStorage(), workflow, {"Prompt": stored}, "req-1")
+    graph = _runtime_graph(workflow)
+    plan, dispatched = _planned(storage, graph)
+    reason = "read by a non-literal op" if items is None else None
+    assert _decisions(plan)["Prompt"] == ("miss" if reason else "hit", reason)
+    ask = _node(graph, "Ask")
+    spec = dispatched.nodes[ask].data_spec
+    if items is None:
+        assert spec == graph.nodes[ask].data_spec
+        return
+    column = spec if isinstance(spec, ListData) else spec.columns[0].data
+    assert isinstance(column, ListData) and column.items == items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("returned", "join", "final"),
+    [
+        (_ROWS["Mark"], ("hit", None), ("hit", None)),
+        (
+            [{**_ROWS["Mark"][0], "text": "X"}, _ROWS["Mark"][1]],
+            ("miss", "no entry"),
+            ("miss", "upstream miss"),
+        ),
+    ],
+)
+async def test_an_unversioned_read_rekeys_only_what_changed(
+    returned: list[dict[str, str]], join: Any, final: Any
+) -> None:
+    """Consumers key on the read's value, so unchanged rows still hit."""
+    graph = _runtime_graph(_READ_CHAIN)
+    read = _node(graph, "Read")
+    await _run(
+        storage := InMemoryJobStorage(), _READ_CHAIN, _CHAIN_ROWS, "req-1", graph=graph
+    )
+    content = {read: NodeRecords(keyed=False, values=returned, keys=None)}
+    plan, _ = _planned(storage, graph, content_values=content)
+    assert _decisions(plan) == dict(
+        Read=("miss", "unversioned upstream"), Join=join, Final=final
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_request_cancels_its_read_sub_run(monkeypatch: Any) -> None:
+    """A request cancelled while its read sub-run polls stops as cancelled."""
+    graph = _runtime_graph(_READ_CHAIN)
+    read, manager = _read_sub_run(monkeypatch, graph), FlowmeshRuntimeManager()
+
+    async def _cancelled(*_: Any, **__: Any) -> bool:
+        manager._cancelled_requests.add("req-2")
+        return False
+
+    monkeypatch.setattr(FlowmeshRuntimeManager, "update_task_status", _cancelled)
+    manager._batch_workflow_id[("req-2", "batch-1")] = ["wf-earlier"]
+    with pytest.raises(RequestCancelledError):
+        await manager._run_unversioned_reads(_reusing(graph), Schedule({"w": [read]}))
+    assert manager._batch_workflow_id[("req-2", "batch-1")] == ["wf-earlier", "wf-sub"]
+
+
+@pytest.mark.asyncio
+async def test_a_consumer_a_reusing_job_writes_reuses() -> None:
+    """A reusing job keys its consumer on the read's value, so the next hits."""
+    storage, graph = InMemoryJobStorage(), _runtime_graph(_READ_CHAIN)
+    marks = _ROWS["Mark"]
+    content = {_node(graph, "Read"): NodeRecords(keyed=False, values=marks, keys=None)}
+    plan, dispatched = _planned(storage, graph, content_values=content)
+    assert _decisions(plan)["Join"] == ("miss", "no entry")
+    joined = {"Join": marks}
+    served, content_nodes = writer_records(plan, content), frozenset(content)
+    await _run(
+        storage,
+        _READ_CHAIN,
+        joined,
+        "req-2",
+        graph=dispatched,
+        served=served,
+        content_nodes=content_nodes,
+    )
+    again, _ = _planned(storage, graph, "req-3", content_values=content)
+    assert _decisions(again)["Join"] == ("hit", None)
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_is_an_output_comes_back(monkeypatch: Any) -> None:
+    """A retrieval that is an output comes back from the sub-run's response."""
+    workflow = {**_READ_CHAIN, "outputs": [{"name": "rows", "ref": "Read"}]}
+    rows = {
+        name: {str(i): row[name] for i, row in enumerate(_ROWS["Mark"])}
+        for name in _ROWS["Mark"][0]
+    }
+    table = {"df": json.dumps(rows)}
+    answer = {"items": [{"run_id": "r", "table": table}]}
+    manager = FlowmeshRuntimeManager()
+    graph = _runtime_graph(workflow)
+    info = _reusing(graph)
+    read = _read_sub_run(monkeypatch, graph, answer)
+    await manager._run_unversioned_reads(info, Schedule({"w": [read]}))
+    info.runtime_graph = replace(
+        graph, output_node_map={}, nodes={}, node_order=[], output_paths={}
+    )
+    manager._reuse_read_outputs["req-2"] = await manager._aggregate_read_outputs(info)
+    flat: dict[str, Any] = {}
+    manager._add_reused_outputs(info, ReusePlan(), flat)
+    assert flat == {read: [json.dumps(table)]}
+
+
+_CLASSIFY: dict[str, Any] = {
+    "name": "classify",
+    "inputs": {"Rows": _INPUT, "Cands": ["c1"]},
+    "ops": [
+        {**_lambda("Key", ["Rows"], "key", _KEY_CODE), "key": _ROWS_KEY},
+        {"id": "Rank"}
+        | _ask("ClassificationOp", ["Key", "Cands"], query="Key", candidates="Cands")
+        | {"config": {"model": "org/reranker"}},
+    ],
+    "outputs": [{"name": "labels", "ref": "Rank"}],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_pairs_step_reads_a_served_lambda_at_its_output_path() -> None:
+    """A keyed Lambda a pairs step reads is served at its item-relative path."""
+    graph = _runtime_graph(_CLASSIFY)
+    pairs = next(node for node in graph.nodes if "pair" in node)
+    key = graph.nodes[pairs].dependencies[0]
+    await _run(
+        storage := InMemoryJobStorage(),
+        _CLASSIFY,
+        {"Key": ["one"]},
+        "req-1",
+        graph=graph,
+        task_ids={key: "task-Key"},
+    )
+    plan, dispatched = _planned(storage, graph)
+    pairs_spec = dispatched.nodes[pairs].data_spec
+    assert key in plan.hits and isinstance(pairs_spec, PythonData)
+    (stage,) = [entry for entry in pairs_spec.plan if entry.node == key]
+    assert stage.path == "output" and stage.values == ["one"]
+
+
+@pytest.mark.asyncio
+async def test_a_history_edge_keeps_its_upstream() -> None:
+    """A chat's history reads a prompt no stored value holds, so it runs."""
+    config = GenerationConfig(model="m", temperature=0)
+    stock = input_placeholder("Stock")
+    first = LLMChatOp([OpMessage(role="user", content=stock)], config, True)
+    second = LLMChatOp([OpMessage(role="user", content=first)], config)
+    graph = RuntimeGraphBuilder().build(
+        Graph.from_ops([as_output("answer", second)]).compile(Stock=["a"])
+    )
+    node = graph.dsl_to_runtime[first.id][0]
+    await _run(
+        storage := InMemoryJobStorage(),
+        {},
+        {"a": ["A"]},
+        "req-1",
+        graph=graph,
+        task_ids={node: "task-a"},
+    )
+    plan, dispatched = _planned(storage, graph)
+    assert plan.decisions[0].reason == "read by a non-literal op"
+    assert set(dispatched.nodes) == set(graph.nodes)
+
+
+_PARAM_READ: dict[str, Any] = {
+    **_RAG,
+    "ops": [
+        _lambda("Key", [], "key", "def key(c):\n    return ['a']\n"),
+        {**_READ, "inputs": ["Key"], "data_spec": _PARAM_SPEC},
+        _READ_ASK,
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_reading_a_table_keeps_its_read_dispatched(
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A chat reading a retrieval keeps the retrieval dispatched."""
+    graph = _runtime_graph(_RAG)
+    read, chat = _node(graph, "Read"), _node(graph, "Ask")
+    table = {"table": {"df": json.dumps({"id": {"0": "a"}})}}
+    content = {read: NodeRecords(keyed=False, values=[table], keys=None)}
+    plan, dispatched = _planned(job_storage, graph, content_values=content)
+    chat_spec = dispatched.nodes[chat].data_spec
+    assert read not in plan.content_served
+    assert isinstance(chat_spec, GraphTemplateData)
+    assert chat_spec.template.columns[0].node == read
+
+
+@pytest.mark.asyncio
+async def test_a_read_with_an_upstream_stays_in_the_main_graph(
+    monkeypatch: pytest.MonkeyPatch, job_storage: InMemoryJobStorage
+) -> None:
+    """A read with another upstream runs in the main graph as a miss."""
+    graph = _runtime_graph(_PARAM_READ)
+    key, read = _node(graph, "Key"), _node(graph, "Read")
+    assert key in graph.nodes[read].dependencies
+
+    async def _never(*_: Any) -> tuple[str, list[str]]:
+        raise AssertionError("a read with an upstream stays in the main graph")
+
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_submit_workflow", _never)
+    reads = await FlowmeshRuntimeManager()._run_unversioned_reads(
+        _reusing(graph), Schedule({"w": [key, read]})
+    )
+    assert reads == {}
 
 
 @pytest.mark.asyncio
@@ -760,21 +1201,15 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     that value under its own digest: the first run's entry stays as written,
     the rerun's index and its downstream reader name a distinct entry holding
     its value, and a reusing plan still serves the first run's value."""
+    ask = {**_ASK, "key": {"node": "Notes", "path": "tag"}}
+    final = _lambda("Final", ["Ask"], "final", "lambda c: [str(v) + '!' for v in c[0]]")
+    final["mode"] = "row"
     rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
-    items = ", ".join(json.dumps(json.dumps(row)) for row in rows)
-    text = _PATIENT_TEXT.replace("outputs: [{name: o, ref: Ask}]", "outputs: []")
-    workflow = yaml.safe_load(text % (items, '"tag"'))
-    workflow["ops"].append(
-        {
-            "id": "Final",
-            "op": "LambdaOp",
-            "inputs": ["Ask"],
-            "mode": "row",
-            "fn_name": "final",
-            "code": "lambda c: [str(v) + '!' for v in c[0]]",
-        }
-    )
-    workflow["outputs"] = [{"name": "o", "ref": "Final"}]
+    workflow = {
+        "inputs": _rows(rows),
+        "ops": [_NOTES, ask, final],
+        "outputs": [{"name": "o", "ref": "Final"}],
+    }
     storage = InMemoryJobStorage()
     await _run(
         storage,
@@ -792,14 +1227,13 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     assert first is not None and second is not None
     (kept,) = [e for e in first.entries if e.op == "Ask" and e.record == "t1"]
     (rerun,) = [e for e in second.entries if e.op == "Ask" and e.record == "t1"]
-    first_entry, rerun_entry = read_entry(storage, kept.digest), read_entry(
-        storage, rerun.digest
-    )
+    first_entry = read_entry(storage, kept.digest)
+    rerun_entry = read_entry(storage, rerun.digest)
     assert first_entry is not None and rerun_entry is not None
     assert first_entry.value == "t1" and first_entry.source.job == "req-1"
     assert rerun.digest != kept.digest and rerun_entry.value == "T1"
-    (final,) = [e for e in second.entries if e.op == "Final" and e.record == "t1"]
-    final_entry = read_entry(storage, final.digest)
+    (downstream,) = [e for e in second.entries if e.op == "Final" and e.record == "t1"]
+    final_entry = read_entry(storage, downstream.digest)
     assert final_entry is not None and final_entry.input_digests == [rerun.digest]
     assert final_entry.input_values == [digest_of("T1")]
     plan, _ = _planned(storage, graph := _runtime_graph(workflow), job_id="req-3")

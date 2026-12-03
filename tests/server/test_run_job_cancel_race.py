@@ -323,7 +323,7 @@ async def test_run_job_exception_keeps_workflow_dispatches(
                     execution_request_id="exec-1",
                     batch_workflow_ids=["wf-1"],
                     workers=["cpu-0"],
-                    flowmesh_workflow_id="fm-1",
+                    flowmesh_workflow_ids=["fm-1"],
                 )
             ]
 
@@ -392,7 +392,7 @@ async def test_run_job_exception_keeps_workflow_dispatches(
     assert record.status == "failed"
     assert len(record.workflow_dispatches) == 1
     assert record.workflow_dispatches[0].workflow_id == "wf-1"
-    assert record.workflow_dispatches[0].flowmesh_workflow_id == "fm-1"
+    assert record.workflow_dispatches[0].flowmesh_workflow_ids == ["fm-1"]
 
 
 def _smoke() -> None:

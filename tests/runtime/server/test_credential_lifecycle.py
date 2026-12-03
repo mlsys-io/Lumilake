@@ -152,7 +152,7 @@ def test_releasing_one_member_keeps_the_other_members_workflows_and_tasks() -> N
         "job-b": {"exec-1"},
     }
     server._unreleased_execution_members = {"exec-1": {"job-a", "job-b"}}
-    manager._batch_workflow_id[("exec-1", "batch-0")] = "wf-1"
+    manager._batch_workflow_id[("exec-1", "batch-0")] = ["wf-1"]
     manager._request_task_ids[("job-a", "wf-1")] = ["tsk-a"]
     manager._request_task_ids[("job-b", "wf-1")] = ["tsk-b"]
 
