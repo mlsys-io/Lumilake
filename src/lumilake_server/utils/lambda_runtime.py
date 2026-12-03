@@ -146,12 +146,15 @@ def decoder_source() -> str:
     """The inline decode functions, read from their module so lint reaches them.
 
     The module's own imports and docstring stay out: the wrapper runs in a
-    namespace that already binds ``json`` and has no import statement.
+    namespace that already binds ``json`` and has no import statement. Two
+    blank lines separate the functions and one ends the source, so the wrapper
+    stays byte-identical to the embedded string it replaced.
     """
     text = _inline_decoder_source()
-    return "\n\n".join(
+    functions = "\n\n\n".join(
         ast.get_source_segment(text, node) or "" for node in _decoder_functions()
     )
+    return functions + "\n"
 
 
 def _top_level_bindings(code: str) -> set[str]:
