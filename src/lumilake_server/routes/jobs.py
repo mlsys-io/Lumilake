@@ -63,7 +63,7 @@ from pydantic import (
 from lumilake import envs
 from lumilake.log import Logger, init_child_logger, set_trace_id
 from lumilake_hook import DataProfileResultRow, ResourceAction, ResourceKind, UsageRow
-from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData
+from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData, PythonMode
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import (
     STOP,
@@ -1311,7 +1311,7 @@ def _reads_a_sample_fan_out(
             node.data_spec, PythonData
         ):
             if node.data_spec.mode in python_step.WHOLE_RESULT_MODES:
-                return node.data_spec.mode == "expand" and (
+                return node.data_spec.mode is PythonMode.EXPAND and (
                     node.data_spec.fn_name == SAMPLE_FN_NAME
                 )
         pending.extend(dep for dep in node.dependencies if dep in whole_result)

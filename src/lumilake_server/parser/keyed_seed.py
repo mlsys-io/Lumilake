@@ -8,9 +8,9 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from lumilake_server.common import GenerationConfig
+from lumilake_server.data_specs import PythonMode
 from lumilake_server.ops.llm_ops import RowwiseSeed, check_rowwise_seed
 from lumilake_server.ops.seed_spec import (
-    PAIRINGS,
     ColumnSeed,
     KeySeed,
     Pairing,
@@ -241,9 +241,9 @@ def _decode_cell(value: Any, parts: list[str]) -> Any:
     return value
 
 
-def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: str) -> None:
+def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: Pairing) -> None:
     """Refuse a repeated key unless the form declares shared pairing."""
-    if pairing == "shared":
+    if pairing is Pairing.SHARED:
         return
     seen: dict[str, int] = {}
     for index, key in enumerate(keys):
@@ -352,7 +352,7 @@ def seed_op(
     op_kind: str,
     template_id: str | None = None,
     scope: str | None = None,
-    pairing: Pairing = PAIRINGS[0],
+    pairing: Pairing = Pairing.UNIQUE,
 ) -> dict[str, Any]:
     """The row-mode ``LambdaOp`` that returns each row's seed from its key."""
     return {
@@ -368,9 +368,9 @@ def seed_op(
             round_number,
             key_parts(key_path),
             op_kind,
-            pairing == "shared",
+            pairing is Pairing.SHARED,
         ),
-        "mode": "row",
+        "mode": PythonMode.ROW,
     }
 
 
@@ -447,10 +447,10 @@ def sample_op(
             spec.job_seed,
             spec.template_id,
             spec.round_number,
-            spec.pairing == "shared",
+            spec.pairing is Pairing.SHARED,
             f"{spec.op_kind} '{spec.op_id}'",
         ),
-        "mode": "expand",
+        "mode": PythonMode.EXPAND,
     }
 
 
