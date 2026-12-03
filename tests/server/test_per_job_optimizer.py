@@ -11,7 +11,6 @@ import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -20,6 +19,7 @@ from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server import hooks
+from lumilake_server.graphs import CompiledGraph
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes.jobs import (
@@ -29,6 +29,7 @@ from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS
 from lumilake_server.runtime.protocol import HardwareRequirements, LumilakeRequestConfig
 from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_graphs import StubRuntimeBuilder, stub_compiled_graph
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -138,10 +139,15 @@ class _FakePreviewServer:
 
     def __init__(self, capture: _PreviewCapture) -> None:
         self._capture = capture
-        self._runtime_builder = Mock()
+        self._runtime_builder = StubRuntimeBuilder()
 
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
+    def parse_query(
+        self, graph_specs: dict[str, dict[str, Any]]
+    ) -> dict[str, CompiledGraph]:
+        return {
+            name: stub_compiled_graph(spec["inputs"])
+            for name, spec in graph_specs.items()
+        }
 
     async def preview_schedule(
         self,
