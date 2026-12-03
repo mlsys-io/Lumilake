@@ -5,7 +5,13 @@ The whole description rides in ``_JOIN``, so its source holds no user code.
 
 import json
 
-from lumilake_server.data_specs import ColumnPlanEntry, JoinDescription
+from lumilake_server.data_specs import (
+    ColumnPlanEntry,
+    JoinCardinality,
+    JoinDescription,
+    JoinHow,
+    OnMissing,
+)
 
 
 def join_source(
@@ -24,6 +30,11 @@ def join_source(
             [entry.model_dump(exclude_none=True) for entry in plan],
             ensure_ascii=False,
         ),
+        inner=JoinHow.INNER.value,
+        full=JoinHow.FULL.value,
+        one_to_one=JoinCardinality.ONE_TO_ONE.value,
+        many_to_many=JoinCardinality.MANY_TO_MANY.value,
+        fail_row=OnMissing.FAIL_ROW.value,
     )
 
 
@@ -159,7 +170,7 @@ def _keyed(rows, where):
                 "%s: a failed row whose key cannot be read cannot be placed" % where
             )
         held = keyed.setdefault(key, [])
-        if held and _CARDINALITY == "one_to_one":
+        if held and _CARDINALITY == "{one_to_one}":
             raise ValueError(
                 "%s: duplicate key %s; declare many_to_many to read every row of it"
                 % (where, key)
@@ -269,7 +280,7 @@ def main(inputs):
         if key is None:
             continue
         held = keyed.setdefault(key, [])
-        if held and _CARDINALITY != "many_to_many":
+        if held and _CARDINALITY != "{many_to_many}":
             raise ValueError(
                 "%s: duplicate key %s in the first input; declare one_to_many with"
                 " a row_key, or many_to_many" % (first, key)
@@ -282,7 +293,7 @@ def main(inputs):
         more, more_marked = _keyed(_rows(column, where), where)
         _matched(keyed, more, where)
         dropped = set(keyed) - set(more)
-        if _HOW == "inner":
+        if _HOW == "{inner}":
             for key in dropped:
                 del keyed[key]
                 marked.pop(key, None)
@@ -292,7 +303,7 @@ def main(inputs):
                 # further input for that key are skipped.
                 continue
             if key not in keyed:
-                if _HOW != "full":
+                if _HOW != "{full}":
                     continue
                 # A key only this input carries is emitted as this input's own rows.
                 keyed[key] = additions
@@ -313,7 +324,7 @@ def main(inputs):
         more = _rows(_column(_PLAN[source_index], inputs, _decoded_cell), where)
         paired = _attach(keyed, marked, name, source_index, values, more, where)
         _matched(keyed, paired, where)
-        if _ON_MISSING == "fail_row":
+        if _ON_MISSING == "{fail_row}":
             # Only a row the attach source lacks a key for becomes a marker; under
             # null_fill its field is simply left out.
             for key in keyed:
@@ -383,7 +394,7 @@ def _broadcast(inputs):
         where = _where(_PLAN[index])
         more, more_marked = _keyed(_rows(column, where), where)
         _matched(first_keys, more, where)
-        if _HOW == "inner":
+        if _HOW == "{inner}":
             # A row this input lacks a key for is not emitted, and keeps its slot so an
             # attach over the first input still pairs each value with its own row. A
             # marked row whose key cannot be read has no key to drop it by.
@@ -394,7 +405,7 @@ def _broadcast(inputs):
             )
         added = set()
         for key in more:
-            if key in first_keys or _HOW != "full":
+            if key in first_keys or _HOW != "{full}":
                 continue
             # A key only this input carries is emitted as this input's own rows, under
             # its own record so every later input reaches it too.
@@ -509,7 +520,7 @@ def _attach_broadcast(
             merged = held_row.copy()
             _merged(merged, name, value, where)
             keyed[target] = (record, held_key, merged)
-    if _ON_MISSING == "fail_row":
+    if _ON_MISSING == "{fail_row}":
         for position, (record, key, _) in enumerate(keyed):
             if record in dropped or position in covered or record in marked:
                 continue

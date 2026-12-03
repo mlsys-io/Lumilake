@@ -65,6 +65,13 @@ class JoinCardinality(StrEnum):
     MANY_TO_MANY = "many_to_many"
 
 
+class OnMissing(StrEnum):
+    """What a join or lookup does with a row whose key matches nothing."""
+
+    NULL_FILL = "null_fill"
+    FAIL_ROW = "fail_row"
+
+
 ReduceOnFail = Literal["drop_failed", "fail_group"]
 ExpandOnEmpty = Literal["drop", "fail"]
 
@@ -280,7 +287,7 @@ class JoinDescription(DataSpecModel):
     how: JoinHow
     require_match: bool
     cardinality: JoinCardinality = JoinCardinality.ONE_TO_ONE
-    on_missing: Literal["null_fill", "fail_row"]
+    on_missing: OnMissing
 
 
 class ParseDescription(DataSpecModel):

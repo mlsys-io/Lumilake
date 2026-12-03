@@ -1,7 +1,7 @@
 """``JoinOp``: merge keyed row columns and 1:1 outputs onto the rows they came from."""
 
 import re
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -13,7 +13,7 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import JoinCardinality, JoinHow
+from lumilake_server.data_specs import JoinCardinality, JoinHow, OnMissing
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -21,6 +21,39 @@ JOIN_OP = "JoinOp"
 
 _FIELD_RE = re.compile(r"^\w+$")
 _PATH_RE = re.compile(r"^\w+(\.\w+)*$")
+
+
+def _key_paths(value: Any, field: str) -> list[str]:
+    """One key's dotted paths: a single dotted name, or a list of them."""
+    paths = [value] if isinstance(value, str) else value
+    if not isinstance(paths, list) or not paths:
+        raise ValueError(f"requires '{field}', a dotted field name or a list of them")
+    for path in paths:
+        if not isinstance(path, str) or not _PATH_RE.match(path):
+            raise ValueError(f"{field} must be dotted field names, got {path!r}")
+    return paths
+
+
+class JoinKeyPaths(BaseModel):
+    """A join entry's key paths before they are read into ``JoinSpec``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    by: list[str]
+    row_key: list[str] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _dotted_paths(cls, data: Any) -> Any:
+        """Take each key as its paths: one dotted field name, or several."""
+        if not isinstance(data, dict):
+            return data
+        paths_by_field = data.copy()
+        paths_by_field["by"] = _key_paths(data.get("by"), "by")
+        row_key = data.get("row_key")
+        if row_key is not None:
+            paths_by_field["row_key"] = _key_paths(row_key, "row_key")
+        return paths_by_field
 
 
 class JoinSpec(BaseModel):
@@ -34,31 +67,16 @@ class JoinSpec(BaseModel):
     require_match: StrictBool = False
     cardinality: JoinCardinality = JoinCardinality.ONE_TO_ONE
     attach: dict[StrictStr, StrictStr] = Field(default_factory=dict)
-    on_missing: Literal["null_fill", "fail_row"] = "null_fill"
+    on_missing: OnMissing = OnMissing.NULL_FILL
 
     @model_validator(mode="before")
     @classmethod
     def _dotted_paths(cls, data: Any) -> Any:
-        """Take each key as its paths: one dotted field name, or several."""
+        """Read each key as its dotted paths, from one name or a list."""
         if not isinstance(data, dict):
             return data
-        paths_by_field = data.copy()
-        for field in ("by", "row_key"):
-            value = data.get(field)
-            if value is None and field == "row_key":
-                continue
-            paths = [value] if isinstance(value, str) else value
-            if not isinstance(paths, list) or not paths:
-                raise ValueError(
-                    f"requires '{field}', a dotted field name or a list of them"
-                )
-            for path in paths:
-                if not isinstance(path, str) or not _PATH_RE.match(path):
-                    raise ValueError(
-                        f"{field} must be dotted field names, got {path!r}"
-                    )
-            paths_by_field[field] = paths
-        return paths_by_field
+        paths = JoinKeyPaths.model_validate(data)
+        return {**data, **paths.model_dump(exclude_none=True)}
 
     @field_validator("attach")
     @classmethod
@@ -170,7 +188,7 @@ class JoinOp(Op):
         return self.spec.cardinality
 
     @property
-    def on_missing(self) -> Literal["null_fill", "fail_row"]:
+    def on_missing(self) -> OnMissing:
         return self.spec.on_missing
 
     @property
