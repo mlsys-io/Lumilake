@@ -20,17 +20,14 @@ This guide collects rules agents and contributors should apply before editing so
 - Do not quote class names in annotations: use `typing.Self` for a method returning its own class, and define or import a class before using it.
 - Prefer `typing.Any` over `object` unless `Any` would be semantically wrong.
 - Use Pydantic v2 models for API payloads and profile schemas when structured data crosses a boundary.
-- Use a `StrEnum` (Python 3.12) for every choice set instead of `typing.Literal`; define it beside the model that owns it and keep the wire values unchanged, so Pydantic validates the strings into the enum.
-- Compare a policy or mode value against its enum member or a named class constant, so `"fail_group"`, `"drop"`, `"marker"` and router `match` values live in one place.
-- Type every spec, payload and result that crosses a boundary as a Pydantic model or an SDK result model, and read its fields rather than raw YAML/JSON keys.
-- Keep Python source out of raw strings: put it in a module under the package, linted like any other, and read its text back with `importlib.resources` or `inspect.getsource`. Pin the generated text with a golden test so a template change is deliberate.
-- Write a guard as `if <bad>: raise ...`; assign a value once into a local and return that local.
-- Accept exactly the declared input types: a parameter typed `list` takes a `list`, and a bare `str` goes in the annotation when the caller passes one.
-- Convert and validate user-supplied workflow fields (YAML blocks, op entries, native graph fields) with Pydantic v2 models.
-- Read a known key or attribute through its model's field or the object's attribute, and narrow a broad type with `isinstance`.
-- Declare object state as fields. Do not dynamically `setattr` a field and later `getattr` it on the same object.
-- Avoid `hasattr()` for normal control flow; it bypasses useful type checking.
-- Fix a type error with real types; do not silence it with `cast()` or `# type: ignore`.
+- Use a `StrEnum` beside its owning model for every choice set; keep the wire values unchanged so Pydantic validates the strings into the enum.
+- Compare a policy or mode value against its enum member or a named class constant.
+- Type every spec, payload and result that crosses a boundary as a Pydantic model or an SDK result model, and read its fields. Workflow fields and op entries validate into those models on the way in.
+- Keep Python source out of raw strings: put it in a module under the package, linted and type-checked like any other, and read its text back with `importlib.resources` or `inspect.getsource`. Pin each program's generated text with a digest test so a template change is deliberate.
+- Write a guard as `if <bad>: raise ...`. Store a computed value where it lives and return it from there.
+- Annotate each parameter with exactly the types its callers pass.
+- Read a known key or attribute through its model's field or the object's attribute, and narrow a broad type with `isinstance`. Declare object state as fields.
+- Fix a type error with real types.
 - Missing-dependency type errors should be fixed by adding the dependency or type stub, then refreshing `uv.lock`.
 - Do not use `del arg` to silence unused-parameter lint. Remove the parameter and update callers.
 - Do not enforce keyword-only arguments by default. Use `*` only when it prevents a concrete misuse.
