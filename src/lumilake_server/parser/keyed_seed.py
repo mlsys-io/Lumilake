@@ -18,6 +18,7 @@ from lumilake_server.ops.seed_spec import (
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.ops.util_ops import UNDECODED_COLUMN_KEY
 from lumilake_server.parser.common import make_id
+from lumilake_server.runtime import scripts
 
 SEED_SUFFIX = "__seed"
 SEED_FN_NAME = "seed_for_row"
@@ -132,115 +133,7 @@ def read_sample_columns(op_id: str, columns: Any) -> list[NodeColumn]:
     return validated
 
 
-_PRELUDE = """\
-import hashlib
-import json
-
-_SEEN = {{}}
-"""
-
-
-_HELPERS = """
-
-def _drill(cell, parts, missing):
-    value = cell
-    if isinstance(value, str):
-        try:
-            decoded = json.loads(value)
-        except ValueError:
-            decoded = value
-        if isinstance(decoded, (dict, list)):
-            value = decoded
-    for part in parts:
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        else:
-            raise ValueError(missing % (cell,))
-    return value
-
-
-def _cell(cell, parts, missing):
-    if not parts:
-        return cell
-    return _drill(cell, parts, missing)
-
-
-def _unique(value, duplicate):
-    identity = json.dumps(value, sort_keys=True, separators=(",", ":"))
-    seen = _SEEN.get(identity)
-    if seen is not None:
-        raise ValueError(duplicate % (seen, len(_SEEN)))
-    _SEEN[identity] = len(_SEEN)
-
-
-def _prf(job_seed, template_id, round_number, value, modulus):
-    payload = json.dumps(
-        [job_seed, template_id, round_number, value],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % modulus
-"""
-
-
-_SEED_FN = _PRELUDE + """\
-_PARTS = {parts!r}
-_MISSING = {missing!r}
-_NULL = {null!r}
-_DUPLICATE = {duplicate!r}
-_UNIQUE = {unique!r}
-_JOB_SEED = {job_seed!r}
-_TEMPLATE_ID = {template_id!r}
-_ROUND = {round_number!r}
-_MODULUS = {modulus}
-
-
-def {fn_name}(row):
-    value = _drill(row[0], _PARTS, _MISSING)
-    if value is None:
-        raise ValueError(_NULL % (row[0],))
-    if _UNIQUE:
-        _unique(value, _DUPLICATE)
-    return _prf(_JOB_SEED, _TEMPLATE_ID, _ROUND, value, _MODULUS)
-""" + _HELPERS
-
-
-_SAMPLE_FN = _PRELUDE + """\
-_COLUMNS = {columns!r}
-_KEY_SLOT = {key_slot}
-_KEY_PARTS = {key_parts!r}
-_KEY_MISSING = {key_missing!r}
-_KEY_NULL = {key_null!r}
-_SEED_LABEL = {seed_label!r}
-_SAMPLES = {samples}
-_JOB_SEED = {job_seed!r}
-_TEMPLATE_ID = {template_id!r}
-_ROUND = {round_number!r}
-_SHARED = {shared!r}
-_DUPLICATE = {duplicate!r}
-_MODULUS = {modulus}
-
-
-def {fn_name}(row):
-    key = _drill(row[_KEY_SLOT], _KEY_PARTS, _KEY_MISSING)
-    if key is None:
-        raise ValueError(_KEY_NULL % (row[_KEY_SLOT],))
-    if not _SHARED:
-        _unique(key, _DUPLICATE)
-    values = {{
-        label: _cell(row[slot], parts, missing)
-        for label, slot, parts, missing in _COLUMNS
-    }}
-    items = []
-    for sample in range(_SAMPLES):
-        value = values.copy()
-        value[_SEED_LABEL] = _prf(
-            _JOB_SEED, _TEMPLATE_ID, _ROUND, [key, sample], _MODULUS
-        )
-        items.append(value)
-    return items
-""" + _HELPERS
+# Generated task source lives in lumilake_server.runtime.scripts.
 
 
 def key_parts(path: str) -> list[str]:
@@ -312,7 +205,6 @@ def sample_op_id(chat_op_id: str, scope: str | None = None) -> str:
 
 
 def seed_source(
-    fn_name: str,
     job_seed: int,
     template_id: str,
     round_number: int | None,
@@ -323,19 +215,22 @@ def seed_source(
     """The source of a keyed-seed row function, which returns one row's seed."""
     named = f"{op_kind} '{template_id}'"
     columns = ".".join(parts) or "<the value itself>"
-    return _SEED_FN.format(
-        fn_name=fn_name,
-        parts=parts,
-        missing=_seed_message(
-            f"{named} has no row key in the value with path {columns}:"
-        ),
-        null=_seed_message(f"{named} has a null row key in {columns}:"),
-        duplicate=_duplicate_message(named),
-        unique=not shared,
-        job_seed=job_seed,
-        template_id=template_id,
-        round_number=round_number,
-        modulus=SEED_MODULUS,
+    return scripts.program_text(
+        "seed",
+        {
+            "_SEEN": {},
+            "_PARTS": parts,
+            "_MISSING": _seed_message(
+                f"{named} has no row key in the value with path {columns}:"
+            ),
+            "_NULL": _seed_message(f"{named} has a null row key in {columns}:"),
+            "_DUPLICATE": _duplicate_message(named),
+            "_UNIQUE": not shared,
+            "_JOB_SEED": job_seed,
+            "_TEMPLATE_ID": template_id,
+            "_ROUND": round_number,
+            "_MODULUS": SEED_MODULUS,
+        },
     )
 
 
@@ -401,7 +296,6 @@ def seed_op(
         "_inputs": [key_node],
         "fn_name": SEED_FN_NAME,
         "_code": seed_source(
-            SEED_FN_NAME,
             job_seed,
             op_id if template_id is None else template_id,
             round_number,
@@ -414,7 +308,6 @@ def seed_op(
 
 
 def sample_source(
-    fn_name: str,
     columns: list[tuple[str, int, list[str]]],
     key_slot: int,
     key_path: str,
@@ -428,24 +321,32 @@ def sample_source(
     """The source of a fan-out function: one row becomes one row per sample."""
     parts = key_parts(key_path)
     key_at = ".".join(parts) or "<the value itself>"
-    return _SAMPLE_FN.format(
-        fn_name=fn_name,
-        columns=[
-            (label, slot, path, _seed_message(f"{where} has no value for {label!r}:"))
-            for label, slot, path in columns
-        ],
-        key_slot=key_slot,
-        key_parts=parts,
-        key_missing=_seed_message(f"{where} has no row key at {key_at}:"),
-        key_null=_seed_message(f"{where} has a null row key at {key_at}:"),
-        seed_label=SAMPLE_SEED_LABEL,
-        samples=samples,
-        job_seed=job_seed,
-        template_id=template_id,
-        round_number=round_number,
-        shared=shared,
-        duplicate=_duplicate_message(where),
-        modulus=SEED_MODULUS,
+    return scripts.program_text(
+        "sample",
+        {
+            "_SEEN": {},
+            "_COLUMNS": [
+                (
+                    label,
+                    slot,
+                    path,
+                    _seed_message(f"{where} has no value for {label!r}:"),
+                )
+                for label, slot, path in columns
+            ],
+            "_KEY_SLOT": key_slot,
+            "_KEY_PARTS": parts,
+            "_KEY_MISSING": _seed_message(f"{where} has no row key at {key_at}:"),
+            "_KEY_NULL": _seed_message(f"{where} has a null row key at {key_at}:"),
+            "_SEED_LABEL": SAMPLE_SEED_LABEL,
+            "_SAMPLES": samples,
+            "_JOB_SEED": job_seed,
+            "_TEMPLATE_ID": template_id,
+            "_ROUND": round_number,
+            "_SHARED": shared,
+            "_DUPLICATE": _duplicate_message(where),
+            "_MODULUS": SEED_MODULUS,
+        },
     )
 
 
@@ -478,7 +379,6 @@ def sample_op(
         "_inputs": [],
         "fn_name": SAMPLE_FN_NAME,
         "_code": sample_source(
-            SAMPLE_FN_NAME,
             columns,
             key_slot,
             spec.key_path,

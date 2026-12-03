@@ -1,5 +1,6 @@
 """A rowwise chat op derives each row's seed from that row's key."""
 
+import ast
 import copy
 import json
 from pathlib import Path
@@ -21,7 +22,7 @@ from lumilake_server.parser.keyed_seed import (
     rewrite_native_keys,
     seed_op,
 )
-from lumilake_server.runtime import python_step
+from lumilake_server.runtime import python_step, scripts
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
@@ -220,6 +221,29 @@ def test_a_row_lambda_takes_a_seeded_key_form() -> None:
     built = next(iter(parse_yaml_payload(payload).values()))["graph"]
     assert built[make_id("yaml_workflow", "seed", "Answer")]["fn_name"] == SEED_FN_NAME
     assert built[make_id("yaml_workflow", "lambda", "Answer__seed")]["fn_name"] == "p"
+
+
+def test_a_generated_task_runs_the_program_file_it_was_read_from() -> None:
+    """Each task's source is its program file with the slot lines filled in, so
+    the text the worker runs is the module the hooks lint and type-check."""
+    seed = scripts.program_text(
+        "seed", {"_SEEN": {}, "_PARTS": ["case_id"], "_UNIQUE": True}
+    )
+    assert seed.startswith("import hashlib\n")
+    assert "_PARTS = ['case_id']\n" in seed
+    assert "_UNIQUE = True\n" in seed
+    assert "_SEEN = {}\n" in seed
+    module = ast.parse(seed)
+    names = {node.name for node in module.body if isinstance(node, ast.FunctionDef)}
+    assert names == {"seed_for_row", "_drill", "_cell", "_unique", "_prf"}
+    sample = ast.parse(scripts.program_text("sample", {}))
+    assert {node.name for node in sample.body if isinstance(node, ast.FunctionDef)} == {
+        "samples_for_row",
+        "_drill",
+        "_cell",
+        "_unique",
+        "_prf",
+    }
 
 
 def _sampled(samples: int, **config: Any) -> dict[str, Any]:
