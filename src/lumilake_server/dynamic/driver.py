@@ -596,10 +596,9 @@ def forward_refs(
             seed = op.get(seed_field)
             if not isinstance(seed, dict):
                 continue
-            _bind_seed_ref(seed, consumer, results, bind_explicit)
-            key = seed.get("key")
-            if isinstance(key, dict):
-                _bind_seed_ref(key, consumer, results, bind_explicit)
+            for ref in (seed, seed.get("key")):
+                if isinstance(ref, dict):
+                    _bind_seed_ref(ref, consumer, results, bind_explicit)
         data_spec = op.get("data_spec")
         if isinstance(data_spec, dict):
             params = data_spec.get("params")

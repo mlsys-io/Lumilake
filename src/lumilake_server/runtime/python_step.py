@@ -16,6 +16,7 @@ from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
+    ColumnRole,
     ParseDescription,
     PythonData,
     PythonMode,
@@ -179,9 +180,9 @@ def main(inputs):
 _ROW_MAIN = """\
 
 def main(inputs):
-    (seed_entry,) = [e for e in _PLAN if e.get("role") == "seed"] or [None]
+    (seed_entry,) = [e for e in _PLAN if e.get("role") == {seed_role}] or [None]
     fn = materialize(_USER_CODE, _FN_NAME, 1 if seed_entry is None else 2)
-    data = [entry for entry in _PLAN if entry.get("role") != "seed"]
+    data = [entry for entry in _PLAN if entry.get("role") != {seed_role}]
     columns = [_column(entry, inputs, decode) for entry in data]
     n = max((len(c) for c in columns), default=1)
     for entry, col in zip(data, columns):
@@ -289,9 +290,9 @@ _EXPAND_MAIN = """\
 _ON_EMPTY = {on_empty!r}
 
 def main(inputs):
-    (seed_entry,) = [e for e in _PLAN if e.get("role") == "seed"] or [None]
+    (seed_entry,) = [e for e in _PLAN if e.get("role") == {seed_role}] or [None]
     fn = materialize(_USER_CODE, _FN_NAME, 1 if seed_entry is None else 2)
-    data = [entry for entry in _PLAN if entry.get("role") != "seed"]
+    data = [entry for entry in _PLAN if entry.get("role") != {seed_role}]
     columns = [_column(entry, inputs, decode) for entry in data]
     rows = _rows(columns, data, {op_id!r})
     cells = None
@@ -684,6 +685,7 @@ def wrapper_source(
         by=by,
         on_fail=on_fail,
         on_empty=on_empty,
+        seed_role=json.dumps(ColumnRole.SEED.value),
     )
 
 

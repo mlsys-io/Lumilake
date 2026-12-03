@@ -1,7 +1,10 @@
 """Deriving a per-row seed from a row key, through a generated row LambdaOp."""
 
 import json
+from dataclasses import dataclass
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops.llm_ops import RowwiseSeed, check_rowwise_seed
@@ -23,6 +26,7 @@ LAMBDA_OP = "LambdaOp"
 CHAT_OP = "LLMChatOp"
 SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
 """The op kinds a key form fits, and the field each carries it in."""
+DATA_OP = "DataOp"
 
 
 def read_key_seed(op_id: str, op_kind: str, field: str, entry: Any) -> KeySeed:
@@ -237,35 +241,66 @@ def seed_op(
     }
 
 
+@dataclass(frozen=True)
+class SeedForm:
+    """A native op's key form: the op kind, its seed field, and the entry."""
+
+    op_kind: str
+    field: str
+    entry: Any
+
+
+class NativeSeedOp(BaseModel):
+    """The fields of a native op a keyed-seed rewrite reads.
+
+    ``config`` and ``rowwise_template`` stay as written: ``key_target`` names
+    the op in their errors, which a field-level validation would not.
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    op: StrictStr | None = Field(default=None, alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    rowwise_template: Any = None
+    config: Any = {}
+    seed: Any = None
+    rowwise_seed: Any = None
+
+    def key_form(self) -> SeedForm | None:
+        """This op's key form, or ``None`` when it carries none."""
+        if self.op is None or self.op not in SEED_FIELDS:
+            return None
+        field = SEED_FIELDS[self.op]
+        entry = self.seed if field == "seed" else self.rowwise_seed
+        if not isinstance(entry, dict) or "key" not in entry:
+            return None
+        return SeedForm(self.op, field, entry)
+
+
 def rewrite_native_keys(
     graph: dict[str, dict[str, Any]], *, job_seed: int
 ) -> dict[str, dict[str, Any]]:
     """Rewrite every key-form seed of a native graph in place."""
     rewritten: dict[str, dict[str, Any]] = {}
     for op_id, op in graph.items():
-        # Native payloads reach here unvalidated, so an op may name no kind.
-        op_kind = op.get("_op")
-        if op_kind not in SEED_FIELDS:
+        native = NativeSeedOp.model_validate(op)
+        form = native.key_form()
+        if form is None:
             rewritten[op_id] = op
             continue
-        field = SEED_FIELDS[op_kind]
-        seed = op.get(field)
-        if not isinstance(seed, dict) or "key" not in seed:
-            rewritten[op_id] = op
-            continue
-        spec = read_key_seed(op_id, op_kind, field, seed)
+        spec = read_key_seed(op_id, form.op_kind, form.field, form.entry)
         node_ref, path, pairing = key_target(
             op_id,
             spec,
-            op_kind,
-            op.get("rowwise_template"),
-            op.get("config", {}),
+            form.op_kind,
+            native.rowwise_template,
+            native.config,
         )
-        if node_ref not in op.get("_inputs", []):
+        if node_ref not in native.inputs:
             raise ValueError(
-                f"{op_kind} '{op_id}' seed reads '{node_ref}', which is not listed in"
-                " the op's inputs; add it there so the seed's producer is built before"
-                " it"
+                f"{form.op_kind} '{op_id}' seed reads '{node_ref}', which is not listed"
+                " in the op's inputs; add it there so the seed's producer is built"
+                " before it"
             )
         generated = seed_op(
             op_id,
@@ -273,19 +308,19 @@ def rewrite_native_keys(
             path,
             job_seed,
             None,
-            op_kind,
+            form.op_kind,
             pairing=pairing,
         )
         if generated["_id"] in graph:
             raise ValueError(
-                f"{op_kind} '{op_id}' keyed seed generates the id '{generated['_id']}',"
-                " which the graph already holds; rename that op so the generated row"
-                " function has its own id"
+                f"{form.op_kind} '{op_id}' keyed seed generates the id"
+                f" '{generated['_id']}', which the graph already holds; rename that op"
+                " so the generated row function has its own id"
             )
         rewritten[generated["_id"]] = generated
         rewritten[op_id] = {
             **op,
-            field: {"node": generated["_id"], "path": "items.output"},
-            "_inputs": [*op.get("_inputs", []), generated["_id"]],
+            form.field: {"node": generated["_id"], "path": "items.output"},
+            "_inputs": [*native.inputs, generated["_id"]],
         }
     return rewritten

@@ -282,32 +282,48 @@ def _get_job_seed(spec: dict[str, Any]) -> int:
     return read_workflow_seed(spec, "workflow")
 
 
+class _SeedCheckEntry(BaseModel):
+    """The fields of one op entry a keyed-seed duplicate check reads."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: StrictStr
+    op: StrictStr
+    data: Any = None
+    seed: Any = None
+    rowwise_seed: Any = None
+
+
+class _SeedCheckDocument(BaseModel):
+    """A workflow document as a keyed-seed duplicate check reads it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    ops: list[_SeedCheckEntry] = Field(default_factory=list)
+
+
 def check_keyed_seed_duplicates(
     spec: dict[str, Any], inputs: dict[str, list[str]]
 ) -> None:
     """Refuse a repeated key over the whole input set, before slicing."""
-    ops_block = spec.get("ops")
-    if not isinstance(ops_block, list):
-        return
-    literal: dict[str, list[Any]] = {}
+    document = _SeedCheckDocument.model_validate(spec)
+    literal = {
+        entry.id: entry.data
+        for entry in document.ops
+        if entry.op == keyed_seed.DATA_OP and isinstance(entry.data, list)
+    }
     declared: list[tuple[str, str, SeedKey, Pairing]] = []
-    for op in ops_block:
-        if not isinstance(op, dict):
+    for entry in document.ops:
+        if entry.op == keyed_seed.LAMBDA_OP:
+            field, seed = "seed", entry.seed
+        elif entry.op == keyed_seed.CHAT_OP:
+            field, seed = "rowwise_seed", entry.rowwise_seed
+        else:
             continue
-        op_kind = op.get("op")
-        data = op.get("data")
-        if op_kind == "DataOp" and isinstance(op.get("id"), str):
-            if isinstance(data, list):
-                literal[op["id"]] = data
-        if op_kind not in keyed_seed.SEED_FIELDS:
+        if not isinstance(seed, dict) or "key" not in seed:
             continue
-        field = keyed_seed.SEED_FIELDS[op_kind]
-        op_id = str(op.get("id"))
-        entry = op.get(field)
-        if not isinstance(entry, dict) or "key" not in entry:
-            continue
-        seed = keyed_seed.read_key_seed(op_id, op_kind, field, entry)
-        declared.append((op_id, op_kind, seed.key, seed.pairing))
+        key_seed = keyed_seed.read_key_seed(entry.id, entry.op, field, seed)
+        declared.append((entry.id, entry.op, key_seed.key, key_seed.pairing))
     for op_id, op_kind, key, pairing in declared:
         values = inputs.get(key.node, literal.get(key.node))
         if values is None:
