@@ -16,11 +16,13 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from lumid_hooks import PrincipalContext, ResourceRef
+from pydantic import ValidationError
 
 import lumilake_server.routes.jobs as jmod
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server import hooks
 from lumilake_server.middleware import TraceIdMiddleware
+from lumilake_server.records import IO_LOCATION_ADAPTER
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes.jobs import (
     _resolve_s3_input_values,
@@ -307,3 +309,14 @@ async def test_s3_input_empty_result_raises_422(
             )
     assert exc_info.value.status_code == 422
     assert "empty_input" in exc_info.value.detail
+
+
+def test_a_location_is_picked_by_its_own_type() -> None:
+    """A db payload with an s3 field set, and the reverse, are both refused
+    instead of validating as the other member."""
+    with pytest.raises(ValidationError):
+        IO_LOCATION_ADAPTER.validate_python({"type": "db", "prefix": "out/"})
+    with pytest.raises(ValidationError):
+        IO_LOCATION_ADAPTER.validate_python(
+            {"type": "s3", "table": "public.tbl", "column": "c"}
+        )

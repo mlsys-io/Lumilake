@@ -1,6 +1,7 @@
 from enum import StrEnum
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag
 
 
 class LocationType(StrEnum):
@@ -34,4 +35,15 @@ class S3Location(BaseModel):
     )
 
 
-IOLocation = DBLocation | S3Location
+def _location_kind(value: Any) -> Any:
+    """The tag a location's ``type`` names, so the union picks one member."""
+    if isinstance(value, dict):
+        return value.get("type")
+    return getattr(value, "type", None)
+
+
+IOLocation = Annotated[
+    Annotated[DBLocation, Tag(LocationType.DB)]
+    | Annotated[S3Location, Tag(LocationType.S3)],
+    Discriminator(_location_kind),
+]
