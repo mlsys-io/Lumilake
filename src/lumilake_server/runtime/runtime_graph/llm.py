@@ -32,6 +32,7 @@ from lumilake_server.ops import (
     Op,
 )
 from lumilake_server.ops.embedding_ops import EmbeddingOp
+from lumilake_server.ops.http_fetch_ops import HttpFetchOp
 from lumilake_server.ops.llm_ops import (
     ImageGenerationOp,
     LLMChatOp,
@@ -1018,7 +1019,9 @@ class _LLMBuilder(_EmbeddingBuilder):
                     columns[op.id] = Column(data=ListData(items=op.data))
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
-            elif isinstance(op, DataRetrievalOp):
+            elif isinstance(op, (DataRetrievalOp, HttpFetchOp)):
+                # A fetch lowers to an ``api`` node archiving one response per
+                # query row, the same shape a retrieval column reads.
                 if op.id not in columns:
                     columns[op.id] = Column(node=op.id, path=self._op_output(op).path)
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
@@ -1242,9 +1245,10 @@ class _LLMBuilder(_EmbeddingBuilder):
                     ancestor_buffer[op.id] = [(Roles.USER, label)]
 
             else:
-                raise NotImplementedError(
-                    f"Unsupported op type '{type(op)}' (id: {op.id}) in input chain. "
-                    "Please add support for this op type."
+                raise ValueError(
+                    f"LLMChatOp '{llm_op_id}' cannot read message-chain op"
+                    f" '{op.id}' ({type(op).__name__}); read it through a node"
+                    " column (rowwise_columns / aggregate_table) instead."
                 )
 
             return ancestor_buffer[op.id]
