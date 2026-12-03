@@ -4,7 +4,7 @@ import json
 import os
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 FAIL_KEY = "_fail"
 _FENCE = re.compile(r"```[\w-]*\n(.*?)\n?```", re.DOTALL)
@@ -68,7 +68,17 @@ def reject_reserved_key(
         )
 
 
-def parse_row(spec: dict[str, Any], text: Any) -> Any:
+class ParsePayload(TypedDict):
+    """The JSON a ParseOp task carries: its format, policy and pattern."""
+
+    format: str
+    on_fail: str
+    pattern: NotRequired[str]
+    require: NotRequired[list[str]]
+    flags: NotRequired[str]
+
+
+def parse_row(spec: ParsePayload, text: Any) -> Any:
     """Parse one record's text by a ParseOp spec, raising ``ValueError`` on failure."""
     if spec["format"] == "regex":
         mask = 0

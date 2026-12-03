@@ -9,7 +9,7 @@ import ast
 import copy
 import json
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -571,60 +571,54 @@ def forward_refs(
         image_source = op.get("image_source")
         if isinstance(image_source, str):
             bind_implicit(image_source, consumer, image_source=True)
-        aggregate_table = op.get("aggregate_table")
-        if isinstance(aggregate_table, list):
-            for row in aggregate_table:
-                if not isinstance(row, dict):
-                    continue
-                node = row.get("node")
-                path = row.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    row["node"], row["path"] = bind_explicit(node, path, consumer)
-        rowwise_columns = op.get("rowwise_columns")
-        if isinstance(rowwise_columns, list):
-            for column in rowwise_columns:
-                if not isinstance(column, dict):
-                    continue
-                node = column.get("node")
-                path = column.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    column["node"], column["path"] = bind_explicit(node, path, consumer)
+        for entry in _ref_entries(op, "aggregate_table", "rowwise_columns"):
+            _bind_ref_entry(entry, results, consumer, bind_explicit)
         rowwise_seed = op.get("rowwise_seed")
         if isinstance(rowwise_seed, dict):
-            _bind_seed_ref(rowwise_seed, consumer, results, bind_explicit)
-        data_spec = op.get("data_spec")
-        if isinstance(data_spec, dict):
-            params = data_spec.get("params")
-            if isinstance(params, list):
-                for param in params:
-                    if not isinstance(param, dict):
-                        continue
-                    node = param.get("node")
-                    path = param.get("path")
-                    if (
-                        isinstance(node, str)
-                        and isinstance(path, str)
-                        and node in results
-                    ):
-                        param["node"], param["path"] = bind_explicit(
-                            node, path, consumer
-                        )
+            _bind_ref_entry(rowwise_seed, results, consumer, bind_explicit)
+        for entry in _ref_entries(op, None, None):
+            _bind_ref_entry(entry, results, consumer, bind_explicit)
         ops.append(op)
     ops.extend(materializers)
     return ops, inputs
 
 
-def _bind_seed_ref(
-    ref: dict[str, Any],
-    consumer: str,
+def _ref_entries(
+    op: dict[str, Any], *list_keys: str | None
+) -> list[MutableMapping[str, Any]]:
+    """The ref-bearing dicts under a subgraph op's list keys and data_spec params,
+    as the live dicts, so a rewrite lands in ``op``."""
+    entries: list[MutableMapping[str, Any]] = []
+    for key in list_keys:
+        if key is None:
+            continue
+        items = op.get(key)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    entries.append(item)
+    data_spec = op.get("data_spec")
+    if isinstance(data_spec, dict):
+        params = data_spec.get("params")
+        if isinstance(params, list):
+            for param in params:
+                if isinstance(param, dict):
+                    entries.append(param)
+    return entries
+
+
+def _bind_ref_entry(
+    entry: MutableMapping[str, Any],
     results: dict[str, list[dict[str, Any]]],
+    consumer: str,
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
 ) -> None:
-    """Forward one ``{node, path}`` a ``rowwise_seed`` reads, in place."""
-    node = ref.get("node")
-    path = ref.get("path")
+    """Forward one entry's ``{node, path}`` reference, in place, when its node is
+    a result."""
+    node = entry.get("node")
+    path = entry.get("path")
     if isinstance(node, str) and isinstance(path, str) and node in results:
-        ref["node"], ref["path"] = bind_explicit(node, path, consumer)
+        entry["node"], entry["path"] = bind_explicit(node, path, consumer)
 
 
 def _validate_declared_inputs(
