@@ -16,6 +16,7 @@ from lumilake_server.data_specs import (
     ListData,
     NodeColumn,
     NodeRead,
+    PlanKind,
     PythonData,
     RetrievalData,
     S3ProfileData,
@@ -132,7 +133,7 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
                 yield from _iter_literal_item_refs(data.items)
     elif isinstance(spec, PythonData):
         for entry in spec.plan:
-            if entry.kind == "stage" and entry.node is not None:
+            if entry.kind is PlanKind.STAGE and entry.node is not None:
                 yield entry.node
 
 

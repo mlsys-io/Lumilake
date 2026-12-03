@@ -4038,7 +4038,7 @@ async def get_job_progress(
         hook_logger,
     )
 
-    if record.status == "cancelled":
+    if record.status is JobStatus.CANCELLED:
         cancelled_progress = record.progress.model_copy(deep=True)
         return {
             "ok": True,
@@ -4146,7 +4146,7 @@ async def get_job_result(
         hook_logger,
     )
 
-    if record.status == "cancelled":
+    if record.status is JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",
@@ -4234,7 +4234,7 @@ async def get_job_artifact(
         hook_logger,
     )
 
-    if record.status == "cancelled":
+    if record.status is JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",

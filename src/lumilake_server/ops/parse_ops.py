@@ -48,7 +48,7 @@ class ParseSpec(BaseModel):
 
     @model_validator(mode="after")
     def _format_fields(self) -> Self:
-        if self.format == "json":
+        if self.format is ParseFormat.JSON:
             if self.pattern is not None:
                 raise ValueError("takes 'pattern' only with format: regex")
             if self.flags:

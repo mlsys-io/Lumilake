@@ -18,6 +18,7 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     ExpandOnEmpty,
     ParseDescription,
+    PlanKind,
     PythonData,
     PythonMode,
     ReduceOnFail,
@@ -173,7 +174,7 @@ def literal_blobs(plan: ColumnPlan) -> dict[str, PublishedBlob]:
     """Content-addressed JSON blobs for literal payloads above the inline cutoff."""
     blobs: dict[str, PublishedBlob] = {}
     for entry in plan:
-        if entry.kind != "literal":
+        if entry.kind is not PlanKind.LITERAL:
             continue
         blob = literal_blob(entry)
         if blob is not None:
@@ -200,7 +201,7 @@ def resolve_plan(
     task_plan = [entry.model_copy() for entry in plan]
     mounts: dict[str, PublishedBlob] = {}
     for entry in task_plan:
-        if entry.kind != "literal":
+        if entry.kind is not PlanKind.LITERAL:
             continue
         blob = literal_blob(entry)
         if blob is None:
@@ -333,7 +334,9 @@ def flowmesh_spec(
     spec["blobs"] = [_blob_entry(runtime)] + [
         _blob_entry(blob) for blob in literal_mounts
     ]
-    stages = list(dict.fromkeys(entry.node for entry in plan if entry.kind == "stage"))
+    stages = list(
+        dict.fromkeys(entry.node for entry in plan if entry.kind is PlanKind.STAGE)
+    )
     if stages:
         spec["inputs"] = [{"stage": stage} for stage in stages]
     hardware: dict[str, Any] = {}

@@ -834,7 +834,7 @@ class FlowmeshRuntimeManager:
                 if row.task_id not in pending_task_ids or row.status is None:
                     continue
                 task_status[row.task_id] = row.status
-                if row.status == "FAILED":
+                if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
             cursor = page.next_cursor
             if not page.has_more:
