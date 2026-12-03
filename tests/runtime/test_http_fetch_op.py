@@ -248,3 +248,21 @@ def test_chat_message_refuses_a_join() -> None:
 
     with pytest.raises(ValueError, match="consumes the join .* through its message"):
         RuntimeGraphBuilder().build(compiled)
+
+
+def test_chat_message_refuses_a_fetch_of_a_different_row_count() -> None:
+    """A fetch knows its row count from its query, so a chain that also binds
+    another multi-row input of a different length is refused."""
+    city = input_placeholder("City")
+    other = input_placeholder("Other")
+    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    chat = LLMChatOp(
+        [OpMessage(role="user", content=fetch), OpMessage(role="user", content=other)],
+        config=GenerationConfig(model="org/llm"),
+    )
+    compiled = Graph.from_ops([as_output("say", chat)]).compile(
+        City=["a", "b"], Other=["x", "y", "z"]
+    )
+
+    with pytest.raises(ValueError, match="different row counts"):
+        RuntimeGraphBuilder().build(compiled)
