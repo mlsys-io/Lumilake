@@ -1,12 +1,12 @@
 """Generated python-task source is what the worker runs: pin every program.
 
 Each program lives in ``runtime/scripts`` as a real module and is rendered by
-``render``; this renders all eleven from one fixed input and compares each with
-the checked-in golden text, so a change to a program or the renderer shows up as
-a readable diff rather than a hash mismatch.
+``render``; this renders all eleven from one fixed input and pins each one's
+digest, so a change to a program or the renderer shows up as a failure naming
+the program.
 """
 
-from pathlib import Path
+import hashlib
 
 import pytest
 
@@ -22,8 +22,6 @@ from lumilake_server.data_specs import (
     PythonMode,
 )
 from lumilake_server.runtime import join_step, python_step
-
-GOLDEN = Path(__file__).parent / "fixtures" / "generated"
 
 _PLAN = [
     ColumnPlanEntry(kind=PlanKind.STAGE, node="a", path="items.output.x"),
@@ -73,8 +71,23 @@ SOURCES = {
     ),
 }
 
+DIGESTS = {
+    "join": "78303c8615ec85c8effb",
+    "flatten": "e9a0c1846cf0883ff35d",
+    "flatten_step": "a02b01f666409533e4de",
+    "pairs": "7a92b0c4be7e17feed1d",
+    "regroup": "950fbed1af062219eb5a",
+    "parse": "c3488239060bff176666",
+    "wrapper_row": "55e52cf9e44d30c16eab",
+    "wrapper_list": "14d62885ae71ed9b1d5b",
+    "wrapper_aligned": "265d83e3c73e41014e56",
+    "wrapper_expand": "8451effdbc5f85e9125a",
+    "wrapper_reduce": "0710870ea3cbd84bb4d2",
+}
+
 
 @pytest.mark.parametrize("name", sorted(SOURCES))
-def test_generated_source_matches_golden(name: str) -> None:
-    expected = (GOLDEN / f"{name}.txt").read_text(encoding="utf-8")
-    assert SOURCES[name]() == expected
+def test_generated_source_matches_its_digest(name: str) -> None:
+    source = SOURCES[name]()
+    compile(source, name, "exec")
+    assert hashlib.sha256(source.encode()).hexdigest()[:20] == DIGESTS[name]
