@@ -61,9 +61,14 @@ def _carries_markers(
     if op.id not in cache:
         if isinstance(op, ParseOp) and op.emits_markers:
             cache[op.id] = True
-        elif isinstance(op, LambdaOp) and op.mode is LambdaMode.EXPAND:
-            # Such an expand is a marker source only when its empty policy fails.
-            cache[op.id] = op.on_empty is ExpandOnEmpty.FAIL
+        elif (
+            isinstance(op, LambdaOp)
+            and op.mode is LambdaMode.EXPAND
+            and op.on_empty is ExpandOnEmpty.FAIL
+        ):
+            # An expand that fails an empty parent is a marker source whatever it reads;
+            # a drop-mode expand falls through and passes its parent's markers on.
+            cache[op.id] = True
         elif isinstance(op, InputOp):
             cache[op.id] = any(
                 _holds_marker(value) for value in inputs_dict.get(op.name, [])

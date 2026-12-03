@@ -392,6 +392,20 @@ def test_an_expand_that_fails_an_empty_parent_is_a_marker_source() -> None:
     assert _build([_EXPAND_UNITS, _model_reading("E")], values) is not None
 
 
+def test_a_drop_expand_over_a_parse_op_passes_its_markers_to_a_model() -> None:
+    """A default (drop) expand of a marker source carries the marker on, so a model op
+    that reads it is refused; the fail policy is caught the same way."""
+    expand = _lower(
+        mode="expand",
+        id="E",
+        inputs=["P"],
+        code="def f(row):\n    return [row[0]]\n",
+    )
+    values = {"Answer": ["bad"]}
+    with pytest.raises(ValueError, match="rule or default"):
+        _build([_parse(format="json"), expand, _model_reading("E")], values)
+
+
 @pytest.mark.parametrize(
     "op, answers, expected",
     [
