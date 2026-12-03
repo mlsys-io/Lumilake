@@ -96,11 +96,12 @@ class LambdaSpec(BaseModel):
     def _policy_needs_its_mode(self) -> Self:
         if self.on_fail is not None and self.mode is not LambdaMode.REDUCE:
             raise ValueError(
-                f"'on_fail' is only valid in reduce mode (got mode {self.mode!r})"
+                f"'on_fail' is only valid in reduce mode (got mode {self.mode.value!r})"
             )
         if self.on_empty is not None and self.mode is not LambdaMode.EXPAND:
             raise ValueError(
-                f"'on_empty' is only valid in expand mode (got mode {self.mode!r})"
+                "'on_empty' is only valid in expand mode "
+                f"(got mode {self.mode.value!r})"
             )
         return self
 

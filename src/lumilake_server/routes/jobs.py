@@ -2324,12 +2324,12 @@ async def _run_dynamic_job(
                 return
             async with jobs_lock:
                 child = jobs[child_job_id]
-                child_status = child.status
-            if child_status != "completed":
+                child_status = JobStatus(child.status)
+            if child_status is not JobStatus.COMPLETED:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    if child_status == "cancelled":
+                    if child_status is JobStatus.CANCELLED:
                         record.status = JobStatus.CANCELLED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
@@ -2339,7 +2339,7 @@ async def _run_dynamic_job(
                         record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
-                            f"terminated with status {child_status!r}"
+                            f"terminated with status {child_status.value!r}"
                         )
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2645,12 +2645,12 @@ async def _run_template_job(
                 return
             async with jobs_lock:
                 child = jobs[child_job_id]
-                child_status = child.status
-            if child_status != "completed":
+                child_status = JobStatus(child.status)
+            if child_status is not JobStatus.COMPLETED:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    if child_status == "cancelled":
+                    if child_status is JobStatus.CANCELLED:
                         record.status = JobStatus.CANCELLED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
@@ -2660,7 +2660,7 @@ async def _run_template_job(
                         record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
-                            f"terminated with status {child_status!r}"
+                            f"terminated with status {child_status.value!r}"
                         )
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
