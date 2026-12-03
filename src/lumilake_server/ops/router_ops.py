@@ -9,7 +9,8 @@ its already-decoded values and walks its ``path``.
 """
 
 import re
-from typing import Any, Literal, Self
+from enum import StrEnum
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -48,13 +49,21 @@ _ROWS = """\
 """
 
 
+class RouterMatch(StrEnum):
+    """How a rule tests a row's value; each member's value is its YAML word."""
+
+    CONTAINS = "contains"
+    EQUALS = "equals"
+    EMPTY = "empty"
+
+
 class RouterRuleSpec(BaseModel):
     """One ordered branch rule: rows whose value matches it take that branch."""
 
     model_config = ConfigDict(extra="ignore")
 
     branch: StrictStr
-    match: Literal["contains", "equals", "empty"]
+    match: RouterMatch
     value: StrictStr | None = None
 
     @field_validator("branch")
@@ -66,7 +75,7 @@ class RouterRuleSpec(BaseModel):
 
     @model_validator(mode="after")
     def _match_value(self) -> Self:
-        if self.match == "empty":
+        if self.match is RouterMatch.EMPTY:
             if self.value is not None:
                 raise ValueError(
                     f"branch {self.branch!r} matches 'empty' and takes no value, got"
@@ -79,11 +88,11 @@ class RouterRuleSpec(BaseModel):
 
     def matches(self) -> str:
         """The Python expression this rule's match test renders to."""
-        if self.match == "empty":
+        if self.match is RouterMatch.EMPTY:
             return "value is None or value == '' or value == [] or value == {}"
         return (
             f"{self.value!r} in text"
-            if self.match == "contains"
+            if self.match is RouterMatch.CONTAINS
             else f"text == {self.value!r}"
         )
 
