@@ -6,6 +6,7 @@ digest, so a change to a program or the renderer shows up as a failure naming
 the program.
 """
 
+import ast
 import hashlib
 
 import pytest
@@ -91,3 +92,18 @@ def test_generated_source_matches_its_digest(name: str) -> None:
     source = SOURCES[name]()
     compile(source, name, "exec")
     assert hashlib.sha256(source.encode()).hexdigest()[:20] == DIGESTS[name]
+
+
+def test_a_slot_token_in_a_filled_value_is_left_alone() -> None:
+    """Every slot is filled in one pass, so user text that spells a later slot
+    token is not rewritten by it."""
+    user_code = "def fn(row):\n    return '__PLAN__'\n"
+    source = python_step.wrapper_source("W", "fn", user_code, _PLAN, PythonMode.ROW)
+    assigned = {
+        node.targets[0].id: node.value.value
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+    }
+    assert assigned["_USER_CODE"] == user_code
