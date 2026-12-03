@@ -47,8 +47,17 @@ def _build(mutate: Callable[[dict[str, Any]], None]) -> Any:
     return nodes[node_id]
 
 
-def test_rowwise_seed_lowers_to_task_seeds() -> None:
-    node = _build(lambda payload: None)
+def _on_an_api_backend(payload: dict[str, Any]) -> None:
+    payload["ops"][1]["config"].update(
+        api={"url": "https://llm.example/v1", "authorization": "Bearer t"}
+    )
+
+
+@pytest.mark.parametrize("mutate", [lambda payload: None, _on_an_api_backend])
+def test_rowwise_seed_lowers_to_task_seeds(
+    mutate: Callable[[dict[str, Any]], None],
+) -> None:
+    node = _build(mutate)
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
         "node": next(dep for dep in node.dependencies if "Seeds" in dep),
         "path": "value.items.output",
@@ -115,16 +124,3 @@ def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
 def test_native_seed_refuses_a_blank_node() -> None:
     with pytest.raises(ValueError, match="must be a non-empty string"):
         _load_native({"node": " ", "path": ""})
-
-
-def test_an_api_backend_rowwise_chat_binds_the_seed_too() -> None:
-    def api_backend(payload: dict[str, Any]) -> None:
-        payload["ops"][1]["config"].update(
-            api={"url": "https://llm.example/v1", "authorization": "Bearer t"}
-        )
-
-    node = _build(api_backend)
-    assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
-        "node": next(dep for dep in node.dependencies if "Seeds" in dep),
-        "path": "value.items.output",
-    }

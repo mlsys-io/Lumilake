@@ -315,7 +315,7 @@ def _validate_rowwise_seed(
     config: GenerationConfig,
 ) -> None:
     """A per-row seed column ref fits a rowwise chat op, which is the only op
-    that emits one value per row for a seed to pair with."""
+    that runs one generation per row for a seed to pair with."""
     if rowwise_seed is None:
         return
     if rowwise_template is None:
