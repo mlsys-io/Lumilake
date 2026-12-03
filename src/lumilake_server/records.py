@@ -22,7 +22,6 @@ class JobStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
-JOB_STATUS_VALUES: tuple[JobStatus, ...] = tuple(JobStatus)
 JOB_STATUS_DESCRIPTION = (
     "Job lifecycle status: `pending` (queued), `running` (executing), "
     "`completed` (finished successfully), `failed` (finished with error), "
@@ -39,7 +38,7 @@ IO_LOCATION_ADAPTER: TypeAdapter[IOLocation] = TypeAdapter(IOLocation)
 @dataclass
 class JobRecord:
     job_id: str
-    status: JobStatus
+    status: JobStatus | str
     submitted_at: str
     inputs: dict[str, dict[str, list[str]]]
     output_location: dict[str, IOLocation]
@@ -63,8 +62,10 @@ class JobRecord:
     lumid_job_id: str | None = None
 
     def __post_init__(self) -> None:
-        if self.status not in JOB_STATUS_VALUES:
-            raise ValueError(f"unknown job status {self.status!r}")
+        try:
+            self.status = JobStatus(self.status)
+        except ValueError:
+            raise ValueError(f"unknown job status {self.status!r}") from None
         if not self.output_location:
             raise ValueError("output_location is required")
         self.progress = JobProgress.model_validate(self.progress)

@@ -21,6 +21,7 @@ from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes.jobs import LogEventPayload
+from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.schemas.progress import ProgressStep, RuntimeStatus
@@ -359,7 +360,7 @@ def app(job_routes: Any) -> FastAPI:
 def _seed_job(job_routes: Any, job_id: str, trace_ids: list[str]) -> None:
     record = JobRecord(
         job_id=job_id,
-        status=JobStatus.COMPLETED,
+        status="completed",
         submitted_at=dt.datetime.now(dt.UTC).isoformat(),
         inputs={},
         output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
@@ -378,7 +379,7 @@ async def test_get_job_returns_workflow_dispatches(
     """GET /api/v1/jobs/{job_id} returns the persisted dispatch rows."""
     record = JobRecord(
         job_id="j-dispatch",
-        status=JobStatus.COMPLETED,
+        status="completed",
         submitted_at=dt.datetime.now(dt.UTC).isoformat(),
         inputs={},
         output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
@@ -433,7 +434,7 @@ async def test_get_job_reloads_workflow_dispatches_from_storage(
     back into WorkflowDispatch with every field equal."""
     record = JobRecord(
         job_id="j-dispatch-reload",
-        status=JobStatus.COMPLETED,
+        status="completed",
         submitted_at=dt.datetime.now(dt.UTC).isoformat(),
         inputs={},
         output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
@@ -762,7 +763,7 @@ async def test_progress_sums_usage_over_workflows(
 ) -> None:
     """Job progress sums usage over the workflows' task results."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     wf2 = _FakeWorkflow("wf-2", "COMPLETED", completed_tasks=["tsk-00000002"])
     fake_workflows = _FakeWorkflows(
@@ -817,7 +818,7 @@ async def test_progress_merged_inference_parent_not_double_counted(
 ) -> None:
     """A merged inference parent subtracts its children's shares."""
     _seed_job(job_routes, "j-1", ["wf-1"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow(
         "wf-1", "COMPLETED", completed_tasks=["tsk-parent", "tsk-child"]
     )
@@ -882,8 +883,8 @@ async def test_progress_usage_restricted_to_owned_tasks_in_shared_workflow(
     tasks' usage, never the batch total."""
     _seed_job(job_routes, "j-a", ["wf-1"])
     _seed_job(job_routes, "j-b", ["wf-1"])
-    job_routes.jobs["j-a"].status = JobStatus.RUNNING
-    job_routes.jobs["j-b"].status = JobStatus.RUNNING
+    job_routes.jobs["j-a"].status = "running"
+    job_routes.jobs["j-b"].status = "running"
     job_routes.jobs["j-a"].job_task_ids = {
         "wf-1": ["tsk-a", "tsk-a-child", "tsk-echo-a"]
     }
@@ -987,8 +988,8 @@ async def test_progress_usage_reads_ownership_from_runtime_manager_while_running
     reports only the tasks the runtime manager says it owns."""
     _seed_job(job_routes, "j-a", [])
     _seed_job(job_routes, "j-b", [])
-    job_routes.jobs["j-a"].status = JobStatus.RUNNING
-    job_routes.jobs["j-b"].status = JobStatus.RUNNING
+    job_routes.jobs["j-a"].status = "running"
+    job_routes.jobs["j-b"].status = "running"
     wf1 = _FakeWorkflow(
         "wf-1",
         "COMPLETED",
@@ -1074,7 +1075,7 @@ async def test_progress_skipped_task_contributes_nothing(
 ) -> None:
     """A condition-skipped task contributes nothing, not null."""
     _seed_job(job_routes, "j-1", ["wf-1"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow(
         "wf-1", "COMPLETED", completed_tasks=["tsk-00000001", "tsk-skip"]
     )
@@ -1127,7 +1128,7 @@ async def test_progress_no_model_task_contributes_nothing(
 ) -> None:
     """A no-model task (echo) contributes nothing, not null."""
     _seed_job(job_routes, "j-1", ["wf-1"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow(
         "wf-1", "COMPLETED", completed_tasks=["tsk-00000001", "tsk-echo"]
     )
@@ -1180,7 +1181,7 @@ async def test_progress_usage_null_when_task_unmappable(
 ) -> None:
     """An unmappable model-calling task makes the job usage null."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     wf2 = _FakeWorkflow("wf-2", "COMPLETED", completed_tasks=["tsk-00000002"])
     fake_workflows = _FakeWorkflows(
@@ -1224,7 +1225,7 @@ async def test_progress_terminal_usage_survives_persistence(
     """A terminal job's usage is read from the persisted record, not FlowMesh."""
     _seed_job(job_routes, "j-1", ["wf-1"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.COMPLETED
+    record.status = "completed"
     record.progress.usage = job_routes_module.WorkflowUsage(
         prompt_tokens=100,
         completion_tokens=50,
@@ -1271,7 +1272,7 @@ async def test_persist_terminal_usage_null_on_fetch_error(
     """An upstream error at terminal time persists null, not a partial sum."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.COMPLETED
+    record.status = "completed"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     wf2 = _FakeWorkflow("wf-2", "COMPLETED", completed_tasks=["tsk-00000002"])
     fake_workflows = _FakeWorkflows(
@@ -1308,7 +1309,7 @@ async def test_persist_terminal_usage_null_on_not_found(
     """A task result FlowMesh no longer knows at terminal time persists null."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.COMPLETED
+    record.status = "completed"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     wf2 = _FakeWorkflow("wf-2", "COMPLETED", completed_tasks=["tsk-00000002"])
     fake_workflows = _FakeWorkflows(
@@ -1336,7 +1337,7 @@ async def test_progress_live_null_when_task_result_vanished(
 ) -> None:
     """A vanished task result makes the live job usage null, not a partial sum."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     wf2 = _FakeWorkflow("wf-2", "COMPLETED", completed_tasks=["tsk-00000002"])
     fake_workflows = _FakeWorkflows(
@@ -1378,7 +1379,7 @@ async def test_progress_live_null_when_api_task_usage_missing(
 ) -> None:
     """An API task with no usage makes the live job usage null."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     wf2 = _FakeWorkflow("wf-2", "COMPLETED", completed_tasks=["tsk-00000002"])
     fake_workflows = _FakeWorkflows(
@@ -1422,7 +1423,7 @@ async def test_persist_terminal_usage_null_when_api_task_usage_missing(
     """An API task with no usage at terminal time persists null."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.COMPLETED
+    record.status = "completed"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     wf2 = _FakeWorkflow("wf-2", "COMPLETED", completed_tasks=["tsk-00000002"])
     fake_workflows = _FakeWorkflows(
@@ -1452,7 +1453,7 @@ async def test_progress_live_no_stale_value_when_usage_now_null(
     """A job whose task now reports unmappable usage ends null, not stale total."""
     _seed_job(job_routes, "j-1", ["wf-1"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.RUNNING
+    record.status = "running"
     record.progress.usage = job_routes_module.WorkflowUsage(
         prompt_tokens=100,
         completion_tokens=50,
@@ -1498,7 +1499,7 @@ async def test_progress_all_zero_tasks_give_zero_total(
 ) -> None:
     """All-zero task usage gives an all-zero job total, not null."""
     _seed_job(job_routes, "j-1", ["wf-1", "wf-2"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     zero = {
         "prompt_tokens": 0,
         "completion_tokens": 0,
@@ -1548,7 +1549,7 @@ async def test_progress_malformed_result_returns_502(
 ) -> None:
     """A malformed task result from FlowMesh returns 502."""
     _seed_job(job_routes, "j-1", ["wf-1"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -1593,7 +1594,7 @@ async def test_persist_terminal_usage_null_on_connection_error(
     """A FlowMeshConnectionError at terminal time persists null."""
     _seed_job(job_routes, "j-1", ["wf-1"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.COMPLETED
+    record.status = "completed"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -1615,7 +1616,7 @@ async def test_progress_live_connection_error_returns_502(
 ) -> None:
     """A FlowMeshConnectionError on the live path returns 502."""
     _seed_job(job_routes, "j-1", ["wf-1"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -1651,7 +1652,7 @@ async def test_persist_terminal_usage_null_on_read_timeout(
     """A httpx.ReadTimeout at terminal time persists null."""
     _seed_job(job_routes, "j-1", ["wf-1"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.COMPLETED
+    record.status = "completed"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -1673,7 +1674,7 @@ async def test_progress_live_read_timeout_returns_502(
 ) -> None:
     """A httpx.ReadTimeout on the live path returns 502."""
     _seed_job(job_routes, "j-1", ["wf-1"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -1708,7 +1709,7 @@ async def test_progress_live_empty_job_gives_zero_total(
 ) -> None:
     """A job with no workflows gets an all-zero usage, not null."""
     _seed_job(job_routes, "j-1", [])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
+    job_routes.jobs["j-1"].status = "running"
     fake_workflows = _FakeWorkflows(
         workflows={},
         logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
@@ -1750,7 +1751,7 @@ async def test_progress_cancelled_job_keeps_persisted_usage(
     persisted before cancellation, rather than returning a blank record."""
     _seed_job(job_routes, "j-1", ["wf-1"])
     record = job_routes.jobs["j-1"]
-    record.status = JobStatus.CANCELLED
+    record.status = "cancelled"
     record.progress.usage = job_routes_module.WorkflowUsage(
         prompt_tokens=44,
         completion_tokens=105,
@@ -2276,3 +2277,36 @@ async def test_a_terminal_progress_read_computes_the_usage_it_finalizes(
 
     assert resp.json()["data"]["progress"]["usage"]["calls"] == 4
     assert record.terminal_usage_finalized is True
+
+
+@pytest.mark.anyio
+async def test_result_of_a_cancelled_job_is_refused_after_a_storage_reload(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """A record rebuilt from storage carries its enum status, so a cancelled
+    job's result is a 409 rather than the live view."""
+    record = JobRecord(
+        job_id="j-cancelled-reload",
+        status="cancelled",
+        submitted_at=dt.datetime.now(dt.UTC).isoformat(),
+        inputs={},
+        output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
+        org_id="demo",
+        user_id="alice@example.com",
+        result=LumilakeResponse(outputs={}),
+    )
+    job_routes._job_storage.save(record)
+    job_routes.jobs.clear()
+    loaded = job_routes._record_from_payload(
+        job_routes._job_storage.load(record.job_id)
+    )
+    assert loaded.status is JobStatus.CANCELLED
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get(
+            "/jobs/j-cancelled-reload/result",
+            headers={"Authorization": "Bearer token"},
+        )
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "job cancelled"

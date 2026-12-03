@@ -107,7 +107,6 @@ from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     JOB_STATUS_DESCRIPTION,
-    JOB_STATUS_VALUES,
     TERMINAL_JOB_STATUSES,
     JobRecord,
     JobStatus,
@@ -1256,7 +1255,7 @@ async def mark_running_jobs_failed(reason: str = "server shutdown") -> None:
         active = [
             record
             for record in jobs.values()
-            if record.status in {"pending", "running"}
+            if record.status in {JobStatus.PENDING, JobStatus.RUNNING}
         ]
         if not active:
             return
@@ -3851,7 +3850,7 @@ async def list_jobs(
     ),
 ) -> dict[str, Any]:
     hook_logger = request.app.state.logger
-    allowed = set(JOB_STATUS_VALUES)
+    allowed = set(JobStatus)
     statuses = set(status_filter or [])
     invalid = sorted(status for status in statuses if status not in allowed)
     if invalid:
@@ -4038,7 +4037,7 @@ async def get_job_progress(
         hook_logger,
     )
 
-    if record.status is JobStatus.CANCELLED:
+    if record.status == JobStatus.CANCELLED:
         cancelled_progress = record.progress.model_copy(deep=True)
         return {
             "ok": True,
@@ -4146,12 +4145,15 @@ async def get_job_result(
         hook_logger,
     )
 
-    if record.status is JobStatus.CANCELLED:
+    if record.status == JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",
         )
-    if record.status not in {"completed", "failed"} or record.result is None:
+    if (
+        record.status not in {JobStatus.COMPLETED, JobStatus.FAILED}
+        or record.result is None
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job not finished yet",
@@ -4234,12 +4236,15 @@ async def get_job_artifact(
         hook_logger,
     )
 
-    if record.status is JobStatus.CANCELLED:
+    if record.status == JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",
         )
-    if record.status not in {"completed", "failed"} or record.result is None:
+    if (
+        record.status not in {JobStatus.COMPLETED, JobStatus.FAILED}
+        or record.result is None
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job not finished yet",
