@@ -93,14 +93,18 @@ class NativeOp(BaseModel):
             return self.rowwise_seed
         return None
 
-    def bound_for(self, seed: dict[str, Any], seed_id: str) -> dict[str, Any]:
+    def bound_for(self, path: str, seed_id: str) -> dict[str, Any]:
         """The op dict with its own seed field and inputs bound to ``seed_id``."""
-        field = "seed" if self.kind == "LambdaOp" else "rowwise_seed"
         return {
             **self.model_dump(by_alias=True, exclude_none=True),
-            field: seed,
+            self.seed_field: {"node": seed_id, "path": path},
             "_inputs": [*self.inputs, seed_id],
         }
+
+    @property
+    def seed_field(self) -> str:
+        """The field this op's kind declares its seed under."""
+        return "seed" if self.kind == "LambdaOp" else "rowwise_seed"
 
 
 _SAMPLE_COLUMNS: TypeAdapter[list[NodeColumn]] = TypeAdapter(list[NodeColumn])
@@ -248,14 +252,24 @@ def _duplicate_message(named: str) -> str:
     )
 
 
+@dataclass(frozen=True)
+class KeyTarget:
+    """Where a key form reads each row's key, how it pairs, and its samples."""
+
+    node: str
+    path: str
+    pairing: Pairing
+    samples: int
+
+
 def key_target(
     op_id: str,
     spec: KeySeed,
     op_kind: str,
     rowwise_template: str | None,
     config: dict[str, Any] | str | None,
-) -> tuple[str, str, Pairing, int]:
-    """The ``(node, path)`` a key form reads, its pairing, and its samples per row."""
+) -> KeyTarget:
+    """The key form's column, pairing and samples per row, checked for this op."""
     column = spec.key
     samples = 1
     if op_kind != "LambdaOp":
@@ -274,7 +288,7 @@ def key_target(
             op_id,
         )
         samples = generation_config.n or 1
-    return column.node, column.path, spec.pairing, samples
+    return KeyTarget(column.node, column.path, spec.pairing, samples)
 
 
 def seed_op(
@@ -466,56 +480,54 @@ def rewrite_native_keys(
     for op_id, op in graph.items():
         entry = NativeOp.model_validate(op)
         op_kind = entry.kind
-        field = "seed" if op_kind == "LambdaOp" else "rowwise_seed"
+        field = entry.seed_field
         seed = entry.op_seed
         if seed is None or "key" not in seed:
             rewritten[op_id] = op
             continue
         spec = read_key_seed(op_id, op_kind, field, seed)
-        node_ref, path, pairing, samples = key_target(
+        target = key_target(
             op_id,
             spec,
             op_kind,
             entry.rowwise_template,
             entry.config,
         )
-        if node_ref not in entry.inputs:
+        if target.node not in entry.inputs:
             raise ValueError(
-                f"{op_kind} '{op_id}' seed reads '{node_ref}', which is not listed in"
-                " the op's inputs; add it there so the seed's producer is built before"
-                " it"
+                f"{op_kind} '{op_id}' seed reads '{target.node}', which is not listed"
+                " in the op's inputs; add it there so the seed's producer is built"
+                " before it"
             )
-        if samples > 1:
+        if target.samples > 1:
             bound = {**op}
             generated = rewire_sample_fan_out(
                 bound,
                 FanOut(
                     op_id=op_id,
                     op_kind=op_kind,
-                    key_node=node_ref,
-                    key_path=path,
-                    samples=samples,
+                    key_node=target.node,
+                    key_path=target.path,
+                    samples=target.samples,
                     job_seed=job_seed,
                     round_number=None,
                     template_id=op_id,
                     scope=None,
-                    pairing=pairing,
+                    pairing=target.pairing,
                 ),
                 field,
             )
         else:
             generated = seed_op(
                 op_id,
-                node_ref,
-                path,
+                target.node,
+                target.path,
                 job_seed,
                 None,
                 op_kind,
-                pairing=pairing,
+                pairing=target.pairing,
             )
-            bound = entry.bound_for(
-                {"node": generated["_id"], "path": "items.output"}, generated["_id"]
-            )
+            bound = entry.bound_for("items.output", generated["_id"])
         if generated["_id"] in graph:
             raise ValueError(
                 f"{op_kind} '{op_id}' keyed seed generates the id '{generated['_id']}',"

@@ -97,14 +97,14 @@ def emit_keyed_seed(
 ) -> None:
     """Queue a row function over the key column and bind the op to it."""
     entry = ctx.entry
-    node_ref, path, pairing, samples = keyed_seed.key_target(
+    target = keyed_seed.key_target(
         entry.id,
         seed,
         op_kind,
         entry.fields.get("rowwise_template"),
         entry.fields.get("config", {}),
     )
-    node_id = seed_input_id(entry.id, node_ref, ctx, op_kind)
+    node_id = seed_input_id(entry.id, target.node, ctx, op_kind)
     template_id = ctx.template_ids.get(entry.id, entry.id)
     round_number = ctx.round_number
     copy = ctx.copies.get(entry.id)
@@ -114,20 +114,20 @@ def emit_keyed_seed(
         else:
             repeat_id = ctx.template_ids.get(copy.repeat_id, copy.repeat_id)
             template_id = f"{repeat_id}.{copy.iteration}.{copy.body_id}"
-    if samples > 1:
+    if target.samples > 1:
         seed_dict = keyed_seed.rewire_sample_fan_out(
             op_dict,
             keyed_seed.FanOut(
                 op_id=entry.id,
                 op_kind=op_kind,
                 key_node=node_id,
-                key_path=path,
-                samples=samples,
+                key_path=target.path,
+                samples=target.samples,
                 job_seed=ctx.job_seed,
                 round_number=round_number,
                 template_id=template_id,
                 scope=ctx.scope,
-                pairing=pairing,
+                pairing=target.pairing,
             ),
             field,
         )
@@ -136,13 +136,13 @@ def emit_keyed_seed(
     seed_dict = keyed_seed.seed_op(
         entry.id,
         node_id,
-        path,
+        target.path,
         ctx.job_seed,
         round_number,
         op_kind,
         template_id=template_id,
         scope=ctx.scope,
-        pairing=pairing,
+        pairing=target.pairing,
     )
     op_dict.setdefault("__implicit_ops__", []).append(seed_dict)
     op_dict[field] = {"node": seed_dict["_id"], "path": "items.output"}
