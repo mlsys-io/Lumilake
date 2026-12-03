@@ -6,18 +6,23 @@ from typing import Any
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops.llm_ops import RowwiseSeed, check_rowwise_seed
 from lumilake_server.ops.seed_spec import (
-    PAIRINGS,
     ColumnSeed,
     KeySeed,
     Pairing,
 )
 from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.ops.util_ops import LambdaMode
 from lumilake_server.parser.common import make_id
 
 SEED_SUFFIX = "__seed"
 SEED_FN_NAME = "seed_for_row"
 _OUTPUT = "output"
 SEED_MODULUS = 2**31
+
+LAMBDA_OP = "LambdaOp"
+CHAT_OP = "LLMChatOp"
+SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
+"""The op kinds a key form fits, and the field each carries it in."""
 
 
 def read_key_seed(op_id: str, op_kind: str, field: str, entry: Any) -> KeySeed:
@@ -108,9 +113,9 @@ def _decode_cell(value: Any, parts: list[str]) -> Any:
     return value
 
 
-def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: str) -> None:
+def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: Pairing) -> None:
     """Refuse a repeated key unless the form declares shared pairing."""
-    if pairing == "shared":
+    if pairing is Pairing.SHARED:
         return
     seen: dict[str, int] = {}
     for index, key in enumerate(keys):
@@ -185,7 +190,7 @@ def key_target(
 ) -> tuple[str, str, Pairing]:
     """The ``(node, path)`` a key form reads and its pairing, checked for this op."""
     column = spec.key
-    if op_kind != "LambdaOp":
+    if op_kind == CHAT_OP:
         if not isinstance(config, dict):
             raise ValueError(f"{op_kind} '{op_id}' config must be a mapping")
         try:
@@ -210,12 +215,12 @@ def seed_op(
     op_kind: str,
     template_id: str | None = None,
     scope: str | None = None,
-    pairing: Pairing = PAIRINGS[0],
+    pairing: Pairing = Pairing.UNIQUE,
 ) -> dict[str, Any]:
     """The row-mode ``LambdaOp`` that returns each row's seed from its key."""
     return {
         "_id": seed_op_id(op_id, scope),
-        "_op": "LambdaOp",
+        "_op": LAMBDA_OP,
         "_max_iter": None,
         "_inputs": [key_node],
         "fn_name": SEED_FN_NAME,
@@ -226,9 +231,9 @@ def seed_op(
             round_number,
             key_parts(key_path),
             op_kind,
-            pairing == "shared",
+            pairing is Pairing.SHARED,
         ),
-        "mode": "row",
+        "mode": LambdaMode.ROW.value,
     }
 
 
@@ -240,13 +245,12 @@ def rewrite_native_keys(
     for op_id, op in graph.items():
         # Native payloads reach here unvalidated, so an op may name no kind.
         op_kind = op.get("_op")
-        field = "seed" if op_kind == "LambdaOp" else "rowwise_seed"
+        if op_kind not in SEED_FIELDS:
+            rewritten[op_id] = op
+            continue
+        field = SEED_FIELDS[op_kind]
         seed = op.get(field)
-        if (
-            op_kind not in ("LLMChatOp", "LambdaOp")
-            or not isinstance(seed, dict)
-            or "key" not in seed
-        ):
+        if not isinstance(seed, dict) or "key" not in seed:
             rewritten[op_id] = op
             continue
         spec = read_key_seed(op_id, op_kind, field, seed)

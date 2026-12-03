@@ -28,6 +28,7 @@ from lumilake_server.ops.data_ops import DataRetrievalOp
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.util_ops import LambdaOp
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
 from lumilake_server.parser.yaml_parser import (
@@ -591,7 +592,7 @@ def forward_refs(
                 path = column.get("path")
                 if isinstance(node, str) and isinstance(path, str) and node in results:
                     column["node"], column["path"] = bind_explicit(node, path, consumer)
-        for seed_field in ("rowwise_seed", "seed"):
+        for seed_field in keyed_seed.SEED_FIELDS.values():
             seed = op.get(seed_field)
             if not isinstance(seed, dict):
                 continue

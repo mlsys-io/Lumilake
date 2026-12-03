@@ -57,6 +57,12 @@ class JoinHow(StrEnum):
     FULL = "full"
 
 
+class ColumnRole(StrEnum):
+    """A plan entry's extra meaning beside the data it carries."""
+
+    SEED = "seed"
+
+
 ReduceOnFail = Literal["drop_failed", "fail_group"]
 ExpandOnEmpty = Literal["drop", "fail"]
 
@@ -254,7 +260,7 @@ class ColumnPlanEntry(DataSpecModel):
     node: str | None = None
     path: str | None = None
     flatten: Literal[True] | None = None
-    role: Literal["seed"] | None = None
+    role: ColumnRole | None = None
     values: list[Any] | None = None
     label: str | None = None
     grouped: bool | None = None

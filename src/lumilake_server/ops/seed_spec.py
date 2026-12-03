@@ -1,11 +1,15 @@
 """The two shapes a user-supplied seed takes: a column, or a per-row key."""
 
-from typing import Literal
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, StrictStr
 
-Pairing = Literal["unique", "shared"]
-PAIRINGS: tuple[Pairing, Pairing] = ("unique", "shared")
+
+class Pairing(StrEnum):
+    """Whether rows sharing a key share the seed it draws."""
+
+    UNIQUE = "unique"
+    SHARED = "shared"
 
 
 class SeedKey(BaseModel):
@@ -32,4 +36,4 @@ class KeySeed(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: SeedKey
-    pairing: Pairing = PAIRINGS[0]
+    pairing: Pairing = Pairing.UNIQUE

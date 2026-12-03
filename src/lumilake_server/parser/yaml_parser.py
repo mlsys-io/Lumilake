@@ -299,9 +299,9 @@ def check_keyed_seed_duplicates(
         if op_kind == "DataOp" and isinstance(op.get("id"), str):
             if isinstance(data, list):
                 literal[op["id"]] = data
-        if op_kind not in ("LLMChatOp", "LambdaOp"):
+        if op_kind not in keyed_seed.SEED_FIELDS:
             continue
-        field = "seed" if op_kind == "LambdaOp" else "rowwise_seed"
+        field = keyed_seed.SEED_FIELDS[op_kind]
         op_id = str(op.get("id"))
         entry = op.get(field)
         if not isinstance(entry, dict) or "key" not in entry:

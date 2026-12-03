@@ -47,7 +47,7 @@ ExpandLambdaFn = Callable[[tuple[Any, ...]], list[Any]]
 ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
 # A seeded function takes each row's seed as its second argument, so only a mode that
 # calls it once per row carries one.
-SEED_MODES = ("row", "expand")
+SEED_MODES = frozenset({LambdaMode.ROW, LambdaMode.EXPAND})
 CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaOp.clears_markers``."""
 
@@ -145,9 +145,10 @@ def check_seed_mode(mode: LambdaMode, where: str = "") -> None:
     """Refuse a seed on a mode whose function does not run once per row."""
     if mode in SEED_MODES:
         return
+    modes = ", ".join(seeded.value for seeded in LambdaMode if seeded in SEED_MODES)
     detail = (
-        f"seed is available in modes {SEED_MODES}, where the function runs once per row"
-        f" (got mode {mode!r})"
+        f"seed is available in modes ({modes}), where the function runs once per row"
+        f" (got mode {mode.value!r})"
     )
     raise ValueError(f"{where}: {detail}" if where else detail)
 

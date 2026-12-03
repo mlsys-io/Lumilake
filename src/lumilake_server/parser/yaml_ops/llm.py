@@ -10,7 +10,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops.seed_spec import KeySeed
 from lumilake_server.parser.common import make_id
-from lumilake_server.parser.keyed_seed import read_seed_spec
+from lumilake_server.parser.keyed_seed import CHAT_OP, read_seed_spec
 
 from .common import (
     EmitContext,
@@ -327,11 +327,11 @@ def _emit_rowwise_seed(op_dict: dict[str, Any], ctx: EmitContext) -> None:
     field = entry.fields.get("rowwise_seed")
     if field is None:
         return
-    spec = read_seed_spec(entry.id, "LLMChatOp", "rowwise_seed", field)
+    spec = read_seed_spec(entry.id, CHAT_OP, "rowwise_seed", field)
     if isinstance(spec, KeySeed):
-        emit_keyed_seed(op_dict, ctx, spec, "rowwise_seed", "LLMChatOp")
+        emit_keyed_seed(op_dict, ctx, spec, "rowwise_seed", CHAT_OP)
         return
-    node_id = seed_input_id(entry.id, spec.node, ctx, "LLMChatOp")
+    node_id = seed_input_id(entry.id, spec.node, ctx, CHAT_OP)
     op_dict["rowwise_seed"] = {"node": node_id, "path": spec.path}
     if node_id not in op_dict["_inputs"]:
         op_dict["_inputs"].append(node_id)

@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
+    ColumnRole,
     PythonData,
     PythonMode,
 )
@@ -114,7 +115,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         for index, entry in enumerate(plan):
             if entry.node != seed_node:
                 continue
-            seeded = entry.model_copy(update={"role": "seed"})
+            seeded = entry.model_copy(update={"role": ColumnRole.SEED})
             if path and path != "items.output":
                 seeded.path = item_relative_path(path)
             break
