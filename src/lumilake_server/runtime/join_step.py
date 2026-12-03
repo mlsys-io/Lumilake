@@ -1,19 +1,21 @@
 """Standalone join step: merge row columns and 1:1 outputs onto keyed rows.
 
-The whole description rides in ``_JOIN``, so its source holds no user code.
+The task source is ``scripts/join_task.py``, read back as text so lint and type
+checks cover the program the worker runs.
 """
 
 import json
+from functools import cache
+from importlib.resources import files
 
-from lumilake_server.data_specs import (
-    ColumnPlanEntry,
-    JoinCardinality,
-    JoinDescription,
-    JoinHow,
-    OnMissing,
-)
-from lumilake_server.runtime.scripts.join_program import JOIN_PROGRAM
+from lumilake_server.data_specs import ColumnPlanEntry, JoinDescription
 from lumilake_server.runtime.scripts.render import render
+
+
+@cache
+def join_program() -> str:
+    """The join task template, read from its module without importing it."""
+    return files("lumilake_server.runtime.scripts").joinpath("join_task.py").read_text()
 
 
 def join_source(
@@ -24,7 +26,7 @@ def join_source(
 ) -> str:
     """The python-task code for one lowered join."""
     return render(
-        JOIN_PROGRAM,
+        join_program(),
         {
             "__OP_ID__": op_id,
             "__MODULE__": "lumilake_runtime",
@@ -34,10 +36,5 @@ def join_source(
                 [entry.model_dump(exclude_none=True) for entry in plan],
                 ensure_ascii=False,
             ),
-            "__INNER__": JoinHow.INNER.value,
-            "__FULL__": JoinHow.FULL.value,
-            "__ONE_TO_ONE__": JoinCardinality.ONE_TO_ONE.value,
-            "__MANY_TO_MANY__": JoinCardinality.MANY_TO_MANY.value,
-            "__FAIL_ROW__": OnMissing.FAIL_ROW.value,
         },
     )
