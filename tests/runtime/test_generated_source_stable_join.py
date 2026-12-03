@@ -1,13 +1,13 @@
 """The generated join task source is the checked-in program, rendered.
 
 The program lives in ``runtime/scripts/join_task.py``, read back as text and
-filled by ``render``. The golden text pins what a worker runs, and the rendered
+filled by ``render``. The digests pin what a worker runs, and the rendered
 output must parse and leave no slot behind.
 """
 
 import ast
+import hashlib
 import re
-from pathlib import Path
 
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
@@ -18,8 +18,6 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.runtime import join_step
 
-_FIXTURES = Path(__file__).parent / "fixtures"
-_SLOT = re.compile(r"""["'](__[A-Z_]+__)["']""")
 _PLAN = [
     ColumnPlanEntry(kind="stage", node="a", path="items.output.x"),
     ColumnPlanEntry(kind="literal", values=["1", "2"], label="c"),
@@ -33,6 +31,7 @@ _BASE = {
     "require_match": False,
     "on_missing": OnMissing.NULL_FILL,
 }
+_SLOT = re.compile(r"""["'](__[A-Z_]+__)["']""")
 
 
 def _source(**fields: object) -> str:
@@ -40,21 +39,23 @@ def _source(**fields: object) -> str:
     return join_step.join_source("J", description, _PLAN, "/mnt/x.py")
 
 
-def _golden(name: str) -> str:
-    return (_FIXTURES / name).read_text()
+def _digest(source: str) -> str:
+    return hashlib.sha256(source.encode()).hexdigest()
 
 
-def test_a_plain_join_renders_the_checked_in_task() -> None:
-    assert _source() == _golden("join_task_plain.golden.txt")
+def test_a_plain_join_renders_the_pinned_task() -> None:
+    expected = "e229e3891364211d6bffec5abc4923c86a4efb43b81ce08d0adcd181f4535633"
+    assert _digest(_source()) == expected
 
 
-def test_a_row_key_join_renders_the_checked_in_task() -> None:
+def test_a_row_key_join_renders_the_pinned_task() -> None:
     source = _source(
         row_key=["k", "r"],
         cardinality=JoinCardinality.ONE_TO_MANY,
         attach=[("v", 0, 1, True)],
     )
-    assert source == _golden("join_task_row_key.golden.txt")
+    expected = "2738c23662c067964a50d508589d2b2b5e6c7755e0265da1220181378c9c3bdd"
+    assert _digest(source) == expected
 
 
 def test_the_rendered_task_parses_and_leaves_no_slot() -> None:
