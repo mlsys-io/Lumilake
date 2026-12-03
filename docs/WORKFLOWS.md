@@ -36,6 +36,14 @@ outputs:
 
 `inputs` declares workflow-level input names. `ops` declares user-facing operation IDs, operation types, dependencies, and op-specific fields. `outputs` exposes selected op values as named workflow outputs.
 
+A submission gives each input a list of values. `input_batch_size` defaults to slicing with batch size 1, which cuts any list longer than one value; set it to at least the longest list so the job runs in one slice.
+
+In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner` or `full` `JoinOp`), or broadcast when it holds one value, and is never paired by position with a wider column.
+
+An op that pairs columns by position (a `row` or `aligned` `LambdaOp`, a chat or retrieval row-wise param) still refuses columns of different lengths at submit and names the op. A classification op refuses unequal `query` and `candidates` counts: at submit for literal lists, and when its pairs step runs for upstream columns.
+
+When the job is sliced, every input must hold one value or the batch maximum, and the refusal names setting `input_batch_size` to the longest list as the remedy. A declared output whose row count follows a column shorter than the widest one is refused at submit.
+
 A workflow with an unquoted `on`, `yes` or bare-number key is refused with a 400, because YAML reads such a key as a boolean or number and workflow keys must be strings.
 
 Supported YAML op types are `DataOp`, `DataRetrievalOp`, `MessageOp`, `LLMChatOp`, `LLMCompletionOp`, `LLMVisionOp`, `ImageGenerationOp`, `EmbeddingOp`, `ClassificationOp`, `HttpFetchOp`, `FormatOp`, `LambdaOp`, `ParseOp`, `RouterOp`, `JoinOp`, and `RepeatOp`. `InputOp` and `OutputOp` are generated from the `inputs` and `outputs` blocks.
