@@ -324,10 +324,19 @@ class ColumnPlanEntry(DataSpecModel):
     node: str | None = None
     path: str | None = None
     flatten: bool | None = None
+    """Set only when the entry's grouped column is expanded; never ``False``."""
+
     values: list[Any] | None = None
     label: str | None = None
     grouped: bool | None = None
     file: str | None = None
+
+    @field_validator("flatten")
+    @classmethod
+    def _flatten_is_true(cls, value: bool | None) -> bool | None:
+        if value is False:
+            raise ValueError("must be true when set")
+        return value
 
 
 class JoinDescription(DataSpecModel):

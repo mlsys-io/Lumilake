@@ -12,12 +12,10 @@ from pydantic import (
 )
 
 from lumilake_server.data_specs import ParseDescription, ParseFormat, ParseOnFail
-from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import FunctionalOp, Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 PARSE_OP = "ParseOp"
-MARKER = ParseOnFail.MARKER
 FLAGS = "ism"
 
 
@@ -27,7 +25,7 @@ class ParseSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: ParseFormat = ParseFormat.JSON
-    on_fail: ParseOnFail = MARKER
+    on_fail: ParseOnFail = ParseOnFail.MARKER
     pattern: StrictStr | None = None
     require: list[StrictStr] | None = None
     flags: StrictStr | None = None
@@ -80,18 +78,11 @@ class ParseOp(FunctionalOp):
 
     spec: ParseSpec
 
-    def __init__(
-        self, inputs: list[str] | list[Op] | Op | str, spec: ParseSpec
-    ) -> None:
-        entries: list[str | Op] = (
-            [inputs] if isinstance(inputs, (Op, str)) else list(inputs)
-        )
+    def __init__(self, inputs: list[Op] | Op, spec: ParseSpec) -> None:
+        entries = [inputs] if isinstance(inputs, Op) else list(inputs)
         if len(entries) != 1:
             raise ValueError(f"ParseOp takes exactly one input, got {len(entries)}")
-        input_ops = [
-            entry if isinstance(entry, Op) else DataOp([entry]) for entry in entries
-        ]
-        super().__init__(input_ops)
+        super().__init__(entries)
         self.spec = spec
 
     @property
@@ -101,7 +92,7 @@ class ParseOp(FunctionalOp):
     @property
     def emits_markers(self) -> bool:
         """Whether an unparsable row becomes a failed-record marker."""
-        return self.spec.on_fail == MARKER
+        return self.spec.on_fail is ParseOnFail.MARKER
 
     @property
     def parse_spec(self) -> ParseDescription:
@@ -118,5 +109,5 @@ class ParseOp(FunctionalOp):
         return cls([other_ops[inp] for inp in data["_inputs"]], spec)
 
 
-def parse_op(inputs: list[str] | list[Op] | Op, spec: ParseSpec) -> ParseOp:
+def parse_op(inputs: list[Op] | Op, spec: ParseSpec) -> ParseOp:
     return ParseOp(inputs, spec)

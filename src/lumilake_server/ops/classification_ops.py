@@ -24,13 +24,13 @@ class ClassificationConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("ClassificationOp config.model must be a non-empty string")
-        if self.backend not in {
-            ClassificationBackend.VLLM,
-            ClassificationBackend.TRANSFORMERS,
-        }:
+        # The dataclass is frozen, so the normalized enum is set through the object.
+        try:
+            object.__setattr__(self, "backend", ClassificationBackend(self.backend))
+        except ValueError:
             raise ValueError(
                 "ClassificationOp config.backend must be vllm or transformers"
-            )
+            ) from None
         if not isinstance(self.vllm, dict):
             raise ValueError("ClassificationOp config.vllm must be a mapping")
 

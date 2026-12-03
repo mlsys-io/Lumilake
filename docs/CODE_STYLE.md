@@ -21,16 +21,16 @@ This guide collects rules agents and contributors should apply before editing so
 - Prefer `typing.Any` over `object` unless `Any` would be semantically wrong.
 - Use Pydantic v2 models for API payloads and profile schemas when structured data crosses a boundary.
 - Use a `StrEnum` (Python 3.12) for every choice set instead of `typing.Literal`; define it beside the model that owns it and keep the wire values unchanged, so Pydantic validates the strings into the enum.
-- Compare against enum members or a named class constant, never inline policy or mode strings such as `"fail_group"`, `"drop"`, `"marker"` or a router `match`.
-- Type every spec, payload and result that crosses a boundary as a Pydantic model or an SDK result model, and read its fields; do not read raw YAML/JSON with `.get()`, and do not `cast()` or add `# type: ignore`.
-- Keep Python source out of raw strings: put it in a module under the package, linted like any other, and read its text back with `importlib.resources` or `inspect.getsource`; the generated task source stays byte-identical.
-- Write a guard as `if <bad>: raise ...`, and do not keep a throwaway local (`cache[key] = build(); return cache[key]`).
-- Match the declared input type: a parameter typed `list` does not also accept a bare `str` unless the annotation says so.
+- Compare a policy or mode value against its enum member or a named class constant, so `"fail_group"`, `"drop"`, `"marker"` and router `match` values live in one place.
+- Type every spec, payload and result that crosses a boundary as a Pydantic model or an SDK result model, and read its fields rather than raw YAML/JSON keys.
+- Keep Python source out of raw strings: put it in a module under the package, linted like any other, and read its text back with `importlib.resources` or `inspect.getsource`. Pin the generated text with a golden test so a template change is deliberate.
+- Write a guard as `if <bad>: raise ...`; assign a value once into a local and return that local.
+- Accept exactly the declared input types: a parameter typed `list` takes a `list`, and a bare `str` goes in the annotation when the caller passes one.
 - Convert and validate user-supplied workflow fields (YAML blocks, op entries, native graph fields) with Pydantic v2 models.
-- Avoid `.get()` and `getattr()` for keys or attributes known to exist. Narrow broad types with `isinstance` instead.
+- Read a known key or attribute through its model's field or the object's attribute, and narrow a broad type with `isinstance`.
 - Declare object state as fields. Do not dynamically `setattr` a field and later `getattr` it on the same object.
 - Avoid `hasattr()` for normal control flow; it bypasses useful type checking.
-- Use a specific `# type: ignore[code]` only after exhausting ordinary typing fixes.
+- Fix a type error with real types; do not silence it with `cast()` or `# type: ignore`.
 - Missing-dependency type errors should be fixed by adding the dependency or type stub, then refreshing `uv.lock`.
 - Do not use `del arg` to silence unused-parameter lint. Remove the parameter and update callers.
 - Do not enforce keyword-only arguments by default. Use `*` only when it prevents a concrete misuse.

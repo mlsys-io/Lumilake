@@ -268,7 +268,8 @@ def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) ->
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
 
-    ON_EMPTY_DROP: ExpandOnEmpty = ExpandOnEmpty.DROP
+    ON_FAIL_DEFAULT: ReduceOnFail = ReduceOnFail.FAIL_GROUP
+    ON_EMPTY_DEFAULT: ExpandOnEmpty = ExpandOnEmpty.DROP
 
     def __init__(
         self,
@@ -350,12 +351,12 @@ class LambdaOp(Op):
     @property
     def on_fail(self) -> ReduceOnFail:
         """What a reduce group holding a failed record does."""
-        return self.spec.on_fail or ReduceOnFail.FAIL_GROUP
+        return self.spec.on_fail or self.ON_FAIL_DEFAULT
 
     @property
     def on_empty(self) -> ExpandOnEmpty:
         """What a parent expanding to no children does."""
-        return self.spec.on_empty or self.ON_EMPTY_DROP
+        return self.spec.on_empty or self.ON_EMPTY_DEFAULT
 
     @property
     def clears_markers(self) -> bool:
