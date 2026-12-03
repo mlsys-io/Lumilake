@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from lumilake_server.common import InputRef
+from lumilake_server.runtime.lambda_task_helpers import ParseFormat, ParseOnFail
 from lumilake_server.utils.utils import parse_memory_to_bytes
 
 PYTHON_TASK_TYPE = "python"
@@ -77,20 +78,6 @@ class OnMissing(StrEnum):
 
     NULL_FILL = "null_fill"
     FAIL_ROW = "fail_row"
-
-
-class ParseFormat(StrEnum):
-    """How a parse step reads one value: a JSON document or a regex match."""
-
-    JSON = "json"
-    REGEX = "regex"
-
-
-class ParseOnFail(StrEnum):
-    """What a parse step does with a value it cannot parse."""
-
-    MARKER = "marker"
-    RAW = "raw"
 
 
 class DataType(StrEnum):

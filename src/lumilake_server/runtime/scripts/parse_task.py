@@ -3,6 +3,7 @@ import json
 
 from .preamble import (
     FAIL_KEY,
+    ParseOnFail,
     _column,
     _text,
     failure_of,
@@ -26,7 +27,7 @@ def main(inputs):
         try:
             parsed = parse_row(_PARSER, value)
         except ValueError as exc:
-            if _PARSER["on_fail"] == "raw":
+            if ParseOnFail(_PARSER["on_fail"]) is ParseOnFail.RAW:
                 # The row keeps its text as an ordinary value.
                 items.append({"output": value, "value": value})
                 continue
@@ -36,7 +37,7 @@ def main(inputs):
             continue
         if isinstance(parsed, dict) and FAIL_KEY in parsed:
             # Model output cannot forge a marker with its own _fail key.
-            if _PARSER["on_fail"] == "raw":
+            if ParseOnFail(_PARSER["on_fail"]) is ParseOnFail.RAW:
                 items.append({"output": value, "value": value})
                 continue
             failed = {FAIL_KEY: {"op": _NODE, "reason": "reserved key '_fail'"}}

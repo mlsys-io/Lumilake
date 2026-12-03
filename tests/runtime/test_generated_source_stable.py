@@ -73,17 +73,17 @@ SOURCES = {
 }
 
 DIGESTS = {
-    "join": "78303c8615ec85c8effb",
-    "flatten": "e9a0c1846cf0883ff35d",
-    "flatten_step": "a02b01f666409533e4de",
-    "pairs": "7a92b0c4be7e17feed1d",
-    "regroup": "950fbed1af062219eb5a",
-    "parse": "c3488239060bff176666",
-    "wrapper_row": "55e52cf9e44d30c16eab",
-    "wrapper_list": "14d62885ae71ed9b1d5b",
-    "wrapper_aligned": "265d83e3c73e41014e56",
-    "wrapper_expand": "8451effdbc5f85e9125a",
-    "wrapper_reduce": "0710870ea3cbd84bb4d2",
+    "join": "c28e6517cd744ae23d33",
+    "flatten": "a466dfe3b988e207d4ef",
+    "flatten_step": "31c3cce306943089bafb",
+    "pairs": "988c27b1a11a1d25e74b",
+    "regroup": "5793f8b201a2ab68ba23",
+    "parse": "8fcc9b0e6a008af771ab",
+    "wrapper_row": "38f847793be170d47104",
+    "wrapper_list": "d76a0a8558f8f7835d53",
+    "wrapper_aligned": "086ef7b37f77c3724302",
+    "wrapper_expand": "7b014494a7331443bb61",
+    "wrapper_reduce": "c370708cb53ac4ba44c8",
 }
 
 

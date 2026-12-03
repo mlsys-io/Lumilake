@@ -4,6 +4,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterable
+from enum import StrEnum
 from typing import Any, NotRequired, TypedDict
 
 FAIL_KEY = "_fail"
@@ -68,11 +69,25 @@ def reject_reserved_key(
         )
 
 
+class ParseFormat(StrEnum):
+    """How a parse step reads one value: a JSON document or a regex match."""
+
+    JSON = "json"
+    REGEX = "regex"
+
+
+class ParseOnFail(StrEnum):
+    """What a parse step does with a value it cannot parse."""
+
+    MARKER = "marker"
+    RAW = "raw"
+
+
 class ParsePayload(TypedDict):
     """The JSON a ParseOp task carries: its format, policy and pattern."""
 
-    format: str
-    on_fail: str
+    format: ParseFormat
+    on_fail: ParseOnFail
     pattern: NotRequired[str]
     require: NotRequired[list[str]]
     flags: NotRequired[str]
@@ -80,12 +95,12 @@ class ParsePayload(TypedDict):
 
 def parse_row(spec: ParsePayload, text: Any) -> Any:
     """Parse one record's text by a ParseOp spec, raising ``ValueError`` on failure."""
-    if spec["format"] == "regex":
+    if ParseFormat(spec["format"]) is ParseFormat.REGEX:
         mask = 0
         for name, flag in (("i", re.IGNORECASE), ("s", re.DOTALL), ("m", re.MULTILINE)):
             if name in (spec.get("flags") or ""):
                 mask |= flag
-        match = re.compile(spec["pattern"] or "", mask).search(str(text))
+        match = re.compile(spec["pattern"], mask).search(str(text))
         if match is None:
             raise ValueError("pattern did not match")
         return match.groupdict()

@@ -18,4 +18,5 @@ carried_marker = _RUNTIME.carried_marker
 reject_reserved_key = _RUNTIME.reject_reserved_key
 materialize = _RUNTIME.materialize
 parse_row = _RUNTIME.parse_row
+ParseOnFail = _RUNTIME.ParseOnFail
 FAIL_KEY = _RUNTIME.FAIL_KEY
