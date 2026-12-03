@@ -198,11 +198,11 @@ def _literal(
 ) -> int:
     """The plan index reading a literal column's values, one per row."""
     if isinstance(column, InputOp):
-        values = ctx.inputs_dict.get(column.name)
-        if values is None:
+        if column.name not in ctx.inputs_dict:
             raise ValueError(
                 f"JoinOp '{join.id}' input '{column.id}' has no values supplied."
             )
+        values = ctx.inputs_dict[column.name].copy()
     else:
         values = column.data.copy()
     plan.append(ColumnPlanEntry(kind="literal", values=values))
