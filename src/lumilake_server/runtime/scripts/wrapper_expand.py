@@ -3,10 +3,12 @@
 import json
 
 from .preamble import (
+    ExpandOnEmpty,
     _column,
     _decode,
     _rows,
     carried_marker,
+    fail_marker,
     materialize,
     reject_reserved_key,
 )
@@ -37,11 +39,11 @@ def main(inputs):
                 f"{_NODE}: expand lambda {_FN_NAME!r} returned "
                 f"{type(values).__name__}; expected a list"
             )
-        if not values and _ON_EMPTY == "fail":
+        if not values and ExpandOnEmpty(_ON_EMPTY) is ExpandOnEmpty.FAIL:
             # An empty expansion emits a marker, not nothing at all.
             items.append(
                 {
-                    "output": {"_fail": {"op": _NODE, "reason": "empty expansion"}},
+                    "output": fail_marker(_NODE, "empty expansion"),
                     "parent": index,
                     "child": 0,
                 }

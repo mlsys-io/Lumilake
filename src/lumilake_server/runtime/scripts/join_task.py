@@ -2,10 +2,13 @@
 import json
 
 from .preamble import (
+    JoinHow,
+    OnMissing,
     _column,
     _decoded_cell,
     _decoded_rows,
     carried_marker,
+    fail_marker,
     failure_of,
 )
 
@@ -15,9 +18,9 @@ _JOIN = json.loads("__JOIN__")
 
 _NODE = _JOIN["node"]
 _BY = _JOIN["by"]
-_HOW = _JOIN["how"]
+_HOW = JoinHow(_JOIN["how"])
 _REQUIRE_MATCH = _JOIN["require_match"]
-_ON_MISSING = _JOIN["on_missing"]
+_ON_MISSING = OnMissing(_JOIN["on_missing"])
 
 
 def _named(entry):
@@ -41,7 +44,7 @@ def _key(row, where):
     """A row's join key, from its dotted key path; a row without it fails the job."""
     value = _value(row, ".".join(_BY))
     if value is None:
-        raise ValueError("{}: row has no key field {!r}".format(where, ".".join(_BY)))
+        raise ValueError(f"{where}: row has no key field {'.'.join(_BY)!r}")
     return _encoded(value, where)
 
 
@@ -66,7 +69,7 @@ def _value(row, path):
 
 def _failed(reason):
     """One marker for a row the join cannot place, naming the join and why."""
-    return {"_fail": {"op": _NODE, "reason": reason}}
+    return fail_marker(_NODE, reason)
 
 
 def _key_of(row, where):
@@ -188,12 +191,12 @@ def main(inputs):
         where = _where(_PLAN[index])
         more, more_marked = _keyed(_rows(column, where), where)
         _required(keyed, more, where)
-        if _HOW == "inner":
+        if _HOW is JoinHow.INNER:
             for key in [key for key in keyed if key not in more]:
                 del keyed[key]
                 marked.pop(key, None)
         missing = [key for key in keyed if key not in more]
-        if missing and _ON_MISSING == "fail_row":
+        if missing and _ON_MISSING is OnMissing.FAIL_ROW:
             # Only the row whose key a further input lacks becomes a marker; the other
             # rows merge as usual.
             for key in missing:
@@ -205,7 +208,7 @@ def main(inputs):
                 # further input for that key are skipped.
                 continue
             if key not in keyed:
-                if _HOW != "full":
+                if _HOW is not JoinHow.FULL:
                     continue
                 keyed[key] = more[key]
                 appended.append(key)
@@ -222,7 +225,7 @@ def main(inputs):
         more = _rows(_column(_PLAN[source_index], inputs, _decoded_cell), where)
         paired = _attach(keyed, marked, name, source_index, values, more, where)
         _required(dict.fromkeys(paired), keyed, where)
-        if _ON_MISSING == "fail_row":
+        if _ON_MISSING is OnMissing.FAIL_ROW:
             # Only a row the attach source lacks a key for becomes a marker; under
             # null_fill its field is simply left out.
             for key in keyed:

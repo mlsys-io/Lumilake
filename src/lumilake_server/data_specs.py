@@ -16,7 +16,14 @@ from pydantic import (
 )
 
 from lumilake_server.common import InputRef
-from lumilake_server.runtime.lambda_task_helpers import ParseFormat, ParseOnFail
+from lumilake_server.runtime.lambda_task_helpers import (
+    ExpandOnEmpty,
+    JoinHow,
+    OnMissing,
+    ParseFormat,
+    ParseOnFail,
+    ReduceOnFail,
+)
 from lumilake_server.utils.utils import parse_memory_to_bytes
 
 PYTHON_TASK_TYPE = "python"
@@ -49,35 +56,6 @@ class PythonMode(StrEnum):
     REDUCE = "reduce"
     JOIN = "join"
     PARSE = "parse"
-
-
-class JoinHow(StrEnum):
-    """Which keys a lowered join keeps."""
-
-    INNER = "inner"
-    LEFT = "left"
-    FULL = "full"
-
-
-class ReduceOnFail(StrEnum):
-    """What a reduce step does with a group one of whose rows failed."""
-
-    DROP_FAILED = "drop_failed"
-    FAIL_GROUP = "fail_group"
-
-
-class ExpandOnEmpty(StrEnum):
-    """What an expand step does when its input holds no rows."""
-
-    DROP = "drop"
-    FAIL = "fail"
-
-
-class OnMissing(StrEnum):
-    """What a join or lookup does with a row whose key matches nothing."""
-
-    NULL_FILL = "null_fill"
-    FAIL_ROW = "fail_row"
 
 
 class DataType(StrEnum):

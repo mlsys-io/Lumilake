@@ -3,11 +3,13 @@
 import json
 
 from .preamble import (
+    ReduceOnFail,
     _column,
     _decode,
     _rows,
     _walk_path,
     carried_marker,
+    fail_marker,
     failure_of,
     materialize,
     reject_reserved_key,
@@ -62,14 +64,12 @@ def main(inputs):
             continue
         markers = [m for m in map(carried_marker, rows) if m is not None]
         if markers:
-            if _ON_FAIL == "fail_group":
+            if ReduceOnFail(_ON_FAIL) is ReduceOnFail.FAIL_GROUP:
                 items.append({"output": markers[0]})
                 continue
             rows = [row for row in rows if carried_marker(row) is None]
             if not rows:
-                items.append(
-                    {"output": {"_fail": {"op": _NODE, "reason": "empty group"}}}
-                )
+                items.append({"output": fail_marker(_NODE, "empty group")})
                 continue
         value = fn(rows)
         reject_reserved_key(value, _NODE)

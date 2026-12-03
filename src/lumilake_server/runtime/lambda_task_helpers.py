@@ -69,6 +69,35 @@ def reject_reserved_key(
         )
 
 
+class JoinHow(StrEnum):
+    """Which keys a lowered join keeps."""
+
+    INNER = "inner"
+    LEFT = "left"
+    FULL = "full"
+
+
+class ReduceOnFail(StrEnum):
+    """What a reduce step does with a group one of whose rows failed."""
+
+    DROP_FAILED = "drop_failed"
+    FAIL_GROUP = "fail_group"
+
+
+class ExpandOnEmpty(StrEnum):
+    """What an expand step does when its input holds no rows."""
+
+    DROP = "drop"
+    FAIL = "fail"
+
+
+class OnMissing(StrEnum):
+    """What a join or lookup does with a row whose key matches nothing."""
+
+    NULL_FILL = "null_fill"
+    FAIL_ROW = "fail_row"
+
+
 class ParseFormat(StrEnum):
     """How a parse step reads one value: a JSON document or a regex match."""
 
