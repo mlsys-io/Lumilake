@@ -7,6 +7,7 @@ from typing import Any
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import (
     DataType,
+    NodeRead,
     PythonData,
     RetrievalMode,
     RetrievalParam,
@@ -23,7 +24,6 @@ from lumilake_server.ops import (
     LLMCompletionOp,
     LLMVisionOp,
     OpMessage,
-    RowwiseSeed,
     as_output,
     input_placeholder,
 )
@@ -95,7 +95,7 @@ def _python_rowwise():
             ],
             "rowwise_columns",
         ),
-        rowwise_seed=RowwiseSeed(node=explode.id, path="items.output.value"),
+        rowwise_seed=NodeRead(node=explode.id, path="items.output.value"),
         rowwise_seed_op=explode,
         config=_config(),
     )
