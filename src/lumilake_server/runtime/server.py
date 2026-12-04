@@ -1835,8 +1835,7 @@ class LumilakeServer:
                 raise ValueError(
                     "Inconsistent total_length across slices in merge group for "
                     f"{group_context}: expected={first_total_length} "
-                    f"workflow_id='{item.workflow_id}'"
-                    f" got={item.total_length}"
+                    f"workflow_id='{item.workflow_id}' got={item.total_length}"
                 )
 
         for key in sorted(varying_input_keys):
@@ -1853,8 +1852,7 @@ class LumilakeServer:
                     raise ValueError(
                         "Workflow input length mismatch for varying key "
                         f"'{key}' in {group_context}: workflow_id='{item.workflow_id}' "
-                        f"slice_length={item.slice_length}"
-                        f" input_len={value_len}"
+                        f"slice_length={item.slice_length} input_len={value_len}"
                     )
                 expected_merged_len += value_len
             if expected_merged_len > first_total_length:

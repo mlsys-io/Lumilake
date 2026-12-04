@@ -23,43 +23,19 @@ RuntimeGraphBuilder = None
 
 @dataclass(slots=True)
 class _MergeGroupWorkflow:
-    """The inputs ``LumilakeServer._merge_group_compiled_graph`` reads: which
-    request the group belongs to, the slice it is, and its compiled graph.
-    The slice's fields are read straight off the entry, as a ``WorkflowItem``
-    reads them."""
+    """One member of a merge group, read the way a ``WorkflowItem`` is: the
+    request it belongs to, the slice it is, and its compiled graph."""
 
     request_id: str
-    slice_meta: WorkflowSliceMeta
+    public_graph_name: str
+    template_hash: str
+    slice_index: int
+    slice_start: int
+    slice_length: int
+    total_length: int
     workflow_id: str
+    varying_input_keys: tuple[str, ...]
     dsl_graph: CompiledGraph
-
-    @property
-    def public_graph_name(self) -> str:
-        return self.slice_meta.public_graph_name
-
-    @property
-    def template_hash(self) -> str:
-        return self.slice_meta.template_hash
-
-    @property
-    def slice_index(self) -> int:
-        return self.slice_meta.slice_index
-
-    @property
-    def slice_start(self) -> int:
-        return self.slice_meta.slice_start
-
-    @property
-    def slice_length(self) -> int:
-        return self.slice_meta.slice_length
-
-    @property
-    def total_length(self) -> int:
-        return self.slice_meta.total_length
-
-    @property
-    def varying_input_keys(self) -> tuple[str, ...]:
-        return self.slice_meta.varying_input_keys
 
 
 _SQL_TABLE_PATTERN = re.compile(
@@ -143,8 +119,14 @@ def build_request_data_profile_tasks(
         merge_inputs = [
             _MergeGroupWorkflow(
                 request_id=request_id,
-                slice_meta=meta,
+                public_graph_name=meta.public_graph_name,
+                template_hash=meta.template_hash,
+                slice_index=meta.slice_index,
+                slice_start=meta.slice_start,
+                slice_length=meta.slice_length,
+                total_length=meta.total_length,
                 workflow_id=graph_name,
+                varying_input_keys=meta.varying_input_keys,
                 dsl_graph=compiled,
             )
             for graph_name, meta, compiled in ordered
