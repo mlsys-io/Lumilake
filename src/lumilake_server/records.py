@@ -4,7 +4,7 @@ import datetime as dt
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -27,6 +27,21 @@ JOB_STATUS_DESCRIPTION = (
     "`completed` (finished successfully), `failed` (finished with error), "
     "`cancelled` (cancelled before completion)."
 )
+
+
+class JobListItem(BaseModel):
+    """The job fields a listing row, a stored summary and a status answer share."""
+
+    job_id: str
+    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
+    submitted_at: dt.datetime
+    started_at: dt.datetime | None = None
+    finished_at: dt.datetime | None = None
+    optimization_seconds: float | None = None
+    selection_seconds: float | None = None
+    clustering_seconds: float | None = None
+    error: str | None = None
+
 
 TERMINAL_JOB_STATUSES: frozenset[JobStatus] = frozenset(
     {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
@@ -76,18 +91,11 @@ class JobRecord:
         }
 
 
-class JobSummary(BaseModel):
-    job_id: str
+class JobSummary(JobListItem):
+    """One listing row as storage keeps it, with its owner and parent."""
+
     org_id: str
     user_id: str
-    status: JobStatus
-    submitted_at: dt.datetime
-    started_at: dt.datetime | None = None
-    finished_at: dt.datetime | None = None
-    optimization_seconds: float | None = None
-    selection_seconds: float | None = None
-    clustering_seconds: float | None = None
-    error: str | None = None
     parent_job_id: str | None = None
 
     model_config = ConfigDict(extra="forbid")

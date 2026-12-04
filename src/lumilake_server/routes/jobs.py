@@ -114,6 +114,7 @@ from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     JOB_STATUS_DESCRIPTION,
     TERMINAL_JOB_STATUSES,
+    JobListItem,
     JobRecord,
     JobStatus,
 )
@@ -622,38 +623,7 @@ class JobRefPayload(BaseModel):
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
 
 
-class JobStatusPayload(BaseModel):
-    job_id: str = Field(description="Job identifier.")
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-    submitted_at: dt.datetime = Field(description="Submission timestamp.")
-    started_at: dt.datetime | None = Field(default=None, description="Start timestamp.")
-    finished_at: dt.datetime | None = Field(
-        default=None, description="Finish timestamp."
-    )
-    optimization_seconds: float | None = Field(
-        default=None,
-        description="Accumulated optimizer scheduling time in seconds.",
-    )
-    selection_seconds: float | None = Field(
-        default=None,
-        description=(
-            "Accumulated job-manager batch-selection time in seconds, excluding"
-            " the substep reported in clustering_seconds."
-        ),
-    )
-    clustering_seconds: float | None = Field(
-        default=None,
-        description=(
-            "Accumulated time in seconds spent in the policy's batch selection"
-            " when no candidate is starved, and in the starvation path's"
-            " affinity clustering when one is, attributed to this request as"
-            " its share of the batches it participated in."
-        ),
-    )
-    error: str | None = Field(
-        default=None,
-        description="Error message, if any.",
-    )
+class JobStatusPayload(JobListItem):
     parent_job_id: str | None = Field(
         default=None,
         description=(
@@ -672,18 +642,6 @@ class JobStatusPayload(BaseModel):
             "Raw per-workflow scheduler dispatch rows, one per actual dispatch."
         ),
     )
-
-
-class JobListItem(BaseModel):
-    job_id: str
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-    submitted_at: dt.datetime
-    started_at: dt.datetime | None = None
-    finished_at: dt.datetime | None = None
-    optimization_seconds: float | None = None
-    selection_seconds: float | None = None
-    clustering_seconds: float | None = None
-    error: str | None = None
 
 
 class JobListPayload(BaseModel):
