@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from lumilake_server.data_specs import DataSpecModel, parse_data_spec
 from lumilake_server.runtime.worker_capability import (
@@ -40,14 +40,13 @@ class RuntimeOp(BaseModel):
         """The fraction of a card this op's engine reserves, or ``None``."""
         return model_spec_gpu_memory_utilization(self.model_spec)
 
+    @field_serializer("data_spec")
+    def _dump_data_spec(self, data_spec: DataSpecModel) -> Any:
+        """The spec's own fields, since the field is typed as the fieldless base."""
+        return data_spec.model_dump(mode="json", exclude_none=True)
+
     def serialize(self) -> dict[str, Any]:
-        payload = self.model_dump(
-            mode="json",
-            exclude={"node_id", "data_spec"},
-            exclude_none=True,
-        )
-        payload["data_spec"] = self.data_spec.model_dump(mode="json", exclude_none=True)
-        return payload
+        return self.model_dump(mode="json", exclude={"node_id"}, exclude_none=True)
 
     @classmethod
     def deserialize(cls, node_id: str, payload: Mapping[str, Any]) -> Self:
