@@ -5,6 +5,7 @@ from typing import Any
 
 from .preamble import (
     _column,
+    decode,
     failure_of,
     materialize,
     reject_reserved_key,
@@ -18,7 +19,7 @@ _PLAN = json.loads("__PLAN__")
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     fn = materialize(_USER_CODE, _FN_NAME)
-    columns = [_column(entry, inputs, lambda v: v) for entry in _PLAN]
+    columns = [_column(entry, inputs, decode) for entry in _PLAN]
     values = fn(tuple(columns))
     # A received marker may come back decoded, so it counts as received too.
     received = tuple(value for column in columns for value in column)

@@ -4,7 +4,7 @@ from typing import Any
 
 from .preamble import (
     _column,
-    _text,
+    text,
 )
 
 _NODE = "__OP_ID__"
@@ -15,7 +15,7 @@ _TEMPLATE = "__TEMPLATE__"
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
-    columns = [_column(entry, inputs, _text) for entry in _PLAN]
+    columns = [_column(entry, inputs, text) for entry in _PLAN]
     grouped = [c for c, e in zip(columns, _PLAN) if e.get("grouped")]
     n = len(grouped[0])
     group_sizes = [len(g) for g in grouped[0]]
@@ -53,6 +53,6 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                     values[label] = col[i][j]
                 else:
                     values[label] = col[i] if len(col) == n else col[0]
-            prompt = _TEMPLATE.format_map({k: _text(v) for k, v in values.items()})
+            prompt = _TEMPLATE.format_map({k: text(v) for k, v in values.items()})
             items.append({"output": prompt, "row": i})
     return {"items": items}
