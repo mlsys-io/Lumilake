@@ -235,3 +235,28 @@ def test_a_row_lambda_takes_a_seeded_key_form() -> None:
     built = next(iter(parse_yaml_payload(payload).values()))["graph"]
     assert built[make_id("yaml_workflow", "seed", "Answer")]["fn_name"] == SEED_FN_NAME
     assert built[make_id("yaml_workflow", "lambda", "Answer__seed")]["fn_name"] == "p"
+
+
+def test_a_column_seed_on_a_lambda_is_refused() -> None:
+    """A Lambda reads its seed from a key form; a column seed naming a data
+    input would drop that column from the row, so it is refused."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Cases", "path": "items.output.case_id"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())

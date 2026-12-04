@@ -16,10 +16,15 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import ExpandOnEmpty, GpuRequest, ReduceOnFail
+from lumilake_server.data_specs import (
+    ExpandOnEmpty,
+    GpuRequest,
+    KeySeed,
+    NodeRead,
+    ReduceOnFail,
+)
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import FunctionalOp, Op, SingleDtype
-from lumilake_server.ops.seed_spec import ColumnSeed
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.utils.lambda_runtime import validate_source
 
@@ -76,7 +81,7 @@ class LambdaEntry(BaseModel):
     cache: StrictBool | None = None
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
-    seed: ColumnSeed | None = None
+    seed: KeySeed | NodeRead | None = None
 
     @field_validator("image")
     @classmethod
@@ -311,7 +316,7 @@ class LambdaOp(Op):
         by: str | None = None,
         on_fail: ReduceOnFail | None = None,
         on_empty: ExpandOnEmpty | None = None,
-        seed: ColumnSeed | None = None,
+        seed: KeySeed | NodeRead | None = None,
         clears_markers: bool = False,
     ) -> None:
         input_ops: list[Op] = [
@@ -385,7 +390,7 @@ class LambdaOp(Op):
         return self.spec.on_empty or self.ON_EMPTY_DEFAULT
 
     @property
-    def seed(self) -> ColumnSeed | None:
+    def seed(self) -> KeySeed | NodeRead | None:
         """The column a row or expand step draws each row's seed from."""
         return self.spec.seed
 

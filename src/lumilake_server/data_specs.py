@@ -183,37 +183,45 @@ class DataSpecRefs(BaseModel):
     params: list[RefTableEntry | ColumnEntry] = []
 
 
-class SeedKeyRef(NodeRead):
+class Pairing(StrEnum):
+    """Whether rows sharing a key share the seed it draws."""
+
+    UNIQUE = "unique"
+    SHARED = "shared"
+
+
+class SeedKey(NodeRead):
     """The column a key form reads each row's key from, at a named path."""
 
     path: str
 
 
-class KeyedSeedRef(BaseModel):
-    """A key-form seed an op entry carries: the ``key`` column and its pairing."""
+class KeySeed(BaseModel):
+    """A seed derived from each row's key, one per key or shared across them."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
-    key: SeedKeyRef
-    pairing: str | None = None
+    key: SeedKey
+    pairing: Pairing = Pairing.UNIQUE
 
 
 class SubgraphOpRefs(BaseModel):
     """The ref-bearing fields of one op entry, read once.
 
-    A table entry or seed that names both ``node`` and ``path`` is a reference;
-    Pydantic's smart union picks it over a plain entry. A seed without a ``path``
-    reads a whole upstream list, so it stays a plain entry. A ``seed`` or
-    ``rowwise_seed`` holding a ``key`` is a key form. Every other op key rides
-    along through ``extra="allow"`` and is dumped back unchanged.
+    A table entry, or a seed that names both ``node`` and ``path``, is a
+    reference; Pydantic's smart union picks it over a plain entry. A seed
+    without a ``path`` reads a whole upstream list, so it stays a plain entry.
+    A ``seed`` or ``rowwise_seed`` that carries a ``key`` is a key form. Every
+    other op key rides along through ``extra="allow"`` and is dumped back
+    unchanged.
     """
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
     aggregate_table: list[RefTableEntry | ColumnEntry] | None = None
     rowwise_columns: list[RefTableEntry | ColumnEntry] | None = None
-    rowwise_seed: RefTableEntry | ColumnEntry | KeyedSeedRef | None = None
-    seed: RefTableEntry | ColumnEntry | KeyedSeedRef | None = None
+    rowwise_seed: RefTableEntry | ColumnEntry | KeySeed | None = None
+    seed: RefTableEntry | ColumnEntry | KeySeed | None = None
     data_spec: DataSpecRefs | None = None
 
     def ref_entries(self) -> list[RefTableEntry]:
@@ -233,7 +241,7 @@ class SubgraphOpRefs(BaseModel):
         """Every seed a plain ``{node, path}`` carries, and every key form's key."""
         refs: list[NodeRead] = []
         for seed in (self.rowwise_seed, self.seed):
-            if isinstance(seed, KeyedSeedRef):
+            if isinstance(seed, KeySeed):
                 refs.append(seed.key)
             elif isinstance(seed, RefTableEntry):
                 refs.append(seed)

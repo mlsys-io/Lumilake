@@ -5,10 +5,10 @@ from typing import Any
 
 from lumilake_server.data_specs import (
     ColumnTable,
+    KeySeed,
     NodeColumn,
     build_column_table,
 )
-from lumilake_server.ops.seed_spec import KeySeed
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import CHAT_OP, read_seed_spec
 

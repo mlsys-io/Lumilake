@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
+    NodeRead,
     PlanKind,
     PlanRole,
     PythonData,
@@ -18,6 +19,7 @@ from lumilake_server.ops import (
     ParseOp,
 )
 from lumilake_server.ops.join_ops import JoinOp
+from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
 from lumilake_server.runtime.runtime_graph.lowering import (
@@ -109,10 +111,24 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         seed = op.seed
         if seed is None:
             return plan
+        if not isinstance(seed, NodeRead):
+            raise ValueError(
+                f"LambdaOp '{op.id}' seed is still a key form; it reaches a step"
+                " only as the column the parser lowered it to"
+            )
         seed_node = seed.node
         if seed_node not in ctx.graph_dict:
             raise ValueError(
                 f"LambdaOp '{op.id}' seed references unknown node '{seed_node}'"
+            )
+        producer = ctx.graph_dict[seed_node]
+        is_generated = (
+            isinstance(producer, LambdaOp) and producer.fn.__name__ == SEED_FN_NAME
+        )
+        if not is_generated:
+            raise ValueError(
+                f"LambdaOp '{op.id}' takes its seed from a key form, not a column;"
+                f" '{seed_node}' is a data column, so a seed there would drop it"
             )
         path = seed.path
         for index, entry in enumerate(plan):

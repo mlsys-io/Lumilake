@@ -100,8 +100,8 @@ from pydantic import (
     model_validator,
 )
 
+from ..data_specs import KeySeed, NodeRead
 from ..ops.router_ops import expand_routers
-from ..ops.seed_spec import Pairing, SeedKey
 from ..ops.spec_validation import validate_fields
 from ..ops.util_ops import CLEARS_KEY
 from . import keyed_seed
@@ -290,8 +290,8 @@ class _SeedCheckEntry(BaseModel):
     id: StrictStr
     op: StrictStr
     data: Any = None
-    seed: Any = None
-    rowwise_seed: Any = None
+    seed: KeySeed | NodeRead | None = None
+    rowwise_seed: KeySeed | NodeRead | None = None
 
 
 class _SeedCheckDocument(BaseModel):
@@ -312,27 +312,23 @@ def check_keyed_seed_duplicates(
         for entry in document.ops
         if entry.op == keyed_seed.DATA_OP and isinstance(entry.data, list)
     }
-    declared: list[tuple[str, str, SeedKey, Pairing]] = []
     for entry in document.ops:
         if entry.op == keyed_seed.LAMBDA_OP:
-            field, seed = "seed", entry.seed
+            seed = entry.seed
         elif entry.op == keyed_seed.CHAT_OP:
-            field, seed = "rowwise_seed", entry.rowwise_seed
+            seed = entry.rowwise_seed
         else:
             continue
-        if not isinstance(seed, dict) or "key" not in seed:
+        if not isinstance(seed, KeySeed):
             continue
-        key_seed = keyed_seed.read_key_seed(entry.id, entry.op, field, seed)
-        declared.append((entry.id, entry.op, key_seed.key, key_seed.pairing))
-    for op_id, op_kind, key, pairing in declared:
-        values = inputs.get(key.node, literal.get(key.node))
+        values = inputs.get(seed.key.node, literal.get(seed.key.node))
         if values is None:
             continue
         keyed_seed.check_unique(
-            op_id,
-            op_kind,
-            keyed_seed.key_cells(values, keyed_seed.key_parts(key.path)),
-            pairing,
+            entry.id,
+            entry.op,
+            keyed_seed.key_cells(values, keyed_seed.key_parts(seed.key.path)),
+            seed.pairing,
         )
 
 
