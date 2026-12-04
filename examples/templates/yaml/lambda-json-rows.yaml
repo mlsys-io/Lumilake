@@ -18,8 +18,9 @@ name: lambda-json-rows
 #     worker is needed.
 #
 # The expand output is a whole-list result per run, so every order runs in
-# one slice; ``--batch-size`` covers the input rows. The python steps fit one
-# CPU worker's session limits, which ``--cpu 1 --memory 4Gi`` asks for.
+# one slice; ``--batch-size`` covers the input rows. The default per-job
+# hardware request can exceed one CPU worker; ``--cpu 1 --memory 4Gi`` asks
+# for what these python steps need.
 #
 # Submit:
 #   lumilake job submit examples/templates/yaml/lambda-json-rows.yaml \
