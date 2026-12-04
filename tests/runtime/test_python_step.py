@@ -16,16 +16,15 @@ from lumilake_server.data_specs import (
     Message,
     PlanKind,
     PythonData,
-    PythonMode,
     build_column_table,
 )
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
-    LambdaMode,
     LambdaOp,
     LLMChatOp,
     OpMessage,
+    PythonMode,
     as_output,
     input_placeholder,
 )
@@ -297,7 +296,7 @@ def test_aligned_mode_rejects_unequal_multi_row_inputs() -> None:
         fn=lambda inputs: [
             str(inputs[0][i]) + str(inputs[1][i]) for i in range(len(inputs[0]))
         ],
-        mode=LambdaMode.ALIGNED,
+        mode=PythonMode.ALIGNED,
     )
     compiled = Graph.from_ops([as_output("out", combine)]).compile(
         A=["a1", "a2"], B=["b1", "b2", "b3"]
@@ -314,7 +313,7 @@ def test_list_mode_accepts_unequal_multi_row_inputs() -> None:
         fn=lambda inputs: [
             str(inputs[0][i]) + str(inputs[1][i]) for i in range(len(inputs[0]))
         ],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     compiled = Graph.from_ops([as_output("out", combine)]).compile(
         A=["a1", "a2"], B=["b1", "b2", "b3"]
@@ -323,9 +322,9 @@ def test_list_mode_accepts_unequal_multi_row_inputs() -> None:
     assert len(_python_nodes(graph)) == 1
 
 
-@pytest.mark.parametrize("mode", [LambdaMode.EXPAND, LambdaMode.REDUCE])
+@pytest.mark.parametrize("mode", [PythonMode.EXPAND, PythonMode.REDUCE])
 def test_expand_and_reduce_build_standalone_steps_with_their_mode(
-    mode: LambdaMode,
+    mode: PythonMode,
 ) -> None:
     """An expand or reduce LambdaOp compiles to its own python task with its mode."""
     stock = input_placeholder("Stock")
@@ -340,13 +339,13 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
         ),
     )
     llm.inputs.append(source)
-    if mode is LambdaMode.REDUCE:
+    if mode is PythonMode.REDUCE:
         reading = LambdaOp(
-            [llm], fn=lambda rows: len(rows), mode=LambdaMode.REDUCE, by="v"
+            [llm], fn=lambda rows: len(rows), mode=PythonMode.REDUCE, by="v"
         )
     else:
         reading = LambdaOp(
-            [llm], fn=lambda row: [row[0], row[0]], mode=LambdaMode.EXPAND
+            [llm], fn=lambda row: [row[0], row[0]], mode=PythonMode.EXPAND
         )
     compiled = Graph.from_ops([as_output("out", reading)]).compile(Stock=["a", "b"])
     graph = RuntimeGraphBuilder().build(compiled)
@@ -371,7 +370,7 @@ def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
     whole = LambdaOp(
         [a, b],
         fn=lambda inputs: [len(inputs[0]) + len(inputs[1])],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
         expected_runtime_s=2,
     )
     plain = LambdaOp([a, b], fn=lambda inputs: str(inputs[0]) + str(inputs[1]))
@@ -392,11 +391,11 @@ def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
 
 def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
     a = input_placeholder("A")
-    inner = LambdaOp([a], fn=lambda inputs: list(inputs[0]), mode=LambdaMode.LIST)
+    inner = LambdaOp([a], fn=lambda inputs: list(inputs[0]), mode=PythonMode.LIST)
     outer = LambdaOp(
         [inner, a],
         fn=lambda inputs: [len(inputs[0])],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
         expected_runtime_s=2,
     )
     compiled = Graph.from_ops([as_output("out", outer)]).compile(A=["a1", "a2"])

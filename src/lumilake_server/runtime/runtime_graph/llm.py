@@ -19,13 +19,13 @@ from lumilake_server.data_specs import (
     Message,
     NodeColumn,
     NodeRead,
+    PythonMode,
     TemplateOptions,
 )
 from lumilake_server.ops import (
     DataOp,
     FormatOp,
     InputOp,
-    LambdaMode,
     LambdaOp,
     LLMOp,
     MessageOp,
@@ -1163,7 +1163,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                         " through a node column (rowwise_columns / aggregate_table)"
                         " instead."
                     )
-                if op.mode is not LambdaMode.ROW:
+                if op.mode is not PythonMode.ROW:
                     raise ValueError(
                         f"LLMOp '{llm_op_id}' consumes the {op.mode.value}-mode"
                         f" LambdaOp '{op.id}' through its message chain; a list,"
