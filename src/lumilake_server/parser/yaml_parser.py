@@ -94,6 +94,7 @@ import yaml
 from ..ops.router_ops import expand_routers
 from ..ops.spec_validation import validate_fields
 from ..ops.util_ops import CLEARS_KEY
+from .common import ParsedGraphSpec
 from .common import make_id as _make_id
 from .repeat import unroll_repeats
 from .yaml_functions import WorkflowFunctions, parse_functions
@@ -101,12 +102,6 @@ from .yaml_ops.common import EmitContext, OpEntry
 from .yaml_ops.emitters import EMITTERS, op_id_prefix
 
 SUPPORTED_OPS: frozenset[str] = frozenset(EMITTERS)
-
-
-@dataclass
-class _YamlGraphSpec:
-    graph: dict[str, dict[str, Any]]
-    inputs: dict[str, list[str]]
 
 
 @dataclass
@@ -206,7 +201,7 @@ def _compile_workflow(
     scope: str,
     *,
     cleared_ids: Collection[str] = (),
-) -> _YamlGraphSpec:
+) -> ParsedGraphSpec:
     inputs_block = spec.get("inputs", {}) or {}
     ops_block = spec.get("ops", []) or []
     outputs_block = spec.get("outputs", []) or []
@@ -311,7 +306,7 @@ def _compile_workflow(
             out_dict["path"] = out.path
         graph_ops[op_id] = out_dict
 
-    return _YamlGraphSpec(graph=graph_ops, inputs=inputs)
+    return ParsedGraphSpec(graph=graph_ops, inputs=inputs)
 
 
 def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:
