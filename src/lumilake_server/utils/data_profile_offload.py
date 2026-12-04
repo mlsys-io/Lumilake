@@ -23,8 +23,10 @@ RuntimeGraphBuilder = None
 
 @dataclass(slots=True)
 class _MergeGroupWorkflow:
-    """One member of a merge group, read the way a ``WorkflowItem`` is: the
-    request it belongs to, the slice it is, and its compiled graph."""
+    """Fields read by ``LumilakeServer._merge_group_compiled_graph`` and its
+    helpers. Lets ``build_request_data_profile_tasks`` synthesize merge
+    inputs from ``(graph, slice_meta)`` entries without pulling in the full
+    ``RequestWorkflow`` type."""
 
     request_id: str
     public_graph_name: str
