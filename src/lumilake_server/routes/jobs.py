@@ -618,8 +618,8 @@ class JobRefPayload(BaseModel):
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
 
 
-class JobStatusPayload(BaseModel):
-    """A job's status and its timing fields."""
+class JobStatusFields(BaseModel):
+    """The status, timestamps, accumulated seconds and error a job row carries."""
 
     job_id: str = Field(description="Job identifier.")
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
@@ -652,6 +652,11 @@ class JobStatusPayload(BaseModel):
         default=None,
         description="Error message, if any.",
     )
+
+
+class JobStatusPayload(JobStatusFields):
+    """A job's status and its timing fields, with its dynamic-run ids."""
+
     parent_job_id: str | None = Field(
         default=None,
         description=(
@@ -672,16 +677,8 @@ class JobStatusPayload(BaseModel):
     )
 
 
-class JobListItem(BaseModel):
-    job_id: str
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-    submitted_at: dt.datetime
-    started_at: dt.datetime | None = None
-    finished_at: dt.datetime | None = None
-    optimization_seconds: float | None = None
-    selection_seconds: float | None = None
-    clustering_seconds: float | None = None
-    error: str | None = None
+class JobListItem(JobStatusFields):
+    """One job's listing row."""
 
 
 class JobListPayload(BaseModel):
@@ -793,7 +790,9 @@ def _validate_inputs_shape(data: Any) -> None:
                     )
 
 
-class JobSubmitItem(BaseModel):
+class JobWorkflowItemFields(BaseModel):
+    """The fields a submission and a preview entry share."""
+
     workflow: str = Field(
         description=(
             "Workflow JSON string. For native submissions, this should be the "
@@ -803,7 +802,6 @@ class JobSubmitItem(BaseModel):
     inputs: dict[str, list[str] | IOLocation] = Field(
         description="Input mapping from input name to list of strings or location."
     )
-    output_location: IOLocation = Field(description="Output location.")
     input_batch_size: int | None = Field(
         default=None,
         description=(
@@ -824,6 +822,26 @@ class JobSubmitItem(BaseModel):
         if not self.inputs:
             raise ValueError("inputs is required")
         return self
+
+
+class JobSubmitItem(JobWorkflowItemFields):
+    """A submission entry: the shared workflow fields plus a required output
+    location."""
+
+    output_location: IOLocation = Field(description="Output location.")
+
+
+class JobPreviewItem(JobWorkflowItemFields):
+    """Preview entry: the shared workflow fields plus an output location it
+    accepts for payload compatibility but never writes."""
+
+    output_location: IOLocation | None = Field(
+        default=None,
+        description=(
+            "Output location (accepted for payload compatibility, ignored during"
+            " preview)."
+        ),
+    )
 
 
 LUMID_JOB_BIND_SCOPE = "lumid-job:bind"
@@ -926,49 +944,6 @@ class JobSubmitRequest(BaseModel):
             " env-resolved value."
         ),
     )
-
-
-class JobPreviewItem(BaseModel):
-    """Preview entry accepting the same fields as ``JobSubmitItem``, so one
-    payload works against both ``/jobs`` and ``/jobs/preview``.
-    ``output_location`` is accepted but ignored during preview."""
-
-    workflow: str = Field(
-        description=(
-            "Workflow JSON string. For native submissions, this should be the "
-            "serialized graph only (json.dumps of graph)."
-        )
-    )
-    inputs: dict[str, list[str] | IOLocation] = Field(
-        description="Input mapping from input name to list of strings or location."
-    )
-    output_location: IOLocation | None = Field(
-        default=None,
-        description=(
-            "Output location (accepted for payload compatibility, ignored during"
-            " preview)."
-        ),
-    )
-    input_batch_size: int | None = Field(
-        default=None,
-        description=(
-            "Optional batch size for slicing list inputs. "
-            "When omitted, list inputs are sliced with batch size 1."
-        ),
-    )
-    name: str | None = Field(default=None, description="Optional workflow name.")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _check_inputs_shape(cls, data: Any) -> Any:
-        _validate_inputs_shape(data)
-        return data
-
-    @model_validator(mode="after")
-    def _validate_inputs(self) -> Self:
-        if not self.inputs:
-            raise ValueError("inputs is required")
-        return self
 
 
 class JobPreviewRequest(BaseModel):
