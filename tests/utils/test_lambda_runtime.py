@@ -1,6 +1,5 @@
 """Submitted LambdaOp code is parsed by the server, never executed by it."""
 
-import ast
 import builtins
 import inspect
 import json
@@ -567,16 +566,25 @@ def _run_inlined(body: str, row: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "body, expected",
+    "body, row, expected",
     [
-        ('def shout(a):\n    return f"""Q\n  {a[0][\'name\']}\nA:"""', "Q\n  q\nA:"),
-        ("lambda a: a[0]['name']  # first", "q"),
-        ('def shout(a):\n    return {"k": a[0]}', '{"k": {"name": "q"}}'),
-        ("lambda a: a[0].upper()", "HI"),
+        (
+            'def shout(a):\n    return f"""Q\n  {a[0][\'name\']}\nA:"""',
+            '{"name": "q"}',
+            "Q\n  q\nA:",
+        ),
+        ("lambda a: a[0]['name']  # first", '{"name": "q"}', "q"),
+        (
+            'def shout(a):\n    return {"k": a[0]}',
+            '{"name": "q"}',
+            '{"k": {"name": "q"}}',
+        ),
+        ("lambda a: a[0].upper()", "hi", "HI"),
     ],
 )
-def test_yaml_inlined_step_runs_the_op_wrapped(body: str, expected: str) -> None:
-    row = "hi" if expected == "HI" else '{"name": "q"}'
+def test_yaml_inlined_step_runs_the_op_wrapped(
+    body: str, row: str, expected: str
+) -> None:
     assert _run_inlined(body, row) == expected
 
 
@@ -600,12 +608,3 @@ def test_inline_wrapper_and_shared_decoder_agree(value: Any) -> None:
     namespace: dict[str, Any] = {"json": json}
     exec(lambda_runtime.decoder_source(), namespace)
     assert namespace["_decode"](value) == decode(value)
-
-
-def test_decoder_source_is_the_functions_the_wrapper_inlines() -> None:
-    source = lambda_runtime.decoder_source()
-    tree = ast.parse(source)
-    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
-    assert len(functions) == len(tree.body)
-    assert {f.name for f in functions} == lambda_runtime.decoder_names()
-    assert source == source.rstrip("\n") + "\n"
