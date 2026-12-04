@@ -866,7 +866,8 @@ class JobSubmitItem(JobWorkflowItemFields):
 
 class JobPreviewItem(JobWorkflowItemFields):
     """Preview entry accepting the same fields as ``JobSubmitItem``, so one
-    payload works against both ``/jobs`` and ``/jobs/preview``."""
+    payload works against both ``/jobs`` and ``/jobs/preview``.
+    ``output_location`` is accepted but ignored during preview."""
 
     pass
 
