@@ -159,9 +159,6 @@ Runnable examples live in `examples/templates/`. Each is shipped as a YAML + n8n
 - `examples/templates/yaml/trading-agent.yaml` + `examples/templates/n8n/trading-agent.json`
 - `examples/templates/yaml/agent-retrieval.yaml` + `examples/templates/n8n/agent-retrieval.json`
 - `examples/templates/yaml/image-generation.yaml` + `examples/templates/n8n/image-generation.json`
-
-CPU-only examples that name no model:
-
-- `examples/templates/yaml/lambda-json-rows.yaml`: a JSON-text column read by a row-mode and an expand-mode `LambdaOp`, whose functions read fields of the decoded object.
+- `examples/templates/yaml/lambda-json-rows.yaml` + `examples/templates/n8n/lambda-json-rows.json`
 
 Use `lumilake job preview examples/templates/yaml/trading-agent.yaml --format yaml --input Stock=NVDA` to validate and inspect a YAML schedule without dispatching runtime work. Add `--optimizer <name>` to preview with a specific optimizer instead of the server default.

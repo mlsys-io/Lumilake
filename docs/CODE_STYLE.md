@@ -63,7 +63,7 @@ This guide collects rules agents and contributors should apply before editing so
 
 - Default unit validation is `uv run pytest tests/`. CI also collects coverage via `pytest-cov` against the SDK, CLI, deploy, hook, and server packages.
 - When changing runtime behavior, add or update a focused test in the same PR.
-- Tests assert behaviour. Never pin a raw digest, hash or golden snapshot of generated output or serialized specs: every behaviour change would have to rewrite it.
+- Tests assert behaviour. Never pin a raw digest or golden snapshot of generated output or serialized specs.
 - Do not ignore failing checks. A red test on `main` is a CI gap to close, not a reason to skip validation.
 
 ## Git Hygiene
