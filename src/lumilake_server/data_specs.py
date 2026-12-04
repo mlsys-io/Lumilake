@@ -35,8 +35,9 @@ PYTHON_TASK_TYPE = "python"
 RETRIEVAL_TASK_TYPE = "data_retrieval"
 PROFILE_TASK_TYPE = "data_profiling"
 GPU_TYPE_WILDCARDS = frozenset({"any", "auto", "*"})
-JOIN_KEY_PATH_RE = re.compile(r"^\w+(\.\w+)*$")
 """``GpuRequest.type`` values that place no type constraint."""
+JOIN_KEY_PATH_RE = re.compile(r"^\w+(\.\w+)*$")
+"""A join key: a dotted path of word segments."""
 
 MODEL_TASK_TYPES = frozenset(
     {"inference", "diffusion", "embedding", "classification", "omni_text2image", "api"}
@@ -407,13 +408,11 @@ class ParseSpec(DataSpecModel):
     """A `ParseOp` entry: the format, its pattern or required keys, and the
     failure policy. Every source of the op builds this one model."""
 
-    model_config = ConfigDict(extra="forbid")
-
     format: ParseFormat = ParseFormat.JSON
     on_fail: ParseOnFail = ParseOnFail.MARKER
-    pattern: str | None = None
-    require: list[str] | None = None
-    flags: str | None = None
+    pattern: StrictStr | None = None
+    require: list[StrictStr] | None = None
+    flags: StrictStr | None = None
 
     @field_validator("require")
     @classmethod
