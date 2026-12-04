@@ -71,22 +71,6 @@ class OpEntry(BaseModel):
             entry_fields["code"] = self.code
         return entry_fields
 
-    @classmethod
-    def from_entry(
-        cls, id: str, op: str, inputs: list[str], fields: dict[str, Any]
-    ) -> Self:
-        """One entry the server itself queues, with its op fields as written."""
-        return cls(
-            id=id,
-            op=op,
-            inputs=inputs,
-            **{
-                key: value
-                for key, value in fields.items()
-                if key not in cls.model_fields
-            },
-        )
-
 
 @dataclass
 class EmitContext:
