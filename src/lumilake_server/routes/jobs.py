@@ -2996,7 +2996,7 @@ async def preview_job(
             "`n8n` (n8n workflow payload), `yaml` (Lumilake YAML workflow)."
         ),
     ),
-) -> dict[str, Any]:
+) -> OkResponse[JobPreviewPayload]:
     hook_logger = request.app.state.logger
     await require_permission(
         principal, ResourceKind.JOB, None, ResourceAction.WRITE, hook_logger
@@ -3235,19 +3235,7 @@ async def preview_job(
         for key in preview_task_keys:
             data_profile_registry.pop(key, None)
 
-    return {
-        "ok": True,
-        "data": {
-            "request_id": preview.request_id,
-            "selected_workers": preview.selected_workers,
-            "worker_assignment": preview.worker_assignment,
-            "runtime_graph_node_counts": preview.runtime_graph_node_counts,
-            "merged_runtime_node_count": preview.merged_runtime_node_count,
-            "selection_seconds": preview.selection_seconds,
-            "clustering_seconds": preview.clustering_seconds,
-            "optimization_seconds": preview.optimization_seconds,
-        },
-    }
+    return OkResponse[JobPreviewPayload](ok=True, data=preview)
 
 
 @router.post(
