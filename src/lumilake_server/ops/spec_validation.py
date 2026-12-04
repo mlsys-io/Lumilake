@@ -6,8 +6,24 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_core import ErrorDetails
 
 
+def _format(errors: list[ErrorDetails], names: dict[str, str] | None) -> str:
+    """Errors as one message, each naming its field."""
+    parts: list[str] = []
+    for error in errors:
+        message = error["msg"].removeprefix("Value error, ")
+        field = ".".join(str(loc) for loc in error["loc"])
+        field = names[field] if names is not None and field in names else field
+        parts.append(f"{field}: {message}" if field else message)
+    return "; ".join(parts)
+
+
 def _best_branch(errors: list[ErrorDetails]) -> list[ErrorDetails]:
-    """The errors of the union branch that fits best, or all when not a union."""
+    """The one union branch that fits best, as errors rooted at the user's field.
+
+    A ``TypeAdapter`` union puts the branch class in ``loc[0]``; the branch with
+    the fewest errors is the one the input meant, so only its errors are kept,
+    with the class dropped so each names the field the user wrote.
+    """
     grouped: dict[str, list[ErrorDetails]] = {}
     for error in errors:
         if not error["loc"]:
@@ -17,17 +33,6 @@ def _best_branch(errors: list[ErrorDetails]) -> list[ErrorDetails]:
         return errors
     best = min(grouped.values(), key=len)
     return [{**error, "loc": error["loc"][1:] or error["loc"]} for error in best]
-
-
-def _refusal(exc: ValidationError, where: str, names: dict[str, str] | None) -> str:
-    """One validation's errors as a single message naming each field."""
-    parts: list[str] = []
-    for error in _best_branch(exc.errors()):
-        message = error["msg"].removeprefix("Value error, ")
-        field = ".".join(str(loc) for loc in error["loc"])
-        field = names[field] if names is not None and field in names else field
-        parts.append(f"{field}: {message}" if field else message)
-    return f"{where}: {'; '.join(parts)}"
 
 
 def validate_fields[SpecT: BaseModel](
@@ -40,7 +45,7 @@ def validate_fields[SpecT: BaseModel](
     try:
         return model.model_validate(fields)
     except ValidationError as exc:
-        raise ValueError(_refusal(exc, where, names)) from exc
+        raise ValueError(f"{where}: {_format(exc.errors(), names)}") from exc
 
 
 def validate_union[SpecT](
@@ -53,4 +58,6 @@ def validate_union[SpecT](
     try:
         return adapter.validate_python(fields)
     except ValidationError as exc:
-        raise ValueError(_refusal(exc, where, names)) from exc
+        raise ValueError(
+            f"{where}: {_format(_best_branch(exc.errors()), names)}"
+        ) from exc
