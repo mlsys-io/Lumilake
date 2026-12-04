@@ -148,11 +148,6 @@ class RuntimeGraph(BaseModel):
         }
         return redact_sensitive(payload)
 
-    @classmethod
-    def deserialize(cls, payload: Mapping[str, Any]) -> Self:
-        """Build the graph from its serialized payload, validating every node."""
-        return cls.model_validate(payload)
-
     def to_flowmesh_nodes(self) -> list[dict[str, Any]]:
         # ``RuntimeOp.dependencies`` may reference DSL op ids that aren't
         # materialized as runtime/FlowMesh nodes (e.g. an ``InputOp``
