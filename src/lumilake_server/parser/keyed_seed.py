@@ -289,11 +289,24 @@ class NativeSeedOp(BaseModel):
 
     def key_seed(self) -> tuple[str, KeySeed] | None:
         """This op's key form with the field it sits in, or ``None`` for none."""
-        field = SEED_FIELDS.get(self.op) if self.op is not None else None
-        seed = self.seed if field == "seed" else self.rowwise_seed
-        if field is None or not isinstance(seed, KeySeed):
-            return None
-        return field, seed
+        return key_seed_of(self.op, self.seed, self.rowwise_seed)
+
+
+def key_seed_of(
+    op: str | None,
+    seed: KeySeed | NodeRead | None,
+    rowwise_seed: KeySeed | NodeRead | None,
+) -> tuple[str, KeySeed] | None:
+    """The key form one op entry carries in its seed field, or ``None`` for none.
+
+    A LambdaOp keeps its seed in ``seed`` and a chat op in ``rowwise_seed``;
+    either field holds a column read when the entry is not a key form.
+    """
+    field = SEED_FIELDS.get(op) if op is not None else None
+    if field is None:
+        return None
+    carried = seed if field == "seed" else rowwise_seed
+    return (field, carried) if isinstance(carried, KeySeed) else None
 
 
 def rewrite_native_keys(

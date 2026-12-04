@@ -313,14 +313,10 @@ def check_keyed_seed_duplicates(
         if entry.op == keyed_seed.DATA_OP and isinstance(entry.data, list)
     }
     for entry in document.ops:
-        if entry.op == keyed_seed.LAMBDA_OP:
-            seed = entry.seed
-        elif entry.op == keyed_seed.CHAT_OP:
-            seed = entry.rowwise_seed
-        else:
+        keyed = keyed_seed.key_seed_of(entry.op, entry.seed, entry.rowwise_seed)
+        if keyed is None:
             continue
-        if not isinstance(seed, KeySeed):
-            continue
+        _field, seed = keyed
         values = inputs.get(seed.key.node, literal.get(seed.key.node))
         if values is None:
             continue
