@@ -139,6 +139,7 @@ from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import DBLocation, IOLocation, LocationType, S3Location
+from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.schemas.progress import (
     JobProgress,
     ProgressDetails,
@@ -970,39 +971,6 @@ class JobPreviewRequest(BaseModel):
             "Accepted for payload compatibility; ignored during preview, which reads"
             " with the server's data token."
         ),
-    )
-
-
-class JobPreviewPayload(BaseModel):
-    request_id: str = Field(description="Preview request identifier.")
-    selected_workers: list[str] = Field(
-        description="Workers selected for schedule generation."
-    )
-    worker_assignment: dict[str, list[str]] = Field(
-        description="Generated schedule mapping of worker to node execution order."
-    )
-    runtime_graph_node_counts: dict[str, int] = Field(
-        description="Per-graph runtime node counts before merge optimization."
-    )
-    merged_runtime_node_count: int = Field(
-        description="Merged runtime node count used by optimizer."
-    )
-    selection_seconds: float = Field(
-        description=(
-            "Wall-clock seconds spent inside the transient job manager's"
-            " batch-selection path (excluding the substep reported in"
-            " clustering_seconds)."
-        ),
-    )
-    clustering_seconds: float = Field(
-        description=(
-            "Wall-clock seconds spent in the policy's batch selection when no"
-            " candidate is starved, and in the starvation path's affinity"
-            " clustering when one is, during the transient batch selection."
-        ),
-    )
-    optimization_seconds: float = Field(
-        description="Wall-clock seconds spent in optimizer.generate_schedule.",
     )
 
 
@@ -3344,7 +3312,7 @@ async def preview_job(
         "data": {
             "request_id": preview.request_id,
             "selected_workers": preview.selected_workers,
-            "worker_assignment": preview.schedule.worker_assignment,
+            "worker_assignment": preview.worker_assignment,
             "runtime_graph_node_counts": preview.runtime_graph_node_counts,
             "merged_runtime_node_count": preview.merged_runtime_node_count,
             "selection_seconds": preview.selection_seconds,

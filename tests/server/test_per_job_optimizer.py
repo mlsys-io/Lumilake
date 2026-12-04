@@ -26,9 +26,8 @@ from lumilake_server.routes.jobs import (
     _validate_optimizer_type,
 )
 from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS
-from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, LumilakeRequestConfig
-from lumilake_server.runtime.server import SchedulePreview
+from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
 # ---------------------------------------------------------------------------
@@ -152,15 +151,14 @@ class _FakePreviewServer:
         data_profile_results: dict[str, list[dict[str, Any]]] | None = None,
         data_profile_sources: dict[str, list[Any]] | None = None,
         config: LumilakeRequestConfig | None = None,
-    ) -> SchedulePreview:
+    ) -> JobPreviewPayload:
         self._capture.config = config
-        return SchedulePreview(
+        return JobPreviewPayload(
             request_id=request_id or "preview-test",
             selected_workers=[],
-            worker_profiles={},
+            worker_assignment={},
             runtime_graph_node_counts={},
             merged_runtime_node_count=0,
-            schedule=Schedule(worker_assignment={}),
             selection_seconds=0.0,
             clustering_seconds=0.0,
             optimization_seconds=0.0,
