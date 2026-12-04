@@ -6,8 +6,10 @@ from typing import Any
 
 import pytest
 from fastapi import FastAPI
+from pydantic import ValidationError
 
 from lumilake_server.routes import optimizer as optimizer_routes
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
 def _resolve(spec: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
@@ -46,3 +48,10 @@ def test_published_node_data_spec_is_an_open_object(
     graph = _resolve(spec, request["properties"]["graph"])
     node = _resolve(spec, graph["properties"]["nodes"]["additionalProperties"])
     assert node["properties"]["data_spec"] == {"type": "object"}
+    assert "data_spec" not in node["required"]
+
+
+def test_in_process_data_spec_is_required() -> None:
+    payload = {"node_id": "n1", "task_type": "python", "backend": "python"}
+    with pytest.raises(ValidationError, match="data_spec"):
+        RuntimeOp.model_validate({**payload, "model": ""})

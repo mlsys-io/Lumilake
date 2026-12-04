@@ -15,7 +15,7 @@ from lumilake_hook import (
     GpuDevice,
     WorkerProfile,
 )
-from lumilake_server.data_specs import ColumnPlanEntry, PlanKind, PythonData
+from lumilake_server.data_specs import ColumnPlanEntry, EmptyData, PlanKind, PythonData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, as_output, input_placeholder
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
@@ -287,6 +287,7 @@ def _op(node_id: str, task_type: str, model: str | None = "") -> RuntimeOp:
         task_type=task_type,
         backend="vllm",
         model=model or "",
+        data_spec=EmptyData(),
     )
 
 

@@ -10,10 +10,18 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from lumilake_server.data_specs import DataSpecModel, EmptyData, parse_data_spec
+from lumilake_server.data_specs import DataSpecModel, parse_data_spec
 from lumilake_server.runtime.worker_capability import (
     model_spec_gpu_memory_utilization,
 )
+
+
+def _published_op_schema(schema: dict[str, Any], _model: type[BaseModel]) -> None:
+    """A boundary payload may leave ``data_spec`` out; the graph fills it from
+    the task type, so the published node keeps it optional."""
+    required = schema.get("required")
+    if required is not None and "data_spec" in required:
+        required.remove("data_spec")
 
 
 class RuntimeOp(BaseModel):
@@ -21,15 +29,15 @@ class RuntimeOp(BaseModel):
     typed spec it carries. The graph holds the node id as its dict key, so a
     serialized op leaves ``node_id`` out."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", json_schema_extra=_published_op_schema
+    )
 
     node_id: SkipJsonSchema[str] = Field(exclude=True)
     task_type: str
     backend: str
     model: str
-    data_spec: Annotated[DataSpecModel, WithJsonSchema({"type": "object"})] = Field(
-        default_factory=EmptyData
-    )
+    data_spec: Annotated[DataSpecModel, WithJsonSchema({"type": "object"})]
     model_spec: dict[str, Any] = Field(default_factory=dict)
     inference_spec: dict[str, Any] = Field(default_factory=dict)
     api_spec: dict[str, Any] = Field(default_factory=dict)
