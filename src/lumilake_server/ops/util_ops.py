@@ -134,7 +134,9 @@ class LambdaSpec(LambdaEntry):
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    clears_markers: StrictBool | None = Field(default=None, alias="_clears_markers")
+    clears_markers: StrictBool = Field(
+        default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
+    )
 
 
 def build_lambda_spec(
@@ -310,7 +312,7 @@ class LambdaOp(Op):
                 "cache": cache,
                 "on_fail": on_fail,
                 "on_empty": on_empty,
-                CLEARS_KEY: clears_markers or None,
+                CLEARS_KEY: clears_markers,
             },
             "LambdaOp",
         )
@@ -361,7 +363,7 @@ class LambdaOp(Op):
     @property
     def clears_markers(self) -> bool:
         """Parser-owned: set on generated router branches, never a workflow field."""
-        return bool(self.spec.clears_markers)
+        return self.spec.clears_markers
 
     @property
     def takes_whole_columns(self) -> bool:
@@ -399,7 +401,7 @@ class LambdaOp(Op):
             sample_value=data.get("sample_value"),
             on_fail=spec.on_fail,
             on_empty=spec.on_empty,
-            clears_markers=bool(spec.clears_markers),
+            clears_markers=spec.clears_markers,
         )
         return op
 
