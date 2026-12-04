@@ -9,6 +9,7 @@ from support.retrieval import retrieval_op
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig, Message
 from lumilake_server.data_specs import (
+    DataType,
     EmptyData,
     FormatConfig,
     GraphTemplate,
@@ -2281,7 +2282,7 @@ def test_row_fanned_api_nodes_distinguished_by_api_spec_in_dedupe() -> None:
     the optimizer's dedupe pass when their api_spec differs - dedupe must key
     on api_spec, not just data_spec."""
     shared_data_spec = GraphTemplateData(
-        type="graph_template",
+        type=DataType.GRAPH_TEMPLATE,
         template=GraphTemplate(
             name="format", options=TemplateOptions(format=FormatConfig())
         ),

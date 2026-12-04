@@ -8,7 +8,12 @@ from support.worker_profiles import worker_profile
 
 from lumilake import envs
 from lumilake_hook import WorkerProfile
-from lumilake_server.data_specs import PythonData, RetrievalData
+from lumilake_server.data_specs import (
+    DataType,
+    PythonData,
+    RetrievalData,
+    RetrievalMode,
+)
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.protocol import HardwareRequirements
 from lumilake_server.runtime.worker_capability import SessionLane
@@ -187,7 +192,7 @@ class _CpuOnlyBatchJobManager:
             cpu_node = SimpleNamespace(
                 backend="data_retrieval",
                 task_type="data_retrieval",
-                data_spec=RetrievalData(type="lumid", mode="sql"),
+                data_spec=RetrievalData(type=DataType.LUMID, mode=RetrievalMode.SQL),
             )
             selection = SimpleNamespace(
                 config=SimpleNamespace(hardware_requirements=None),
@@ -360,7 +365,7 @@ class _RecordingJobManager:
         cpu_node = SimpleNamespace(
             backend="data_retrieval",
             task_type="data_retrieval",
-            data_spec=RetrievalData(type="lumid", mode="sql"),
+            data_spec=RetrievalData(type=DataType.LUMID, mode=RetrievalMode.SQL),
         )
         selection = SimpleNamespace(
             config=SimpleNamespace(hardware_requirements=None),
@@ -608,7 +613,7 @@ class _GpuThenCpuJobManager:
         cpu_node = SimpleNamespace(
             backend="data_retrieval",
             task_type="data_retrieval",
-            data_spec=RetrievalData(type="lumid", mode="sql"),
+            data_spec=RetrievalData(type=DataType.LUMID, mode=RetrievalMode.SQL),
         )
         selection = SimpleNamespace(
             config=SimpleNamespace(hardware_requirements=None),

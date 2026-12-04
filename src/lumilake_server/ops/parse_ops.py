@@ -1,7 +1,7 @@
 """The ``ParseOp``: parse one value per row, marking a row it cannot parse."""
 
 import re
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -11,13 +11,11 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import ParseDescription
-from lumilake_server.ops.data_ops import DataOp
+from lumilake_server.data_specs import ParseDescription, ParseFormat, ParseOnFail
 from lumilake_server.ops.ops import FunctionalOp, Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 PARSE_OP = "ParseOp"
-MARKER: Literal["marker", "raw"] = "marker"
 FLAGS = "ism"
 
 
@@ -26,8 +24,8 @@ class ParseSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    format: Literal["json", "regex"] = "json"
-    on_fail: Literal["marker", "raw"] = MARKER
+    format: ParseFormat = ParseFormat.JSON
+    on_fail: ParseOnFail = ParseOnFail.MARKER
     pattern: StrictStr | None = None
     require: list[StrictStr] | None = None
     flags: StrictStr | None = None
@@ -48,7 +46,7 @@ class ParseSpec(BaseModel):
 
     @model_validator(mode="after")
     def _format_fields(self) -> Self:
-        if self.format == "json":
+        if self.format is ParseFormat.JSON:
             if self.pattern is not None:
                 raise ValueError("takes 'pattern' only with format: regex")
             if self.flags:
@@ -80,20 +78,11 @@ class ParseOp(FunctionalOp):
 
     spec: ParseSpec
 
-    def __init__(self, inputs: list[str] | list[Op] | Op, spec: ParseSpec) -> None:
-        if isinstance(inputs, (Op, str)):
-            inputs = [inputs]
-        if len(inputs) != 1:
-            raise ValueError(f"ParseOp takes exactly one input, got {len(inputs)}")
-        input_ops = [
-            (
-                inp
-                if isinstance(inp, Op)
-                else DataOp([inp] if isinstance(inp, str) else inp)
-            )
-            for inp in inputs
-        ]
-        super().__init__(input_ops)
+    def __init__(self, inputs: list[Op] | Op, spec: ParseSpec) -> None:
+        entries = [inputs] if isinstance(inputs, Op) else inputs
+        if len(entries) != 1:
+            raise ValueError(f"ParseOp takes exactly one input, got {len(entries)}")
+        super().__init__(entries)
         self.spec = spec
 
     @property
@@ -103,7 +92,7 @@ class ParseOp(FunctionalOp):
     @property
     def emits_markers(self) -> bool:
         """Whether an unparsable row becomes a failed-record marker."""
-        return self.spec.on_fail == MARKER
+        return self.spec.on_fail is ParseOnFail.MARKER
 
     @property
     def parse_spec(self) -> ParseDescription:
@@ -120,5 +109,5 @@ class ParseOp(FunctionalOp):
         return cls([other_ops[inp] for inp in data["_inputs"]], spec)
 
 
-def parse_op(inputs: list[str] | list[Op] | Op, spec: ParseSpec) -> ParseOp:
+def parse_op(inputs: list[Op] | Op, spec: ParseSpec) -> ParseOp:
     return ParseOp(inputs, spec)

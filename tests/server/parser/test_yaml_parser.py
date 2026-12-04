@@ -700,10 +700,33 @@ def test_lambda_op_gpu_request_round_trips_and_rejects_a_bad_count() -> None:
     graph = Graph.from_json(specs["lambda_gpu"]["graph"])
     (op,) = [op for op in graph.iter_ops() if isinstance(op, LambdaOp)]
     assert op.gpu == GpuRequest(count=1, memory="24Gi")
-    with pytest.raises(ValueError, match="'gpu' is invalid"):
+    with pytest.raises(ValueError, match="gpu.count: Input should be greater"):
         parse_yaml_payload(_gpu_lambda_yaml("{count: 0}"))
-    with pytest.raises(ValueError, match="'gpu' is invalid"):
+    with pytest.raises(ValueError, match="gpu.memory: String should match"):
         parse_yaml_payload(_gpu_lambda_yaml("{count: 1, memory: 24G}"))
+
+
+def test_lambda_entry_refuses_a_key_it_does_not_name() -> None:
+    """A LambdaOp entry is closed: a misspelt or parser-owned key is refused and
+    the error names it, rather than the field being dropped."""
+    payload = textwrap.dedent("""
+        name: lambda_typo
+        inputs:
+          stock: ["NVDA"]
+        ops:
+          - id: l
+            op: LambdaOp
+            inputs: [stock]
+            fn_name: f
+            code: |
+              def f(inputs):
+                  return inputs[0]
+            row: x
+        outputs:
+          - {name: out, ref: l}
+        """)
+    with pytest.raises(ValueError, match="row: Extra inputs are not permitted"):
+        parse_yaml_payload(payload)
 
 
 def test_column_without_data_or_node_names_the_field() -> None:

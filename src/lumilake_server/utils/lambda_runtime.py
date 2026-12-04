@@ -1,14 +1,12 @@
 """The LambdaOp function contract: source validation and the function namespace.
 
-A LambdaOp function takes one argument, its row as a tuple of decoded values,
-and returns a string; a non-string return is archived as its JSON text. JSON
-object or array text arrives as the object or list it holds, and a serialized
-table as its rows. The function is written as a lambda, or as module source
-that defines a one-parameter ``def`` named by ``fn_name``, optionally after
-imports, constants and helpers. It sees a fixed namespace: a small set of
-builtins plus ``json``, ``re``, ``math``, ``np`` and ``pd``
-(``np``/``pd`` imported only when the code names them), and it may ``import``
-any module the container image provides.
+A LambdaOp function takes its row as a tuple of decoded values, and a seeded
+one also takes that row's seed, and it returns a string; a non-string return is
+archived as its JSON text. JSON object or array text arrives as the object or
+list it holds, and a serialized table as its rows. The function is written as a
+lambda, or as module source that defines a ``def`` of one parameter, or two when
+seeded, named by ``fn_name``, optionally after imports, constants and helpers.
+It may ``import`` any module the container image provides.
 
 The namespace fixes what names resolve; it is not a security boundary, because
 the object graph reaches every class without a single builtin. Caller-supplied
@@ -31,12 +29,14 @@ the server validates against.
 
 import ast
 import builtins
+import importlib.resources
 import json
 import math
 import re
 import symtable
 import types
 from collections.abc import Callable
+from functools import cache
 from typing import Any
 
 _SAFE_BUILTIN_BASE_NAMES = (
@@ -102,59 +102,56 @@ NAMESPACE_GLOBAL_NAMES = frozenset(("json", "re", "math", "Message", "ops"))
 
 _SOURCE_NAME = "<lambda_op>"
 
-# The same decode as ``lambda_task_helpers``, in the form FlowMesh's inline namespace
-# can evaluate; a test pins the two decoders to agree.
-DECODER_SOURCE = """\
-def _serialized_table(value):
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except:
-            return None
-    if (
-        isinstance(value, dict)
-        and list(value) == ["df"]
-        and isinstance(value["df"], str)
-    ):
-        try:
-            table = json.loads(value["df"])
-        except:
-            return None
-        if isinstance(table, dict):
-            return table
-    return None
+LAMBDA_NAME = "<lambda>"
+"""The ``__name__`` a lambda expression carries; source names come from ``def``."""
+
+_INLINE_ENTRY_NAME = "adapt"
+"""The function name the FlowMesh worker calls in an inlined step."""
+
+_INLINE_EXPRESSION_NAME = "_op"
+"""The name an inlined lambda-expression source binds."""
+
+_DECODE_NAME = "_decode"
+"""The decoder module's function that decodes one value before the call."""
 
 
-def _table_rows(table):
-    rows = {}
-    for name, column in table.items():
-        if isinstance(column, dict):
-            for index, value in column.items():
-                rows.setdefault(index, {})[name] = value
-    try:
-        indexes = sorted(rows, key=int)
-    except:
-        indexes = list(rows)
-    return [rows[index] for index in indexes]
+@cache
+def _inline_decoder_source() -> str:
+    """The decoder module's text, read so lint reaches the same source."""
+    return (
+        importlib.resources.files("lumilake_server.utils")
+        .joinpath("inline_decoder.py")
+        .read_text(encoding="utf-8")
+    )
 
 
-def _decode(value):
-    if isinstance(value, str):
-        try:
-            decoded = json.loads(value)
-        except:
-            return value
-        if isinstance(decoded, (dict, list)):
-            return _decode(decoded)
-        return value
-    if isinstance(value, dict):
-        table = _serialized_table(value)
-        if table is None and "table" in value:
-            table = _serialized_table(value["table"])
-        if table is not None:
-            return _table_rows(table)
-    return value
-"""
+@cache
+def _decoder_functions() -> tuple[ast.FunctionDef, ...]:
+    """The decoder module's top-level functions, parsed for their names."""
+    text = _inline_decoder_source()
+    return tuple(
+        node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef)
+    )
+
+
+def decoder_names() -> set[str]:
+    """The names the embedded decoder source binds."""
+    return {node.name for node in _decoder_functions()}
+
+
+@cache
+def decoder_source() -> str:
+    """The inline decode functions, read from their module so lint reaches them.
+
+    The module's own imports and docstring stay out: the wrapper runs in a
+    namespace that already binds ``json`` and has no import statement. Two
+    blank lines separate the functions and one newline ends the source.
+    """
+    text = _inline_decoder_source()
+    functions = "\n\n\n".join(
+        ast.get_source_segment(text, node) or "" for node in _decoder_functions()
+    )
+    return functions + "\n"
 
 
 def _top_level_bindings(code: str) -> set[str]:
@@ -172,27 +169,27 @@ def inline_lambda_source(code: str, fn_name: str) -> str:
     src = code.strip()
     tree = _parse(src)
     if isinstance(tree, ast.Expression):
-        src = f"_op = (\n{src}\n)"
-        globals_ = {"_op"}
-        call = "_op(row)"
+        src = f"{_INLINE_EXPRESSION_NAME} = (\n{src}\n)"
+        globals_ = {_INLINE_EXPRESSION_NAME}
+        call = f"{_INLINE_EXPRESSION_NAME}(row)"
     else:
         globals_ = _top_level_bindings(src)
         call = f"{fn_name}(row)"
-    globals_ |= {"_decode", "_serialized_table", "_table_rows"}
+    globals_ |= decoder_names()
     return (
         "global " + ", ".join(sorted(globals_)) + "\n"
-        "def adapt(args):\n"
-        "    row = tuple(_decode(v) for v in args)\n"
+        f"def {_INLINE_ENTRY_NAME}(args):\n"
+        f"    row = tuple({_DECODE_NAME}(v) for v in args)\n"
         f"    value = {call}\n"
         "    return value if isinstance(value, str) else json.dumps(value)\n"
-        "\n\n" + DECODER_SOURCE + "\n\n" + src + "\n"
+        "\n\n" + decoder_source() + "\n\n" + src + "\n"
     )
 
 
 def callable_source(fn: Callable[..., Any], code: str) -> str:
     """The function source behind an SDK callable, or ``""`` when unreadable."""
     stripped = code.strip()
-    if fn.__name__ != "<lambda>":
+    if fn.__name__ != LAMBDA_NAME:
         return stripped
     try:
         tree = ast.parse(stripped, mode="exec")
@@ -300,7 +297,7 @@ def _check_lambda(tree: ast.Expression, params: int = 1) -> str:
     if not isinstance(tree.body, ast.Lambda):
         raise ValueError("LambdaOp code is not a lambda expression")
     _check_params(tree.body.args, params)
-    return "<lambda>"
+    return LAMBDA_NAME
 
 
 def _check_def(stmt: ast.FunctionDef, params: int = 1) -> str:
@@ -423,7 +420,7 @@ def validate_inline_source(code: str, fn_name: str | None = None) -> str:
             " own python task"
         )
     top_level = _top_level_bindings(code)
-    collisions = sorted(top_level & _INLINE_WRAPPER_NAMES)
+    collisions = sorted(top_level & _inline_names())
     if collisions:
         raise ValueError(
             f"it binds {collisions[0]!r}, which a LambdaOp that feeds an LLM cannot use"
@@ -434,19 +431,15 @@ def validate_inline_source(code: str, fn_name: str | None = None) -> str:
     return name
 
 
+@cache
 def _inline_names() -> frozenset[str]:
-    """The names the inline wrapper binds around the op's code."""
-    tree = ast.parse(DECODER_SOURCE)
-    return frozenset(
-        (
-            "adapt",
-            "_op",
-            *(f.name for f in tree.body if isinstance(f, ast.FunctionDef)),
-        )
-    )
+    """The names the inline wrapper binds around the op's code.
 
-
-_INLINE_WRAPPER_NAMES = _inline_names()
+    Computed when used, never at module load: the worker loads this module with
+    no ``lumilake_server`` package, so reading the decoder module there would
+    fail. The server calls it through ``validate_inline_source``.
+    """
+    return frozenset({_INLINE_ENTRY_NAME, _INLINE_EXPRESSION_NAME} | decoder_names())
 
 
 def materialize(

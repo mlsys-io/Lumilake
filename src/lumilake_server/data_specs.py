@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping
 from enum import Enum, StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar
 
 from pydantic import (
     BaseModel,
@@ -12,9 +12,18 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     field_serializer,
+    field_validator,
 )
 
 from lumilake_server.common import InputRef
+from lumilake_server.runtime.lambda_task_helpers import (
+    ExpandOnEmpty,
+    JoinHow,
+    OnMissing,
+    ParseFormat,
+    ParseOnFail,
+    ReduceOnFail,
+)
 from lumilake_server.utils.utils import parse_memory_to_bytes
 
 PYTHON_TASK_TYPE = "python"
@@ -49,22 +58,43 @@ class PythonMode(StrEnum):
     PARSE = "parse"
 
 
-class JoinHow(StrEnum):
-    """Which keys a lowered join keeps."""
-
-    INNER = "inner"
-    LEFT = "left"
-    FULL = "full"
-
-
 class PlanRole(StrEnum):
     """A plan entry's extra meaning beside the data it carries."""
 
     SEED = "seed"
 
 
-ReduceOnFail = Literal["drop_failed", "fail_group"]
-ExpandOnEmpty = Literal["drop", "fail"]
+class DataType(StrEnum):
+    """The wire ``type`` of a data spec."""
+
+    LIST = "list"
+    DATAFRAME = "dataframe"
+    GRAPH_TEMPLATE = "graph_template"
+    LUMID = "lumid"
+    SQL = "sql"
+    S3 = "s3"
+
+
+class PlanKind(StrEnum):
+    """Whether a python plan entry reads an upstream stage or holds literals."""
+
+    STAGE = "stage"
+    LITERAL = "literal"
+
+
+class RetrievalMode(StrEnum):
+    """How a retrieval reads lumid-data-app."""
+
+    SQL = "sql"
+    S3 = "s3"
+    AGENT = "agent"
+
+
+class RetrievalRows(StrEnum):
+    """Whether a retrieval returns one row per parameter row or its whole table."""
+
+    ONE = "one"
+    TABLE = "table"
 
 
 class _StrictModel(BaseModel):
@@ -106,6 +136,18 @@ class GpuRequest(_StrictModel):
 class DataSpecModel(_StrictModel):
     """Base model of every runtime task's data spec."""
 
+    _discriminator: ClassVar[DataType | None] = None
+    """The one ``type`` member this model carries, so a union tells its members
+    apart by value rather than accepting whichever parses first."""
+
+    @field_validator("type", check_fields=False)
+    @classmethod
+    def _pin_discriminator(cls, value: DataType) -> DataType:
+        expected = cls._discriminator
+        if expected is not None and value is not expected:
+            raise ValueError(f"expected {expected.value!r}, got {value.value!r}")
+        return value
+
     @property
     def gpu_request(self) -> GpuRequest | None:
         """The GPUs this step's task asks FlowMesh for, if any."""
@@ -119,11 +161,92 @@ class NodeRead(DataSpecModel):
     path: str = ""
 
 
+class RefTableEntry(NodeRead):
+    """A column-table entry that reads an upstream result at a named path."""
+
+    model_config = ConfigDict(extra="allow")
+
+    path: str
+
+
+class ColumnEntry(BaseModel):
+    """A column-table entry that holds its own values or a literal label."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class DataSpecRefs(BaseModel):
+    """The part of an op's ``data_spec`` that can hold explicit refs."""
+
+    model_config = ConfigDict(extra="allow")
+
+    params: list[RefTableEntry | ColumnEntry] = []
+
+
+class SeedKeyRef(NodeRead):
+    """The column a key form reads each row's key from, at a named path."""
+
+    path: str
+
+
+class KeyedSeedRef(BaseModel):
+    """A key-form seed an op entry carries: the ``key`` column and its pairing."""
+
+    model_config = ConfigDict(extra="allow")
+
+    key: SeedKeyRef
+    pairing: str | None = None
+
+
+class SubgraphOpRefs(BaseModel):
+    """The ref-bearing fields of one op entry, read once.
+
+    A table entry or seed that names both ``node`` and ``path`` is a reference;
+    Pydantic's smart union picks it over a plain entry. A seed without a ``path``
+    reads a whole upstream list, so it stays a plain entry. A ``seed`` or
+    ``rowwise_seed`` holding a ``key`` is a key form. Every other op key rides
+    along through ``extra="allow"`` and is dumped back unchanged.
+    """
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    aggregate_table: list[RefTableEntry | ColumnEntry] | None = None
+    rowwise_columns: list[RefTableEntry | ColumnEntry] | None = None
+    rowwise_seed: RefTableEntry | ColumnEntry | KeyedSeedRef | None = None
+    seed: RefTableEntry | ColumnEntry | KeyedSeedRef | None = None
+    data_spec: DataSpecRefs | None = None
+
+    def ref_entries(self) -> list[RefTableEntry]:
+        """Every table entry and data-spec param that carries a reference."""
+        tables = [self.aggregate_table, self.rowwise_columns]
+        if self.data_spec is not None:
+            tables.append(self.data_spec.params)
+        return [
+            entry
+            for table in tables
+            if table is not None
+            for entry in table
+            if isinstance(entry, RefTableEntry)
+        ]
+
+    def seed_refs(self) -> list[NodeRead]:
+        """Every seed a plain ``{node, path}`` carries, and every key form's key."""
+        refs: list[NodeRead] = []
+        for seed in (self.rowwise_seed, self.seed):
+            if isinstance(seed, KeyedSeedRef):
+                refs.append(seed.key)
+            elif isinstance(seed, RefTableEntry):
+                refs.append(seed)
+        return refs
+
+
 class ListData(DataSpecModel):
     """A list-fed task reading literal items, an upstream node, or a
     placeholder that resolves to a whole upstream list."""
 
-    type: Literal["list"] = "list"
+    _discriminator: ClassVar[DataType | None] = DataType.LIST
+
+    type: DataType = DataType.LIST
     items: list[Any] | str | None = None
     node: str | None = None
     path: str | None = None
@@ -173,7 +296,9 @@ type ColumnList = list[Column]
 class DataFrame(DataSpecModel):
     """A rowwise table with one column per value and the messages its rows render."""
 
-    type: Literal["dataframe"]
+    _discriminator: ClassVar[DataType | None] = DataType.DATAFRAME
+
+    type: DataType
     columns: ColumnList = Field(default_factory=list)
     messages: list[Message] | None = None
     seeds: list[int | None] | NodeRead | None = None
@@ -248,7 +373,9 @@ class GraphTemplate(DataSpecModel):
 class GraphTemplateData(DataSpecModel):
     """A message-chain task over a rendered graph template."""
 
-    type: Literal["graph_template"]
+    _discriminator: ClassVar[DataType | None] = DataType.GRAPH_TEMPLATE
+
+    type: DataType
     template: GraphTemplate
     image_embedding: NodeRead | None = None
 
@@ -256,15 +383,24 @@ class GraphTemplateData(DataSpecModel):
 class ColumnPlanEntry(DataSpecModel):
     """One python plan entry: an upstream stage read or literal values."""
 
-    kind: Literal["stage", "literal"]
+    kind: PlanKind
     node: str | None = None
     path: str | None = None
-    flatten: Literal[True] | None = None
+    flatten: bool | None = None
+    """Set only when the entry's grouped column is expanded; never ``False``."""
+
     role: PlanRole | None = None
     values: list[Any] | None = None
     label: str | None = None
     grouped: bool | None = None
     file: str | None = None
+
+    @field_validator("flatten")
+    @classmethod
+    def _flatten_is_true(cls, value: bool | None) -> bool | None:
+        if value is False:
+            raise ValueError("must be true when set")
+        return value
 
 
 class JoinDescription(DataSpecModel):
@@ -276,14 +412,14 @@ class JoinDescription(DataSpecModel):
     attach: list[tuple[str, int, int]]
     how: JoinHow
     require_match: bool
-    on_missing: Literal["null_fill", "fail_row"]
+    on_missing: OnMissing
 
 
 class ParseDescription(DataSpecModel):
     """A parse step's format, pattern, required keys, flags and failure policy."""
 
-    format: Literal["json", "regex"]
-    on_fail: Literal["marker", "raw"]
+    format: ParseFormat
+    on_fail: ParseOnFail
     pattern: str | None = None
     require: list[str] | None = None
     flags: str | None = None
@@ -337,9 +473,11 @@ class RetrievalParam(DataSpecModel):
 class RetrievalData(DataSpecModel):
     """A lumid-data backend retrieval."""
 
-    type: Literal["lumid"]
-    mode: Literal["sql", "s3", "agent"]
-    rows: Literal["one", "table"] | None = None
+    _discriminator: ClassVar[DataType | None] = DataType.LUMID
+
+    type: DataType
+    mode: RetrievalMode
+    rows: RetrievalRows | None = None
     require_non_empty_rows: bool | None = None
     lumid_data_url: str | None = None
     lumid_data_token: str | None = None
@@ -358,7 +496,9 @@ class RetrievalData(DataSpecModel):
 class SqlProfileData(DataSpecModel):
     """A SQL data-profile task."""
 
-    type: Literal["sql"]
+    _discriminator: ClassVar[DataType | None] = DataType.SQL
+
+    type: DataType
     template: str
     params: list[RetrievalParam] = Field(default_factory=list)
     constraints: list[dict[str, Any]] | None = None
@@ -369,7 +509,9 @@ class SqlProfileData(DataSpecModel):
 class S3ProfileData(DataSpecModel):
     """An S3 data-profile task."""
 
-    type: Literal["s3"]
+    _discriminator: ClassVar[DataType | None] = DataType.S3
+
+    type: DataType
     template: str
     params: list[RetrievalParam] = Field(default_factory=list)
     encoding: str | None = None

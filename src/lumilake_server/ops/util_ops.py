@@ -52,10 +52,15 @@ CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaOp.clears_markers``."""
 
 
-class LambdaSpec(BaseModel):
-    """The YAML `LambdaOp` entry fields, built by every source of the op."""
+class LambdaEntry(BaseModel):
+    """The fields a user writes on a `LambdaOp` entry.
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    ``extra="forbid"`` closes the entry: a user key this model does not name is
+    a validation error rather than a silently dropped field, and the
+    parser-owned ``clears_markers`` is not one of them.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     fn_name: StrictStr
     code: StrictStr = Field(alias="_code")
@@ -72,7 +77,6 @@ class LambdaSpec(BaseModel):
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
     seed: ColumnSeed | None = None
-    clears_markers: StrictBool | None = Field(default=None, alias="_clears_markers")
 
     @field_validator("image")
     @classmethod
@@ -99,13 +103,14 @@ class LambdaSpec(BaseModel):
 
     @model_validator(mode="after")
     def _policy_needs_its_mode(self) -> Self:
-        if self.on_fail is not None and self.mode != "reduce":
+        if self.on_fail is not None and self.mode is not LambdaMode.REDUCE:
             raise ValueError(
-                f"'on_fail' is only valid in reduce mode (got mode {self.mode!r})"
+                f"'on_fail' is only valid in reduce mode (got mode {self.mode.value!r})"
             )
-        if self.on_empty is not None and self.mode != "expand":
+        if self.on_empty is not None and self.mode is not LambdaMode.EXPAND:
             raise ValueError(
-                f"'on_empty' is only valid in expand mode (got mode {self.mode!r})"
+                "'on_empty' is only valid in expand mode "
+                f"(got mode {self.mode.value!r})"
             )
         return self
 
@@ -132,6 +137,17 @@ class LambdaSpec(BaseModel):
                 f" {self.expected_runtime_s}"
             )
         return self
+
+
+class LambdaSpec(LambdaEntry):
+    """A serialized `LambdaOp`, with the parser-owned marker flag and the op's own
+    serialized keys, which a user entry cannot carry."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    clears_markers: StrictBool = Field(
+        default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
+    )
 
 
 def build_lambda_spec(
@@ -276,7 +292,8 @@ def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) ->
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
 
-    ON_EMPTY_DROP: ExpandOnEmpty = "drop"
+    ON_FAIL_DEFAULT: ReduceOnFail = ReduceOnFail.FAIL_GROUP
+    ON_EMPTY_DEFAULT: ExpandOnEmpty = ExpandOnEmpty.DROP
 
     def __init__(
         self,
@@ -319,7 +336,7 @@ class LambdaOp(Op):
                 "on_fail": on_fail,
                 "on_empty": on_empty,
                 "seed": seed,
-                CLEARS_KEY: clears_markers or None,
+                CLEARS_KEY: clears_markers,
             },
             "LambdaOp",
         )
@@ -360,12 +377,12 @@ class LambdaOp(Op):
     @property
     def on_fail(self) -> ReduceOnFail:
         """What a reduce group holding a failed record does."""
-        return self.spec.on_fail or "fail_group"
+        return self.spec.on_fail or self.ON_FAIL_DEFAULT
 
     @property
     def on_empty(self) -> ExpandOnEmpty:
         """What a parent expanding to no children does."""
-        return self.spec.on_empty or self.ON_EMPTY_DROP
+        return self.spec.on_empty or self.ON_EMPTY_DEFAULT
 
     @property
     def seed(self) -> ColumnSeed | None:
@@ -375,7 +392,7 @@ class LambdaOp(Op):
     @property
     def clears_markers(self) -> bool:
         """Parser-owned: set on generated router branches, never a workflow field."""
-        return bool(self.spec.clears_markers)
+        return self.spec.clears_markers
 
     @property
     def takes_whole_columns(self) -> bool:
@@ -416,7 +433,7 @@ class LambdaOp(Op):
             on_fail=spec.on_fail,
             on_empty=spec.on_empty,
             seed=spec.seed,
-            clears_markers=bool(spec.clears_markers),
+            clears_markers=spec.clears_markers,
         )
         return op
 

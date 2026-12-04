@@ -30,7 +30,7 @@ from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
 _DEMO_PRINCIPAL = PrincipalContext(
@@ -351,7 +351,7 @@ async def test_cancel_409_body_names_actual_status(
         status=terminal_status,
         submitted_at=dt.datetime.now(dt.UTC).isoformat(),
         inputs={},
-        output_location={"out": S3Location(type="s3", prefix="x/y")},
+        output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
         org_id="demo",
         user_id="alice@example.com",
     )

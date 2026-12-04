@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from lumilake_server.data_specs import PythonData, PythonMode
+from lumilake_server.data_specs import (
+    ExpandOnEmpty,
+    PythonData,
+    PythonMode,
+    ReduceOnFail,
+)
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
     SubgraphPlan,
@@ -604,7 +609,15 @@ def test_forward_grouped_list_materializer_parses_through_yaml_parser(
     assert d.fn_name is not None and d.code is not None and d.mode is not None
     mount = tmp_path / "runtime.py"
     mount.write_bytes(python_step.runtime_blob().body)
-    code = python_step.wrapper_source(node.node_id, d.fn_name, d.code, d.plan, d.mode)
+    code = python_step.wrapper_source(
+        node.node_id,
+        d.fn_name,
+        d.code,
+        d.plan,
+        d.on_fail or ReduceOnFail.FAIL_GROUP,
+        d.on_empty or ExpandOnEmpty.DROP,
+        d.mode,
+    )
     namespace: dict[str, Any] = {}
     exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(mount)), namespace)
     items = namespace["main"]({})["items"]
@@ -889,6 +902,28 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
     )
     seeded = [e["node"] for e in _wire(draw_node)["plan"] if e.get("role") == "seed"]
     assert seeded == [seed_fn.node_id]
+
+
+def test_forward_seed_without_a_path_reads_the_upstream_value_itself():
+    # A literal input's seed takes no ``path``: the round forwards it unchanged
+    # and the seed reads the producer's value itself.
+    seed_id = "s3"
+    subgraph = [
+        {
+            "id": "q8",
+            "op": "LLMChatOp",
+            "inputs": [seed_id],
+            "config": {"model": "m"},
+            "messages": [{"role": "user", "content": "x"}],
+            "rowwise_template": "{p}",
+            "rowwise_columns": [{"label": "p", "data": {"type": "list", "items": []}}],
+            "rowwise_seed": {"node": seed_id},
+        }
+    ]
+    configs = {seed_id: _llm_config(seed_id), "q8": _llm_config("q8")}
+    ops, inputs = forward_refs(subgraph, {seed_id: [{"output": 7}]}, configs, rows=1)
+    assert ops[0]["rowwise_seed"] == {"node": seed_id}
+    assert inputs == {seed_id: ["7"]}
 
 
 def test_forward_aligned_materializers_are_row_cardinality():

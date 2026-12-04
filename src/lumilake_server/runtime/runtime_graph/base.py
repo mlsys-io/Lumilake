@@ -10,11 +10,13 @@ from lumilake_server.data_specs import (
     ColumnTable,
     DataFrame,
     DataSpecModel,
+    ExpandOnEmpty,
     GraphTemplate,
     GraphTemplateData,
     ListData,
     NodeColumn,
     NodeRead,
+    PlanKind,
     PythonData,
     RetrievalData,
     S3ProfileData,
@@ -23,6 +25,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops import (
     DataOp,
     InputOp,
+    LambdaMode,
     LambdaOp,
     LLMOp,
     Op,
@@ -55,21 +58,28 @@ def _carries_markers(
     op: Op, inputs_dict: dict[str, list[str]], cache: dict[str, bool]
 ) -> bool:
     """Whether an op's output can hold a failed-record marker."""
-    if op.id in cache:
-        return cache[op.id]
-    if isinstance(op, ParseOp) and op.emits_markers:
-        carries = True
-    elif isinstance(op, LambdaOp) and op.mode == "expand" and op.on_empty == "fail":
-        # Such an expand is a marker source whatever it reads.
-        carries = True
-    elif isinstance(op, InputOp):
-        carries = any(_holds_marker(value) for value in inputs_dict.get(op.name, []))
-    elif isinstance(op, LambdaOp) and op.clears_markers:
-        carries = False
-    else:
-        carries = any(_carries_markers(inp, inputs_dict, cache) for inp in op.inputs)
-    cache[op.id] = carries
-    return carries
+    if op.id not in cache:
+        if isinstance(op, ParseOp) and op.emits_markers:
+            cache[op.id] = True
+        elif (
+            isinstance(op, LambdaOp)
+            and op.mode is LambdaMode.EXPAND
+            and op.on_empty is ExpandOnEmpty.FAIL
+        ):
+            # An expand that fails an empty parent is a marker source whatever it reads;
+            # a drop-mode expand falls through and passes its parent's markers on.
+            cache[op.id] = True
+        elif isinstance(op, InputOp):
+            cache[op.id] = any(
+                _holds_marker(value) for value in inputs_dict.get(op.name, [])
+            )
+        elif isinstance(op, LambdaOp) and op.clears_markers:
+            cache[op.id] = False
+        else:
+            cache[op.id] = any(
+                _carries_markers(inp, inputs_dict, cache) for inp in op.inputs
+            )
+    return cache[op.id]
 
 
 def _default_output_destination() -> dict[str, Any]:
@@ -128,7 +138,7 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
                 yield from _iter_literal_item_refs(data.items)
     elif isinstance(spec, PythonData):
         for entry in spec.plan:
-            if entry.kind == "stage" and entry.node is not None:
+            if entry.kind is PlanKind.STAGE and entry.node is not None:
                 yield entry.node
 
 
@@ -424,16 +434,15 @@ class _RuntimeGraphBuilderBase:
         upstream: Op | None,
     ) -> None:
         """Refuse a model-op column that reads a marker source."""
-        if upstream is None or not _carries_markers(
+        if upstream is not None and _carries_markers(
             upstream, self._inputs_dict, self._marker_cache
         ):
-            return
-        raise ValueError(
-            f"Column '{label}' of model op '{consumer_id}' reads '{upstream.id}', which"
-            " carries failed-record markers; a model op would render a marker as an"
-            " ordinary value. Read a router's rule or default branch, so failed records"
-            " never reach the model."
-        )
+            raise ValueError(
+                f"Column '{label}' of model op '{consumer_id}' reads '{upstream.id}',"
+                " which carries failed-record markers; a model op would render a"
+                " marker as an ordinary value. Read a router's rule or default branch,"
+                " so failed records never reach the model."
+            )
 
     def _op_output(self, op: Op) -> OpOutput:
         """How a consumer reads the op's values."""

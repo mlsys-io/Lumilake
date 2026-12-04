@@ -9,6 +9,7 @@ from sqlparse.tokens import Keyword
 from lumilake import envs
 from lumilake_server.data_specs import (
     DataSpecModel,
+    DataType,
     ListData,
     RetrievalData,
     RetrievalParam,
@@ -271,7 +272,7 @@ class _RetrievalBuilder(_LLMBuilder):
             max_steps = spec.max_steps
             agent_model = spec.model
         data_spec = RetrievalData(
-            type="lumid",
+            type=DataType.LUMID,
             mode=mode,
             rows=spec.rows,
             require_non_empty_rows=False if spec.rows == ROWS_TABLE else None,
@@ -325,7 +326,7 @@ class _RetrievalBuilder(_LLMBuilder):
             if not values:
                 return None
             return RetrievalParam(
-                label=label, data=ListData(type="list", items=list(values))
+                label=label, data=ListData(type=DataType.LIST, items=list(values))
             )
         if isinstance(upstream, LLMChatOp):
             sample = self._sample_value_from_structural_outputs(
@@ -337,7 +338,7 @@ class _RetrievalBuilder(_LLMBuilder):
                 structural_outputs=upstream.structural_outputs,
             )
             return RetrievalParam(
-                label=label, data=ListData(type="list", items=[sample])
+                label=label, data=ListData(type=DataType.LIST, items=[sample])
             )
         if isinstance(upstream, DataRetrievalOp):
             sample = self._sample_value_from_upstream_retrieval(
@@ -352,7 +353,7 @@ class _RetrievalBuilder(_LLMBuilder):
                 visited=visited,
             )
             return RetrievalParam(
-                label=label, data=ListData(type="list", items=[sample])
+                label=label, data=ListData(type=DataType.LIST, items=[sample])
             )
         if isinstance(upstream, LambdaOp):
             sample_value = upstream.sample_value
@@ -368,7 +369,7 @@ class _RetrievalBuilder(_LLMBuilder):
                 )
             sample = self._project_sample_value(sample_value, param.path)
             return RetrievalParam(
-                label=label, data=ListData(type="list", items=[sample])
+                label=label, data=ListData(type=DataType.LIST, items=[sample])
             )
         raise ValueError(
             "Data profile preflight does not support upstream op kind "
@@ -420,7 +421,7 @@ class _RetrievalBuilder(_LLMBuilder):
             if table is None:
                 table = self._extract_table_from_sql_template(template)
             data_spec: DataSpecModel = SqlProfileData(
-                type="sql",
+                type=DataType.SQL,
                 template=template,
                 params=resolved_params,
                 constraints=constraints,
@@ -444,7 +445,7 @@ class _RetrievalBuilder(_LLMBuilder):
                 is not None
             ]
             data_spec = S3ProfileData(
-                type="s3",
+                type=DataType.S3,
                 template=template,
                 params=resolved_params,
                 encoding=spec.encoding or "utf-8",

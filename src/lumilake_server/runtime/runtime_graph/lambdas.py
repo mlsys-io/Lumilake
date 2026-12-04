@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
+    PlanKind,
     PlanRole,
     PythonData,
     PythonMode,
@@ -62,13 +63,15 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             elif isinstance(inp, InputOp):
                 ctx.visited.add(inp.id)
                 plan.append(
-                    ColumnPlanEntry(kind="literal", values=inputs_dict[inp.name])
+                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=inputs_dict[inp.name])
                 )
                 row_counts.append((inp.id, len(inputs_dict[inp.name])))
                 continue
             elif isinstance(inp, DataOp):
                 ctx.visited.add(inp.id)
-                plan.append(ColumnPlanEntry(kind="literal", values=list(inp.data)))
+                plan.append(
+                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.data))
+                )
                 row_counts.append((inp.id, len(inp.data)))
                 continue
             else:
@@ -81,7 +84,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             row_counts.append((inp.id, output.row_count))
             plan.append(
                 ColumnPlanEntry(
-                    kind="stage",
+                    kind=PlanKind.STAGE,
                     node=dep,
                     # A rowwise LLM groups its per-row outputs back into one
                     # item; flatten it to one value per row for the python step.
@@ -148,8 +151,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             ),
             mode=PythonMode(op.mode) if op.mode is not LambdaMode.ROW else None,
             by=op.by,
-            on_fail=op.on_fail if op.mode == "reduce" else None,
-            on_empty=op.on_empty if op.mode == "expand" else None,
+            on_fail=op.on_fail if op.mode is LambdaMode.REDUCE else None,
+            on_empty=op.on_empty if op.mode is LambdaMode.EXPAND else None,
             memory_mb=op.memory_mb,
             image=op.image,
             gpu=op.gpu,
@@ -183,12 +186,12 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         row_counts: list[tuple[str, int | None]] = []
         for inp in op.inputs:
             if isinstance(inp, LambdaOp) and inp.takes_whole_columns:
-                plan.append(ColumnPlanEntry(kind="stage", node=inp.id))
+                plan.append(ColumnPlanEntry(kind=PlanKind.STAGE, node=inp.id))
                 dependencies.append(inp.id)
             elif isinstance(inp, LLMOp):
                 plan.append(
                     ColumnPlanEntry(
-                        kind="stage",
+                        kind=PlanKind.STAGE,
                         node=inp.id,
                         # A rowwise LLM groups its per-row outputs back into one
                         # item; the python step must flatten it to one value per
@@ -198,7 +201,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 )
                 dependencies.append(inp.id)
             elif isinstance(inp, DataRetrievalOp) or has_lowering(inp):
-                plan.append(ColumnPlanEntry(kind="stage", node=inp.id))
+                plan.append(ColumnPlanEntry(kind=PlanKind.STAGE, node=inp.id))
                 dependencies.append(inp.id)
             elif isinstance(inp, InputOp):
                 values = inputs_dict.get(inp.name)
@@ -206,10 +209,12 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                     raise ValueError(
                         f"LambdaOp '{op_id}' input '{inp.id}' has no values supplied."
                     )
-                plan.append(ColumnPlanEntry(kind="literal", values=list(values)))
+                plan.append(ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(values)))
                 row_counts.append((inp.id, len(values)))
             elif isinstance(inp, DataOp):
-                plan.append(ColumnPlanEntry(kind="literal", values=list(inp.data)))
+                plan.append(
+                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.data))
+                )
                 row_counts.append((inp.id, len(inp.data)))
             else:
                 raise ValueError(
@@ -339,9 +344,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         source = op.inputs[0]
         if isinstance(source, InputOp):
             values = list(ctx.inputs_dict[source.name])
-            return [ColumnPlanEntry(kind="literal", values=values)], []
+            return [ColumnPlanEntry(kind=PlanKind.LITERAL, values=values)], []
         if isinstance(source, DataOp):
-            return [ColumnPlanEntry(kind="literal", values=list(source.data))], []
+            return [
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(source.data))
+            ], []
         if isinstance(source, LambdaOp) and not source.takes_whole_columns:
             nodes = self._build_python_step(source, ctx)
             for node in nodes:
@@ -353,7 +360,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 f"ParseOp '{op.id}' reads '{source.id}', which compiled to"
                 f" {len(runtime_ids)} runtime nodes; a ParseOp reads one column"
             )
-        entry = ColumnPlanEntry(kind="stage", node=runtime_ids[0])
+        entry = ColumnPlanEntry(kind=PlanKind.STAGE, node=runtime_ids[0])
         output = self._op_output(source)
         if output.needs_flatten:
             entry.flatten = True

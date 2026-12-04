@@ -5,8 +5,9 @@ driver settings. This module models that spec as pydantic so parsing and
 validation are handled by pydantic, not hand-rolled.
 """
 
+from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 import yaml
 from pydantic import (
@@ -77,12 +78,18 @@ class DriverSettings(BaseModel):
         return value
 
 
+class DynamicType(StrEnum):
+    """The wire ``type`` of a dynamic-workflow spec."""
+
+    DYNAMIC = "dynamic"
+
+
 class DynamicSpec(BaseModel):
     """Top-level dynamic workflow spec."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["dynamic"] = "dynamic"
+    type: DynamicType = DynamicType.DYNAMIC
     name: StrictStr | None = None
     seed: StrictInt = 0
     goal: StrictStr

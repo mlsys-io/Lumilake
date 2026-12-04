@@ -17,7 +17,11 @@ from pydantic import BaseModel, ConfigDict
 
 from lumilake_server import ops as ops_pkg
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import PythonMode
+from lumilake_server.data_specs import (
+    NodeRead,
+    PythonMode,
+    SubgraphOpRefs,
+)
 from lumilake_server.dynamic.blocks import (
     INPUT_NODE_ID,
     OBSERVATION_NODE_ID,
@@ -28,7 +32,6 @@ from lumilake_server.ops.data_ops import DataRetrievalOp
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.util_ops import LambdaOp
-from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
 from lumilake_server.parser.yaml_parser import (
@@ -466,7 +469,7 @@ def forward_refs(
     materializers: list[dict[str, Any]] = []
     materialized: set[str] = set()
 
-    def bind_input(input_id: str, walked: Sequence[Any]) -> None:
+    def bind_input(input_id: str, walked: list[Any]) -> None:
         inputs[input_id] = [_coerce_output_value(v) for v in walked]
 
     def add_materializer(ref: str, path: str, walked: list[Any]) -> str:
@@ -574,64 +577,25 @@ def forward_refs(
         image_source = op.get("image_source")
         if isinstance(image_source, str):
             bind_implicit(image_source, consumer, image_source=True)
-        aggregate_table = op.get("aggregate_table")
-        if isinstance(aggregate_table, list):
-            for row in aggregate_table:
-                if not isinstance(row, dict):
-                    continue
-                node = row.get("node")
-                path = row.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    row["node"], row["path"] = bind_explicit(node, path, consumer)
-        rowwise_columns = op.get("rowwise_columns")
-        if isinstance(rowwise_columns, list):
-            for column in rowwise_columns:
-                if not isinstance(column, dict):
-                    continue
-                node = column.get("node")
-                path = column.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    column["node"], column["path"] = bind_explicit(node, path, consumer)
-        for seed_field in keyed_seed.SEED_FIELDS.values():
-            seed = op.get(seed_field)
-            if not isinstance(seed, dict):
-                continue
-            for ref in (seed, seed.get("key")):
-                if isinstance(ref, dict):
-                    _bind_seed_ref(ref, consumer, results, bind_explicit)
-        data_spec = op.get("data_spec")
-        if isinstance(data_spec, dict):
-            params = data_spec.get("params")
-            if isinstance(params, list):
-                for param in params:
-                    if not isinstance(param, dict):
-                        continue
-                    node = param.get("node")
-                    path = param.get("path")
-                    if (
-                        isinstance(node, str)
-                        and isinstance(path, str)
-                        and node in results
-                    ):
-                        param["node"], param["path"] = bind_explicit(
-                            node, path, consumer
-                        )
-        ops.append(op)
+        refs = SubgraphOpRefs.model_validate(op)
+        for ref in refs.ref_entries():
+            _bind_ref(ref, results, consumer, bind_explicit)
+        for ref in refs.seed_refs():
+            _bind_ref(ref, results, consumer, bind_explicit)
+        ops.append(refs.model_dump(exclude_unset=True))
     ops.extend(materializers)
     return ops, inputs
 
 
-def _bind_seed_ref(
-    ref: dict[str, Any],
-    consumer: str,
+def _bind_ref(
+    ref: NodeRead,
     results: dict[str, list[dict[str, Any]]],
+    consumer: str,
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
 ) -> None:
-    """Forward one ``{node, path}`` a seed reads, in place."""
-    node = ref.get("node")
-    path = ref.get("path")
-    if isinstance(node, str) and isinstance(path, str) and node in results:
-        ref["node"], ref["path"] = bind_explicit(node, path, consumer)
+    """Forward one reference, in place, when its node is an earlier result."""
+    if ref.node in results:
+        ref.node, ref.path = bind_explicit(ref.node, ref.path, consumer)
 
 
 def _validate_declared_inputs(
