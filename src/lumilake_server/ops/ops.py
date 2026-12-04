@@ -4,7 +4,7 @@ from collections.abc import Callable
 from enum import Enum
 from typing import Any, Self, TypeVar
 
-from lumilake_server.common import Message
+from lumilake_server.data_specs import Message
 from lumilake_server.utils.utils import unique_id
 
 T = TypeVar("T")

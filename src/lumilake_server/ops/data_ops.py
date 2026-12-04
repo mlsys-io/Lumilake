@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Any, Self, cast
 
-from lumilake_server.common import Message
+from lumilake_server.data_specs import Message
 from lumilake_server.ops.ops import FunctionalOp, Op
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 from lumilake_server.utils.utils import check_and_cast_list

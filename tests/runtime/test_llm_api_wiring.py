@@ -7,13 +7,14 @@ import pytest
 from support.retrieval import retrieval_op
 
 from lumilake import envs
-from lumilake_server.common import ApiConfig, GenerationConfig, Message
+from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import (
     DataType,
     EmptyData,
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
+    Message,
     TemplateOptions,
     build_column_table,
 )

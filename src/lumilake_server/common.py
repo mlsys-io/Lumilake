@@ -82,15 +82,6 @@ def retrieval_items_path(mode: str) -> str:
     )
 
 
-@dataclass(slots=True)
-class Message:
-    role: str
-    content: str
-
-    def to_dict(self) -> dict[str, str]:
-        return asdict(self)
-
-
 @dataclass
 class ApiConfig:
     """External OpenAI-compatible LLM API endpoint; ``url`` defaults to the

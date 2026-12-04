@@ -9,10 +9,11 @@ from flowmesh.models.result import PythonResult
 from support.retrieval import retrieval_op
 
 from lumilake import envs
-from lumilake_server.common import GenerationConfig, Message
+from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
     GpuRequest,
+    Message,
     PlanKind,
     PythonData,
     PythonMode,
