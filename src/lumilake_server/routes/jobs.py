@@ -4546,7 +4546,9 @@ async def get_job_workflow_logs(
             detail="upstream workflow log fetch failed",
         ) from exc
     entries = [
-        LogEntry(cursor=entry.cursor, event=LogEvent.model_validate(entry.event))
+        LogEntry(
+            cursor=entry.cursor, event=LogEvent.model_validate(entry.event.model_dump())
+        )
         for entry in response.entries
     ]
     payload = LogQueryResponse(
@@ -4606,7 +4608,7 @@ async def stream_job_workflow_logs(
                 data = json.dumps(
                     LogEntry(
                         cursor=entry.cursor,
-                        event=LogEvent.model_validate(entry.event),
+                        event=LogEvent.model_validate(entry.event.model_dump()),
                     ).model_dump()
                 )
                 yield f"data: {data}\n\n"

@@ -3,13 +3,11 @@ the SDK: the server answers with these models and the SDK parses them back."""
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 
 class LogEvent(BaseModel):
     """Structured log event fields."""
-
-    model_config = ConfigDict(from_attributes=True)
 
     ts: str | None = None
     workflow_id: str | None = None

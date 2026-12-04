@@ -2,7 +2,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from lumilake.resources._log_models import WorkflowUsage
+from lumilake import WorkflowUsage
 
 
 class ProgressDetails(BaseModel):
