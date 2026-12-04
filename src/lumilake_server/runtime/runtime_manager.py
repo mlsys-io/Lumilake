@@ -3042,10 +3042,10 @@ class FlowmeshRuntimeManager:
             for source_idx in range(start, end):
                 resolved_idx = 0 if dep_total == 1 else source_idx
                 items.append(
-                    {
-                        "node": dep_id,
-                        "path": f"{prefix}items[{resolved_idx}]{suffix}",
-                    }
+                    NodeRead(
+                        node=dep_id,
+                        path=f"{prefix}items[{resolved_idx}]{suffix}",
+                    ).model_dump()
                 )
             column.pop("node", None)
             column.pop("path", None)
