@@ -1,6 +1,8 @@
 """A LambdaOp that no LLM consumes compiles to its own FlowMesh python task."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -473,6 +475,24 @@ def _task_runtime_mount(tmp_path_factory: pytest.TempPathFactory) -> None:
 
 def _materialize_task_runtime() -> str:
     return _RUNTIME_MOUNT["path"]
+
+
+def test_runtime_blob_imports_where_lumilake_server_is_absent(tmp_path: Path) -> None:
+    """The worker loads the blob with no ``lumilake_server`` package, so nothing
+    the blob runs at import may reach it."""
+    blob = tmp_path / "lumilake-runtime.py"
+    blob.write_bytes(python_step.runtime_blob().body)
+    script = (
+        f"ns = {{}}\n"
+        f"exec(compile(open({str(blob)!r}).read(), 'blob', 'exec'), ns)\n"
+        "assert ns['decode']('{\"a\": 1}') == {'a': 1}\n"
+        "assert ns['decode']('plain') == 'plain'\n"
+        "assert ns['text']({'k': 1}) == '{\"k\": 1}'\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", script], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def _stage(tmp_path: Path, name: str, result: dict[str, Any]) -> str:
