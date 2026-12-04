@@ -155,6 +155,65 @@ class NodeRead(DataSpecModel):
     path: str = ""
 
 
+class NodeRef(BaseModel):
+    """One ``{node, path}`` an op entry reads from an upstream result."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    node: str
+    path: str
+
+
+class RefTableEntry(NodeRef):
+    """A column-table entry that reads an upstream result."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class ColumnEntry(BaseModel):
+    """A column-table entry that holds its own values or a literal label."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class DataSpecRefs(BaseModel):
+    """The part of an op's ``data_spec`` that can hold explicit refs."""
+
+    model_config = ConfigDict(extra="allow")
+
+    params: list[RefTableEntry | ColumnEntry] = []
+
+
+class SubgraphOpRefs(BaseModel):
+    """The ref-bearing fields of one op entry, read once.
+
+    A table entry or seed that names both ``node`` and ``path`` is a reference;
+    Pydantic's smart union picks it over a plain entry. A seed without a ``path``
+    reads a whole upstream list, so it stays a plain entry. Every other op key
+    rides along through ``extra="allow"`` and is dumped back unchanged.
+    """
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    aggregate_table: list[RefTableEntry | ColumnEntry] | None = None
+    rowwise_columns: list[RefTableEntry | ColumnEntry] | None = None
+    rowwise_seed: RefTableEntry | ColumnEntry | None = None
+    data_spec: DataSpecRefs | None = None
+
+    def ref_entries(self) -> list[RefTableEntry]:
+        """Every table entry and data-spec param that carries a reference."""
+        tables = [self.aggregate_table, self.rowwise_columns]
+        if self.data_spec is not None:
+            tables.append(self.data_spec.params)
+        return [
+            entry
+            for table in tables
+            if table is not None
+            for entry in table
+            if isinstance(entry, RefTableEntry)
+        ]
+
+
 class ListData(DataSpecModel):
     """A list-fed task reading literal items, an upstream node, or a
     placeholder that resolves to a whole upstream list."""

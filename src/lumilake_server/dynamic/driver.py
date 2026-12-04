@@ -17,7 +17,12 @@ from pydantic import BaseModel, ConfigDict
 
 from lumilake_server import ops as ops_pkg
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import PythonMode
+from lumilake_server.data_specs import (
+    NodeRef,
+    PythonMode,
+    RefTableEntry,
+    SubgraphOpRefs,
+)
 from lumilake_server.dynamic.blocks import (
     INPUT_NODE_ID,
     OBSERVATION_NODE_ID,
@@ -574,70 +579,11 @@ def forward_refs(
         refs = SubgraphOpRefs.model_validate(op)
         for ref in refs.ref_entries():
             _bind_ref(ref, results, consumer, bind_explicit)
-        if isinstance(refs.rowwise_seed, _RefTableEntry):
+        if isinstance(refs.rowwise_seed, RefTableEntry):
             _bind_ref(refs.rowwise_seed, results, consumer, bind_explicit)
         ops.append(refs.model_dump(exclude_unset=True))
     ops.extend(materializers)
     return ops, inputs
-
-
-class NodeRef(BaseModel):
-    """One ``{node, path}`` a subgraph entry reads from an upstream result."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    node: str
-    path: str
-
-
-class _RefTableEntry(NodeRef):
-    """A column-table entry that reads an upstream result."""
-
-    model_config = ConfigDict(extra="allow")
-
-
-class _ColumnEntry(BaseModel):
-    """A column-table entry that holds its own values or a literal label."""
-
-    model_config = ConfigDict(extra="allow")
-
-
-class _DataSpecRefs(BaseModel):
-    """The part of a subgraph op's ``data_spec`` that can hold explicit refs."""
-
-    model_config = ConfigDict(extra="allow")
-
-    params: list[_RefTableEntry | _ColumnEntry] = []
-
-
-class SubgraphOpRefs(BaseModel):
-    """The ref-bearing fields of one subgraph op, read once.
-
-    A table entry or seed that names both ``node`` and ``path`` is a reference;
-    Pydantic's smart union picks it over a plain entry. A seed without a ``path``
-    reads a whole upstream list, so it stays a plain entry. Every other op key
-    rides along through ``extra="allow"`` and is dumped back unchanged.
-    """
-
-    model_config = ConfigDict(extra="allow", populate_by_name=True)
-
-    aggregate_table: list[_RefTableEntry | _ColumnEntry] | None = None
-    rowwise_columns: list[_RefTableEntry | _ColumnEntry] | None = None
-    rowwise_seed: _RefTableEntry | _ColumnEntry | None = None
-    data_spec: _DataSpecRefs | None = None
-
-    def ref_entries(self) -> list[_RefTableEntry]:
-        """Every table entry and data-spec param that carries a reference."""
-        tables = [self.aggregate_table, self.rowwise_columns]
-        if self.data_spec is not None:
-            tables.append(self.data_spec.params)
-        return [
-            entry
-            for table in tables
-            if table is not None
-            for entry in table
-            if isinstance(entry, _RefTableEntry)
-        ]
 
 
 def _bind_ref(
