@@ -612,17 +612,40 @@ def _dispatch_workflow_to_graph_specs(
 
 
 class JobRefPayload(BaseModel):
-    """One job named by id, with its status."""
-
     job_id: str = Field(description="Job identifier.")
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
 
 
-class JobStatusFields(BaseModel):
-    """The status, timestamps, accumulated seconds and error a job row carries."""
+class JobSubmitPayload(JobRefPayload):
+    pass
 
-    job_id: str = Field(description="Job identifier.")
+
+class JobCancelPayload(JobRefPayload):
+    pass
+
+
+class JobSubmitResponse(OkResponse[JobSubmitPayload]):
+    data: JobSubmitPayload = Field(description="Job submission payload.")
+
+
+class JobCancelResponse(OkResponse[JobCancelPayload]):
+    data: JobCancelPayload = Field(description="Job cancellation payload.")
+
+
+class JobListItem(BaseModel):
+    job_id: str
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
+    submitted_at: dt.datetime
+    started_at: dt.datetime | None = None
+    finished_at: dt.datetime | None = None
+    optimization_seconds: float | None = None
+    selection_seconds: float | None = None
+    clustering_seconds: float | None = None
+    error: str | None = None
+
+
+class JobStatusPayload(JobListItem):
+    job_id: str = Field(description="Job identifier.")
     submitted_at: dt.datetime = Field(description="Submission timestamp.")
     started_at: dt.datetime | None = Field(default=None, description="Start timestamp.")
     finished_at: dt.datetime | None = Field(
@@ -652,11 +675,6 @@ class JobStatusFields(BaseModel):
         default=None,
         description="Error message, if any.",
     )
-
-
-class JobStatusPayload(JobStatusFields):
-    """A job's status and its timing fields, with its dynamic-run ids."""
-
     parent_job_id: str | None = Field(
         default=None,
         description=(
@@ -677,13 +695,7 @@ class JobStatusPayload(JobStatusFields):
     )
 
 
-class JobListItem(JobStatusFields):
-    """One job's listing row."""
-
-
 class JobListPayload(BaseModel):
-    """One page of job summaries."""
-
     items: list[JobListItem]
     page: int
     page_size: int
@@ -691,25 +703,40 @@ class JobListPayload(BaseModel):
     total_pages: int
 
 
-class JobProgressPayload(BaseModel):
-    """A job's progress."""
+class JobStatusResponse(OkResponse[JobStatusPayload]):
+    data: JobStatusPayload = Field(description="Job status payload.")
 
+
+class JobListResponse(OkResponse[JobListPayload]):
+    ok: bool
+    data: JobListPayload
+
+
+class JobProgressPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     progress: JobProgress = Field(description="Progress payload.")
 
 
 class JobResultPayload(BaseModel):
-    """A job's result."""
-
     job_id: str = Field(description="Job identifier.")
     result: LumilakeResponse = Field(description="Result payload.")
 
 
 class JobInputsPayload(BaseModel):
-    """The inputs a job was submitted with."""
-
     job_id: str = Field(description="Job identifier.")
     inputs: dict[str, dict[str, list[str]]] = Field(description="Inputs payload.")
+
+
+class JobProgressResponse(OkResponse[JobProgressPayload]):
+    data: JobProgressPayload = Field(description="Progress payload.")
+
+
+class JobResultResponse(OkResponse[JobResultPayload]):
+    data: JobResultPayload = Field(description="Result payload.")
+
+
+class JobInputsResponse(OkResponse[JobInputsPayload]):
+    data: JobInputsPayload = Field(description="Inputs payload.")
 
 
 class EmptyInputsErrorDetail(BaseModel):
@@ -802,6 +829,13 @@ class JobWorkflowItemFields(BaseModel):
     inputs: dict[str, list[str] | IOLocation] = Field(
         description="Input mapping from input name to list of strings or location."
     )
+    output_location: IOLocation | None = Field(
+        default=None,
+        description=(
+            "Output location (accepted for payload compatibility, ignored during"
+            " preview)."
+        ),
+    )
     input_batch_size: int | None = Field(
         default=None,
         description=(
@@ -825,23 +859,16 @@ class JobWorkflowItemFields(BaseModel):
 
 
 class JobSubmitItem(JobWorkflowItemFields):
-    """A submission entry: the shared workflow fields plus a required output
-    location."""
+    """A submission entry: the workflow fields plus a required output location."""
 
     output_location: IOLocation = Field(description="Output location.")
 
 
 class JobPreviewItem(JobWorkflowItemFields):
-    """Preview entry: the shared workflow fields plus an output location it
-    accepts for payload compatibility but never writes."""
+    """Preview entry accepting the same fields as ``JobSubmitItem``, so one
+    payload works against both ``/jobs`` and ``/jobs/preview``."""
 
-    output_location: IOLocation | None = Field(
-        default=None,
-        description=(
-            "Output location (accepted for payload compatibility, ignored during"
-            " preview)."
-        ),
-    )
+    pass
 
 
 LUMID_JOB_BIND_SCOPE = "lumid-job:bind"
@@ -983,8 +1010,6 @@ class JobPreviewRequest(BaseModel):
 
 
 class JobPreviewPayload(BaseModel):
-    """The schedule and timings a preview run produced."""
-
     request_id: str = Field(description="Preview request identifier.")
     selected_workers: list[str] = Field(
         description="Workers selected for schedule generation."
@@ -1015,6 +1040,10 @@ class JobPreviewPayload(BaseModel):
     optimization_seconds: float = Field(
         description="Wall-clock seconds spent in optimizer.generate_schedule.",
     )
+
+
+class JobPreviewResponse(OkResponse[JobPreviewPayload]):
+    data: JobPreviewPayload = Field(description="Preview schedule payload.")
 
 
 jobs: dict[str, JobRecord] = {}
@@ -2989,7 +3018,7 @@ async def _run_job(
     ),
     response_description="Preview schedule result.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobPreviewPayload],
+    response_model=JobPreviewResponse,
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -3374,7 +3403,7 @@ async def preview_job(
     ),
     response_description="Job submission result.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobRefPayload],
+    response_model=JobSubmitResponse,
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -3780,7 +3809,7 @@ async def submit_job(
     description="List jobs with pagination and optional status filters.",
     response_description="Paginated job list.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobListPayload],
+    response_model=JobListResponse,
 )
 async def list_jobs(
     request: Request,
@@ -3847,7 +3876,7 @@ async def list_jobs(
     description="Fetch job status metadata.",
     response_description="Job status metadata.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobStatusPayload],
+    response_model=JobStatusResponse,
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -3879,7 +3908,7 @@ async def get_job(
     description="Request cancellation for a pending or running job.",
     response_description="Job cancellation result.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobRefPayload],
+    response_model=JobCancelResponse,
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -3964,7 +3993,7 @@ async def cancel_job(
     ),
     response_description="Job progress payload.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobProgressPayload],
+    response_model=JobProgressResponse,
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4071,7 +4100,7 @@ async def get_job_progress(
     description="Fetch job result for a completed job (returns 409 if not completed).",
     response_description="Job result payload.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobResultPayload],
+    response_model=JobResultResponse,
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4129,7 +4158,7 @@ async def get_job_result(
     description="Fetch job inputs payload.",
     response_description="Job inputs payload.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobInputsPayload],
+    response_model=JobInputsResponse,
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4256,8 +4285,6 @@ class JobWorkflowInfo(BaseModel):
 
 
 class JobWorkflowsPayload(BaseModel):
-    """The FlowMesh workflows associated with a job."""
-
     job_id: str = Field(description="Job identifier.")
     workflows: list[JobWorkflowInfo] = Field(
         default_factory=list,
@@ -4275,8 +4302,6 @@ class LogEntryPayload(BaseModel):
 
 
 class LogQueryPayload(BaseModel):
-    """One page of a workflow's logs."""
-
     job_id: str = Field(description="Job identifier.")
     workflow_id: str = Field(description="FlowMesh workflow identifier.")
     entries: list[LogEntryPayload] = Field(
@@ -4291,6 +4316,14 @@ class LogQueryPayload(BaseModel):
         default=None,
         description="Cursor to pass as ``before`` to fetch older entries.",
     )
+
+
+class JobWorkflowsResponse(OkResponse[JobWorkflowsPayload]):
+    data: JobWorkflowsPayload = Field(description="Job workflows payload.")
+
+
+class JobWorkflowLogsResponse(OkResponse[LogQueryPayload]):
+    data: LogQueryPayload = Field(description="Workflow log query payload.")
 
 
 def _job_workflow_ids(record: JobRecord) -> list[str]:
@@ -4564,7 +4597,7 @@ async def _persist_terminal_usage(
     ),
     response_description="Job workflows payload.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[JobWorkflowsPayload],
+    response_model=JobWorkflowsResponse,
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4655,7 +4688,7 @@ async def list_job_workflows(
     ),
     response_description="Workflow log query payload.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[LogQueryPayload],
+    response_model=JobWorkflowLogsResponse,
     openapi_extra={
         "responses": {
             "404": {"description": "Job or workflow not found"},
