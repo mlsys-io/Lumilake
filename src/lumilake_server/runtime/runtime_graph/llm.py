@@ -23,7 +23,6 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops import (
     DataOp,
-    DataRetrievalOp,
     FormatOp,
     InputOp,
     LambdaMode,
@@ -58,9 +57,11 @@ from lumilake_server.runtime.runtime_graph.lowering import (
     LoweringContext,
     LoweringResult,
     Phase,
+    has_lowering,
     register,
 )
 from lumilake_server.runtime.runtime_graph.outputs import (
+    OutputKind,
     emits_one_item_per_row,
     is_api_task,
     output_row_count,
@@ -1045,11 +1046,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                     columns[op.id] = Column(data=ListData(items=op.data))
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
-            elif isinstance(op, DataRetrievalOp):
-                if op.id not in columns:
-                    columns[op.id] = Column(node=op.id, path=self._op_output(op).path)
-                ancestor_buffer[op.id] = [(Roles.USER, op.id)]
-
             elif isinstance(op, MessageOp):
                 ancestor_buffer[op.id] = []
                 for message in op.messages:
@@ -1290,11 +1286,25 @@ class _LLMBuilder(_EmbeddingBuilder):
                     " rule or default branch, so a failed record never reaches the"
                     " model."
                 )
+            elif has_lowering(op):
+                output = self._op_output(op)
+                if output.kind is OutputKind.JOIN:
+                    raise ValueError(
+                        f"LLMOp '{llm_op_id}' consumes the join '{op.id}' through its"
+                        " message chain; read it through a node column"
+                        " (rowwise_columns / aggregate_table) instead."
+                    )
+                if op.id not in columns:
+                    columns[op.id] = Column(node=op.id, path=output.path)
+                if output.row_count is not None and output.row_count > 1:
+                    ancestor_row_counts[op.id] = output.row_count
+                ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
             else:
-                raise NotImplementedError(
-                    f"Unsupported op type '{type(op)}' (id: {op.id}) in input chain. "
-                    "Please add support for this op type."
+                raise ValueError(
+                    f"LLMOp '{llm_op_id}' cannot read message-chain op '{op.id}'"
+                    f" ({type(op).__name__}); read it through a node column"
+                    " (rowwise_columns / aggregate_table) instead."
                 )
 
             return ancestor_buffer[op.id]

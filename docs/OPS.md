@@ -124,6 +124,8 @@ The `vectors` output is a per-row list — one entry per input text, not an inli
 
 Literal queries and candidates lower to a non-empty `data.items` list of `{text, text_pair}` mappings, the query as `text`. A single literal query broadcasts across the candidates; otherwise the two lists must have equal lengths. When either side comes from an upstream op, Lumilake first runs the internal `pairs` Python step, which broadcasts a single query or rejects unequal lengths, then passes its `value.items` list to the classification task. Empty query or candidate inputs, empty candidate lists, and mismatched literal pair counts of a graph built from YAML raise with the `ClassificationOp` id in the message; the Python constructor raises before an id exists.
 
+An `LLMChatOp` message may reference the classification, and the chat renders one `items[]` entry per pair as that message's content.
+
 ```yaml
 inputs:
   Query: ["How does retrieval augmentation work?"]
@@ -149,6 +151,8 @@ outputs:
 `HttpFetchOp` dispatches one FlowMesh `api` request per row of its `query` input. The `{query}` placeholder must appear in `url`, `params`, or a POST `body`; the runtime converts it to FlowMesh's `{{prompt}}` placeholder. The API executor URL-encodes a `{{prompt}}` in a URL and passes `params` to `httpx`, so query values in `params` use the same form encoding as `requests`. `config.headers` carries the request headers, including credentials such as an API key: keep credentials there rather than in `url`, `params`, or `body`, which are archived as written. `config.timeout_sec`, `config.retries` (at most 10), and `config.max_concurrency` bound the request. Headers are sent as written, and every header value is redacted in the archived graph. Each input row produces one output row. `config.request_delay_sec` spaces actual request starts, including retries.
 
 With `config.fail_open: true`, a failed fetch yields an error row whose content is null and whose error carries the failure text, instead of failing the task.
+
+An `LLMChatOp` message may reference the fetch; the chat renders each row's JSON response as that message's content.
 
 ### LLMChatOp output enforcement and beam search
 
