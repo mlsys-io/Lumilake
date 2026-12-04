@@ -260,7 +260,12 @@ class LLMChatOp(LLMOp):
         seed: NodeRead | None = None
         seed_op: Op | None = None
         if seed_data is not None:
-            seed = NodeRead.model_validate(seed_data)
+            seed_node = seed_data["node"]
+            if not seed_node.strip():
+                raise ValueError("RowwiseSeed node must be a non-empty string")
+            seed = NodeRead.model_construct(
+                node=seed_node, path=seed_data.get("path", "")
+            )
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(
