@@ -460,22 +460,13 @@ class PythonData(DataSpecModel):
         return self.gpu
 
 
-class RetrievalParam(DataSpecModel):
+class RetrievalParam(Column):
     """One retrieval placeholder bound to a literal list or an upstream read,
     carrying any other key the user wrote for the worker."""
 
     model_config = ConfigDict(extra="allow")
 
-    label: str | None = None
     data: ListData | None = None
-    node: str | None = None
-    path: str | None = None
-    input_ref: InputRef | None = None
-
-    @field_serializer("input_ref")
-    def _keep_ref_path(self, value: InputRef | None) -> Any:
-        """Serialize the ref whole: a dump would drop its null path."""
-        return value
 
 
 class RetrievalData(DataSpecModel):
