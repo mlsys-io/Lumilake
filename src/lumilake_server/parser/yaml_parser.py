@@ -87,18 +87,9 @@ YAML equivalent of the n8n wire format exists in this parser.
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any
 
 import yaml
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictInt,
-    StrictStr,
-    field_validator,
-    model_validator,
-)
 
 from ..ops.router_ops import expand_routers
 from ..ops.spec_validation import validate_fields
@@ -110,54 +101,6 @@ from .yaml_ops.common import EmitContext, OpEntry
 from .yaml_ops.emitters import EMITTERS, op_id_prefix
 
 SUPPORTED_OPS: frozenset[str] = frozenset(EMITTERS)
-
-
-class _OpEntrySpec(BaseModel):
-    """One YAML op entry: its id, op, inputs, iteration cap and used functions."""
-
-    model_config = ConfigDict(extra="allow")
-
-    id: StrictStr
-    op: StrictStr
-    inputs: list[StrictStr] = Field(default_factory=list)
-    max_iter: StrictInt | None = None
-    uses: list[StrictStr] = Field(default_factory=list)
-    code: str | None = None
-
-    @field_validator("id", "op")
-    @classmethod
-    def _named(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must be a non-empty string")
-        return value.strip()
-
-    @field_validator("inputs", "uses", mode="before")
-    @classmethod
-    def _none_as_empty(cls, value: Any) -> Any:
-        return [] if value is None else value
-
-    @model_validator(mode="after")
-    def _uses_on_a_lambda(self) -> Self:
-        if not self.uses:
-            return self
-        if self.op != "LambdaOp":
-            raise ValueError("declares 'uses', which only a LambdaOp accepts")
-        if self.code is not None and self.code.strip().startswith("lambda"):
-            raise ValueError(
-                "cannot combine 'uses' with lambda-expression code; write the function "
-                "as a 'def'"
-            )
-        for name in self.uses:
-            if self.uses.count(name) > 1:
-                raise ValueError(f"names the function {name!r} more than once")
-        return self
-
-    def op_fields(self) -> dict[str, Any]:
-        """Every key the user wrote beyond the entry's own, ``code`` included."""
-        fields = (self.model_extra or {}).copy()
-        if self.code is not None:
-            fields["code"] = self.code
-        return fields
 
 
 @dataclass
@@ -389,17 +332,10 @@ def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:
 def _parse_op_entry(entry: Any, idx: int, functions: WorkflowFunctions) -> OpEntry:
     if not isinstance(entry, dict):
         raise ValueError(f"op entry at index {idx} must be a mapping")
-    spec = validate_fields(_OpEntrySpec, entry, _entry_where(entry, idx))
-    fields = spec.op_fields()
+    spec = validate_fields(OpEntry, entry, _entry_where(entry, idx))
     if spec.uses:
-        fields["code"] = functions.include(spec.uses, spec.id, spec.code)
-    return OpEntry(
-        id=spec.id,
-        op=spec.op,
-        inputs=spec.inputs,
-        fields=fields,
-        max_iter=spec.max_iter,
-    )
+        spec.code = functions.include(spec.uses, spec.id, spec.code)
+    return spec
 
 
 def _entry_where(entry: dict[str, Any], idx: int) -> str:

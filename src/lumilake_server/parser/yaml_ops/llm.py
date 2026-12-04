@@ -254,7 +254,7 @@ def _queue_inline_message_op(
     """Queue the implicit MessageOp an inline-messages LLM depends on."""
     entry = ctx.entry
     user_id_to_internal = ctx.user_id_to_internal
-    msg_entry = OpEntry(
+    msg_entry = OpEntry.from_entry(
         id=entry.id,
         op="MessageOp",
         inputs=[],
