@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, ClassVar, Self
 
-from pydantic import ConfigDict, field_validator
+from pydantic import ConfigDict
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -41,12 +41,11 @@ class RowwiseSeed(NodeRead):
 
     model_config = ConfigDict(frozen=True)
 
-    @field_validator("node")
-    @classmethod
-    def _node_named(cls, value: str) -> str:
-        if not value.strip():
+    def __init__(self, **data: Any) -> None:
+        node = data.get("node")
+        if isinstance(node, str) and not node.strip():
             raise ValueError("RowwiseSeed node must be a non-empty string")
-        return value
+        super().__init__(**data)
 
 
 def _refuse_fields_beside_rowwise_messages(
