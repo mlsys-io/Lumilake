@@ -2,11 +2,13 @@
 The golden fixture holds the wire origin/main's builders produced for the same
 graphs."""
 
-from typing import Any, Literal
+from typing import Any
 
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import (
+    DataType,
     PythonData,
+    RetrievalMode,
     RetrievalParam,
     build_column_table,
 )
@@ -57,10 +59,10 @@ def _config(model: str = MODEL) -> GenerationConfig:
     return GenerationConfig(model=model)
 
 
-def _lumid_spec(
-    mode: Literal["sql", "s3", "agent"], template: str, params: list
-) -> RetrievalSpec:
-    return RetrievalSpec(type="lumid", mode=mode, template=template, params=params)
+def _lumid_spec(mode: RetrievalMode, template: str, params: list) -> RetrievalSpec:
+    return RetrievalSpec(
+        type=DataType.LUMID, mode=mode, template=template, params=params
+    )
 
 
 def explode_rows(items):
@@ -210,8 +212,8 @@ def _aggregate_retrieval_python():
     )
     agent = DataRetrievalOp(
         data_spec=RetrievalSpec(
-            type="lumid",
-            mode="agent",
+            type=DataType.LUMID,
+            mode=RetrievalMode.AGENT,
             description="Find the revenue for {symbol}",
             params=[RetrievalParam(label="symbol", node=stock.id)],
             schema_scope="finance",

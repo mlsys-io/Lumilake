@@ -32,6 +32,7 @@ from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from lumilake_server.schemas.progress import BatchStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.runtime.runtime_manager.conftest import (
     API_URL,
@@ -302,7 +303,7 @@ async def test_one_failed_row_aborts_the_whole_workflow_before_collecting_others
     manager._execution_task_status[second_key] = {"task-row2": "PENDING"}
     manager._execution_workflow_id[second_key] = "wf-2"
     manager._execution_output_tasks[second_key] = {"task-row2"}
-    manager._batch_status[second_key] = "RUNNING"
+    manager._batch_status[second_key] = BatchStatus.RUNNING
     manager.release_executions({"req-failfast"})
     polled = serve(
         monkeypatch,

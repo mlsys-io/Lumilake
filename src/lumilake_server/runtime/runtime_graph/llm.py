@@ -8,6 +8,7 @@ from lumilake_server.data_specs import (
     Column,
     DataFrame,
     DataSpecModel,
+    DataType,
     FormatArgument,
     FormatConfig,
     FormatStep,
@@ -30,6 +31,7 @@ from lumilake_server.ops import (
     LLMOp,
     MessageOp,
     Op,
+    ParseOp,
 )
 from lumilake_server.ops.embedding_ops import EmbeddingOp
 from lumilake_server.ops.llm_ops import (
@@ -396,7 +398,9 @@ class _LLMBuilder(_EmbeddingBuilder):
         return self._create_runtime_op(
             name=llm_op_id,
             task_type=task_type,
-            data_spec=GraphTemplateData(type="graph_template", template=template_spec),
+            data_spec=GraphTemplateData(
+                type=DataType.GRAPH_TEMPLATE, template=template_spec
+            ),
             model_spec=self._build_model_spec(llm_op.config, backend),
             inference_spec=inference_spec,
             output_enforcement=output_enforcement,
@@ -490,7 +494,9 @@ class _LLMBuilder(_EmbeddingBuilder):
             llm_op_id=llm_op_id,
             llm_op=llm_op,
             api_config=api_config,
-            data_spec=GraphTemplateData(type="graph_template", template=template_spec),
+            data_spec=GraphTemplateData(
+                type=DataType.GRAPH_TEMPLATE, template=template_spec
+            ),
             dependencies=merged_dependencies or None,
             output_spec=output_spec,
             condition=condition,
@@ -612,6 +618,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                     f" '{column.node}' without a path; only InputOp and DataOp refs may"
                     " omit it."
                 )
+            self._guard_marked_column(
+                consumer_id=llm_op_id,
+                label=column.label,
+                upstream=upstream,
+            )
             columns.append(
                 self._node_ref_column(
                     consumer_id=llm_op_id,
@@ -633,7 +644,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         ]
         messages.append(Message(role="user", content=llm_op.rowwise_template))
         return (
-            DataFrame(type="dataframe", columns=columns, messages=messages),
+            DataFrame(type=DataType.DATAFRAME, columns=columns, messages=messages),
             dependencies,
         )
 
@@ -662,6 +673,11 @@ class _LLMBuilder(_EmbeddingBuilder):
         # The seed's producer feeds no chat message, so the graph traversal
         # never reaches it on its own.
         visited_node_ids.add(node_ref)
+        self._guard_marked_column(
+            consumer_id=llm_op_id,
+            label="rowwise_seed",
+            upstream=upstream,
+        )
         if isinstance(upstream, InputOp):
             self._inline_seed_values(
                 data_spec,
@@ -741,6 +757,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                     f" '{column.node}' without a path; only InputOp and DataOp refs may"
                     " omit it."
                 )
+            self._guard_marked_column(
+                consumer_id=llm_op_id,
+                label=column.label,
+                upstream=upstream,
+            )
             table_columns.append(
                 self._node_ref_column(
                     consumer_id=llm_op_id,
@@ -762,7 +783,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             *base_columns,
             Column(
                 label="df",
-                data=DataFrame(type="dataframe", columns=table_columns),
+                data=DataFrame(type=DataType.DATAFRAME, columns=table_columns),
             ),
         ]
         merged_column_labels = {
@@ -790,7 +811,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             rendered_steps.append(step.model_copy(update={"arguments": arguments}))
 
         data_spec = GraphTemplateData(
-            type="graph_template",
+            type=DataType.GRAPH_TEMPLATE,
             template=GraphTemplate(
                 name="format",
                 columns=merged_columns,
@@ -1011,6 +1032,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                     columns[op.id] = Column(data=ListData(items=inputs_dict[op.name]))
                     if len(inputs_dict[op.name]) > 1:
                         ancestor_row_counts[op.id] = len(inputs_dict[op.name])
+                self._guard_marked_column(
+                    consumer_id=llm_op_id,
+                    label=op.name,
+                    upstream=op,
+                )
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
             elif isinstance(op, DataOp):
@@ -1240,6 +1266,14 @@ class _LLMBuilder(_EmbeddingBuilder):
                     label = f"lambda_{op.id}"
                     steps[label] = (op.code, fn_args_serialized, True)
                     ancestor_buffer[op.id] = [(Roles.USER, label)]
+
+            elif isinstance(op, ParseOp):
+                raise ValueError(
+                    f"LLMOp '{llm_op_id}' consumes ParseOp '{op.id}' through its"
+                    " message chain; a parsed record must be read through a router's"
+                    " rule or default branch, so a failed record never reaches the"
+                    " model."
+                )
 
             else:
                 raise NotImplementedError(

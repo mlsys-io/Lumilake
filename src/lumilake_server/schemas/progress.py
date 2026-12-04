@@ -1,4 +1,4 @@
-from typing import Literal
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -39,7 +39,13 @@ class BatchNodeStats(BaseModel):
         return 0 if value is None else value
 
 
-BatchStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+class BatchStatus(StrEnum):
+    """A batch's status as FlowMesh reports it."""
+
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
 
 
 class BatchProgressEntry(BaseModel):

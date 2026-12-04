@@ -10,6 +10,7 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     JoinDescription,
     NodeColumn,
+    PlanKind,
     PythonData,
     PythonMode,
 )
@@ -143,6 +144,7 @@ def build_join_step(
                 attach=attach,
                 how=op.how,
                 require_match=op.require_match,
+                on_missing=op.on_missing,
             ),
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
         ),
@@ -172,7 +174,7 @@ def _planned(
             " before the join"
         )
     node = runtime_ids[-1]
-    entry = ColumnPlanEntry(kind="stage", node=node)
+    entry = ColumnPlanEntry(kind=PlanKind.STAGE, node=node)
     output = builder._op_output(column)
     if output.needs_flatten:
         entry.flatten = True
