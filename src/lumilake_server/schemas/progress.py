@@ -2,6 +2,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from lumilake.resources._log_models import WorkflowUsage
+
 
 class ProgressDetails(BaseModel):
     succeeded: int = Field(default=0, description="Succeeded count.")
@@ -120,18 +122,6 @@ class BatchProgress(BaseModel):
     eta_seconds: float | None = Field(
         default=None, description="Estimated time remaining in seconds."
     )
-
-
-class WorkflowUsage(BaseModel):
-    """Token usage summed over a workflow's task results."""
-
-    prompt_tokens: int = Field(description="Prompt token count.")
-    completion_tokens: int = Field(description="Completion token count.")
-    reasoning_tokens: int = Field(description="Reasoning token count.")
-    calls: int = Field(description="Number of model calls.")
-    retries: int = Field(description="Number of retried calls.")
-    truncated_calls: int = Field(description="Number of truncated calls.")
-    wall_sec: float = Field(description="Wall-clock seconds.")
 
 
 class RuntimeStatus(BaseModel):

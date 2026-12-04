@@ -35,7 +35,6 @@ from flowmesh.exceptions import (
     FlowMeshConnectionError,
     NotFoundError,
 )
-from flowmesh.models.common import LogEvent
 from flowmesh.models.result import (
     AnyExecutorResult,
     APIResult,
@@ -60,7 +59,14 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake import envs
+from lumilake import (
+    JobWorkflowInfo,
+    LogEntry,
+    LogEvent,
+    LogQueryResponse,
+    WorkflowUsage,
+    envs,
+)
 from lumilake.log import Logger, init_child_logger, set_trace_id
 from lumilake_hook import DataProfileResultRow, ResourceAction, ResourceKind, UsageRow
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
@@ -137,7 +143,6 @@ from lumilake_server.schemas.progress import (
     JobProgress,
     ProgressDetails,
     ProgressStep,
-    WorkflowUsage,
 )
 from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.data_profile_offload import (
@@ -4219,57 +4224,11 @@ async def get_job_artifact(
     return Response(content=data, media_type=content_type, headers=headers)
 
 
-class JobWorkflowInfo(BaseModel):
-    workflow_id: str = Field(description="FlowMesh workflow identifier.")
-    status: str = Field(description="FlowMesh workflow status.")
-    submitted_at: str | None = Field(
-        default=None, description="ISO timestamp when the workflow was submitted."
-    )
-    task_count: int | None = Field(
-        default=None, description="Total number of tasks in the workflow."
-    )
-    succeeded_count: int | None = Field(
-        default=None, description="Number of succeeded tasks."
-    )
-    failed_count: int | None = Field(
-        default=None, description="Number of failed tasks."
-    )
-    usage: WorkflowUsage | None = Field(
-        default=None, description="Token usage summed over the workflow's task results."
-    )
-
-
 class JobWorkflowsPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     workflows: list[JobWorkflowInfo] = Field(
         default_factory=list,
         description="FlowMesh workflows associated with the job.",
-    )
-
-
-class LogEventPayload(LogEvent):
-    model_config = ConfigDict(from_attributes=True)
-
-
-class LogEntryPayload(BaseModel):
-    cursor: str = Field(description="Opaque pagination cursor for this entry.")
-    event: LogEventPayload = Field(description="Structured log event fields.")
-
-
-class LogQueryPayload(BaseModel):
-    job_id: str = Field(description="Job identifier.")
-    workflow_id: str = Field(description="FlowMesh workflow identifier.")
-    entries: list[LogEntryPayload] = Field(
-        default_factory=list,
-        description="Log entries returned for this page, oldest-first.",
-    )
-    next_cursor: str | None = Field(
-        default=None,
-        description="Cursor to pass as ``after`` to fetch newer entries.",
-    )
-    prev_cursor: str | None = Field(
-        default=None,
-        description="Cursor to pass as ``before`` to fetch older entries.",
     )
 
 
@@ -4635,7 +4594,7 @@ async def list_job_workflows(
     ),
     response_description="Workflow log query payload.",
     status_code=status.HTTP_200_OK,
-    response_model=OkResponse[LogQueryPayload],
+    response_model=OkResponse[LogQueryResponse],
     openapi_extra={
         "responses": {
             "404": {"description": "Job or workflow not found"},
@@ -4703,13 +4662,10 @@ async def get_job_workflow_logs(
             detail="upstream workflow log fetch failed",
         ) from exc
     entries = [
-        LogEntryPayload(
-            cursor=entry.cursor,
-            event=LogEventPayload.model_validate(entry.event),
-        )
+        LogEntry(cursor=entry.cursor, event=LogEvent.model_validate(entry.event))
         for entry in response.entries
     ]
-    payload = LogQueryPayload(
+    payload = LogQueryResponse(
         job_id=job_id,
         workflow_id=workflow_id,
         entries=entries,
@@ -4764,9 +4720,9 @@ async def stream_job_workflow_logs(
         try:
             async for entry in fm.workflows.stream_logs(workflow_id, cursor=cursor):
                 data = json.dumps(
-                    LogEntryPayload(
+                    LogEntry(
                         cursor=entry.cursor,
-                        event=LogEventPayload.model_validate(entry.event),
+                        event=LogEvent.model_validate(entry.event),
                     ).model_dump()
                 )
                 yield f"data: {data}\n\n"

@@ -16,11 +16,11 @@ from flowmesh.models.result import ResultEnvelope
 from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
+from lumilake import LogEvent
 from lumilake_server import hooks
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
-from lumilake_server.routes.jobs import LogEventPayload
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
@@ -88,9 +88,9 @@ class _FakeWorkflow:
         self.failed_tasks = ["tsk-00000005"]
 
 
-def _log_event(message: str) -> LogEventPayload:
+def _log_event(message: str) -> LogEvent:
     """A FlowMesh log event as the SDK hands it back."""
-    return LogEventPayload(
+    return LogEvent(
         ts="2026-05-31T00:00:00Z",
         workflow_id="wf-1",
         task_id="tsk-0000000a",
