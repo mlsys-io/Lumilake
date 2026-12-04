@@ -171,8 +171,9 @@ def seed_source(
 def _template_source() -> str:
     """The task source: the module's imports, its state, and the row function.
 
-    The slice keeps the exact text the task ran before; only the annotations
-    lint requires leave, since the task's namespace has no dict for them.
+    The slice holds the module's text from its first import to the end of
+    ``seed_for_row``; the annotations lint requires stay out, since the task's
+    namespace has no dict for them.
     """
     source = inspect.getsource(seed_module)
     tree = ast.parse(source)

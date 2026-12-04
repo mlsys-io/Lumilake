@@ -1,12 +1,11 @@
 """Source template for the generated keyed-seed row function.
 
-This file is the literal source of the row function a key form generates
-(``parser/keyed_seed.py``). ``keyed_seed.seed_source`` reads it as text, slices
-it from its first import to the end of ``seed_for_row``, and fills in the
-values for that op. So the module is linted and type-checked as any other,
-while the task runs a function one line for line with this one, bar the values
-filled in. Lint requires some annotations the task's namespace cannot carry,
-so those declarations sit below the slice and never reach the task.
+``seed_source`` reads this module as text, slices it from its first import to
+the end of ``seed_for_row``, and fills in the values for that op. The module is
+therefore linted and type-checked as any other, while the task runs a function
+one line for line with this one, bar the values filled in. Lint requires some
+annotations the task's namespace cannot carry, so those declarations sit below
+the slice and never reach the task.
 """
 
 import hashlib
