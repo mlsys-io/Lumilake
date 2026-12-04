@@ -5,10 +5,8 @@ and returns a string; a non-string return is archived as its JSON text. JSON
 object or array text arrives as the object or list it holds, and a serialized
 table as its rows. The function is written as a lambda, or as module source
 that defines a one-parameter ``def`` named by ``fn_name``, optionally after
-imports, constants and helpers. It sees a fixed namespace: a small set of
-builtins plus ``json``, ``re``, ``math``, ``np`` and ``pd`` (``np``/``pd``
-imported only when the code names them), and it may ``import`` any module the
-container image provides.
+imports, constants and helpers. It may ``import`` any module the container
+image provides; ``docs/OPS.md`` states the names the namespace binds.
 
 The namespace fixes what names resolve; it is not a security boundary, because
 the object graph reaches every class without a single builtin. Caller-supplied
@@ -440,7 +438,10 @@ def materialize(
 ) -> Callable[[tuple[Any, ...]], Any]:
     """Build the function from validated source in the LambdaOp namespace.
 
-    ``fn_name`` is checked against the source as in ``validate_source``.
+    The namespace binds the safe builtins, ``json``, ``re``, ``math`` and
+    ``np``/``pd`` when the code names them; ``docs/OPS.md`` states the full
+    contract. ``fn_name`` is checked against the source as in
+    ``validate_source``.
     """
     defined_name = validate_source(code, fn_name)
     src = code.strip()
