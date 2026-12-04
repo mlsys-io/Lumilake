@@ -126,9 +126,12 @@ class RuntimeGraph(BaseModel):
         for node_id, payload in nodes.items():
             if isinstance(payload, Mapping) and "node_id" not in payload:
                 fields = dict(payload)
-                if not isinstance(fields.get("data_spec"), DataSpecModel):
+                task_type = fields.get("task_type")
+                if isinstance(task_type, str) and not isinstance(
+                    fields.get("data_spec"), DataSpecModel
+                ):
                     fields["data_spec"] = parse_data_spec(
-                        fields["task_type"], fields.get("data_spec", {})
+                        task_type, fields.get("data_spec", {})
                     )
                 prepared[node_id] = {**fields, "node_id": node_id}
             else:
