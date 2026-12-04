@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, TypeAdapter
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import KeySeed, NodeRead, Pairing
-from lumilake_server.ops.llm_ops import RowwiseSeed, check_rowwise_seed
+from lumilake_server.ops.llm_ops import check_rowwise_seed
 from lumilake_server.ops.spec_validation import validate_fields, validate_union
 from lumilake_server.ops.util_ops import LambdaMode
 from lumilake_server.parser import seed_fn_template as seed_module
@@ -227,7 +227,7 @@ def key_target(
         except TypeError as exc:
             raise ValueError(f"{op_kind} '{op_id}' config is not valid: {exc}") from exc
         check_rowwise_seed(
-            RowwiseSeed(column.node, column.path),
+            column,
             rowwise_template,
             generation_config,
             op_id,
