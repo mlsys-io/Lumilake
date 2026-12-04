@@ -2,14 +2,21 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from lumilake.envs import stack_name_requirement, valid_stack_name
 
 from .env import read_env_file
 
-type FindingLevel = Literal["note", "warning", "error"]
+
+class FindingLevel(StrEnum):
+    """How serious a doctor finding is."""
+
+    NOTE = "note"
+    WARNING = "warning"
+    ERROR = "error"
 
 
 @dataclass(frozen=True)
@@ -25,24 +32,24 @@ class DoctorReport:
 
     @property
     def errors(self) -> list[str]:
-        return [f.message for f in self.findings if f.level == "error"]
+        return [f.message for f in self.findings if f.level is FindingLevel.ERROR]
 
     @property
     def warnings(self) -> list[str]:
-        return [f.message for f in self.findings if f.level == "warning"]
+        return [f.message for f in self.findings if f.level is FindingLevel.WARNING]
 
     @property
     def notes(self) -> list[str]:
-        return [f.message for f in self.findings if f.level == "note"]
+        return [f.message for f in self.findings if f.level is FindingLevel.NOTE]
 
     def error(self, message: str) -> None:
-        self._add("error", message)
+        self._add(FindingLevel.ERROR, message)
 
     def warning(self, message: str) -> None:
-        self._add("warning", message)
+        self._add(FindingLevel.WARNING, message)
 
     def note(self, message: str) -> None:
-        self._add("note", message)
+        self._add(FindingLevel.NOTE, message)
 
     def _add(self, level: FindingLevel, message: str) -> None:
         finding = DoctorFinding(level, message)

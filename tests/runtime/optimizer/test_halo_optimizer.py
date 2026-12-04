@@ -15,7 +15,7 @@ from lumilake_hook import (
     GpuDevice,
     WorkerProfile,
 )
-from lumilake_server.data_specs import ColumnPlanEntry, PythonData
+from lumilake_server.data_specs import ColumnPlanEntry, PlanKind, PythonData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, as_output, input_placeholder
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
@@ -299,7 +299,7 @@ def test_python_exec_cost_uses_expected_runtime_when_present() -> None:
     spec = PythonData(
         timeout_s=600,
         expected_runtime_s=5,
-        plan=[ColumnPlanEntry(kind="stage", node="upstream")],
+        plan=[ColumnPlanEntry(kind=PlanKind.STAGE, node="upstream")],
     )
     assert optimizer._python_exec_cost(_python_node(spec)) == 5
     optimizer._input_query_count = 10
@@ -312,7 +312,7 @@ def test_python_exec_cost_scales_with_literal_plan_rows() -> None:
         PythonData(
             timeout_s=600,
             expected_runtime_s=2,
-            plan=[ColumnPlanEntry(kind="literal", values=list(range(10)))],
+            plan=[ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(range(10)))],
         )
     )
     assert optimizer._python_exec_cost(node) == 20
@@ -326,8 +326,8 @@ def test_python_exec_cost_counts_stage_rows_alongside_a_broadcast_literal() -> N
             timeout_s=600,
             expected_runtime_s=2,
             plan=[
-                ColumnPlanEntry(kind="stage", node="upstream"),
-                ColumnPlanEntry(kind="literal", values=["prefix"]),
+                ColumnPlanEntry(kind=PlanKind.STAGE, node="upstream"),
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=["prefix"]),
             ],
         )
     )
@@ -342,7 +342,7 @@ def test_python_exec_cost_prefers_the_recorded_row_count() -> None:
             timeout_s=600,
             expected_runtime_s=2,
             row_count=7,
-            plan=[ColumnPlanEntry(kind="stage", node="upstream")],
+            plan=[ColumnPlanEntry(kind=PlanKind.STAGE, node="upstream")],
         )
     )
     assert optimizer._python_exec_cost(node) == 14

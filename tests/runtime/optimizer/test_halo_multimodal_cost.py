@@ -1,6 +1,7 @@
 import pytest
 
 from lumilake_server.data_specs import (
+    DataType,
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
@@ -20,7 +21,7 @@ from lumilake_server.runtime.optimizer.schedule.models import Node
 
 def _template_data(image_embedding: NodeRead | None = None) -> GraphTemplateData:
     return GraphTemplateData(
-        type="graph_template",
+        type=DataType.GRAPH_TEMPLATE,
         template=GraphTemplate(
             name="format",
             options=TemplateOptions(

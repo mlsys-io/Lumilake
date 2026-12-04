@@ -10,11 +10,13 @@ from lumilake_server.data_specs import (
     ColumnTable,
     DataFrame,
     DataSpecModel,
+    ExpandOnEmpty,
     GraphTemplate,
     GraphTemplateData,
     ListData,
     NodeColumn,
     NodeRead,
+    PlanKind,
     PythonData,
     RetrievalData,
     S3ProfileData,
@@ -23,14 +25,61 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops import (
     DataOp,
     InputOp,
+    LambdaMode,
+    LambdaOp,
     LLMOp,
     Op,
+    ParseOp,
 )
+from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY, failure_of
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
+
+
+def _holds_marker(value: Any) -> bool:
+    """Whether a literal value is a marker, or decodes to a list holding one."""
+    if not isinstance(value, str):
+        return failure_of(value) is not None
+    if FAIL_KEY not in value:
+        return False
+    try:
+        decoded = json.loads(value)
+    except ValueError:
+        return False
+    if isinstance(decoded, list):
+        return any(failure_of(item) is not None for item in decoded)
+    return failure_of(decoded) is not None
+
+
+def _carries_markers(
+    op: Op, inputs_dict: dict[str, list[str]], cache: dict[str, bool]
+) -> bool:
+    """Whether an op's output can hold a failed-record marker."""
+    if op.id not in cache:
+        if isinstance(op, ParseOp) and op.emits_markers:
+            cache[op.id] = True
+        elif (
+            isinstance(op, LambdaOp)
+            and op.mode is LambdaMode.EXPAND
+            and op.on_empty is ExpandOnEmpty.FAIL
+        ):
+            # An expand that fails an empty parent is a marker source whatever it reads;
+            # a drop-mode expand falls through and passes its parent's markers on.
+            cache[op.id] = True
+        elif isinstance(op, InputOp):
+            cache[op.id] = any(
+                _holds_marker(value) for value in inputs_dict.get(op.name, [])
+            )
+        elif isinstance(op, LambdaOp) and op.clears_markers:
+            cache[op.id] = False
+        else:
+            cache[op.id] = any(
+                _carries_markers(inp, inputs_dict, cache) for inp in op.inputs
+            )
+    return cache[op.id]
 
 
 def _default_output_destination() -> dict[str, Any]:
@@ -89,7 +138,7 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
                 yield from _iter_literal_item_refs(data.items)
     elif isinstance(spec, PythonData):
         for entry in spec.plan:
-            if entry.kind == "stage" and entry.node is not None:
+            if entry.kind is PlanKind.STAGE and entry.node is not None:
                 yield entry.node
 
 
@@ -108,6 +157,8 @@ class _RuntimeGraphBuilderBase:
         # The workflow being built, so every read site describes the same one.
         self._inputs_dict: dict[str, list[str]] = {}
         self._graph_dict: dict[str, Op] = {}
+        # Marker answers for one build, so a shared ancestor is walked once.
+        self._marker_cache: dict[str, bool] = {}
 
     def _create_runtime_op(
         self,
@@ -373,6 +424,24 @@ class _RuntimeGraphBuilderBase:
                 " which produces multiple rows; a single node reference can"
                 " only carry one row, so wiring this to the single unsuffixed"
                 " output would silently drop every row but the first."
+            )
+
+    def _guard_marked_column(
+        self,
+        *,
+        consumer_id: str,
+        label: str,
+        upstream: Op | None,
+    ) -> None:
+        """Refuse a model-op column that reads a marker source."""
+        if upstream is not None and _carries_markers(
+            upstream, self._inputs_dict, self._marker_cache
+        ):
+            raise ValueError(
+                f"Column '{label}' of model op '{consumer_id}' reads '{upstream.id}',"
+                " which carries failed-record markers; a model op would render a"
+                " marker as an ordinary value. Read a router's rule or default branch,"
+                " so failed records never reach the model."
             )
 
     def _op_output(self, op: Op) -> OpOutput:
