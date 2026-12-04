@@ -413,7 +413,7 @@ def validate_inline_source(code: str, fn_name: str | None = None) -> str:
             " own python task"
         )
     top_level = _top_level_bindings(code)
-    collisions = sorted(top_level & _INLINE_WRAPPER_NAMES)
+    collisions = sorted(top_level & _inline_names())
     if collisions:
         raise ValueError(
             f"it binds {collisions[0]!r}, which a LambdaOp that feeds an LLM cannot use"
@@ -424,12 +424,15 @@ def validate_inline_source(code: str, fn_name: str | None = None) -> str:
     return name
 
 
+@cache
 def _inline_names() -> frozenset[str]:
-    """The names the inline wrapper binds around the op's code."""
+    """The names the inline wrapper binds around the op's code.
+
+    Computed when used, never at module load: the worker loads this module with
+    no ``lumilake_server`` package, so reading the decoder module there would
+    fail. The server calls it through ``validate_inline_source``.
+    """
     return frozenset({_INLINE_ENTRY_NAME, _INLINE_EXPRESSION_NAME} | decoder_names())
-
-
-_INLINE_WRAPPER_NAMES = _inline_names()
 
 
 def materialize(
