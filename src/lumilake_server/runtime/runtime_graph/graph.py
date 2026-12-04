@@ -118,9 +118,10 @@ class RuntimeGraph(BaseModel):
         if not isinstance(nodes, Mapping):
             return data
         node_order = data.get("node_order", [])
-        missing = [node_id for node_id in node_order if node_id not in nodes]
-        if missing:
-            raise ValueError(f"node_order references unknown nodes: {missing}")
+        if isinstance(node_order, list):
+            missing = [node_id for node_id in node_order if node_id not in nodes]
+            if missing:
+                raise ValueError(f"node_order references unknown nodes: {missing}")
         prepared: dict[str, Any] = {}
         for node_id, payload in nodes.items():
             if isinstance(payload, Mapping) and "node_id" not in payload:

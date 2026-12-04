@@ -256,3 +256,17 @@ def test_malformed_graph_returns_422(app: FastAPI) -> None:
     )
     assert resp.status_code == 422
     assert "phantom" in resp.text
+
+
+def test_a_node_order_that_is_not_a_list_returns_422(app: FastAPI) -> None:
+    """A ``node_order`` of the wrong type reaches field validation, so the
+    endpoint answers 422 rather than raising while preparing the body."""
+    body = _schedule_body()
+    body["graph"]["node_order"] = None
+    client = TestClient(app, raise_server_exceptions=True)
+    resp = client.post(
+        "/optimizer/schedule",
+        json=body,
+        headers={"Authorization": "Bearer token-alice"},
+    )
+    assert resp.status_code == 422
