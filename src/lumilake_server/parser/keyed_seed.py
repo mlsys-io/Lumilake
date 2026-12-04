@@ -26,6 +26,7 @@ CHAT_OP = "LLMChatOp"
 SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
 """The op kinds a key form fits, and the field each carries it in."""
 DATA_OP = "DataOp"
+INPUT_OP = "InputOp"
 
 _SEED_FORM: TypeAdapter[NodeRead | KeySeed] = TypeAdapter(NodeRead | KeySeed)
 """A seed in either form: a column read, or a key that derives it per row."""
@@ -55,7 +56,7 @@ def key_parts(path: str) -> list[str]:
     return parts
 
 
-def key_cells(values: list[str], parts: list[str]) -> list[Any]:
+def key_cells(values: list[Any], parts: list[str]) -> list[Any]:
     """The key each row of a literal or forwarded key column carries."""
     return [_decode_cell(value, parts) for value in values]
 
@@ -101,14 +102,14 @@ def check_native_key_duplicates(
     graph: dict[str, dict[str, Any]], inputs: dict[str, list[str]]
 ) -> None:
     """Refuse a repeated key over a native graph's whole input set, before slicing."""
-    producers: dict[str, list[str]] = {}
-    for op_id, op in graph.items():
-        if op.get("_op") == "InputOp" and isinstance(op.get("name"), str):
-            producers[op_id] = inputs.get(op["name"], [])
-        elif op.get("_op") == DATA_OP and isinstance(op.get("data"), list):
-            producers[op_id] = [str(value) for value in op["data"]]
-    for op_id, op in graph.items():
-        native = NativeSeedOp.model_validate(op)
+    native_ops = {op_id: NativeSeedOp.model_validate(op) for op_id, op in graph.items()}
+    producers: dict[str, list[Any]] = {}
+    for op_id, native in native_ops.items():
+        if native.op == INPUT_OP and native.name is not None:
+            producers[op_id] = inputs.get(native.name, [])
+        elif native.op == DATA_OP and native.data is not None:
+            producers[op_id] = native.data
+    for op_id, native in native_ops.items():
         keyed = native.key_seed()
         if keyed is None or native.op is None:
             continue
@@ -266,16 +267,20 @@ def seed_op(
 
 
 class NativeSeedOp(BaseModel):
-    """The fields of a native op a keyed-seed rewrite reads.
+    """The fields of a native op a keyed-seed rewrite and its check read.
 
     ``config`` and ``rowwise_template`` stay as written: ``key_target`` names
     the op in their errors, which a field-level validation would not. A seed
     is the key form or a column read, which Pydantic tells apart by its fields.
+    ``name`` and ``data`` let the duplicate check read a key producer: an
+    input op's name, or a data op's literal values.
     """
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     op: StrictStr | None = Field(default=None, alias="_op")
+    name: StrictStr | None = None
+    data: list[Any] | None = None
     inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
     rowwise_template: Any = None
     config: Any = {}

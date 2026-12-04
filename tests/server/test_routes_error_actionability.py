@@ -374,6 +374,58 @@ async def test_submit_refuses_a_repeated_key_over_the_whole_input(
 
 
 @pytest.mark.anyio
+async def test_native_submit_refuses_a_repeated_key_over_the_whole_input(
+    app: FastAPI,
+) -> None:
+    """A native graph's key column that repeats a key across rows is refused at
+    submit, before slicing would hide the repeat in one slice."""
+    graph = {
+        "graph": {
+            "cases": {
+                "_id": "cases",
+                "_op": "InputOp",
+                "_max_iter": None,
+                "_inputs": [],
+                "name": "Cases",
+            },
+            "Answer": {
+                "_id": "Answer",
+                "_op": "LLMChatOp",
+                "_max_iter": None,
+                "_inputs": ["cases"],
+                "config": {"model": "m"},
+                "messages": [{"role": "user", "content": "placeholder"}],
+                "rowwise_template": "{question}",
+                "rowwise_columns": [{"label": "question", "node": "cases"}],
+                "rowwise_seed": {
+                    "key": {"node": "cases", "path": "items.output.case_id"}
+                },
+            },
+        }
+    }
+    body = _submit_body()
+    body["data"][0]["workflow"] = json.dumps(graph)
+    body["data"][0]["input_batch_size"] = 1
+    body["data"][0]["inputs"] = {
+        "Cases": [
+            json.dumps({"case_id": "c1", "question": "q1"}),
+            json.dumps({"case_id": "c2", "question": "q2"}),
+            json.dumps({"case_id": "c1", "question": "q3"}),
+        ]
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "native"},
+        )
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert "rows 0 and 2" in detail and "LLMChatOp 'Answer'" in detail
+
+
+@pytest.mark.anyio
 async def test_invalid_status_filter_returns_422(app: FastAPI) -> None:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
