@@ -632,18 +632,6 @@ class JobCancelResponse(OkResponse[JobCancelPayload]):
     data: JobCancelPayload = Field(description="Job cancellation payload.")
 
 
-class JobListItem(BaseModel):
-    job_id: str
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-    submitted_at: dt.datetime
-    started_at: dt.datetime | None = None
-    finished_at: dt.datetime | None = None
-    optimization_seconds: float | None = None
-    selection_seconds: float | None = None
-    clustering_seconds: float | None = None
-    error: str | None = None
-
-
 class JobStatusPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
@@ -696,16 +684,28 @@ class JobStatusPayload(BaseModel):
     )
 
 
+class JobStatusResponse(OkResponse[JobStatusPayload]):
+    data: JobStatusPayload = Field(description="Job status payload.")
+
+
+class JobListItem(BaseModel):
+    job_id: str
+    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
+    submitted_at: dt.datetime
+    started_at: dt.datetime | None = None
+    finished_at: dt.datetime | None = None
+    optimization_seconds: float | None = None
+    selection_seconds: float | None = None
+    clustering_seconds: float | None = None
+    error: str | None = None
+
+
 class JobListPayload(BaseModel):
     items: list[JobListItem]
     page: int
     page_size: int
     total: int
     total_pages: int
-
-
-class JobStatusResponse(OkResponse[JobStatusPayload]):
-    data: JobStatusPayload = Field(description="Job status payload.")
 
 
 class JobListResponse(OkResponse[JobListPayload]):
@@ -718,22 +718,22 @@ class JobProgressPayload(BaseModel):
     progress: JobProgress = Field(description="Progress payload.")
 
 
+class JobProgressResponse(OkResponse[JobProgressPayload]):
+    data: JobProgressPayload = Field(description="Progress payload.")
+
+
 class JobResultPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     result: LumilakeResponse = Field(description="Result payload.")
 
 
+class JobResultResponse(OkResponse[JobResultPayload]):
+    data: JobResultPayload = Field(description="Result payload.")
+
+
 class JobInputsPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     inputs: dict[str, dict[str, list[str]]] = Field(description="Inputs payload.")
-
-
-class JobProgressResponse(OkResponse[JobProgressPayload]):
-    data: JobProgressPayload = Field(description="Progress payload.")
-
-
-class JobResultResponse(OkResponse[JobResultPayload]):
-    data: JobResultPayload = Field(description="Result payload.")
 
 
 class JobInputsResponse(OkResponse[JobInputsPayload]):
