@@ -65,7 +65,7 @@ class RemoteOptimizer(BaseOptimizer):
                 " topological-sort."
             )
         request = ScheduleRequest(
-            graph=RuntimeGraph.deserialize(graph.serialize()),
+            graph=graph,
             worker_names=worker_names,
             worker_profiles=worker_profiles,
             data_profile_results=data_profile_results,

@@ -21,7 +21,6 @@ from lumilake_server.runtime.optimizer.schemas import (
     ScheduleRequest,
     ScheduleResponse,
 )
-from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 router = APIRouter(prefix="/optimizer", tags=["Optimizer"])
 
@@ -39,7 +38,6 @@ async def schedule(
     )
     await run_submission_guards(principal, hook_logger)
     try:
-        graph = RuntimeGraph.deserialize(body.graph.serialize())
         optimizer = create_optimizer(optimizer_type=body.optimizer_type)
     except ValueError as exc:
         raise HTTPException(
@@ -47,7 +45,7 @@ async def schedule(
         ) from exc
     schedule_result = await asyncio.to_thread(
         optimizer.generate_schedule,
-        graph,
+        body.graph,
         body.worker_names,
         body.worker_profiles,
         body.data_profile_results,

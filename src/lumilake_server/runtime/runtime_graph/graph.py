@@ -1,6 +1,6 @@
 import hashlib
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
 from typing import Any, Self
 
@@ -62,11 +62,43 @@ def chunk_group_parent(group_key: str) -> str:
     return group_key
 
 
+def topological_node_order(
+    nodes: Mapping[str, RuntimeOp], node_order: Sequence[str]
+) -> list[str]:
+    """The node ids in dependency order, keeping the given order where it is free.
+
+    A runtime node's ``dependencies`` may reference DSL-layer op ids that never
+    materialized as runtime nodes (e.g. an ``InputOp`` consumed as a retrieval
+    param). We include those in the topological-sort graph so their ordering
+    constraints are respected, then filter the result back down to ids that
+    actually exist in ``nodes`` — callers iterate the result expecting to index
+    into ``nodes``.
+    """
+    graph: dict[str, set[str]] = {node_id: set() for node_id in nodes}
+    for node_id, node in nodes.items():
+        for dep in node.dependencies:
+            if dep not in graph:
+                graph[dep] = set()
+            graph[dep].add(node_id)
+    order_index = {node_id: idx for idx, node_id in enumerate(node_order)}
+    return [
+        node_id
+        for node_id in topological_sort(
+            graph,
+            secondary_key=lambda node_id: order_index.get(
+                node_id,
+                len(order_index),
+            ),
+        )
+        if node_id in nodes
+    ]
+
+
 class RuntimeGraph(BaseModel):
-    """One workflow's runtime nodes, in lowering order. Built in process from
+    """One workflow's runtime nodes, in dependency order. Built in process from
     the lowered ops and validated at a boundary from its serialized form."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     nodes: dict[str, RuntimeOp]
     node_order: list[str]
@@ -78,12 +110,17 @@ class RuntimeGraph(BaseModel):
     @classmethod
     def _prepare_nodes(cls, data: Any) -> Any:
         """A serialized graph keys each op by its id and leaves the id out, so
-        a raw payload gets its node ids and parsed data specs back."""
+        a raw payload gets its node ids and parsed data specs back. Its node
+        order must name only nodes the graph holds."""
         if not isinstance(data, Mapping):
             return data
         nodes = data.get("nodes")
         if not isinstance(nodes, Mapping):
             return data
+        node_order = data.get("node_order", [])
+        missing = [node_id for node_id in node_order if node_id not in nodes]
+        if missing:
+            raise ValueError(f"node_order references unknown nodes: {missing}")
         prepared: dict[str, Any] = {}
         for node_id, payload in nodes.items():
             if isinstance(payload, Mapping) and "node_id" not in payload:
@@ -96,20 +133,6 @@ class RuntimeGraph(BaseModel):
             else:
                 prepared[node_id] = payload
         return {**data, "nodes": prepared}
-
-    def __init__(self, **data: Any) -> None:
-        super().__init__(**data)
-        # A graph is built in lowering order and read in dependency order.
-        if not self.node_order_is_topological():
-            object.__setattr__(self, "node_order", self.topological_order())
-
-    def node_order_is_topological(self) -> bool:
-        position = {node_id: idx for idx, node_id in enumerate(self.node_order)}
-        for node_id, node in self.nodes.items():
-            for dep in node.dependencies:
-                if dep in position and position[dep] > position[node_id]:
-                    return False
-        return True
 
     @property
     def node_count(self) -> int:
@@ -128,11 +151,7 @@ class RuntimeGraph(BaseModel):
     @classmethod
     def deserialize(cls, payload: Mapping[str, Any]) -> Self:
         """Build the graph from its serialized payload, validating every node."""
-        graph = cls.model_validate(payload)
-        missing = [nid for nid in graph.node_order if nid not in graph.nodes]
-        if missing:
-            raise ValueError(f"node_order references unknown nodes: {missing}")
-        return graph
+        return cls.model_validate(payload)
 
     def to_flowmesh_nodes(self) -> list[dict[str, Any]]:
         # ``RuntimeOp.dependencies`` may reference DSL op ids that aren't
@@ -158,31 +177,7 @@ class RuntimeGraph(BaseModel):
         return exported
 
     def topological_order(self) -> list[str]:
-        # A runtime node's ``dependencies`` may reference DSL-layer op ids
-        # that never materialized as runtime nodes (e.g. an ``InputOp``
-        # consumed as a retrieval param). We include those in the
-        # topological-sort graph so their ordering constraints are
-        # respected, then filter the result back down to ids that
-        # actually exist in ``self.nodes`` — callers iterate the result
-        # expecting to index into ``self.nodes``.
-        graph: dict[str, set[str]] = {node_id: set() for node_id in self.nodes}
-        for node_id, node in self.nodes.items():
-            for dep in node.dependencies:
-                if dep not in graph:
-                    graph[dep] = set()
-                graph[dep].add(node_id)
-        order_index = {node_id: idx for idx, node_id in enumerate(self.node_order)}
-        return [
-            node_id
-            for node_id in topological_sort(
-                graph,
-                secondary_key=lambda node_id: order_index.get(
-                    node_id,
-                    len(order_index),
-                ),
-            )
-            if node_id in self.nodes
-        ]
+        return topological_node_order(self.nodes, self.node_order)
 
     def list_lambda_cardinality_nodes(self) -> set[str]:
         """Node ids emitting one whole-list value: whole-result Lambdas, dependents."""
