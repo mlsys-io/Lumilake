@@ -247,8 +247,14 @@ Renumbering rounds changes every draw, so a rerun or any later coalescing must k
 An op that draws `n > 1` samples in its one seeded request draws all n from that request, so the set is reproducible while the individual samples are not separately addressable.
 
 ```yaml
-- {id: Answer, op: LLMChatOp, inputs: [Cases], rowwise_template: "{question}",
-   rowwise_seed: {key: {node: Cases, path: items.output.case_id}}}
+- id: Answer
+  op: LLMChatOp
+  inputs: [Cases]
+  rowwise_template: "{question}"
+  rowwise_seed:
+    key:
+      node: Cases
+      path: items.output.case_id
 ```
 
 When every upstream column a per-row chat reads is empty, FlowMesh completes the task with an empty result without dispatching a worker.
@@ -366,7 +372,10 @@ ops:
       def sample(row, seed):
           rng = random.Random(seed)
           return rng.choice(["positive", "negative"])
-    seed: {key: {node: Cases, path: items.output.case_id}}
+    seed:
+      key:
+        node: Cases
+        path: items.output.case_id
 ```
 
 #### Where the function runs
