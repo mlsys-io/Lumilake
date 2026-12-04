@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from lumilake_server import ops as ops_pkg
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import (
-    NodeRef,
+    NodeRead,
     PythonMode,
     RefTableEntry,
     SubgraphOpRefs,
@@ -587,7 +587,7 @@ def forward_refs(
 
 
 def _bind_ref(
-    ref: NodeRef,
+    ref: NodeRead,
     results: dict[str, list[dict[str, Any]]],
     consumer: str,
     bind_explicit: Callable[[str, str, str], tuple[str, str]],

@@ -155,19 +155,12 @@ class NodeRead(DataSpecModel):
     path: str = ""
 
 
-class NodeRef(BaseModel):
-    """One ``{node, path}`` an op entry reads from an upstream result."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    node: str
-    path: str
-
-
-class RefTableEntry(NodeRef):
-    """A column-table entry that reads an upstream result."""
+class RefTableEntry(NodeRead):
+    """A column-table entry that reads an upstream result at a named path."""
 
     model_config = ConfigDict(extra="allow")
+
+    path: str
 
 
 class ColumnEntry(BaseModel):
