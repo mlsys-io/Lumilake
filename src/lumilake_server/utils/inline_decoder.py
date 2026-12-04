@@ -34,7 +34,7 @@ def _serialized_table(value):
 
 def _is_index(key):
     digits = key[1:] if key[:1] in "+-" else key
-    return digits.isdigit()
+    return digits.isdecimal()
 
 
 def _table_rows(table):

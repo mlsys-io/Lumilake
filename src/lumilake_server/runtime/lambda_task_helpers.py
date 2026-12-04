@@ -227,7 +227,7 @@ def _decoded_cell(value: Any) -> Any:
 def _is_index(key: str) -> bool:
     """Whether ``key`` is a plain integer spelling, which sorts as an index."""
     digits = key[1:] if key[:1] in "+-" else key
-    return digits.isdigit()
+    return digits.isdecimal()
 
 
 def _table_rows(table: dict[str, Any]) -> list[dict[str, Any]]:
