@@ -275,7 +275,7 @@ class LLMChatOp(LLMOp):
         seed: RowwiseSeed | None = None
         seed_op: Op | None = None
         if seed_data is not None:
-            seed = RowwiseSeed(node=seed_data["node"], path=seed_data.get("path", ""))
+            seed = RowwiseSeed(seed_data["node"], seed_data.get("path", ""))
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(
