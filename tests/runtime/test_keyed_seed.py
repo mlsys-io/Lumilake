@@ -260,3 +260,36 @@ def test_a_column_seed_on_a_lambda_is_refused() -> None:
     }
     with pytest.raises(ValueError, match="takes its seed from a key form"):
         RuntimeGraphBuilder().build(Graph.from_json(graph).compile())
+
+
+def test_a_user_lambda_named_like_the_seed_step_is_not_a_seed_source() -> None:
+    """A generated seed step is marked by its flag, not by a function name, so a
+    user Lambda that happens to use that name is refused as a seed source."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Look": {
+            "_id": "Look",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": SEED_FN_NAME,
+            "_code": f"def {SEED_FN_NAME}(row):\n    return row[0]\n",
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Look"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Look", "path": "items.output"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())

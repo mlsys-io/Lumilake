@@ -102,7 +102,7 @@ from lumilake_server.hooks.security import (
     run_submission_guards,
 )
 from lumilake_server.ops.router_ops import expand_routers
-from lumilake_server.ops.util_ops import CLEARS_KEY
+from lumilake_server.ops.util_ops import CLEARS_KEY, SEED_STEP_KEY
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.common import read_workflow_seed
 from lumilake_server.parser.keyed_seed import (
@@ -530,6 +530,7 @@ def _dispatch_workflow_to_graph_specs(
     idx: int,
     parser_scope: str | None = None,
     cleared_ids: Collection[str] = (),
+    seed_step_allowed: bool = False,
 ) -> None:
     """Parse one workflow slice and merge it into ``graph_specs`` in place.
 
@@ -617,7 +618,18 @@ def _dispatch_workflow_to_graph_specs(
         )
     graph_payload = _native_graph_ops(workflow_payload)
     for op_id, op in graph_payload.items():
-        if not isinstance(op, dict) or CLEARS_KEY not in op:
+        if not isinstance(op, dict):
+            continue
+        if SEED_STEP_KEY in op and not seed_step_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"native op '{op_id}' of the graph at index {idx} declares"
+                    f" '{SEED_STEP_KEY}', which a key form's lowering sets and is not"
+                    " a workflow field"
+                ),
+            )
+        if CLEARS_KEY not in op:
             continue
         if op_id not in cleared_ids:
             raise HTTPException(
@@ -1973,6 +1985,7 @@ async def _submit_dynamic_child(
             graph_specs=graph_specs,
             idx=0,
             cleared_ids=cleared_ids,
+            seed_step_allowed=True,
         )
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.

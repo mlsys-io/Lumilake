@@ -19,7 +19,6 @@ from lumilake_server.ops import (
     ParseOp,
 )
 from lumilake_server.ops.join_ops import JoinOp
-from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
 from lumilake_server.runtime.runtime_graph.lowering import (
@@ -122,9 +121,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 f"LambdaOp '{op.id}' seed references unknown node '{seed_node}'"
             )
         producer = ctx.graph_dict[seed_node]
-        is_generated = (
-            isinstance(producer, LambdaOp) and producer.fn.__name__ == SEED_FN_NAME
-        )
+        is_generated = isinstance(producer, LambdaOp) and producer.seed_step
         if not is_generated:
             raise ValueError(
                 f"LambdaOp '{op.id}' takes its seed from a key form, not a column;"

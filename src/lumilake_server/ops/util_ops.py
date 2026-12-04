@@ -55,6 +55,8 @@ ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
 SEED_MODES = frozenset({LambdaMode.ROW, LambdaMode.EXPAND})
 CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaOp.clears_markers``."""
+SEED_STEP_KEY = "_seed_step"
+"""The private serialized key marking the row function a key form generates."""
 
 
 class LambdaEntry(BaseModel):
@@ -152,6 +154,9 @@ class LambdaSpec(LambdaEntry):
 
     clears_markers: StrictBool = Field(
         default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
+    )
+    seed_step: StrictBool = Field(
+        default=False, alias="_seed_step", exclude_if=lambda flag: not flag
     )
 
 
@@ -318,6 +323,7 @@ class LambdaOp(Op):
         on_empty: ExpandOnEmpty | None = None,
         seed: KeySeed | NodeRead | None = None,
         clears_markers: bool = False,
+        seed_step: bool = False,
     ) -> None:
         input_ops: list[Op] = [
             inp if isinstance(inp, Op) else DataOp(inp) for inp in inputs
@@ -342,6 +348,7 @@ class LambdaOp(Op):
                 "on_empty": on_empty,
                 "seed": seed,
                 CLEARS_KEY: clears_markers,
+                SEED_STEP_KEY: seed_step,
             },
             "LambdaOp",
         )
@@ -400,6 +407,11 @@ class LambdaOp(Op):
         return self.spec.clears_markers
 
     @property
+    def seed_step(self) -> bool:
+        """Parser-owned: set on the row function a key form generates."""
+        return self.spec.seed_step
+
+    @property
     def takes_whole_columns(self) -> bool:
         """List and aligned Lambdas receive whole columns and return a list."""
         return self.mode in (LambdaMode.LIST, LambdaMode.ALIGNED)
@@ -439,6 +451,7 @@ class LambdaOp(Op):
             on_empty=spec.on_empty,
             seed=spec.seed,
             clears_markers=spec.clears_markers,
+            seed_step=spec.seed_step,
         )
         return op
 
