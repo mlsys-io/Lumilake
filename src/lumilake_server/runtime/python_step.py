@@ -24,7 +24,7 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
-from lumilake_server.ops.util_ops import LambdaOp
+from lumilake_server.ops.util_ops import SEED_MODES, LambdaOp
 from lumilake_server.runtime import join_step, lambda_task_helpers
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
@@ -34,6 +34,9 @@ TASK_RUNTIME_MOUNT = "/mnt/blobs/lumilake-runtime.py"
 TASK_RUNTIME_MODULE = "lumilake_runtime"
 LITERAL_INLINE_MAX_BYTES = 1024
 LITERAL_MOUNT_ROOT = "/mnt/blobs/literals"
+
+_SEEDED_MODES = frozenset(PythonMode(mode.value) for mode in SEED_MODES)
+"""The python steps a seed may ride on, read from the one seeded-mode rule."""
 
 WHOLE_RESULT_MODES = frozenset({PythonMode.LIST, PythonMode.EXPAND, PythonMode.REDUCE})
 BACKEND = "python"
@@ -256,7 +259,7 @@ def wrapper_source(
         "__FN_NAME__": fn_name,
         "__PLAN__": plan_json(plan),
     }
-    if mode in (PythonMode.ROW, PythonMode.EXPAND):
+    if mode in _SEEDED_MODES:
         slots["__SEED_ROLE__"] = PlanRole.SEED.value
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
