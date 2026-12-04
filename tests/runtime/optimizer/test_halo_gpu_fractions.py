@@ -1,5 +1,3 @@
-from dataclasses import replace
-
 import pytest
 from support.runtime_server import make_runtime_op
 from support.worker_profiles import worker_profile
@@ -10,11 +8,12 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 _SMALL = worker_profile(devices=(GpuDevice(),), gpu_memory_fraction=0.1)
 _BIG = worker_profile(devices=(GpuDevice(),), gpu_memory_fraction=0.8)
-_OP = replace(
-    make_runtime_op("n"),
-    backend="vllm",
-    model="Qwen/Qwen3-8B",
-    model_spec={"vllm": {"gpu_memory_utilization": 0.8}},
+_OP = make_runtime_op("n").model_copy(
+    update={
+        "backend": "vllm",
+        "model": "Qwen/Qwen3-8B",
+        "model_spec": {"vllm": {"gpu_memory_utilization": 0.8}},
+    }
 )
 _GRAPH = RuntimeGraph(nodes={"n": _OP}, node_order=["n"], output_node_map={})
 

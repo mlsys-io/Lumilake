@@ -8,13 +8,13 @@ from collections.abc import Mapping, Sequence
 from pydantic import BaseModel, ConfigDict
 
 from lumilake_hook import DataProfileResultRow, WorkerProfile
-from lumilake_server.runtime.runtime_graph import RuntimeGraphSchema
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 
 class ScheduleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    graph: RuntimeGraphSchema
+    graph: RuntimeGraph
     worker_names: list[str]
     worker_profiles: Mapping[str, WorkerProfile]
     data_profile_results: Mapping[str, Sequence[DataProfileResultRow]] | None = None

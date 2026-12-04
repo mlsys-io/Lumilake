@@ -1,4 +1,3 @@
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -24,9 +23,9 @@ def _sampling_graph(scope: str, op_ids: list[str], **inference: Any) -> RuntimeG
         for op_id in op_ids
     }
     return RuntimeGraph(
-        nodes,
-        [*nodes],
-        {},
+        nodes=nodes,
+        node_order=[*nodes],
+        output_node_map={},
         dsl_to_runtime={op_id: [f"{scope}__{op_id}"] for op_id in op_ids},
     )
 
@@ -360,8 +359,12 @@ def test_dedupe_remaps_condition_node_reference() -> None:
 def test_dedupe_keys_on_output_enforcement() -> None:
     base = runtime_op("A", "inference", "vllm", "m", {}, {}, {"temperature": 0.0})
     nodes = {
-        n: replace(base, node_id=n, output_enforcement={"text_regex": r})
+        n: base.model_copy(
+            update={"node_id": n, "output_enforcement": {"text_regex": r}}
+        )
         for n, r in (("A", "a"), ("B", "a"), ("F", "F"))
     }
-    merged = HaloOptimizer().optimize_graphs({"wf": RuntimeGraph(nodes, [*nodes], {})})
+    merged = HaloOptimizer().optimize_graphs(
+        {"wf": RuntimeGraph(nodes=nodes, node_order=[*nodes], output_node_map={})}
+    )
     assert merged[0].nodes["F"].output_enforcement == {"text_regex": "F"}

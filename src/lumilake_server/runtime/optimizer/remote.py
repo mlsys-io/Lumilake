@@ -16,7 +16,7 @@ from lumilake_hook import DataProfileResultRow, WorkerProfile, validate_remote_u
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
 from lumilake_server.runtime.optimizer.schemas import ScheduleRequest, ScheduleResponse
-from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphSchema
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 
 class RemoteOptimizer(BaseOptimizer):
@@ -64,9 +64,8 @@ class RemoteOptimizer(BaseOptimizer):
                 " optimizer cannot place them; run the job under HALO or"
                 " topological-sort."
             )
-        graph_schema = RuntimeGraphSchema.model_validate(graph.serialize())
         request = ScheduleRequest(
-            graph=graph_schema,
+            graph=RuntimeGraph.deserialize(graph.serialize()),
             worker_names=worker_names,
             worker_profiles=worker_profiles,
             data_profile_results=data_profile_results,

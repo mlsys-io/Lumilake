@@ -73,7 +73,6 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             output_paths=output_paths,
             dsl_to_runtime=dsl_to_runtime,
         )
-        runtime_graph.node_order = runtime_graph.topological_order()
         if node_prefix:
             runtime_graph = runtime_graph.with_node_prefix(
                 make_node_prefix(node_prefix)
