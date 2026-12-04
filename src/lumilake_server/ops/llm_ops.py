@@ -228,10 +228,7 @@ class LLMChatOp(LLMOp):
                 self.inputs[1].id
             )
         if self.rowwise_seed is not None:
-            payload["rowwise_seed"] = {
-                "node": self.rowwise_seed.node,
-                "path": self.rowwise_seed.path,
-            }
+            payload["rowwise_seed"] = self.rowwise_seed.model_dump()
         if self.system_messages is not None:
             payload["system_messages"] = self.system_messages
         if self.condition is not None:
