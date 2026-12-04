@@ -644,8 +644,9 @@ class JobListItem(BaseModel):
     error: str | None = None
 
 
-class JobStatusPayload(JobListItem):
+class JobStatusPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
+    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
     submitted_at: dt.datetime = Field(description="Submission timestamp.")
     started_at: dt.datetime | None = Field(default=None, description="Start timestamp.")
     finished_at: dt.datetime | None = Field(
