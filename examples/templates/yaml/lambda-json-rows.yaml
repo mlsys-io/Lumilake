@@ -17,9 +17,14 @@ name: lambda-json-rows
 #   - A FlowMesh worker that advertises the ``python`` task type. No model
 #     worker is needed.
 #
+# The expand output is a whole-list result per run, so every order runs in
+# one slice; ``--batch-size`` covers the input rows. The python steps fit one
+# CPU worker's session limits, which ``--cpu 1 --memory 4Gi`` asks for.
+#
 # Submit:
 #   lumilake job submit examples/templates/yaml/lambda-json-rows.yaml \
-#       --format yaml --output-prefix demo/lambda-json-rows --optimizer halo
+#       --format yaml --batch-size 3 --cpu 1 --memory 4Gi \
+#       --output-prefix demo/lambda-json-rows --optimizer halo
 
 inputs:
   Orders:
