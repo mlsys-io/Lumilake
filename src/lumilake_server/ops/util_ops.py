@@ -43,6 +43,7 @@ LAMBDA_MODES = frozenset(
         PythonMode.REDUCE,
     }
 )
+_LAMBDA_MODE_WORDS = frozenset(mode.value for mode in LAMBDA_MODES)
 
 
 RowLambdaFn = Callable[[tuple[SingleDtype, ...]], str]
@@ -78,13 +79,13 @@ class LambdaEntry(BaseModel):
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
 
-    @field_validator("mode")
+    @field_validator("mode", mode="before")
     @classmethod
-    def _lambda_mode(cls, value: PythonMode) -> PythonMode:
-        if value not in LAMBDA_MODES:
-            raise ValueError(
-                f"must be one of {sorted(mode.value for mode in LAMBDA_MODES)}"
-            )
+    def _lambda_mode(cls, value: object) -> object:
+        """Refuse a word no Lambda mode names before the enum lists every
+        python mode it holds."""
+        if isinstance(value, str) and value not in _LAMBDA_MODE_WORDS:
+            raise ValueError(f"must be one of {sorted(_LAMBDA_MODE_WORDS)}")
         return value
 
     @field_validator("image")

@@ -527,3 +527,23 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
         "node": explode_node.node_id,
         "path": "value.items.output.value",
     }
+
+
+@pytest.mark.parametrize("mode", ["nope", "flatten"])
+def test_an_unknown_lambda_mode_lists_only_the_lambda_modes(mode: str) -> None:
+    """A python step's own modes are not Lambda modes, so the error must not
+    offer them."""
+    yaml_text = textwrap.dedent(f"""
+        name: bad_mode
+        inputs: {{Stock: [NVDA]}}
+        ops:
+        - {{id: Pick, op: LambdaOp, inputs: [Stock], fn_name: pick, mode: {mode},
+           code: "def pick(c):\\n    return c[0][0]\\n"}}
+        outputs:
+        - {{name: out, ref: Pick}}
+    """)
+    with pytest.raises(ValueError) as exc_info:
+        parse_yaml_payload(yaml_text)
+    message = str(exc_info.value)
+    assert "must be one of ['aligned', 'expand', 'list', 'reduce', 'row']" in message
+    assert "flatten_step" not in message
