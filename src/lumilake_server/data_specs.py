@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping
 from enum import Enum, StrEnum
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, Self
 
 from pydantic import (
     BaseModel,
@@ -13,6 +13,7 @@ from pydantic import (
     ValidationError,
     field_serializer,
     field_validator,
+    model_validator,
 )
 
 from lumilake_server.common import InputRef
@@ -25,6 +26,8 @@ from lumilake_server.runtime.lambda_task_helpers import (
     ReduceOnFail,
 )
 from lumilake_server.utils.utils import parse_memory_to_bytes
+
+PARSE_FLAGS = "ism"
 
 PYTHON_TASK_TYPE = "python"
 RETRIEVAL_TASK_TYPE = "data_retrieval"
@@ -381,14 +384,53 @@ class JoinDescription(DataSpecModel):
     on_missing: OnMissing
 
 
-class ParseDescription(DataSpecModel):
-    """A parse step's format, pattern, required keys, flags and failure policy."""
+class ParseSpec(DataSpecModel):
+    """A `ParseOp` entry: the format, its pattern or required keys, and the
+    failure policy. Every source of the op builds this one model."""
 
-    format: ParseFormat
-    on_fail: ParseOnFail
+    model_config = ConfigDict(extra="forbid")
+
+    format: ParseFormat = ParseFormat.JSON
+    on_fail: ParseOnFail = ParseOnFail.MARKER
     pattern: str | None = None
     require: list[str] | None = None
     flags: str | None = None
+
+    @field_validator("require")
+    @classmethod
+    def _field_names(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and (not value or not all(value)):
+            raise ValueError("must be a non-empty list of field names")
+        return value
+
+    @field_validator("flags")
+    @classmethod
+    def _flag_letters(cls, value: str | None) -> str | None:
+        if value is not None and set(value) - set(PARSE_FLAGS):
+            raise ValueError(f"must be a string of {list(PARSE_FLAGS)}")
+        return value
+
+    @model_validator(mode="after")
+    def _format_fields(self) -> Self:
+        if self.format is ParseFormat.JSON:
+            if self.pattern is not None:
+                raise ValueError("takes 'pattern' only with format: regex")
+            if self.flags:
+                raise ValueError("takes 'flags' only with format: regex")
+            return self
+        if self.require is not None:
+            raise ValueError("takes 'require' only with format: json")
+        if not self.pattern:
+            raise ValueError("format: regex requires a non-empty 'pattern'")
+        try:
+            compiled = re.compile(self.pattern)
+        except re.error as exc:
+            raise ValueError(f"pattern does not compile: {exc}") from exc
+        if not compiled.groupindex:
+            raise ValueError(
+                "pattern must name at least one group, such as (?P<name>...)"
+            )
+        return self
 
 
 class PythonData(DataSpecModel):
@@ -402,7 +444,7 @@ class PythonData(DataSpecModel):
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
     join: JoinDescription | None = None
-    parse: ParseDescription | None = None
+    parse: ParseSpec | None = None
     template: str | None = None
     timeout_s: int | float = 600
     memory_mb: int | None = None

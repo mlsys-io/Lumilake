@@ -17,9 +17,9 @@ from lumilake_server.data_specs import (
     JoinDescription,
     JoinHow,
     OnMissing,
-    ParseDescription,
     ParseFormat,
     ParseOnFail,
+    ParseSpec,
     PlanKind,
     PythonMode,
     ReduceOnFail,
@@ -55,7 +55,7 @@ SOURCES = {
     "parse": lambda: python_step.parse_source(
         "W",
         _PLAN,
-        ParseDescription(format=ParseFormat.JSON, on_fail=ParseOnFail.MARKER),
+        ParseSpec(format=ParseFormat.JSON, on_fail=ParseOnFail.MARKER),
     ),
     "wrapper_row": lambda: python_step.wrapper_source(
         "W", "fn", _CODE, _PLAN, ReduceOnFail.FAIL_GROUP, ExpandOnEmpty.DROP
