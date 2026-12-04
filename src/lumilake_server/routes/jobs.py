@@ -830,6 +830,8 @@ class JobWorkflowItemFields(BaseModel):
     inputs: dict[str, list[str] | IOLocation] = Field(
         description="Input mapping from input name to list of strings or location."
     )
+    # Preview's wording: the submit item narrows this field to required, so
+    # only a preview entry accepts a location it ignores.
     output_location: IOLocation | None = Field(
         default=None,
         description=(
@@ -869,8 +871,6 @@ class JobPreviewItem(JobWorkflowItemFields):
     """Preview entry accepting the same fields as ``JobSubmitItem``, so one
     payload works against both ``/jobs`` and ``/jobs/preview``.
     ``output_location`` is accepted but ignored during preview."""
-
-    pass
 
 
 LUMID_JOB_BIND_SCOPE = "lumid-job:bind"
