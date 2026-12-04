@@ -224,6 +224,12 @@ def _decoded_cell(value: Any) -> Any:
     return value
 
 
+def _is_index(key: str) -> bool:
+    """Whether ``key`` is a plain integer spelling, which sorts as an index."""
+    digits = key[1:] if key[:1] in "+-" else key
+    return digits.isdigit()
+
+
 def _table_rows(table: dict[str, Any]) -> list[dict[str, Any]]:
     """A column-major table as one dict per row index, in index order."""
     rows: dict[str, dict[str, Any]] = {}
@@ -232,11 +238,9 @@ def _table_rows(table: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         for index, value in column.items():
             rows.setdefault(index, {})[name] = value
-    try:
-        indexes = sorted(rows, key=int)
-    except ValueError:
-        indexes = list(rows)
-    return [rows[index] for index in indexes]
+    if all(_is_index(index) for index in rows):
+        return [rows[index] for index in sorted(rows, key=int)]
+    return [rows[index] for index in rows]
 
 
 def _decoded_rows(value: Any, where: str) -> list[Any]:

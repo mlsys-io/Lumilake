@@ -11,14 +11,12 @@ pins the two to agree.
 
 import json
 
-# ruff: noqa: E722 - the inline namespace binds no exception classes
-
 
 def _serialized_table(value):
     if isinstance(value, str):
         try:
             value = json.loads(value)
-        except:
+        except json.JSONDecodeError:
             return None
     if (
         isinstance(value, dict)
@@ -27,11 +25,16 @@ def _serialized_table(value):
     ):
         try:
             table = json.loads(value["df"])
-        except:
+        except json.JSONDecodeError:
             return None
         if isinstance(table, dict):
             return table
     return None
+
+
+def _is_index(key):
+    digits = key[1:] if key[:1] in "+-" else key
+    return digits.isdigit()
 
 
 def _table_rows(table):
@@ -40,18 +43,16 @@ def _table_rows(table):
         if isinstance(column, dict):
             for index, value in column.items():
                 rows.setdefault(index, {})[name] = value
-    try:
-        indexes = sorted(rows, key=int)
-    except:
-        indexes = list(rows)
-    return [rows[index] for index in indexes]
+    if all(_is_index(index) for index in rows):
+        return [rows[index] for index in sorted(rows, key=int)]
+    return [rows[index] for index in rows]
 
 
 def _decode(value):
     if isinstance(value, str):
         try:
             decoded = json.loads(value)
-        except:
+        except json.JSONDecodeError:
             return value
         if isinstance(decoded, (dict, list)):
             return _decode(decoded)
