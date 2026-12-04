@@ -42,7 +42,7 @@ ops:
     op: LambdaOp
     inputs: [Orders]
     fn_name: SummaryLine
-    code: |
+    code: |-
       def SummaryLine(row):
           order = row[0]
           return f"{order['id']}: {order['customer']} paid {order['total']:.2f}"
@@ -53,7 +53,7 @@ ops:
     inputs: [Orders]
     mode: expand
     fn_name: OrderLine
-    code: |
+    code: |-
       def OrderLine(row):
           order = row[0]
           return [{"id": order["id"], "item": item} for item in order["lines"]]
