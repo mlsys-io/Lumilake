@@ -27,22 +27,13 @@ _ROUND = "{{round}}"
 _PREV = "{{prev}}"
 
 
-class DriverRoundBody(BaseModel):
-    """One declared round body of a template-driven dynamic run."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    ops: list[dict[str, Any]]
-    export: list[StrictStr] = []
-
-
 class DriverTemplate(BaseModel):
     """Fixed ``first``/``next`` round bodies and the export that stops the loop."""
 
     model_config = ConfigDict(extra="forbid")
 
-    first: DriverRoundBody
-    next: DriverRoundBody
+    first: SubgraphPlan
+    next: SubgraphPlan
     stop_when_empty: StrictStr
 
 
@@ -62,7 +53,7 @@ def _render_value(value: Any, suffix: int) -> Any:
     return value
 
 
-def render_body(body: DriverRoundBody, round_number: int) -> SubgraphPlan:
+def render_body(body: SubgraphPlan, round_number: int) -> SubgraphPlan:
     """Render a body for the one-based round, whose suffix is one less."""
     if round_number < 1:
         raise DriverProtocolError("template rounds start at 1")
