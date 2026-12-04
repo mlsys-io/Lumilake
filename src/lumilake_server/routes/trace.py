@@ -23,6 +23,7 @@ from lumilake_server.hooks.security import (
     resolve_accessible_ids,
 )
 from lumilake_server.runtime.flowmesh_client import flowmesh_for
+from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.job_storage import (
     InMemoryJobStorage,
     JobStorage,
@@ -54,16 +55,15 @@ class TraceListItem(BaseModel):
 
 
 class TraceListPayload(BaseModel):
+    """The trace ids recorded on completed jobs."""
+
     items: list[TraceListItem] = Field(default_factory=list)
     count: int
 
 
-class TraceListResponse(BaseModel):
-    ok: bool
-    data: TraceListPayload
-
-
 class TracePayload(BaseModel):
+    """One trace's analyzer payload."""
+
     trace_id: str = Field(description="FlowMesh workflow id.")
     status: TraceStatus = Field(
         description=(
@@ -76,11 +76,6 @@ class TracePayload(BaseModel):
         description="FlowMesh trace analysis payload, forwarded as-is.",
     )
     error: str | None = Field(default=None, description="Trace error, if any.")
-
-
-class TraceResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: TracePayload = Field(description="Trace payload wrapper.")
 
 
 def _iter_job_records(
@@ -174,7 +169,7 @@ async def _fetch_profile(
         "from ``JobStorage``; FlowMesh is not contacted here — use "
         "``GET /trace/{trace_id}`` to fetch a payload."
     ),
-    response_model=TraceListResponse,
+    response_model=OkResponse[TraceListPayload],
     status_code=status.HTTP_200_OK,
 )
 async def list_execution_traces(
@@ -271,7 +266,7 @@ async def list_execution_traces(
     ),
     response_description="FlowMesh trace analysis payload.",
     status_code=status.HTTP_200_OK,
-    response_model=TraceResponse,
+    response_model=OkResponse[TracePayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Trace id not found"},
@@ -282,7 +277,7 @@ async def get_execution_trace(
     request: Request,
     trace_id: str,
     principal: PrincipalContext = Depends(authenticate_request),
-) -> TraceResponse:
+) -> OkResponse[TracePayload]:
     hook_logger = request.app.state.logger
     await require_permission(
         principal,
@@ -323,7 +318,7 @@ async def get_execution_trace(
     trace_status = (
         TraceStatus.OK if payload is not None and err is None else TraceStatus.ERROR
     )
-    return TraceResponse(
+    return OkResponse[TracePayload](
         ok=trace_status is TraceStatus.OK,
         data=TracePayload(
             trace_id=trace_id,
