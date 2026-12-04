@@ -130,6 +130,46 @@ def test_remote_optimizer_posts_each_node_spec(
 
 
 @respx.mock
+def test_remote_optimizer_posts_api_headers_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
+    )
+    captured_body: dict = {}
+
+    def _capture(request: httpx.Request) -> httpx.Response:
+        captured_body.update(json.loads(request.content))
+        return httpx.Response(200, json={"worker_assignment": {"w1": ["n1"]}})
+
+    respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").mock(
+        side_effect=_capture
+    )
+
+    op = runtime_op(
+        node_id="n1",
+        task_type="api",
+        backend="http",
+        model="",
+        data_spec={},
+        model_spec={},
+        inference_spec={},
+        api_spec={
+            "url": "https://example.test/v1",
+            "headers": {"Authorization": "Bearer secret-token"},
+        },
+    )
+    graph = RuntimeGraph(nodes={"n1": op}, node_order=["n1"])
+    RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
+        graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
+    )
+
+    posted = captured_body["graph"]["nodes"]["n1"]
+    assert posted["api_spec"]["headers"]["Authorization"] == "***REDACTED***"
+    assert "secret-token" not in json.dumps(captured_body)
+
+
+@respx.mock
 def test_remote_optimizer_refuses_a_gpu_python_step_before_dispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

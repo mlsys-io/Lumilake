@@ -4,11 +4,13 @@ Field names are the canonical wire contract; remote implementations must match e
 """
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_serializer
 
 from lumilake_hook import DataProfileResultRow, WorkerProfile
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from lumilake_server.runtime.sensitive import redact_sensitive
 
 
 class ScheduleRequest(BaseModel):
@@ -19,6 +21,11 @@ class ScheduleRequest(BaseModel):
     worker_profiles: Mapping[str, WorkerProfile]
     data_profile_results: Mapping[str, Sequence[DataProfileResultRow]] | None = None
     optimizer_type: str = "halo"
+
+    @field_serializer("graph")
+    def _redact_graph(self, graph: RuntimeGraph) -> dict[str, Any]:
+        """The remote optimizer withholds credentials the placement never reads."""
+        return redact_sensitive(graph.model_dump(mode="json"))
 
 
 class ScheduleResponse(BaseModel):
