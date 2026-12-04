@@ -31,9 +31,9 @@ from lumilake_server.ops import (
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
-from lumilake_server.runtime.optimizer.schedule.models import Node
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
@@ -1173,8 +1173,14 @@ def test_halo_costs_a_default_python_step_at_five_percent_of_its_timeout() -> No
     optimizer = HaloOptimizer()
 
     def cost(spec: PythonData) -> float:
-        node = Node(id="n", type="python", engine="python", model="", data_spec=spec)
-        return optimizer._python_exec_cost(node)
+        op = RuntimeOp(
+            node_id="n",
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec=spec,
+        )
+        return optimizer._python_exec_cost(op)
 
     assert cost(PythonData()) == 0.05 * python_step.DEFAULT_TIMEOUT_SECONDS == 30.0
     assert cost(PythonData(timeout_s=100)) == 5.0

@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 
-from .models import GraphSpec, Node, QueryPlanChoice, Worker
+from .models import QueryPlanChoice, ScheduleNode, Worker
 from .topo_utils import topological_order
 
 logger = logging.getLogger(__name__)
@@ -53,7 +53,7 @@ class DPSolver:
     def __init__(
         self,
         *,
-        graph: GraphSpec,
+        graph: Mapping[str, ScheduleNode],
         dependencies: Mapping[str, Sequence[str]],
         workers: dict[str, Worker],
         worker_ids: tuple[str, ...],
@@ -63,9 +63,9 @@ class DPSolver:
         cache_multiplier_fn: Callable[
             [tuple[QuerySignature, ...], QueryPlanChoice], float
         ],
-        model_init_cost_fn: Callable[[Node, str | None], float] | None = None,
+        model_init_cost_fn: Callable[[ScheduleNode, str | None], float] | None = None,
         llm_cache_bonus_fn: (
-            Callable[[Node, str | None, Sequence[str]], float] | None
+            Callable[[ScheduleNode, str | None, Sequence[str]], float] | None
         ) = None,
         node_ids: Sequence[str] | None = None,
         epoch_penalty_fn: Callable[[int], float] | None = None,
@@ -161,7 +161,7 @@ class DPSolver:
         if node_ids is not None:
             self.node_ids = tuple(node_ids)
         else:
-            self.node_ids = tuple(sorted(graph.nodes))
+            self.node_ids = tuple(sorted(graph))
         self.node_worker_options = {
             node_id: tuple(node_worker_options.get(node_id, worker_ids))
             for node_id in self.node_ids
@@ -222,17 +222,17 @@ class DPSolver:
         )
 
         all_models_set: set[str] = set()
-        for node in graph.nodes.values():
-            model_name = getattr(node, "model", None)
-            if isinstance(model_name, str) and model_name:
+        for node in graph.values():
+            model_name = node.op.model
+            if model_name:
                 all_models_set.add(model_name)
         all_models = sorted(all_models_set)
         self._model_to_int = {name: i for i, name in enumerate(all_models)}
         self._model_int_to_name = tuple(all_models)
 
         all_query_names: set[str] = set()
-        for node in graph.nodes.values():
-            for q in getattr(node, "db_queries", []) or []:
+        for node in graph.values():
+            for q in node.db_queries:
                 all_query_names.add(q.name)
         self._query_to_int = {name: i for i, name in enumerate(sorted(all_query_names))}
         self._query_int_to_name = tuple(sorted(all_query_names))
@@ -606,7 +606,7 @@ class DPSolver:
         a CPU-load cost lower bound)."""
         res: dict[str, float] = {}
         for node_id in self.node_ids:
-            node = self.graph.nodes[node_id]
+            node = self.graph[node_id]
             if not self._is_gpu_node(node_id):
                 res[node_id] = 0.0
                 continue
@@ -624,8 +624,8 @@ class DPSolver:
                 min_worker_cost = 0.0
             # Cheapest plan cost (ignoring the cache multiplier).
             min_plan_cost = 0.0
-            for q in getattr(node, "db_queries", []) or []:
-                choices = self.plan_choices.get((node.id, q.name), ())
+            for q in node.db_queries:
+                choices = self.plan_choices.get((node.node_id, q.name), ())
                 if not choices:
                     choices = (self._fallback_choice,)
                 best = float("inf")
@@ -786,7 +786,7 @@ class DPSolver:
             tuple[int, ...],
         ]
     ]:
-        node = self.graph.nodes[node_id]
+        node = self.graph[node_id]
         parents = tuple(self.dependencies.get(node_id, []))
 
         worker_id = self._worker_id_by_idx[state.worker_idx]
@@ -800,14 +800,14 @@ class DPSolver:
 
         if self._is_gpu_node(node_id):
             base_cost = exec_cost * bonus_multiplier + model_cost
-            queries = getattr(node, "db_queries", []) or []
+            queries = node.db_queries
             if not queries:
                 new_state = WorkerState(
                     worker_idx=state.worker_idx,
                     last_model_id=self._model_to_id(
-                        node.model, fallback=state.last_model_id
+                        node.op.model, fallback=state.last_model_id
                     ),
-                    last_node_id=self._node_id_to_int[node.id],
+                    last_node_id=self._node_id_to_int[node.node_id],
                 )
                 yield base_cost, 0.0, new_state, {}, enter_window
                 return
@@ -817,11 +817,13 @@ class DPSolver:
                 new_state = WorkerState(
                     worker_idx=state.worker_idx,
                     last_model_id=self._model_to_id(
-                        node.model, fallback=state.last_model_id
+                        node.op.model, fallback=state.last_model_id
                     ),
-                    last_node_id=self._node_id_to_int[node.id],
+                    last_node_id=self._node_id_to_int[node.node_id],
                 )
-                plan_map = {(node.id, q_name): choice for q_name, choice in plan_seq}
+                plan_map = {
+                    (node.node_id, q_name): choice for q_name, choice in plan_seq
+                }
                 yield base_cost, query_cost, new_state, plan_map, exit_window
             return
 
@@ -829,7 +831,7 @@ class DPSolver:
         new_state = WorkerState(
             worker_idx=state.worker_idx,
             last_model_id=state.last_model_id,
-            last_node_id=self._node_id_to_int[node.id],
+            last_node_id=self._node_id_to_int[node.node_id],
         )
         yield 0.0, 0.0, new_state, {}, enter_window
 
@@ -838,17 +840,17 @@ class DPSolver:
 
     def _query_plan_options(
         self,
-        node: Node,
+        node: ScheduleNode,
         enter_window: tuple[int, ...],
     ) -> tuple[
         tuple[float, tuple[int, ...], tuple[tuple[str, QueryPlanChoice], ...]],
         ...,
     ]:
-        cache_key = (self._node_id_to_int[node.id], enter_window)
+        cache_key = (self._node_id_to_int[node.node_id], enter_window)
         if cache_key in self._query_plan_cache:
             return self._query_plan_cache[cache_key]
 
-        queries = list(getattr(node, "db_queries", []) or [])
+        queries = list(node.db_queries)
         if not queries:
             # No DB query: query cost is 0 and the window is unchanged.
             self._query_plan_cache[cache_key] = ((0.0, enter_window, tuple()),)
@@ -860,7 +862,7 @@ class DPSolver:
             tuple[float, tuple[int, ...], tuple[tuple[str, QueryPlanChoice], ...]]
         ] = [(0.0, enter_window, tuple())]
         for query in queries:
-            choices = self.plan_choices.get((node.id, query.name), ())
+            choices = self.plan_choices.get((node.node_id, query.name), ())
             if not choices:
                 choices = (self._fallback_choice,)
             next_outcomes: list[
@@ -870,7 +872,7 @@ class DPSolver:
                 for choice in choices:
                     q_cost = self._query_cost(window, choice)
                     next_window = self._append_window(
-                        window, node.id, query.name, choice
+                        window, node.node_id, query.name, choice
                     )
                     next_outcomes.append(
                         (
@@ -971,11 +973,11 @@ class DPSolver:
         total_cost = 0.0
         plan_map: dict[tuple[str, str], QueryPlanChoice] = {}
         for node_id in cpu_nodes:
-            node = self.graph.nodes[node_id]
+            node = self.graph[node_id]
             if node.engine == "http":
                 total_cost += self._http_sleep_cost(node)
                 continue
-            if not getattr(node, "db_queries", None):
+            if not node.db_queries:
                 continue
             options = self._query_plan_options(node, window)
             best_cost = float("inf")
@@ -990,14 +992,14 @@ class DPSolver:
                 continue
             total_cost += float(best_cost)
             for q_name, choice in best_seq:
-                plan_map[(node.id, q_name)] = choice
+                plan_map[(node.node_id, q_name)] = choice
             window = best_window
         return total_cost, plan_map
 
-    def _http_sleep_cost(self, node: Node) -> float:
+    def _http_sleep_cost(self, node: ScheduleNode) -> float:
         """An ``api`` node's sleep, from an externally profiled latency only."""
         if self._http_latency_s:
-            profiled = self._http_latency_s.get(node.id)
+            profiled = self._http_latency_s.get(node.node_id)
             if profiled is not None:
                 return max(0.0, float(profiled))
         return 0.0
@@ -1009,7 +1011,7 @@ class DPSolver:
             return list(cpu_nodes)
 
         def key(node_id: str) -> tuple[bool, int]:
-            node = self.graph.nodes.get(node_id)
+            node = self.graph.get(node_id)
             parent = node.parent if node is not None else None
             depth = gpu_depths.get(parent) if parent is not None else None
             return (depth is None, depth or 0)
@@ -1098,13 +1100,13 @@ class DPSolver:
 
     @cache
     def _exec_cost_cached(self, node_id: str, worker_id: str) -> float:
-        node = self.graph.nodes[node_id]
+        node = self.graph[node_id]
         worker = self.workers[worker_id]
         return float(self.exec_cost_fn(node, worker))
 
     @cache
     def _model_init_cost_cached(self, node_id: str, last_model_id: int) -> float:
-        node = self.graph.nodes[node_id]
+        node = self.graph[node_id]
         last_model = self._model_from_id(last_model_id)
         return float(self.model_init_cost_fn(node, last_model))
 
@@ -1115,7 +1117,7 @@ class DPSolver:
         last_node_id: int,
         parents: tuple[str, ...],
     ) -> float:
-        node = self.graph.nodes[node_id]
+        node = self.graph[node_id]
         last_node = self._node_from_id(last_node_id)
         return float(self.llm_cache_bonus_fn(node, last_node, parents))
 
@@ -1374,5 +1376,4 @@ class DPSolver:
         return bool(done_mask & (1 << idx))
 
     def _is_gpu_node(self, node_id: str) -> bool:
-        node = self.graph.nodes[node_id]
-        return node.engine == "vllm"
+        return self.graph[node_id].engine == "vllm"
