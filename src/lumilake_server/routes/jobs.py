@@ -907,12 +907,12 @@ async def _lumid_job_credential(
     return DataCredential(url=data_url.rstrip("/"), token=body.token)
 
 
-class JobSubmitRequest(BaseModel):
-    data: list[JobSubmitItem] = Field(description="Workflow submission entries.")
-    lumid_job: LumidJobBinding | None = Field(
-        default=None,
-        description="Run this submission as a lum.id/data job (see LumidJobBinding).",
-    )
+class JobWorkflowRequest[ItemT](BaseModel):
+    """One workflow submission or preview: the workflow items, the priority,
+    optimizer and hardware overrides both accept, and an optional lum.id/data
+    job binding."""
+
+    data: list[ItemT] = Field(description="Workflow entries.")
     priority: Priority = Field(
         default=Priority.MEDIUM,
         description="Job scheduling priority: `low`, `medium`, or `high`.",
@@ -936,41 +936,9 @@ class JobSubmitRequest(BaseModel):
             " env-resolved value."
         ),
     )
-
-
-class JobPreviewRequest(BaseModel):
-    """Preview request accepting the same fields as ``JobSubmitRequest``, so
-    one payload works against both ``/jobs`` and ``/jobs/preview``.
-    ``priority`` and ``lumid_job`` are accepted but ignored during preview."""
-
-    data: list[JobWorkflowItemFields] = Field(description="Workflow preview entries.")
-    priority: Priority = Field(
-        default=Priority.MEDIUM,
-        description="Accepted for payload compatibility; ignored during preview.",
-    )
-    optimizer: str | None = Field(
-        default=None,
-        description=(
-            "Select the optimizer for this preview. Must be a name in"
-            " ``OPTIMIZER_TYPES`` or advertised by a loaded"
-            " ``OptimizerProvider`` (see GET /api/v1/optimizer). If omitted,"
-            " ``LUMILAKE_DEFAULT_OPTIMIZER`` is used."
-        ),
-    )
-    hardware: HardwareRequirements | None = Field(
-        default=None,
-        description=(
-            "Hardware overrides applied during schedule preview. Accepts the"
-            " same value as ``JobSubmitRequest.hardware`` so one payload works"
-            " against both ``/jobs`` and ``/jobs/preview``."
-        ),
-    )
     lumid_job: LumidJobBinding | None = Field(
         default=None,
-        description=(
-            "Accepted for payload compatibility; ignored during preview, which reads"
-            " with the server's data token."
-        ),
+        description="Run this submission as a lum.id/data job (see LumidJobBinding).",
     )
 
 
@@ -3091,7 +3059,9 @@ async def preview_job(
         )
 
     try:
-        preview_request = JobPreviewRequest.model_validate(json_body)
+        preview_request = JobWorkflowRequest[JobWorkflowItemFields].model_validate(
+            json_body
+        )
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -3466,7 +3436,7 @@ async def submit_job(
         )
 
     try:
-        submit_request = JobSubmitRequest.model_validate(json_body)
+        submit_request = JobWorkflowRequest[JobSubmitItem].model_validate(json_body)
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
