@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import NodeColumn, build_column_table
+from lumilake_server.data_specs import NodeColumn, NodeRead, build_column_table
 
 from ..common import make_id as _make_id
 from . import references, shared
@@ -671,13 +671,10 @@ def _build_aggregate_prompt_content(
             reference = references.retrieval_mode(node_map, ref_node_name)
             if upstream_id and reference == "sql":
                 suffix = references.path_to_label(path) or column
-                table_spec.append(
-                    {
-                        "label": column,
-                        "node": upstream_id,
-                        "path": f"{retrieval_items_path('sql')}.{suffix}",
-                    }
+                read = NodeRead(
+                    node=upstream_id, path=f"{retrieval_items_path('sql')}.{suffix}"
                 )
+                table_spec.append({"label": column, **read.model_dump()})
 
     escaped = _escape_literal_braces(stripped)
     rewritten = TABLE_BLOCK_PATTERN.sub("{df}", escaped)
