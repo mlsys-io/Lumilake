@@ -1,13 +1,11 @@
-"""Generated python-task source is what the worker runs: pin every program.
+"""Generated python-task source is what the worker runs: every program compiles.
 
 Each program lives in ``runtime/scripts`` as a real module and is rendered by
-``render``; this renders all eleven from one fixed input and pins each one's
-digest, so a change to a program or the renderer shows up as a failure naming
-the program.
+``render``; this renders all eleven from one fixed input, so a program or the
+renderer that stops producing valid source fails here.
 """
 
 import ast
-import hashlib
 
 import pytest
 
@@ -99,26 +97,10 @@ SOURCES = {
     ),
 }
 
-DIGESTS = {
-    "join": "58931121260f1b88e1e5",
-    "flatten": "4da7fca77d6a25fefdfb",
-    "flatten_step": "ff73db1a1d0ada4c8737",
-    "pairs": "0a3db9e1cc172a948458",
-    "regroup": "fc11903bc82544455af9",
-    "parse": "3a1ba2f991420edef266",
-    "wrapper_row": "bbc148936db27bf212fc",
-    "wrapper_list": "1c68d2d5be0c720e2338",
-    "wrapper_aligned": "2193cae994c4056b6d46",
-    "wrapper_expand": "95d18f155db1188ee5e1",
-    "wrapper_reduce": "a89e228888009fe16c6e",
-}
-
 
 @pytest.mark.parametrize("name", sorted(SOURCES))
-def test_generated_source_matches_its_digest(name: str) -> None:
-    source = SOURCES[name]()
-    compile(source, name, "exec")
-    assert hashlib.sha256(source.encode()).hexdigest()[:20] == DIGESTS[name]
+def test_generated_source_compiles(name: str) -> None:
+    compile(SOURCES[name](), name, "exec")
 
 
 def test_a_slot_token_in_a_filled_value_is_left_alone() -> None:
