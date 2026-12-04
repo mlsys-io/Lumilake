@@ -5,10 +5,11 @@ from typing import Any
 
 from .preamble import (
     _column,
-    _text,
+    decode,
     failure_of,
     materialize,
     reject_reserved_key,
+    text,
 )
 
 _USER_CODE = "__CODE__"
@@ -19,7 +20,7 @@ _PLAN = json.loads("__PLAN__")
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     fn = materialize(_USER_CODE, _FN_NAME)
-    columns = [_column(entry, inputs, _text) for entry in _PLAN]
+    columns = [_column(entry, inputs, decode) for entry in _PLAN]
     n = max((len(c) for c in columns), default=1)
     for entry, col in zip(_PLAN, columns):
         if len(col) not in (1, n):
@@ -39,5 +40,5 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             continue
         value = fn(row)
         reject_reserved_key(value, _NODE)
-        items.append({"output": _text(value), "value": value})
+        items.append({"output": text(value), "value": value})
     return {"items": items}

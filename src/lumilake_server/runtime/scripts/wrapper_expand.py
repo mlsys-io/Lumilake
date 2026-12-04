@@ -6,9 +6,9 @@ from typing import Any
 from .preamble import (
     ExpandOnEmpty,
     _column,
-    _decode,
     _rows,
     carried_marker,
+    decode,
     fail_marker,
     materialize,
     reject_reserved_key,
@@ -24,9 +24,7 @@ _ON_EMPTY = "__ON_EMPTY__"
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     fn = materialize(_USER_CODE, _FN_NAME)
-    columns = [
-        [_decode(v) for v in _column(entry, inputs, lambda v: v)] for entry in _PLAN
-    ]
+    columns = [_column(entry, inputs, decode) for entry in _PLAN]
     items = []
     for index, row in enumerate(_rows(columns, _PLAN, _NODE)):
         marked = carried_marker(row)

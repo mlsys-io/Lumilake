@@ -6,10 +6,10 @@ from typing import Any
 from .preamble import (
     ReduceOnFail,
     _column,
-    _decode,
     _rows,
     _walk_path,
     carried_marker,
+    decode,
     fail_marker,
     failure_of,
     materialize,
@@ -28,9 +28,7 @@ _ON_FAIL = "__ON_FAIL__"
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     fn = materialize(_USER_CODE, _FN_NAME)
-    columns = [
-        [_decode(v) for v in _column(entry, inputs, lambda v: v)] for entry in _PLAN
-    ]
+    columns = [_column(entry, inputs, decode) for entry in _PLAN]
     entries: list[tuple[str | None, list[tuple[Any, ...]], dict[str, Any] | None]] = []
     by_key: dict[str, int] = {}
     for i, row in enumerate(_rows(columns, _PLAN, _NODE)):

@@ -23,7 +23,7 @@ This guide collects rules agents and contributors should apply before editing so
 - Use a `StrEnum` beside its owning model for every choice set; keep the wire values unchanged so Pydantic validates the strings into the enum.
 - Compare a policy or mode value against its enum member or a named class constant.
 - Type every spec, payload and result that crosses a boundary as a Pydantic model or an SDK result model, and read its fields. Convert and validate user-supplied workflow fields (YAML blocks, op entries, native graph fields) with Pydantic v2 models on the way in.
-- Keep Python source out of raw strings: put it in a module under the package, linted and type-checked like any other, and read its text back with `importlib.resources` or `inspect.getsource`. Pin each program's generated text with a digest test so a template change is deliberate.
+- Keep Python source out of raw strings: put it in a module under the package, linted and type-checked like any other, and read its text back with `importlib.resources` or `inspect.getsource`.
 - Write a guard as `if <bad>: raise ...`. Store a computed value where it lives and return it from there.
 - Annotate each parameter with exactly the types its callers pass.
 - Read a known key or attribute through its model's field or the object's attribute, never through `.get()` or `getattr()`, and narrow a broad type with `isinstance`.
@@ -63,6 +63,7 @@ This guide collects rules agents and contributors should apply before editing so
 
 - Default unit validation is `uv run pytest tests/`. CI also collects coverage via `pytest-cov` against the SDK, CLI, deploy, hook, and server packages.
 - When changing runtime behavior, add or update a focused test in the same PR.
+- Tests assert behaviour. Never pin a raw digest or golden snapshot of generated output or serialized specs.
 - Do not ignore failing checks. A red test on `main` is a CI gap to close, not a reason to skip validation.
 
 ## Git Hygiene

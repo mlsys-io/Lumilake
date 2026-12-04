@@ -6,9 +6,9 @@ from .preamble import (
     FAIL_KEY,
     ParseOnFail,
     _column,
-    _text,
     failure_of,
     parse_row,
+    text,
 )
 
 _NODE = "__OP_ID__"
@@ -18,7 +18,7 @@ _ON_FAIL = ParseOnFail(_PARSER["on_fail"])
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
-    columns = [_column(entry, inputs, _text) for entry in _PLAN]
+    columns = [_column(entry, inputs, text) for entry in _PLAN]
     items = []
     for value in columns[0]:
         marked = failure_of(value)
@@ -45,5 +45,5 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             failed = {FAIL_KEY: {"op": _NODE, "reason": "reserved key '_fail'"}}
             items.append({"output": failed, "value": failed})
             continue
-        items.append({"output": _text(parsed), "value": parsed})
+        items.append({"output": text(parsed), "value": parsed})
     return {"items": items}

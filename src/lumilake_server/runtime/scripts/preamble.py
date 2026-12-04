@@ -6,9 +6,9 @@ if _SPEC is None or _SPEC.loader is None:
     raise RuntimeError("cannot load the mounted runtime")
 _RUNTIME = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_RUNTIME)
-_text = _RUNTIME._text
+text = _RUNTIME.text
 _column = _RUNTIME._column
-_decode = _RUNTIME._decode
+decode = _RUNTIME.decode
 _walk_path = _RUNTIME._walk_path
 _rows = _RUNTIME._rows
 _decoded_cell = _RUNTIME._decoded_cell

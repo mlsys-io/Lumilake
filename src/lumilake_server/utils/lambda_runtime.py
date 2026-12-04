@@ -1,11 +1,12 @@
 """The LambdaOp function contract: source validation and the function namespace.
 
-A LambdaOp function is ``fn(row: tuple[str, ...]) -> str``, written as a lambda
-or as module source that defines a one-parameter ``def`` named by ``fn_name``.
-The source may put imports, constants and helper functions before that ``def``.
-It sees a fixed namespace: a small set of builtins plus ``json``, ``re``,
-``math``, ``np`` and ``pd`` (``np``/``pd`` imported only when the code names
-them), and it may ``import`` any module the container image provides.
+A LambdaOp function takes one argument, its row as a tuple of decoded values,
+and returns a string; a non-string return is archived as its JSON text. JSON
+object or array text arrives as the object or list it holds, and a serialized
+table as its rows. The function is written as a lambda, or as module source
+that defines a one-parameter ``def`` named by ``fn_name``, optionally after
+imports, constants and helpers. It may ``import`` any module the container
+image provides.
 
 The namespace fixes what names resolve; it is not a security boundary, because
 the object graph reaches every class without a single builtin. Caller-supplied
@@ -17,7 +18,7 @@ imports safe.
 
 A LambdaOp that feeds an LLM is different: it is inlined into the LLM's FlowMesh
 task as a ``graph_template`` function and evaluated by the FlowMesh worker's own
-``safe_eval`` namespace, which has no ``__import__`` and binds the first name the
+``safe_eval`` namespace, which has no ``__import__`` and calls the first name the
 code defines. ``validate_inline_source`` holds such code to that stricter
 grammar so it fails at submit with a clear message rather than at run time.
 
@@ -28,12 +29,14 @@ the server validates against.
 
 import ast
 import builtins
+import importlib.resources
 import json
 import math
 import re
 import symtable
 import types
 from collections.abc import Callable
+from functools import cache
 from typing import Any
 
 _SAFE_BUILTIN_BASE_NAMES = (
@@ -88,12 +91,114 @@ SAFE_BUILTIN_NAMES = _SAFE_BUILTIN_BASE_NAMES + EXCEPTION_BUILTIN_NAMES
 # code that references them is rejected at submit.
 INLINE_UNAVAILABLE_BUILTIN_NAMES = EXCEPTION_BUILTIN_NAMES
 
+# The standalone namespace binds ``Message`` and ``ops`` so an SDK callable's
+# annotations resolve there; the inline namespace lacks both.
+INLINE_UNAVAILABLE_ANNOTATION_NAMES = ("Message", "ops")
+
 # Names the standalone LambdaOp namespace provides beyond the safe builtins.
 # ``np``/``pd`` are provided only when the code names them, so they are checked
 # separately; the rest are always present.
 NAMESPACE_GLOBAL_NAMES = frozenset(("json", "re", "math", "Message", "ops"))
 
 _SOURCE_NAME = "<lambda_op>"
+
+LAMBDA_NAME = "<lambda>"
+"""The ``__name__`` a lambda expression carries; source names come from ``def``."""
+
+_INLINE_ENTRY_NAME = "adapt"
+"""The function name the FlowMesh worker calls in an inlined step."""
+
+_INLINE_EXPRESSION_NAME = "_op"
+"""The name an inlined lambda-expression source binds."""
+
+_DECODE_NAME = "_decode"
+"""The decoder module's function that decodes one value before the call."""
+
+
+@cache
+def _inline_decoder_source() -> str:
+    """The decoder module's text, read so lint reaches the same source."""
+    return (
+        importlib.resources.files("lumilake_server.utils")
+        .joinpath("inline_decoder.py")
+        .read_text(encoding="utf-8")
+    )
+
+
+@cache
+def _decoder_functions() -> tuple[ast.FunctionDef, ...]:
+    """The decoder module's top-level functions, parsed for their names."""
+    text = _inline_decoder_source()
+    return tuple(
+        node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef)
+    )
+
+
+def decoder_names() -> set[str]:
+    """The names the embedded decoder source binds."""
+    return {node.name for node in _decoder_functions()}
+
+
+@cache
+def decoder_source() -> str:
+    """The inline decode functions, read from their module so lint reaches them.
+
+    The module's own imports and docstring stay out: the wrapper runs in a
+    namespace that already binds ``json`` and has no import statement. Two
+    blank lines separate the functions and one newline ends the source.
+    """
+    text = _inline_decoder_source()
+    functions = "\n\n\n".join(
+        ast.get_source_segment(text, node) or "" for node in _decoder_functions()
+    )
+    return functions + "\n"
+
+
+def _top_level_bindings(code: str) -> set[str]:
+    """Every name the code's own top-level scope binds."""
+    table = symtable.symtable(code.strip(), _SOURCE_NAME, "exec")
+    return {
+        symbol.get_name()
+        for symbol in table.get_symbols()
+        if symbol.is_assigned() or symbol.is_imported()
+    }
+
+
+def inline_lambda_source(code: str, fn_name: str) -> str:
+    """The function step source a row-mode LambdaOp inlines into an LLM."""
+    src = code.strip()
+    tree = _parse(src)
+    if isinstance(tree, ast.Expression):
+        src = f"{_INLINE_EXPRESSION_NAME} = (\n{src}\n)"
+        globals_ = {_INLINE_EXPRESSION_NAME}
+        call = f"{_INLINE_EXPRESSION_NAME}(row)"
+    else:
+        globals_ = _top_level_bindings(src)
+        call = f"{fn_name}(row)"
+    globals_ |= decoder_names()
+    return (
+        "global " + ", ".join(sorted(globals_)) + "\n"
+        f"def {_INLINE_ENTRY_NAME}(args):\n"
+        f"    row = tuple({_DECODE_NAME}(v) for v in args)\n"
+        f"    value = {call}\n"
+        "    return value if isinstance(value, str) else json.dumps(value)\n"
+        "\n\n" + decoder_source() + "\n\n" + src + "\n"
+    )
+
+
+def callable_source(fn: Callable[..., Any], code: str) -> str:
+    """The function source behind an SDK callable, or ``""`` when unreadable."""
+    stripped = code.strip()
+    if fn.__name__ != LAMBDA_NAME:
+        return stripped
+    try:
+        tree = ast.parse(stripped, mode="exec")
+    except SyntaxError:
+        return ""
+    lambdas = [node for node in ast.walk(tree) if isinstance(node, ast.Lambda)]
+    if len(lambdas) != 1:
+        return ""
+    return ast.get_source_segment(stripped, lambdas[0]) or ""
 
 
 def _lambda_import(
@@ -163,15 +268,6 @@ def _param_count(args: ast.arguments) -> int:
     return count + (1 if args.vararg else 0) + (1 if args.kwarg else 0)
 
 
-def _is_docstring(stmt: ast.stmt) -> bool:
-    """Whether ``stmt`` is a module-level string literal (a docstring)."""
-    return (
-        isinstance(stmt, ast.Expr)
-        and isinstance(stmt.value, ast.Constant)
-        and isinstance(stmt.value.value, str)
-    )
-
-
 def _parse(code: str) -> ast.Expression | ast.Module:
     src = code.strip()
     try:
@@ -187,7 +283,7 @@ def _check_lambda(tree: ast.Expression) -> str:
         raise ValueError("LambdaOp code is not a lambda expression")
     if _param_count(tree.body.args) != 1:
         raise ValueError("Function must accept exactly 1 parameter (a tuple)")
-    return "<lambda>"
+    return LAMBDA_NAME
 
 
 def _check_def(stmt: ast.FunctionDef) -> str:
@@ -267,38 +363,6 @@ def validate_source(code: str, fn_name: str | None = None) -> str:
     return _check_def(target)
 
 
-def _inline_statement_binding(stmt: ast.stmt) -> str | None:
-    """The name ``stmt`` first binds at module level, if any."""
-    table = symtable.symtable(ast.unparse(stmt), _SOURCE_NAME, "exec")
-    bound = {
-        symbol.get_name()
-        for symbol in table.get_symbols()
-        if symbol.is_assigned() or symbol.is_imported()
-    }
-    bound_names: list[tuple[int, int, str]] = []
-    for node in ast.walk(stmt):
-        if isinstance(node, ast.Name):
-            name = node.id
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            name = node.name
-        else:
-            continue
-        if name in bound:
-            bound_names.append((node.lineno, node.col_offset, name))
-    return min(bound_names)[2] if bound_names else None
-
-
-def _inline_statement_kind(stmt: ast.stmt) -> str:
-    """A short name for the kind of statement ``stmt`` is."""
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return "function definition"
-    if isinstance(stmt, ast.ClassDef):
-        return "class definition"
-    if isinstance(stmt, ast.Expr):
-        return "expression"
-    return type(stmt).__name__.lower()
-
-
 def validate_inline_source(code: str, fn_name: str | None = None) -> str:
     """Check source for a LambdaOp the FlowMesh worker evaluates inline."""
     name = validate_source(code, fn_name)
@@ -327,30 +391,46 @@ def validate_inline_source(code: str, fn_name: str | None = None) -> str:
             " output or feeding only other LambdaOps) to raise or catch"
             " exceptions"
         )
-    for index, stmt in enumerate(tree.body):
-        if _is_docstring(stmt):
-            continue
-        if isinstance(stmt, ast.FunctionDef) and stmt.name == name:
-            for extra in tree.body[index + 1 :]:
-                if _is_docstring(extra):
-                    continue
-                binding = _inline_statement_binding(extra)
-                said = (
-                    f"binds {binding!r} at module level"
-                    if binding is not None
-                    else f"has a module-level {_inline_statement_kind(extra)} statement"
-                )
-                raise ValueError(
-                    f"it {said}, but the inline function must be the last statement of"
-                    " its source; move it inside the function"
-                )
-            return name
-        break
-    raise ValueError(
-        f"a LambdaOp that feeds an LLM must define {name!r} as the first name"
-        " its code binds (the FlowMesh worker calls the first definition), so"
-        " move constants and helper functions inside it"
+    unbound = set(_unbound_global_names(code))
+    annotated = next(
+        (n for n in INLINE_UNAVAILABLE_ANNOTATION_NAMES if n in unbound), None
     )
+    if annotated is not None:
+        raise ValueError(
+            f"it references {annotated!r}, which a LambdaOp that feeds an LLM cannot"
+            " use inline: the FlowMesh worker's namespace has no Message or ops, and a"
+            " def evaluates its annotations there. Annotate with builtin types, or move"
+            " this logic to a LambdaOp that runs as its own python task"
+        )
+    if any(isinstance(stmt, ast.AnnAssign) for stmt in tree.body):
+        raise ValueError(
+            "it annotates a top-level assignment, which a LambdaOp that feeds an LLM"
+            " cannot use inline: the generated wrapper runs the code as a module, whose"
+            " annotations land in the namespace before its function does. Assign"
+            " without an annotation, or move this logic to a LambdaOp that runs as its"
+            " own python task"
+        )
+    top_level = _top_level_bindings(code)
+    collisions = sorted(top_level & _inline_names())
+    if collisions:
+        raise ValueError(
+            f"it binds {collisions[0]!r}, which a LambdaOp that feeds an LLM cannot use"
+            " inline: its function step embeds a generated wrapper that already binds"
+            " that name. Rename the binding or move this logic to a LambdaOp that runs"
+            " as its own python task"
+        )
+    return name
+
+
+@cache
+def _inline_names() -> frozenset[str]:
+    """The names the inline wrapper binds around the op's code.
+
+    Computed when used, never at module load: the worker loads this module with
+    no ``lumilake_server`` package, so reading the decoder module there would
+    fail. The server calls it through ``validate_inline_source``.
+    """
+    return frozenset({_INLINE_ENTRY_NAME, _INLINE_EXPRESSION_NAME} | decoder_names())
 
 
 def materialize(

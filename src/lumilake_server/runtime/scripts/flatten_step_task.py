@@ -4,7 +4,7 @@ from typing import Any
 
 from .preamble import (
     _column,
-    _text,
+    text,
 )
 
 _NODE = "__OP_ID__"
@@ -12,6 +12,6 @@ _PLAN = json.loads("__PLAN__")
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
-    columns = [_column(entry, inputs, _text) for entry in _PLAN]
+    columns = [_column(entry, inputs, text) for entry in _PLAN]
     (values,) = columns
-    return {"items": [_text(value) for value in values]}
+    return {"items": [text(value) for value in values]}
