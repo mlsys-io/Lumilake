@@ -1781,8 +1781,8 @@ class LumilakeServer:
         first = workflows[0]
         return (
             f"request='{first.request_id}' "
-            f"public_graph='{first.slice_meta.public_graph_name}' "
-            f"template_hash='{first.slice_meta.template_hash}'"
+            f"public_graph='{first.public_graph_name}' "
+            f"template_hash='{first.template_hash}'"
         )
 
     @staticmethod
@@ -1841,14 +1841,14 @@ class LumilakeServer:
                 f"{group_context}: missing={missing_keys}"
             )
 
-        first_total_length = workflows[0].slice_meta.total_length
+        first_total_length = workflows[0].total_length
         for item in workflows:
-            if item.slice_meta.total_length != first_total_length:
+            if item.total_length != first_total_length:
                 raise ValueError(
                     "Inconsistent total_length across slices in merge group for "
                     f"{group_context}: expected={first_total_length} "
                     f"workflow_id='{item.workflow_id}'"
-                    f" got={item.slice_meta.total_length}"
+                    f" got={item.total_length}"
                 )
 
         for key in sorted(varying_input_keys):
@@ -1861,11 +1861,11 @@ class LumilakeServer:
                         f"'{item.workflow_id}' in {group_context}"
                     )
                 value_len = len(values)
-                if value_len != item.slice_meta.slice_length:
+                if value_len != item.slice_length:
                     raise ValueError(
                         "Workflow input length mismatch for varying key "
                         f"'{key}' in {group_context}: workflow_id='{item.workflow_id}' "
-                        f"slice_length={item.slice_meta.slice_length}"
+                        f"slice_length={item.slice_length}"
                         f" input_len={value_len}"
                     )
                 expected_merged_len += value_len
@@ -1975,15 +1975,15 @@ class LumilakeServer:
             workflows,
             key=lambda item: (
                 item.request_id,
-                item.slice_meta.public_graph_name,
-                item.slice_meta.slice_index,
+                item.public_graph_name,
+                item.slice_index,
                 item.workflow_id,
             ),
         )
         first = ordered[0]
         graph = copy.deepcopy(first.dsl_graph.graph)
         input_keys = tuple(first.dsl_graph.inputs.keys())
-        varying_input_keys = set(first.slice_meta.varying_input_keys)
+        varying_input_keys = set(first.varying_input_keys)
         group_context = cls._merge_group_context(ordered)
 
         if len(ordered) == 1:
@@ -1997,12 +1997,12 @@ class LumilakeServer:
             return compiled_graph
 
         for item in ordered:
-            if set(item.slice_meta.varying_input_keys) != varying_input_keys:
+            if set(item.varying_input_keys) != varying_input_keys:
                 raise ValueError(
                     "Inconsistent varying_input_keys in merge group for "
                     f"{group_context}: workflow_id='{item.workflow_id}' "
                     f"expected={sorted(varying_input_keys)} "
-                    f"got={sorted(item.slice_meta.varying_input_keys)}"
+                    f"got={sorted(item.varying_input_keys)}"
                 )
 
         merged_inputs: dict[str, list[str]] = {}

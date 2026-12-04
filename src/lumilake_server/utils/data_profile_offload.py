@@ -24,12 +24,42 @@ RuntimeGraphBuilder = None
 @dataclass(slots=True)
 class _MergeGroupWorkflow:
     """The inputs ``LumilakeServer._merge_group_compiled_graph`` reads: which
-    request the group belongs to, the slice it is, and its compiled graph."""
+    request the group belongs to, the slice it is, and its compiled graph.
+    The slice's fields are read straight off the entry, as a ``WorkflowItem``
+    reads them."""
 
     request_id: str
     slice_meta: WorkflowSliceMeta
     workflow_id: str
     dsl_graph: CompiledGraph
+
+    @property
+    def public_graph_name(self) -> str:
+        return self.slice_meta.public_graph_name
+
+    @property
+    def template_hash(self) -> str:
+        return self.slice_meta.template_hash
+
+    @property
+    def slice_index(self) -> int:
+        return self.slice_meta.slice_index
+
+    @property
+    def slice_start(self) -> int:
+        return self.slice_meta.slice_start
+
+    @property
+    def slice_length(self) -> int:
+        return self.slice_meta.slice_length
+
+    @property
+    def total_length(self) -> int:
+        return self.slice_meta.total_length
+
+    @property
+    def varying_input_keys(self) -> tuple[str, ...]:
+        return self.slice_meta.varying_input_keys
 
 
 _SQL_TABLE_PATTERN = re.compile(
