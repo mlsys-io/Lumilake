@@ -23,20 +23,12 @@ RuntimeGraphBuilder = None
 
 @dataclass(slots=True)
 class _MergeGroupWorkflow:
-    """Fields read by ``LumilakeServer._merge_group_compiled_graph`` and its
-    helpers. Lets ``build_request_data_profile_tasks`` synthesize merge
-    inputs from ``(graph, slice_meta)`` entries without pulling in the full
-    ``RequestWorkflow`` type."""
+    """The inputs ``LumilakeServer._merge_group_compiled_graph`` reads: which
+    request the group belongs to, the slice it is, and its compiled graph."""
 
     request_id: str
-    public_graph_name: str
-    template_hash: str
-    slice_index: int
-    slice_start: int
-    slice_length: int
-    total_length: int
+    slice_meta: WorkflowSliceMeta
     workflow_id: str
-    varying_input_keys: tuple[str, ...]
     dsl_graph: CompiledGraph
 
 
@@ -121,14 +113,8 @@ def build_request_data_profile_tasks(
         merge_inputs = [
             _MergeGroupWorkflow(
                 request_id=request_id,
-                public_graph_name=meta.public_graph_name,
-                template_hash=meta.template_hash,
-                slice_index=meta.slice_index,
-                slice_start=meta.slice_start,
-                slice_length=meta.slice_length,
-                total_length=meta.total_length,
+                slice_meta=meta,
                 workflow_id=graph_name,
-                varying_input_keys=meta.varying_input_keys,
                 dsl_graph=compiled,
             )
             for graph_name, meta, compiled in ordered

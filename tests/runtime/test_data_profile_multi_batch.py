@@ -124,14 +124,16 @@ def test_later_batch_projects_the_submit_time_profile() -> None:
         [
             data_profile_offload._MergeGroupWorkflow(
                 request_id="req-mb",
-                public_graph_name="g0",
-                template_hash="th-fixture",
-                slice_index=slices[name].slice_index,
-                slice_start=slices[name].slice_start,
-                slice_length=1,
-                total_length=4,
+                slice_meta=WorkflowSliceMeta(
+                    public_graph_name="g0",
+                    slice_index=slices[name].slice_index,
+                    slice_start=slices[name].slice_start,
+                    slice_length=1,
+                    total_length=4,
+                    template_hash="th-fixture",
+                    varying_input_keys=("Stock",),
+                ),
                 workflow_id=name,
-                varying_input_keys=("Stock",),
                 dsl_graph=graphs[name],
             )
             for name in batch_2

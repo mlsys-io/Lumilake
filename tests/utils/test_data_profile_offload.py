@@ -64,11 +64,11 @@ def test_build_request_data_profile_tasks_builds_one_node_from_merged_slices(
     def _stub_merge(workflows):
         for item in workflows:
             assert item.request_id == request_id
-            assert item.public_graph_name == "g"
-            assert item.template_hash == "template-hash"
-            assert item.varying_input_keys == ("q",)
-            assert item.slice_length == 1
-            assert item.total_length == 2
+            assert item.slice_meta.public_graph_name == "g"
+            assert item.slice_meta.template_hash == "template-hash"
+            assert item.slice_meta.varying_input_keys == ("q",)
+            assert item.slice_meta.slice_length == 1
+            assert item.slice_meta.total_length == 2
             assert isinstance(item.dsl_graph, CompiledGraph)
         merged_inputs: dict[str, list[str]] = {"q": [], "k": []}
         for item in workflows:
