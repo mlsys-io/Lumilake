@@ -14,12 +14,16 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import PythonData, build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
+    ClassificationConfig,
+    ClassificationOp,
     HttpFetchOp,
+    LambdaOp,
     LLMChatOp,
     OpMessage,
     as_output,
     input_placeholder,
 )
+from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -179,3 +183,104 @@ def test_fetch_flattens_a_grouped_upstream_to_one_query_per_row(
     exec(code, namespace)
 
     assert namespace["main"]({rowwise.id: str(stage)}) == {"items": ["a", "b"]}
+
+
+@pytest.mark.parametrize("api_mode", [False, True], ids=["fleet", "api"])
+def test_chat_message_reads_a_fetch_column(api_mode: bool) -> None:
+    """A chat whose message references a fetch binds the fetch node at its
+    response path, and depends on it."""
+    city = input_placeholder("City")
+    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    chat = LLMChatOp(
+        [OpMessage(role="user", content=fetch)],
+        config=GenerationConfig(
+            model="org/llm",
+            api=(
+                ApiConfig(url="http://fixture.test/v1", authorization="Bearer fixture")
+                if api_mode
+                else None
+            ),
+        ),
+    )
+    compiled = Graph.from_ops([as_output("say", chat)]).compile(City=["Singapore"])
+
+    node = RuntimeGraphBuilder().build(compiled).nodes[chat.id]
+
+    columns = node.data_spec.model_dump(exclude_none=True)["template"]["columns"]
+    assert columns == [{"label": fetch.id, "node": fetch.id, "path": "items.json"}]
+    assert node.dependencies == (fetch.id,)
+
+
+def test_chat_message_reads_a_classification_column() -> None:
+    """A chat reads a classification, another op the graph lowers, the same way."""
+    prompt = input_placeholder("Prompt")
+    candidates = input_placeholder("Candidates")
+    ranking = ClassificationOp(
+        prompt, candidates, config=ClassificationConfig(model="org/reranker")
+    )
+    chat = LLMChatOp(
+        [OpMessage(role="user", content=ranking)],
+        config=GenerationConfig(model="org/llm"),
+    )
+    compiled = Graph.from_ops([as_output("say", chat)]).compile(
+        Prompt=["q"], Candidates=["a", "b"]
+    )
+
+    node = RuntimeGraphBuilder().build(compiled).nodes[chat.id]
+
+    columns = node.data_spec.model_dump(exclude_none=True)["template"]["columns"]
+    assert columns == [{"label": ranking.id, "node": ranking.id, "path": "items"}]
+    assert node.dependencies == (ranking.id,)
+
+
+def test_chat_message_refuses_a_join() -> None:
+    """A join groups its rows, so a message chain refuses it and says how to read it."""
+    stock = input_placeholder("Stock")
+    keyed = LambdaOp([stock], fn=lambda columns: [{"id": "".join(columns[0])}])
+    join = JoinOp([keyed], JoinSpec(by=["id"]))
+    chat = LLMChatOp(
+        [OpMessage(role="user", content=join)],
+        config=GenerationConfig(model="org/llm"),
+    )
+    compiled = Graph.from_ops([as_output("say", chat), as_output("j", join)]).compile(
+        Stock=["a"]
+    )
+
+    with pytest.raises(ValueError, match="consumes the join .* through its message"):
+        RuntimeGraphBuilder().build(compiled)
+
+
+def test_chat_message_refuses_a_fetch_of_a_different_row_count() -> None:
+    """A fetch knows its row count from its query, so a chain that also binds
+    another multi-row input of a different length is refused."""
+    city = input_placeholder("City")
+    other = input_placeholder("Other")
+    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    chat = LLMChatOp(
+        [OpMessage(role="user", content=fetch), OpMessage(role="user", content=other)],
+        config=GenerationConfig(model="org/llm"),
+    )
+    compiled = Graph.from_ops([as_output("say", chat)]).compile(
+        City=["a", "b"], Other=["x", "y", "z"]
+    )
+
+    with pytest.raises(ValueError, match="different row counts"):
+        RuntimeGraphBuilder().build(compiled)
+
+
+def test_chat_message_refuses_an_output_op() -> None:
+    """An op with no lowering cannot be read as a message column, and the
+    refusal names the op's type."""
+    city = input_placeholder("City")
+    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    geo = as_output("geo", fetch)
+    chat = LLMChatOp(
+        [OpMessage(role="user", content=geo)],
+        config=GenerationConfig(model="org/llm"),
+    )
+    compiled = Graph.from_ops([geo, as_output("say", chat)]).compile(City=["a"])
+
+    with pytest.raises(
+        ValueError, match=r"cannot read message-chain op .*\(OutputOp\)"
+    ):
+        RuntimeGraphBuilder().build(compiled)
