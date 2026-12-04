@@ -9,6 +9,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
+    StrictStr,
     TypeAdapter,
     ValidationError,
     field_serializer,
@@ -33,6 +35,7 @@ PYTHON_TASK_TYPE = "python"
 RETRIEVAL_TASK_TYPE = "data_retrieval"
 PROFILE_TASK_TYPE = "data_profiling"
 GPU_TYPE_WILDCARDS = frozenset({"any", "auto", "*"})
+JOIN_KEY_PATH_RE = re.compile(r"^\w+(\.\w+)*$")
 """``GpuRequest.type`` values that place no type constraint."""
 
 MODEL_TASK_TYPES = frozenset(
@@ -372,16 +375,32 @@ class ColumnPlanEntry(DataSpecModel):
         return value
 
 
-class JoinDescription(DataSpecModel):
+class JoinFields(DataSpecModel):
+    """The join options a `JoinOp` entry and its lowered description share."""
+
+    by: list[StrictStr]
+    how: JoinHow = JoinHow.LEFT
+    require_match: StrictBool = False
+    on_missing: OnMissing = OnMissing.NULL_FILL
+
+    @field_validator("by", mode="before")
+    @classmethod
+    def _dotted_path(cls, value: Any) -> Any:
+        """Take the key path as parts, from one dotted name or a list of them."""
+        parts = value.split(".") if isinstance(value, str) else value
+        if not isinstance(parts, list) or not JOIN_KEY_PATH_RE.fullmatch(
+            ".".join(parts)
+        ):
+            raise ValueError("must be a dotted field name")
+        return parts
+
+
+class JoinDescription(JoinFields):
     """A lowered join: key paths, row-column plan indexes, attach values and sources."""
 
     node: str
-    by: list[str]
     inputs: list[int]
     attach: list[tuple[str, int, int]]
-    how: JoinHow
-    require_match: bool
-    on_missing: OnMissing
 
 
 class ParseSpec(DataSpecModel):
