@@ -35,3 +35,11 @@ def test_a_plain_model_refusal_reports_every_field() -> None:
     message = str(raised.value)
     assert message.startswith("op: ")
     assert "first:" in message and "second:" in message
+
+
+def test_a_union_refusal_of_a_non_mapping_names_no_branch() -> None:
+    """A seed that is not a mapping is refused with no field and no branch class."""
+    with pytest.raises(ValueError) as raised:
+        validate_union(_SEED_FORM, 5, "LLMChatOp 'A' rowwise_seed")
+    message = str(raised.value)
+    assert message == ("LLMChatOp 'A' rowwise_seed: Input should be a valid dictionary")

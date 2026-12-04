@@ -22,7 +22,9 @@ def _best_branch(errors: list[ErrorDetails]) -> list[ErrorDetails]:
 
     A ``TypeAdapter`` union puts the branch class in ``loc[0]``; the branch with
     the fewest errors is the one the input meant, so only its errors are kept,
-    with the class dropped so each names the field the user wrote.
+    with the class dropped so each names the field the user wrote. When dropping
+    the class leaves no location — the input is not a mapping at all — the error
+    names no field either.
     """
     grouped: dict[str, list[ErrorDetails]] = {}
     for error in errors:
@@ -32,7 +34,7 @@ def _best_branch(errors: list[ErrorDetails]) -> list[ErrorDetails]:
     if len(grouped) <= 1:
         return errors
     best = min(grouped.values(), key=len)
-    return [{**error, "loc": error["loc"][1:] or error["loc"]} for error in best]
+    return [{**error, "loc": error["loc"][1:]} for error in best]
 
 
 def validate_fields[SpecT: BaseModel](
@@ -50,11 +52,13 @@ def validate_fields[SpecT: BaseModel](
 
 def validate_union[SpecT](
     adapter: TypeAdapter[SpecT],
-    fields: dict[str, Any],
+    fields: Any,
     where: str,
     names: dict[str, str] | None = None,
 ) -> SpecT:
     """Validate one op entry against a union of models, naming the op and field."""
+    if not isinstance(fields, dict):
+        raise ValueError(f"{where}: Input should be a valid dictionary")
     try:
         return adapter.validate_python(fields)
     except ValidationError as exc:
