@@ -147,8 +147,7 @@ def decoder_source() -> str:
 
     The module's own imports and docstring stay out: the wrapper runs in a
     namespace that already binds ``json`` and has no import statement. Two
-    blank lines separate the functions and one ends the source, so the wrapper
-    stays byte-identical to the embedded string it replaced.
+    blank lines separate the functions and one newline ends the source.
     """
     text = _inline_decoder_source()
     functions = "\n\n\n".join(
