@@ -29,34 +29,37 @@ name: lambda-json-rows
 
 inputs:
   Orders:
-    - '{"id": 1, "customer": "ada", "total": 12.5, "lines": ["pen", "notebook"]}'
-    - '{"id": 2, "customer": "bob", "total": 4.25, "lines": ["ink"]}'
-    - '{"id": 3, "customer": "cy", "total": 30.0, "lines": ["desk", "lamp", "mat"]}'
+    - |-
+      {"id": 1, "customer": "ada", "total": 12.5, "lines": ["pen", "notebook"]}
+    - |-
+      {"id": 2, "customer": "bob", "total": 4.25, "lines": ["ink"]}
+    - |-
+      {"id": 3, "customer": "cy", "total": 30.0, "lines": ["desk", "lamp", "mat"]}
 
 ops:
   # Row mode: once per order, the row's value is the decoded object.
-  - id: "SummaryLine"
+  - id: SummaryLine
     op: LambdaOp
     inputs: [Orders]
-    fn_name: summarize
+    fn_name: SummaryLine
     code: |
-      def summarize(row):
+      def SummaryLine(row):
           order = row[0]
           return f"{order['id']}: {order['customer']} paid {order['total']:.2f}"
 
   # Expand mode: once per order as well, and its return becomes the rows.
-  - id: "OrderLine"
+  - id: OrderLine
     op: LambdaOp
     inputs: [Orders]
     mode: expand
-    fn_name: order_lines
+    fn_name: OrderLine
     code: |
-      def order_lines(row):
+      def OrderLine(row):
           order = row[0]
           return [{"id": order["id"], "item": item} for item in order["lines"]]
 
 outputs:
   - name: summary
-    ref: "SummaryLine"
+    ref: SummaryLine
   - name: line_items
-    ref: "OrderLine"
+    ref: OrderLine
