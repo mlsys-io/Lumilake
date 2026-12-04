@@ -3,8 +3,9 @@
 import json
 import os
 import re
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterable
+from enum import StrEnum
+from typing import Any, NotRequired, TypedDict
 
 FAIL_KEY = "_fail"
 _FENCE = re.compile(r"```[\w-]*\n(.*?)\n?```", re.DOTALL)
@@ -34,7 +35,7 @@ def failure_of(value: Any) -> dict[str, Any] | None:
     return None
 
 
-def carried_marker(row: tuple[Any, ...] | list[Any]) -> dict[str, Any] | None:
+def carried_marker(row: Iterable[Any]) -> dict[str, Any] | None:
     """The first marker a row's cells or object fields carry, or ``None``."""
     for cell in row:
         marked = failure_of(cell)
@@ -68,14 +69,71 @@ def reject_reserved_key(
         )
 
 
-def parse_row(spec: dict[str, Any], text: Any) -> Any:
+class JoinHow(StrEnum):
+    """Which keys a lowered join keeps."""
+
+    INNER = "inner"
+    LEFT = "left"
+    FULL = "full"
+
+
+class ReduceOnFail(StrEnum):
+    """What a reduce step does with a group one of whose rows failed."""
+
+    DROP_FAILED = "drop_failed"
+    FAIL_GROUP = "fail_group"
+
+
+class ExpandOnEmpty(StrEnum):
+    """What an expand step does when its input holds no rows."""
+
+    DROP = "drop"
+    FAIL = "fail"
+
+
+class OnMissing(StrEnum):
+    """What a join or lookup does with a row whose key matches nothing."""
+
+    NULL_FILL = "null_fill"
+    FAIL_ROW = "fail_row"
+
+
+class ParseFormat(StrEnum):
+    """How a parse step reads one value: a JSON document or a regex match."""
+
+    JSON = "json"
+    REGEX = "regex"
+
+
+class ParseOnFail(StrEnum):
+    """What a parse step does with a value it cannot parse."""
+
+    MARKER = "marker"
+    RAW = "raw"
+
+
+class ParsePayload(TypedDict):
+    """The JSON a ParseOp task carries: its format, policy and pattern.
+
+    The task crosses as JSON, so ``format`` and ``on_fail`` hold their enum's
+    wire values; ``parse_row`` reads them through the enum.
+    """
+
+    format: str
+    on_fail: str
+    pattern: NotRequired[str]
+    require: NotRequired[list[str]]
+    flags: NotRequired[str]
+
+
+def parse_row(spec: ParsePayload, text: Any) -> Any:
     """Parse one record's text by a ParseOp spec, raising ``ValueError`` on failure."""
-    if spec["format"] == "regex":
+    if ParseFormat(spec["format"]) is ParseFormat.REGEX:
         mask = 0
         for name, flag in (("i", re.IGNORECASE), ("s", re.DOTALL), ("m", re.MULTILINE)):
             if name in (spec.get("flags") or ""):
                 mask |= flag
-        match = re.compile(spec["pattern"] or "", mask).search(str(text))
+        match = re.compile(spec["pattern"], mask).search(str(text))
         if match is None:
             raise ValueError("pattern did not match")
         return match.groupdict()

@@ -66,7 +66,7 @@ class RuntimeOp:
             task_type=self.task_type,
             backend=self.backend,
             model=self.model,
-            data_spec=self.data_spec.model_dump(exclude_none=True),
+            data_spec=self.data_spec.model_dump(mode="json", exclude_none=True),
             model_spec=self.model_spec,
             inference_spec=self.inference_spec,
             api_spec=self.api_spec,
@@ -105,7 +105,7 @@ class RuntimeOp:
     def to_flowmesh_node(self) -> dict[str, Any]:
         spec_payload: dict[str, Any] = {
             "taskType": self.task_type,
-            "data": self.data_spec.model_dump(exclude_none=True),
+            "data": self.data_spec.model_dump(mode="json", exclude_none=True),
         }
         if self.task_type == "api":
             spec_payload["api"] = self.api_spec

@@ -5,6 +5,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
+from pydantic import BaseModel
+
 from lumilake_server.common import GenerationConfig
 
 _GENERATION_CONFIG_FIELDS: frozenset[str] = frozenset(
@@ -43,7 +45,12 @@ def validate_op_config(
 ) -> None:
     """Run the op's own config validation here, where the user-facing op id is
     known: the op constructor raises the same errors without an id."""
-    unknown = set(config) - {f.name for f in fields(config_cls)}
+    known = (
+        set(config_cls.model_fields)
+        if issubclass(config_cls, BaseModel)
+        else {f.name for f in fields(config_cls)}
+    )
+    unknown = set(config) - known
     if unknown:
         raise ValueError(
             f"{op_kind} '{entry_id}' config has unknown fields: {sorted(unknown)}"

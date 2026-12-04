@@ -17,7 +17,12 @@ from pydantic import BaseModel, ConfigDict
 
 from lumilake_server import ops as ops_pkg
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import PythonMode
+from lumilake_server.data_specs import (
+    NodeRead,
+    PythonMode,
+    RefTableEntry,
+    SubgraphOpRefs,
+)
 from lumilake_server.dynamic.blocks import (
     INPUT_NODE_ID,
     OBSERVATION_NODE_ID,
@@ -567,60 +572,25 @@ def forward_refs(
         image_source = op.get("image_source")
         if isinstance(image_source, str):
             bind_implicit(image_source, consumer, image_source=True)
-        aggregate_table = op.get("aggregate_table")
-        if isinstance(aggregate_table, list):
-            for row in aggregate_table:
-                if not isinstance(row, dict):
-                    continue
-                node = row.get("node")
-                path = row.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    row["node"], row["path"] = bind_explicit(node, path, consumer)
-        rowwise_columns = op.get("rowwise_columns")
-        if isinstance(rowwise_columns, list):
-            for column in rowwise_columns:
-                if not isinstance(column, dict):
-                    continue
-                node = column.get("node")
-                path = column.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    column["node"], column["path"] = bind_explicit(node, path, consumer)
-        rowwise_seed = op.get("rowwise_seed")
-        if isinstance(rowwise_seed, dict):
-            _bind_seed_ref(rowwise_seed, consumer, results, bind_explicit)
-        data_spec = op.get("data_spec")
-        if isinstance(data_spec, dict):
-            params = data_spec.get("params")
-            if isinstance(params, list):
-                for param in params:
-                    if not isinstance(param, dict):
-                        continue
-                    node = param.get("node")
-                    path = param.get("path")
-                    if (
-                        isinstance(node, str)
-                        and isinstance(path, str)
-                        and node in results
-                    ):
-                        param["node"], param["path"] = bind_explicit(
-                            node, path, consumer
-                        )
-        ops.append(op)
+        refs = SubgraphOpRefs.model_validate(op)
+        for ref in refs.ref_entries():
+            _bind_ref(ref, results, consumer, bind_explicit)
+        if isinstance(refs.rowwise_seed, RefTableEntry):
+            _bind_ref(refs.rowwise_seed, results, consumer, bind_explicit)
+        ops.append(refs.model_dump(exclude_unset=True))
     ops.extend(materializers)
     return ops, inputs
 
 
-def _bind_seed_ref(
-    ref: dict[str, Any],
-    consumer: str,
+def _bind_ref(
+    ref: NodeRead,
     results: dict[str, list[dict[str, Any]]],
+    consumer: str,
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
 ) -> None:
-    """Forward one ``{node, path}`` a ``rowwise_seed`` reads, in place."""
-    node = ref.get("node")
-    path = ref.get("path")
-    if isinstance(node, str) and isinstance(path, str) and node in results:
-        ref["node"], ref["path"] = bind_explicit(node, path, consumer)
+    """Forward one reference, in place, when its node is an earlier result."""
+    if ref.node in results:
+        ref.node, ref.path = bind_explicit(ref.node, ref.path, consumer)
 
 
 def _validate_declared_inputs(

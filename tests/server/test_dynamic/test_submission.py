@@ -25,12 +25,13 @@ from lumilake_server.dynamic.driver import (
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import OutputOp
+from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
 _DEMO_PRINCIPAL = PrincipalContext(
@@ -972,11 +973,11 @@ async def test_dynamic_prestart_cancel_persists_zero_usage(
     terminal contract."""
     record = job_routes_module.JobRecord(
         job_id="dyn-prestart-cancel",
-        status="cancelled",
+        status=JobStatus.CANCELLED,
         submitted_at="2026-01-01T00:00:00+00:00",
         finished_at="2026-01-01T00:00:01+00:00",
         inputs={},
-        output_location={"out": S3Location(type="s3", prefix="out/")},
+        output_location={"out": S3Location(type=LocationType.S3, prefix="out/")},
     )
     job_routes.jobs[record.job_id] = record
 
@@ -1005,7 +1006,7 @@ async def test_dynamic_prestart_cancel_persists_zero_usage(
         spec,
         record,
         symbols=["NVDA"],
-        output_location=S3Location(type="s3", prefix="out/"),
+        output_location=S3Location(type=LocationType.S3, prefix="out/"),
         priority=Priority.MEDIUM,
         principal=principal,
         runtime_token=None,

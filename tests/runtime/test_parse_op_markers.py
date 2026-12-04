@@ -197,14 +197,14 @@ def test_a_model_op_reading_marked_values_is_refused(
 
 
 def test_a_router_branch_clears_markers_only_where_its_own_expansion_set_it() -> None:
-    # The flag is set on the branches a router's expansion produced, so a user graph
-    # cannot declare it: its own ids never appear in the parser's set.
+    # The flag is set on the branches a router's expansion produced, so it is not a
+    # field a user entry can write: the op entry is refused and names it.
     values = {"Answer": ['{"a": 1}']}
     router = _router(inputs=["L"], error_branch=True)
     ops = [_parse(format="json"), _lower(), router, _model_reading("R.ok")]
     assert _build(ops, values) is not None
     user = _lower(_clears_markers=True)
-    with pytest.raises(ValueError, match="rule or default"):
+    with pytest.raises(ValueError, match="_clears_markers: Extra inputs"):
         _build([_parse(format="json"), user, _model_reading("L")], values)
 
 
@@ -287,12 +287,27 @@ def test_a_router_without_an_error_branch_sends_a_marked_row_nowhere() -> None:
         assert materialize(op["code"], op["fn_name"])(([json.loads(_MARKED)],)) == []
 
 
+@pytest.mark.parametrize(
+    "op",
+    [
+        _lower(code="def f(row):\n    return {'_fail': 'mine'}\n"),
+        _lower(
+            mode="expand",
+            code="def f(row):\n    return [row[0], {'_fail': 'mine'}]\n",
+        ),
+        _lower(
+            mode="reduce",
+            by="unit",
+            code="def f(rows):\n    return {'_fail': {'op': 'X'}}\n",
+        ),
+    ],
+    ids=["row", "expand", "reduce"],
+)
 def test_a_user_function_returning_the_reserved_key_fails_the_task(
-    tmp_path: Path,
+    op: dict[str, Any], tmp_path: Path
 ) -> None:
-    writer = _lower(code="def f(row):\n    return {'_fail': 'mine'}\n")
     with pytest.raises(ValueError, match="reserved '_fail' key"):
-        _run([_parse(format="json"), writer], {"Answer": ['{"a": 1}']}, tmp_path)
+        _run([_parse(format="json"), op], {"Answer": ['{"unit": "u"}']}, tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -377,6 +392,20 @@ def test_an_expand_that_fails_an_empty_parent_is_a_marker_source() -> None:
     with pytest.raises(ValueError, match="rule or default"):
         _build([{**_EXPAND_UNITS, "on_empty": "fail"}, _model_reading("E")], values)
     assert _build([_EXPAND_UNITS, _model_reading("E")], values) is not None
+
+
+def test_a_drop_expand_over_a_parse_op_passes_its_markers_to_a_model() -> None:
+    """A default (drop) expand of a marker source carries the marker on, so a model op
+    that reads it is refused."""
+    expand = _lower(
+        mode="expand",
+        id="E",
+        inputs=["P"],
+        code="def f(row):\n    return [row[0]]\n",
+    )
+    values = {"Answer": ["bad"]}
+    with pytest.raises(ValueError, match="rule or default"):
+        _build([_parse(format="json"), expand, _model_reading("E")], values)
 
 
 @pytest.mark.parametrize(

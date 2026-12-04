@@ -2,6 +2,7 @@ from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     Column,
     ColumnPlanEntry,
+    DataType,
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
@@ -9,6 +10,7 @@ from lumilake_server.data_specs import (
     LiteralColumn,
     Message,
     NodeRead,
+    PlanKind,
     PythonData,
     PythonMode,
     TemplateOptions,
@@ -184,7 +186,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 name=llm_op_id,
                 task_type="inference",
                 data_spec=GraphTemplateData(
-                    type="graph_template",
+                    type=DataType.GRAPH_TEMPLATE,
                     template=template_spec,
                     image_embedding=NodeRead(
                         node=embedding_node_id, path="embedding_file"
@@ -215,7 +217,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 " start with 'items.'"
             )
         image_entry = ColumnPlanEntry(
-            kind="stage",
+            kind=PlanKind.STAGE,
             node=image_node,
             path=image_path[len("items.") :],
             label=batch_column.label,
@@ -232,7 +234,7 @@ class _VisionBuilder(_RetrievalBuilder):
                     )
                 plan.append(
                     ColumnPlanEntry(
-                        kind="literal",
+                        kind=PlanKind.LITERAL,
                         values=c.data.items,
                         label=c.label,
                         grouped=False,
@@ -263,7 +265,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 )
             plan.append(
                 ColumnPlanEntry(
-                    kind="stage",
+                    kind=PlanKind.STAGE,
                     node=c.node,
                     path=c.path[len("items.") :],
                     label=c.label,
@@ -310,7 +312,7 @@ class _VisionBuilder(_RetrievalBuilder):
             name=infer_id,
             task_type="inference",
             data_spec=GraphTemplateData(
-                type="graph_template",
+                type=DataType.GRAPH_TEMPLATE,
                 template=infer_template,
                 image_embedding=NodeRead(node=embedding_node_id, path="embedding_file"),
             ),
@@ -329,9 +331,11 @@ class _VisionBuilder(_RetrievalBuilder):
             data_spec=PythonData(
                 mode=PythonMode.REGROUP,
                 plan=[
-                    ColumnPlanEntry(kind="stage", node=infer_id, label="outputs"),
                     ColumnPlanEntry(
-                        kind="stage", node=flatten_id, path="row", label="rows"
+                        kind=PlanKind.STAGE, node=infer_id, label="outputs"
+                    ),
+                    ColumnPlanEntry(
+                        kind=PlanKind.STAGE, node=flatten_id, path="row", label="rows"
                     ),
                     image_entry.model_copy(update={"label": "groups"}),
                 ],
