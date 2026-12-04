@@ -249,7 +249,8 @@ An op that draws `n > 1` samples in its one seeded request draws all n from that
 ```yaml
 - id: Answer
   op: LLMChatOp
-  inputs: [Cases]
+  inputs:
+    - Cases
   rowwise_template: "{question}"
   rowwise_seed:
     key:
@@ -364,9 +365,10 @@ A `row` or `expand` `LambdaOp` takes an optional keyed `seed`, shaped and checke
 
 ```yaml
 ops:
-  - id: "Sample"
+  - id: Sample
     op: LambdaOp
-    inputs: [Cases]
+    inputs:
+      - Cases
     fn_name: sample
     code: |
       def sample(row, seed):
