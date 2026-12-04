@@ -1,13 +1,10 @@
 from dataclasses import dataclass
 from typing import Any, ClassVar, Self
 
-from pydantic import ConfigDict
-
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnTable,
     NodeColumn,
-    NodeRead,
     build_column_table,
 )
 from lumilake_server.ops.data_ops import DataOp, MessageOp, OpMessage
@@ -35,17 +32,20 @@ class RowwiseMessages:
         return payload
 
 
-class RowwiseSeed(NodeRead):
+@dataclass(frozen=True)
+class RowwiseSeed:
     """Locates one sampling seed per row at ``path`` under the seed producer's
     output; an empty path reads a literal input's value itself."""
 
-    model_config = ConfigDict(frozen=True)
+    node: str
+    path: str = ""
 
-    def __init__(self, **data: Any) -> None:
-        node = data.get("node")
-        if isinstance(node, str) and not node.strip():
+    def __post_init__(self) -> None:
+        if not self.node.strip():
             raise ValueError("RowwiseSeed node must be a non-empty string")
-        super().__init__(**data)
+
+    def to_dict(self) -> dict[str, str]:
+        return {"node": self.node, "path": self.path}
 
 
 def _refuse_fields_beside_rowwise_messages(
@@ -242,7 +242,7 @@ class LLMChatOp(LLMOp):
                 self.inputs[1].id
             )
         if self.rowwise_seed is not None:
-            payload["rowwise_seed"] = self.rowwise_seed.model_dump()
+            payload["rowwise_seed"] = self.rowwise_seed.to_dict()
         if self.system_messages is not None:
             payload["system_messages"] = self.system_messages
         if self.condition is not None:
@@ -275,7 +275,7 @@ class LLMChatOp(LLMOp):
         seed: RowwiseSeed | None = None
         seed_op: Op | None = None
         if seed_data is not None:
-            seed = RowwiseSeed(node=seed_data["node"], path=seed_data.get("path") or "")
+            seed = RowwiseSeed(node=seed_data["node"], path=seed_data.get("path", ""))
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(
