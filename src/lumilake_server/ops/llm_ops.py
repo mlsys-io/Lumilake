@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, ClassVar, Self
 
-from pydantic import field_validator
+from pydantic import ConfigDict, field_validator
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -39,15 +39,14 @@ class RowwiseSeed(NodeRead):
     """Locates one sampling seed per row at ``path`` under the seed producer's
     output; an empty path reads a literal input's value itself."""
 
+    model_config = ConfigDict(frozen=True)
+
     @field_validator("node")
     @classmethod
     def _node_named(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("RowwiseSeed node must be a non-empty string")
         return value
-
-    def to_dict(self) -> dict[str, str]:
-        return {"node": self.node, "path": self.path}
 
 
 def _refuse_fields_beside_rowwise_messages(
@@ -244,7 +243,7 @@ class LLMChatOp(LLMOp):
                 self.inputs[1].id
             )
         if self.rowwise_seed is not None:
-            payload["rowwise_seed"] = self.rowwise_seed.to_dict()
+            payload["rowwise_seed"] = self.rowwise_seed.model_dump()
         if self.system_messages is not None:
             payload["system_messages"] = self.system_messages
         if self.condition is not None:
@@ -277,7 +276,7 @@ class LLMChatOp(LLMOp):
         seed: RowwiseSeed | None = None
         seed_op: Op | None = None
         if seed_data is not None:
-            seed = RowwiseSeed.model_validate(seed_data)
+            seed = RowwiseSeed(node=seed_data["node"], path=seed_data.get("path") or "")
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(

@@ -6,7 +6,6 @@ from typing import Any
 from lumilake_server.data_specs import (
     ColumnTable,
     NodeColumn,
-    NodeRead,
     build_column_table,
 )
 from lumilake_server.parser.common import make_id
@@ -223,11 +222,10 @@ def _emit_rowwise_messages(
             " is not listed in the op's inputs; add it there so the column's"
             " producer is built before the chat op"
         )
-    param = NodeRead(node=user_id_to_internal[node_ref], path=field.get("path") or "")
-    serialized: dict[str, Any] = {"node": param.node}
+    column: dict[str, Any] = {"node": user_id_to_internal[node_ref]}
     if field.get("path") is not None:
-        serialized["path"] = param.path
-    op_dict["rowwise_messages"] = serialized
+        column["path"] = field["path"]
+    op_dict["rowwise_messages"] = column
 
 
 def _queue_empty_message_op(op_dict: dict[str, Any], ctx: EmitContext) -> str:
@@ -341,7 +339,7 @@ def _emit_rowwise_seed(op_dict: dict[str, Any], ctx: EmitContext) -> None:
             " not listed in the op's inputs; add it there so the seed's"
             " producer is built before the chat op"
         )
-    op_dict["rowwise_seed"] = NodeRead(node=node_id, path=path).model_dump()
+    op_dict["rowwise_seed"] = {"node": node_id, "path": path}
     if node_id not in op_dict["_inputs"]:
         op_dict["_inputs"].append(node_id)
 
