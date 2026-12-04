@@ -101,6 +101,33 @@ def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: Pairing) ->
         seen[identity] = index
 
 
+def check_native_key_duplicates(
+    graph: dict[str, dict[str, Any]], inputs: dict[str, list[str]]
+) -> None:
+    """Refuse a repeated key over a native graph's whole input set, before slicing."""
+    producers: dict[str, list[str]] = {}
+    for op_id, op in graph.items():
+        if op.get("_op") == "InputOp" and isinstance(op.get("name"), str):
+            producers[op_id] = inputs.get(op["name"], [])
+        elif op.get("_op") == DATA_OP and isinstance(op.get("data"), list):
+            producers[op_id] = [str(value) for value in op["data"]]
+    for op_id, op in graph.items():
+        native = NativeSeedOp.model_validate(op)
+        form = native.key_form()
+        if form is None:
+            continue
+        spec = read_key_seed(op_id, form.op_kind, form.field, form.entry)
+        values = producers.get(spec.key.node)
+        if values is None:
+            continue
+        check_unique(
+            op_id,
+            form.op_kind,
+            key_cells(values, key_parts(spec.key.path)),
+            spec.pairing,
+        )
+
+
 def seed_op_id(chat_op_id: str, scope: str | None = None) -> str:
     """The id of the row function generated for one op, held by no user op."""
     if scope is None:

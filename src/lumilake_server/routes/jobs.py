@@ -105,7 +105,10 @@ from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.ops.util_ops import CLEARS_KEY
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.common import read_workflow_seed
-from lumilake_server.parser.keyed_seed import rewrite_native_keys
+from lumilake_server.parser.keyed_seed import (
+    check_native_key_duplicates,
+    rewrite_native_keys,
+)
 from lumilake_server.parser.yaml_parser import check_keyed_seed_duplicates
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
@@ -414,10 +417,13 @@ def _refuse_repeated_seed_keys(
     workflow_format: str, workflow_payload: Any, inputs: dict[str, list[str]]
 ) -> None:
     """Refuse a repeated seed key before slicing splits the input set."""
-    if workflow_format != "yaml" or not isinstance(workflow_payload, dict):
+    if not isinstance(workflow_payload, dict):
         return
     try:
-        check_keyed_seed_duplicates(workflow_payload, inputs)
+        if workflow_format == "yaml":
+            check_keyed_seed_duplicates(workflow_payload, inputs)
+        elif workflow_format == "native":
+            check_native_key_duplicates(_native_graph_ops(workflow_payload), inputs)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -3724,6 +3730,8 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
+
+        _refuse_repeated_seed_keys(workflow_format, workflow_payload, inputs)
 
         input_batch_size = entry.input_batch_size
         if input_batch_size is not None and input_batch_size <= 0:
