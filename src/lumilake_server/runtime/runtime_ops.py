@@ -1,9 +1,16 @@
 from collections.abc import Mapping
-from typing import Any, Self
+from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+    field_serializer,
+)
+from pydantic.json_schema import SkipJsonSchema
 
-from lumilake_server.data_specs import DataSpecModel, parse_data_spec
+from lumilake_server.data_specs import DataSpecModel, EmptyData, parse_data_spec
 from lumilake_server.runtime.worker_capability import (
     model_spec_gpu_memory_utilization,
 )
@@ -16,11 +23,13 @@ class RuntimeOp(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    node_id: str = Field(exclude=True)
+    node_id: SkipJsonSchema[str] = Field(exclude=True)
     task_type: str
     backend: str
     model: str
-    data_spec: DataSpecModel
+    data_spec: Annotated[DataSpecModel, WithJsonSchema({"type": "object"})] = Field(
+        default_factory=EmptyData
+    )
     model_spec: dict[str, Any] = Field(default_factory=dict)
     inference_spec: dict[str, Any] = Field(default_factory=dict)
     api_spec: dict[str, Any] = Field(default_factory=dict)

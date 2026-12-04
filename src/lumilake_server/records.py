@@ -32,15 +32,37 @@ JOB_STATUS_DESCRIPTION = (
 class JobListItem(BaseModel):
     """The job fields a listing row, a stored summary and a status answer share."""
 
-    job_id: str
+    job_id: str = Field(description="Job identifier.")
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-    submitted_at: dt.datetime
-    started_at: dt.datetime | None = None
-    finished_at: dt.datetime | None = None
-    optimization_seconds: float | None = None
-    selection_seconds: float | None = None
-    clustering_seconds: float | None = None
-    error: str | None = None
+    submitted_at: dt.datetime = Field(description="Submission timestamp.")
+    started_at: dt.datetime | None = Field(default=None, description="Start timestamp.")
+    finished_at: dt.datetime | None = Field(
+        default=None, description="Finish timestamp."
+    )
+    optimization_seconds: float | None = Field(
+        default=None,
+        description="Accumulated optimizer scheduling time in seconds.",
+    )
+    selection_seconds: float | None = Field(
+        default=None,
+        description=(
+            "Accumulated job-manager batch-selection time in seconds, excluding"
+            " the substep reported in clustering_seconds."
+        ),
+    )
+    clustering_seconds: float | None = Field(
+        default=None,
+        description=(
+            "Accumulated time in seconds spent in the policy's batch selection"
+            " when no candidate is starved, and in the starvation path's"
+            " affinity clustering when one is, attributed to this request as"
+            " its share of the batches it participated in."
+        ),
+    )
+    error: str | None = Field(
+        default=None,
+        description="Error message, if any.",
+    )
 
 
 TERMINAL_JOB_STATUSES: frozenset[JobStatus] = frozenset(
