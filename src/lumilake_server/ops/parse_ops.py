@@ -2,7 +2,7 @@
 
 from typing import Any, Self
 
-from lumilake_server.data_specs import ParseOnFail, ParseSpec
+from lumilake_server.data_specs import ParseSpec
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -30,16 +30,6 @@ class ParseOp(Op):
     @property
     def row_source(self) -> Op:
         return self.inputs[0]
-
-    @property
-    def emits_markers(self) -> bool:
-        """Whether an unparsable row becomes a failed-record marker."""
-        return self.spec.on_fail is ParseOnFail.MARKER
-
-    @property
-    def parse_spec(self) -> ParseSpec:
-        """The parse step's spec, as the python task carries it."""
-        return self.spec
 
     def _serialize(self) -> dict[str, Any]:
         return self.spec.model_dump(exclude_none=True)

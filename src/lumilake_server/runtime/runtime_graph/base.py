@@ -32,7 +32,11 @@ from lumilake_server.ops import (
     ParseOp,
 )
 from lumilake_server.ops.util_ops import LambdaSpec
-from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY, failure_of
+from lumilake_server.runtime.lambda_task_helpers import (
+    FAIL_KEY,
+    ParseOnFail,
+    failure_of,
+)
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
@@ -60,7 +64,7 @@ def _carries_markers(
 ) -> bool:
     """Whether an op's output can hold a failed-record marker."""
     if op.id not in cache:
-        if isinstance(op, ParseOp) and op.emits_markers:
+        if isinstance(op, ParseOp) and op.spec.on_fail is ParseOnFail.MARKER:
             cache[op.id] = True
         elif (
             isinstance(op, LambdaOp)

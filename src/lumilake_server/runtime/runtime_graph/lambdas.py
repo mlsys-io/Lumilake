@@ -299,7 +299,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             task_type=PYTHON_TASK_TYPE,
             data_spec=PythonData(
                 mode=PythonMode.PARSE,
-                parse=op.parse_spec,
+                parse=op.spec,
                 plan=plan,
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
                 row_count=row_count,
