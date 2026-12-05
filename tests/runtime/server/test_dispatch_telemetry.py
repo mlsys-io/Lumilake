@@ -208,6 +208,8 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
         runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = (
             "fm-failed-1"
         )
+        rows = server.workflow_dispatches_for_request("req-a")
+        assert [row.flowmesh_workflow_id for row in rows] == ["fm-failed-1"]
         raise RuntimeError("boom after submit")
 
     monkeypatch.setattr(server, "_process_batch", _raising_process_batch)
