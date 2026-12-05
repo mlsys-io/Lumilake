@@ -379,10 +379,7 @@ def test_halo_dp_places_generated_python_steps_on_the_advertising_worker() -> No
     node's eligible workers."""
     stock = input_placeholder("Stock")
     steps = [
-        as_output(
-            f"out{i}",
-            lambda_op([stock], lambda inputs: str(inputs[0])),
-        )
+        as_output(f"out{i}", lambda_op([stock], lambda inputs: str(inputs[0])))
         for i in range(4)
     ]
     compiled = Graph.from_ops(steps).compile(Stock=["NVDA"])

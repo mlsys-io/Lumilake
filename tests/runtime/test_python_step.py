@@ -1149,18 +1149,9 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     graph = RuntimeGraphBuilder().build(
         Graph.from_ops(
             [
-                as_output(
-                    "first",
-                    lambda_op([shared], lambda inputs: inputs[0]),
-                ),
-                as_output(
-                    "second",
-                    lambda_op([shared], lambda inputs: inputs[0]),
-                ),
-                as_output(
-                    "third",
-                    lambda_op([["x"]], lambda inputs: inputs[0]),
-                ),
+                as_output("first", lambda_op([shared], lambda inputs: inputs[0])),
+                as_output("second", lambda_op([shared], lambda inputs: inputs[0])),
+                as_output("third", lambda_op([["x"]], lambda inputs: inputs[0])),
             ]
         ).compile()
     )
@@ -1213,9 +1204,7 @@ def test_lambda_op_rejects_a_non_bool_cache(bad: Any) -> None:
         {"expected_runtime_s": 601},
     ],
 )
-def test_lambda_spec_rejects_a_bad_expected_runtime(
-    fields: dict[str, Any],
-) -> None:
+def test_lambda_spec_rejects_a_bad_expected_runtime(fields: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="expected_runtime_s"):
         LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), **fields)
 

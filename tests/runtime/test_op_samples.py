@@ -50,11 +50,7 @@ def _echo(rows: tuple[str | list[Message], ...]) -> str:
         pytest.param(
             EmbeddingOp("text", GenerationConfig(model=_MODEL)), False, id="embedding"
         ),
-        pytest.param(
-            lambda_op([["a"]], _echo),
-            False,
-            id="lambda",
-        ),
+        pytest.param(lambda_op([["a"]], _echo), False, id="lambda"),
     ],
 )
 def test_samples_is_a_property_of_the_op(op: Op, samples: bool) -> None:
