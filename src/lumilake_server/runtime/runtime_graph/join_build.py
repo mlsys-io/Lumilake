@@ -5,10 +5,11 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     JoinDescription,
     NodeColumn,
+    PlanKind,
     PythonData,
     PythonMode,
 )
-from lumilake_server.ops import DataOp, InputOp, LambdaMode, LambdaOp, Op
+from lumilake_server.ops import DataOp, InputOp, LambdaOp, Op
 from lumilake_server.ops.embedding_ops import EmbeddingOp
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMChatOp, LLMCompletionOp, LLMVisionOp
@@ -28,7 +29,7 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
     """The inputs ``op`` emits one output row per, one candidate where one is named."""
     graph = ctx.graph_dict
     if isinstance(op, LambdaOp):
-        if op.mode not in (LambdaMode.ROW, LambdaMode.ALIGNED):
+        if op.mode not in (PythonMode.ROW, PythonMode.ALIGNED):
             # A whole-result mode may filter, reorder or expand rows.
             return []
         return _drop_broadcasts(_non_literal(op), ctx)
@@ -175,7 +176,7 @@ def _planned(
             " before the join"
         )
     node = runtime_ids[-1]
-    entry = ColumnPlanEntry(kind="stage", node=node)
+    entry = ColumnPlanEntry(kind=PlanKind.STAGE, node=node)
     output = builder._op_output(column)
     if output.needs_flatten:
         entry.flatten = True
@@ -198,12 +199,12 @@ def _literal(
 ) -> int:
     """The plan index reading a literal column's values, one per row."""
     if isinstance(column, InputOp):
-        values = ctx.inputs_dict.get(column.name)
-        if values is None:
+        if column.name not in ctx.inputs_dict:
             raise ValueError(
                 f"JoinOp '{join.id}' input '{column.id}' has no values supplied."
             )
+        values = ctx.inputs_dict[column.name].copy()
     else:
         values = column.data.copy()
-    plan.append(ColumnPlanEntry(kind="literal", values=values))
+    plan.append(ColumnPlanEntry(kind=PlanKind.LITERAL, values=values))
     return len(plan) - 1

@@ -1,46 +1,30 @@
 import hashlib
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     DataFrame,
-    JoinCardinality,
+    DataSpecModel,
     JoinHow,
     ListData,
     PythonData,
     PythonMode,
+    parse_data_spec,
     remap_model,
     remap_node_dict,
 )
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.runtime_ops import RuntimeOp, RuntimeOpSchema
+from lumilake_server.runtime.lambda_task_helpers import JoinCardinality
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.sensitive import redact_sensitive
 from lumilake_server.utils.graph import topological_sort
 
 _API_CREDENTIAL_PLACEHOLDER = "${credential}"
-
-
-class RuntimeGraphSchema(BaseModel):
-    """Pydantic schema for a serialized ``RuntimeGraph``.
-
-    The dataclass below stays the in-process representation. This model
-    is used at boundaries (HTTP, IPC) to enforce field shape, types,
-    required fields, and reject unknown keys.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    nodes: dict[str, RuntimeOpSchema]
-    node_order: list[str]
-    output_node_map: dict[str, str] = Field(default_factory=dict)
-    output_paths: dict[str, str] = Field(default_factory=dict)
-    dsl_to_runtime: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class Roles(Enum):
@@ -79,47 +63,95 @@ def chunk_group_parent(group_key: str) -> str:
     return group_key
 
 
-@dataclass
-class RuntimeGraph:
+def topological_node_order(
+    nodes: Mapping[str, RuntimeOp], node_order: Sequence[str]
+) -> list[str]:
+    """The node ids in dependency order, keeping the given order where it is free.
+
+    A runtime node's ``dependencies`` may reference DSL-layer op ids that never
+    materialized as runtime nodes (e.g. an ``InputOp`` consumed as a retrieval
+    param). We include those in the topological-sort graph so their ordering
+    constraints are respected, then filter the result back down to ids that
+    actually exist in ``nodes`` — callers iterate the result expecting to index
+    into ``nodes``.
+    """
+    graph: dict[str, set[str]] = {node_id: set() for node_id in nodes}
+    for node_id, node in nodes.items():
+        for dep in node.dependencies:
+            if dep not in graph:
+                graph[dep] = set()
+            graph[dep].add(node_id)
+    order_index = {node_id: idx for idx, node_id in enumerate(node_order)}
+    return [
+        node_id
+        for node_id in topological_sort(
+            graph,
+            secondary_key=lambda node_id: order_index.get(
+                node_id,
+                len(order_index),
+            ),
+        )
+        if node_id in nodes
+    ]
+
+
+class RuntimeGraph(BaseModel):
+    """One workflow's runtime nodes, in dependency order. Built in process from
+    the lowered ops and validated at a boundary from its serialized form."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     nodes: dict[str, RuntimeOp]
     node_order: list[str]
-    output_node_map: dict[str, str]
-    output_paths: dict[str, str] = field(default_factory=dict)
-    dsl_to_runtime: dict[str, list[str]] = field(default_factory=dict)
+    output_node_map: dict[str, str] = Field(default_factory=dict)
+    output_paths: dict[str, str] = Field(default_factory=dict)
+    dsl_to_runtime: dict[str, list[str]] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _prepare_nodes(cls, data: Any) -> Any:
+        """A serialized graph keys each op by its id and leaves the id out, so
+        a raw payload gets its node ids and parsed data specs back. Its node
+        order must name only nodes the graph holds."""
+        if not isinstance(data, Mapping):
+            return data
+        nodes = data.get("nodes")
+        if not isinstance(nodes, Mapping):
+            return data
+        node_order = data.get("node_order", [])
+        if isinstance(node_order, list):
+            missing = [node_id for node_id in node_order if node_id not in nodes]
+            if missing:
+                raise ValueError(f"node_order references unknown nodes: {missing}")
+        prepared: dict[str, Any] = {}
+        for node_id, payload in nodes.items():
+            if isinstance(payload, Mapping) and "node_id" not in payload:
+                fields = dict(payload)
+                task_type = fields.get("task_type")
+                if isinstance(task_type, str) and not isinstance(
+                    fields.get("data_spec"), DataSpecModel
+                ):
+                    fields["data_spec"] = parse_data_spec(
+                        task_type, fields.get("data_spec", {})
+                    )
+                prepared[node_id] = {**fields, "node_id": node_id}
+            else:
+                prepared[node_id] = payload
+        return {**data, "nodes": prepared}
 
     @property
     def node_count(self) -> int:
         return len(self.nodes)
 
     def serialize(self) -> dict[str, Any]:
-        payload = RuntimeGraphSchema(
-            nodes={
-                nid: RuntimeOpSchema.model_validate(op.serialize())
-                for nid, op in self.nodes.items()
-            },
-            node_order=self.node_order,
-            output_node_map=self.output_node_map,
-            output_paths=self.output_paths,
-            dsl_to_runtime=self.dsl_to_runtime,
-        ).model_dump(exclude_none=True)
-        return redact_sensitive(payload)
-
-    @classmethod
-    def from_schema(cls, schema: RuntimeGraphSchema) -> Self:
-        nodes = {
-            nid: RuntimeOp.from_schema(nid, op_schema)
-            for nid, op_schema in schema.nodes.items()
+        payload = {
+            "nodes": {node_id: op.serialize() for node_id, op in self.nodes.items()},
+            "node_order": list(self.node_order),
+            "output_node_map": self.output_node_map,
+            "output_paths": self.output_paths,
+            "dsl_to_runtime": self.dsl_to_runtime,
         }
-        missing = [nid for nid in schema.node_order if nid not in nodes]
-        if missing:
-            raise ValueError(f"node_order references unknown nodes: {missing}")
-        return cls(
-            nodes=nodes,
-            node_order=schema.node_order,
-            output_node_map=schema.output_node_map,
-            output_paths=schema.output_paths,
-            dsl_to_runtime=schema.dsl_to_runtime,
-        )
+        return redact_sensitive(payload)
 
     def to_flowmesh_nodes(self) -> list[dict[str, Any]]:
         # ``RuntimeOp.dependencies`` may reference DSL op ids that aren't
@@ -145,31 +177,7 @@ class RuntimeGraph:
         return exported
 
     def topological_order(self) -> list[str]:
-        # A runtime node's ``dependencies`` may reference DSL-layer op ids
-        # that never materialized as runtime nodes (e.g. an ``InputOp``
-        # consumed as a retrieval param). We include those in the
-        # topological-sort graph so their ordering constraints are
-        # respected, then filter the result back down to ids that
-        # actually exist in ``self.nodes`` — callers iterate the result
-        # expecting to index into ``self.nodes``.
-        graph: dict[str, set[str]] = {node_id: set() for node_id in self.nodes}
-        for node_id, node in self.nodes.items():
-            for dep in node.dependencies:
-                if dep not in graph:
-                    graph[dep] = set()
-                graph[dep].add(node_id)
-        order_index = {node_id: idx for idx, node_id in enumerate(self.node_order)}
-        return [
-            node_id
-            for node_id in topological_sort(
-                graph,
-                secondary_key=lambda node_id: order_index.get(
-                    node_id,
-                    len(order_index),
-                ),
-            )
-            if node_id in self.nodes
-        ]
+        return topological_node_order(self.nodes, self.node_order)
 
     def list_lambda_cardinality_nodes(self) -> set[str]:
         """Node ids emitting one whole-list value: whole-result Lambdas, dependents."""

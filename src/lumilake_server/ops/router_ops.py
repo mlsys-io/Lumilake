@@ -22,9 +22,18 @@ from pydantic import (
     model_validator,
 )
 
+from lumilake_server.data_specs import PythonMode
 from lumilake_server.ops.spec_validation import read_entry_head, validate_fields
-from lumilake_server.ops.util_ops import LambdaMode
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
+
+
+class RouterMatch(StrEnum):
+    """How one router rule compares a row's value."""
+
+    CONTAINS = "contains"
+    EQUALS = "equals"
+    EMPTY = "empty"
+
 
 ROUTER_OP = "RouterOp"
 ERROR_BRANCH = "error"
@@ -47,14 +56,6 @@ _ROWS = """\
         else:
             raise ValueError(LABEL + " expected a row list or object")
 """
-
-
-class RouterMatch(StrEnum):
-    """How a rule tests a row's value; each member's value is its YAML word."""
-
-    CONTAINS = "contains"
-    EQUALS = "equals"
-    EMPTY = "empty"
 
 
 class RouterRuleSpec(BaseModel):
@@ -237,7 +238,7 @@ def expand_routers(
                     "id": f"{router.id}.{branch}",
                     "op": "LambdaOp",
                     "inputs": router.inputs.copy(),
-                    "mode": LambdaMode.LIST,
+                    "mode": PythonMode.LIST,
                     "fn_name": f"route_{branch}",
                     "code": branch_lambda_code(router, branch),
                 }

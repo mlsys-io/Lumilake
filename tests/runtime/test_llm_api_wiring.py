@@ -7,12 +7,14 @@ import pytest
 from support.retrieval import retrieval_op
 
 from lumilake import envs
-from lumilake_server.common import ApiConfig, GenerationConfig, Message
+from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import (
-    EmptyData,
+    DataSpecModel,
+    DataType,
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
+    Message,
     TemplateOptions,
     build_column_table,
 )
@@ -2281,7 +2283,7 @@ def test_row_fanned_api_nodes_distinguished_by_api_spec_in_dedupe() -> None:
     the optimizer's dedupe pass when their api_spec differs - dedupe must key
     on api_spec, not just data_spec."""
     shared_data_spec = GraphTemplateData(
-        type="graph_template",
+        type=DataType.GRAPH_TEMPLATE,
         template=GraphTemplate(
             name="format", options=TemplateOptions(format=FormatConfig())
         ),
@@ -2319,7 +2321,7 @@ def test_row_fanned_api_nodes_distinguished_by_api_spec_in_dedupe() -> None:
         task_type="inference",
         backend="local",
         model="meta-llama/Llama-3.1-8B-Instruct",
-        data_spec=EmptyData(),
+        data_spec=DataSpecModel(),
         model_spec={},
         inference_spec={},
         dependencies=(row0.node_id,),

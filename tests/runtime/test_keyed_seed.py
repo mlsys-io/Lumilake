@@ -1,6 +1,8 @@
 """A rowwise chat op derives each row's seed from that row's key."""
 
+import ast
 import copy
+import inspect
 import json
 from typing import Any
 
@@ -9,7 +11,12 @@ import pytest
 from lumilake_server.dynamic.driver import build_round
 from lumilake_server.dynamic.template import DriverTemplate, plan_for_round
 from lumilake_server.graphs import Graph
-from lumilake_server.parser import keyed_seed, parse_yaml_payload, yaml_parser
+from lumilake_server.parser import (
+    keyed_seed,
+    parse_yaml_payload,
+    seed_fn_template,
+    yaml_parser,
+)
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import SEED_FN_NAME, rewrite_native_keys, seed_op
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -84,6 +91,31 @@ def _round_build(
         template_ids=plan.template_ids,
         symbols=symbols or [],
     )
+
+
+def test_the_rendered_source_is_the_module_function() -> None:
+    """The rendered task source is the module's function, values filled in.
+
+    Header aside, every line but the filled-in values is the module's text, so
+    the task runs exactly the function the module holds.
+    """
+    rendered = seed_op("Answer", "Cases", "items.output.case_id", 7, None, "LLMChatOp")[
+        "_code"
+    ].splitlines()
+    module = inspect.getsource(seed_fn_template)
+    function = next(
+        node
+        for node in ast.parse(module).body
+        if isinstance(node, ast.FunctionDef) and node.name == SEED_FN_NAME
+    )
+    body = module.splitlines()[function.lineno - 1 : function.end_lineno]
+    start = next(
+        index for index, line in enumerate(rendered) if line.startswith("def ")
+    )
+    assert len(rendered) - start == len(body)
+    for kept, source in zip(rendered[start:], body):
+        if "__" not in source:
+            assert kept == source
 
 
 def test_the_parsed_step_draws_the_documented_seed_by_key() -> None:
@@ -219,3 +251,61 @@ def test_a_row_lambda_takes_a_seeded_key_form() -> None:
     built = next(iter(parse_yaml_payload(payload).values()))["graph"]
     assert built[make_id("yaml_workflow", "seed", "Answer")]["fn_name"] == SEED_FN_NAME
     assert built[make_id("yaml_workflow", "lambda", "Answer__seed")]["fn_name"] == "p"
+
+
+def test_a_column_seed_on_a_lambda_is_refused() -> None:
+    """A Lambda reads its seed from a key form; a column seed naming a data
+    input would drop that column from the row, so it is refused."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Cases", "path": "items.output.case_id"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())
+
+
+def test_a_user_lambda_named_like_the_seed_step_is_not_a_seed_source() -> None:
+    """A generated seed step is marked by its flag, not by a function name, so a
+    user Lambda that happens to use that name is refused as a seed source."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Look": {
+            "_id": "Look",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": SEED_FN_NAME,
+            "_code": f"def {SEED_FN_NAME}(row):\n    return row[0]\n",
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Look"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Look", "path": "items.output"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())

@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from lumilake_server.data_specs import ColumnPlanEntry, PythonMode
+from lumilake_server.data_specs import (
+    ColumnPlanEntry,
+    ExpandOnEmpty,
+    PlanKind,
+    PythonMode,
+    ReduceOnFail,
+)
 from lumilake_server.dynamic.driver import DriverProtocolError
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
@@ -48,9 +54,17 @@ def _branch_rows(
 ) -> list[Any]:
     """Run a branch's list step over ``column`` as JSON text."""
     op = next(item for item in expand_routers([entry])[0] if item["id"] == branch_id)
-    plan = [ColumnPlanEntry(kind="literal", values=[json.dumps(v) for v in column])]
+    plan = [
+        ColumnPlanEntry(kind=PlanKind.LITERAL, values=[json.dumps(v) for v in column])
+    ]
     code = python_step.wrapper_source(
-        op["id"], op["fn_name"], op["code"], plan, PythonMode.LIST
+        op["id"],
+        op["fn_name"],
+        op["code"],
+        plan,
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
+        PythonMode.LIST,
     )
     mount = tmp_path / "runtime.py"
     mount.write_bytes(python_step.runtime_blob().body)
@@ -233,6 +247,22 @@ def test_template_and_api_are_mutually_exclusive() -> None:
     body = _spec([_state("Live_r{{round}}", ["Symbols"])], []).model_dump()
     body["driver"]["api"] = {"url": "http://planner.test"}
     with pytest.raises(ValidationError, match="mutually exclusive"):
+        DynamicSpec.model_validate(body)
+
+
+def test_dynamic_api_accepts_no_concurrency() -> None:
+    body = _spec([_state("Live_r{{round}}", ["Symbols"])], []).model_dump()
+    del body["driver"]["template"]
+    body["driver"]["api"] = {"url": "http://planner.test", "concurrency": 4}
+    with pytest.raises(ValidationError, match="does not take 'concurrency'"):
+        DynamicSpec.model_validate(body)
+
+
+def test_dynamic_api_requires_a_url() -> None:
+    body = _spec([_state("Live_r{{round}}", ["Symbols"])], []).model_dump()
+    del body["driver"]["template"]
+    body["driver"]["api"] = {}
+    with pytest.raises(ValidationError, match="requires a 'url'"):
         DynamicSpec.model_validate(body)
 
 

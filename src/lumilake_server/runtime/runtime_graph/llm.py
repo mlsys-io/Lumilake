@@ -8,6 +8,7 @@ from lumilake_server.data_specs import (
     Column,
     DataFrame,
     DataSpecModel,
+    DataType,
     FormatArgument,
     FormatConfig,
     FormatStep,
@@ -18,14 +19,13 @@ from lumilake_server.data_specs import (
     Message,
     NodeColumn,
     NodeRead,
+    PythonMode,
     TemplateOptions,
 )
 from lumilake_server.ops import (
     DataOp,
-    DataRetrievalOp,
     FormatOp,
     InputOp,
-    LambdaMode,
     LambdaOp,
     LLMOp,
     MessageOp,
@@ -57,9 +57,11 @@ from lumilake_server.runtime.runtime_graph.lowering import (
     LoweringContext,
     LoweringResult,
     Phase,
+    has_lowering,
     register,
 )
 from lumilake_server.runtime.runtime_graph.outputs import (
+    OutputKind,
     emits_one_item_per_row,
     is_api_task,
     output_row_count,
@@ -398,7 +400,9 @@ class _LLMBuilder(_EmbeddingBuilder):
         return self._create_runtime_op(
             name=llm_op_id,
             task_type=task_type,
-            data_spec=GraphTemplateData(type="graph_template", template=template_spec),
+            data_spec=GraphTemplateData(
+                type=DataType.GRAPH_TEMPLATE, template=template_spec
+            ),
             model_spec=self._build_model_spec(llm_op.config, backend),
             inference_spec=inference_spec,
             output_enforcement=output_enforcement,
@@ -492,7 +496,9 @@ class _LLMBuilder(_EmbeddingBuilder):
             llm_op_id=llm_op_id,
             llm_op=llm_op,
             api_config=api_config,
-            data_spec=GraphTemplateData(type="graph_template", template=template_spec),
+            data_spec=GraphTemplateData(
+                type=DataType.GRAPH_TEMPLATE, template=template_spec
+            ),
             dependencies=merged_dependencies or None,
             output_spec=output_spec,
             condition=condition,
@@ -640,7 +646,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         ]
         messages.append(Message(role="user", content=llm_op.rowwise_template))
         return (
-            DataFrame(type="dataframe", columns=columns, messages=messages),
+            DataFrame(type=DataType.DATAFRAME, columns=columns, messages=messages),
             dependencies,
         )
 
@@ -779,7 +785,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             *base_columns,
             Column(
                 label="df",
-                data=DataFrame(type="dataframe", columns=table_columns),
+                data=DataFrame(type=DataType.DATAFRAME, columns=table_columns),
             ),
         ]
         merged_column_labels = {
@@ -807,7 +813,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             rendered_steps.append(step.model_copy(update={"arguments": arguments}))
 
         data_spec = GraphTemplateData(
-            type="graph_template",
+            type=DataType.GRAPH_TEMPLATE,
             template=GraphTemplate(
                 name="format",
                 columns=merged_columns,
@@ -1040,11 +1046,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                     columns[op.id] = Column(data=ListData(items=op.data))
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
-            elif isinstance(op, DataRetrievalOp):
-                if op.id not in columns:
-                    columns[op.id] = Column(node=op.id, path=self._op_output(op).path)
-                ancestor_buffer[op.id] = [(Roles.USER, op.id)]
-
             elif isinstance(op, MessageOp):
                 ancestor_buffer[op.id] = []
                 for message in op.messages:
@@ -1163,7 +1164,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                         " through a node column (rowwise_columns / aggregate_table)"
                         " instead."
                     )
-                if op.mode is not LambdaMode.ROW:
+                if op.mode is not PythonMode.ROW:
                     raise ValueError(
                         f"LLMOp '{llm_op_id}' consumes the {op.mode.value}-mode"
                         f" LambdaOp '{op.id}' through its message chain; a list,"
@@ -1261,12 +1262,13 @@ class _LLMBuilder(_EmbeddingBuilder):
                             " task"
                         )
                     # Inlined steps run in the FlowMesh worker's safe_eval namespace,
-                    # which is stricter than a standalone python task.
+                    # which is stricter than a standalone python task. A lambda
+                    # expression has no declared name, so it labels itself only.
+                    fn_name: str | None = op.fn.__name__
+                    if fn_name == lambda_runtime.LAMBDA_NAME:
+                        fn_name = None
                     try:
-                        lambda_runtime.validate_inline_source(
-                            code,
-                            None if op.fn.__name__ == "<lambda>" else op.fn.__name__,
-                        )
+                        lambda_runtime.validate_inline_source(code, fn_name)
                     except ValueError as exc:
                         raise ValueError(f"Invalid LambdaOp '{op.id}': {exc}") from exc
                     label = f"lambda_{op.id}"
@@ -1284,11 +1286,25 @@ class _LLMBuilder(_EmbeddingBuilder):
                     " rule or default branch, so a failed record never reaches the"
                     " model."
                 )
+            elif has_lowering(op):
+                output = self._op_output(op)
+                if output.kind is OutputKind.JOIN:
+                    raise ValueError(
+                        f"LLMOp '{llm_op_id}' consumes the join '{op.id}' through its"
+                        " message chain; read it through a node column"
+                        " (rowwise_columns / aggregate_table) instead."
+                    )
+                if op.id not in columns:
+                    columns[op.id] = Column(node=op.id, path=output.path)
+                if output.row_count is not None and output.row_count > 1:
+                    ancestor_row_counts[op.id] = output.row_count
+                ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
             else:
-                raise NotImplementedError(
-                    f"Unsupported op type '{type(op)}' (id: {op.id}) in input chain. "
-                    "Please add support for this op type."
+                raise ValueError(
+                    f"LLMOp '{llm_op_id}' cannot read message-chain op '{op.id}'"
+                    f" ({type(op).__name__}); read it through a node column"
+                    " (rowwise_columns / aggregate_table) instead."
                 )
 
             return ancestor_buffer[op.id]

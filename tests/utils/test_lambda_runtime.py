@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from lumilake import envs
+from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, as_output
 from lumilake_server.ops.util_ops import SubmittedFunction
@@ -546,29 +547,44 @@ def _run_inlined(body: str, row: str) -> str:
     payload = payload.replace(shout + "          return greeting.upper()", body)
     nodes = _build(payload).nodes.values()
     reply = next(n for n in nodes if n.task_type == "inference")
-    steps = reply.data_spec.model_dump(exclude_none=True)["template"]["options"][
-        "format"
-    ]["steps"]
-    function = next(s["function"] for s in steps if s.get("function"))
+    data = reply.data_spec
+    assert isinstance(data, GraphTemplateData)
+    options = data.template.options.format
+    step = next(step for step in options.steps or [] if step.function is not None)
+    function = step.function
+    assert function is not None
     local: dict[str, Any] = {}
     safe = {n: getattr(builtins, n) for n in lambda_runtime._SAFE_BUILTIN_BASE_NAMES}
-    exec(function, {"__builtins__": safe, "json": json, "re": re, "math": math}, local)
+    exec(
+        function,
+        {"__builtins__": safe, "json": json, "re": re, "math": math},
+        local,
+    )
     assert list(local) == ["adapt"]
     assert isinstance(result := local["adapt"]((row,)), str)
     return result
 
 
 @pytest.mark.parametrize(
-    "body, expected",
+    "body, row, expected",
     [
-        ('def shout(a):\n    return f"""Q\n  {a[0][\'name\']}\nA:"""', "Q\n  q\nA:"),
-        ("lambda a: a[0]['name']  # first", "q"),
-        ('def shout(a):\n    return {"k": a[0]}', '{"k": {"name": "q"}}'),
-        ("lambda a: a[0].upper()", "HI"),
+        (
+            'def shout(a):\n    return f"""Q\n  {a[0][\'name\']}\nA:"""',
+            '{"name": "q"}',
+            "Q\n  q\nA:",
+        ),
+        ("lambda a: a[0]['name']  # first", '{"name": "q"}', "q"),
+        (
+            'def shout(a):\n    return {"k": a[0]}',
+            '{"name": "q"}',
+            '{"k": {"name": "q"}}',
+        ),
+        ("lambda a: a[0].upper()", "hi", "HI"),
     ],
 )
-def test_yaml_inlined_step_runs_the_op_wrapped(body: str, expected: str) -> None:
-    row = "hi" if expected == "HI" else '{"name": "q"}'
+def test_yaml_inlined_step_runs_the_op_wrapped(
+    body: str, row: str, expected: str
+) -> None:
     assert _run_inlined(body, row) == expected
 
 
@@ -590,5 +606,5 @@ _VALUES += [{"table": "not json"}, {"df": json.dumps({"n": {"a": 1, "b": 2}})}]
 @pytest.mark.parametrize("value", _VALUES)
 def test_inline_wrapper_and_shared_decoder_agree(value: Any) -> None:
     namespace: dict[str, Any] = {"json": json}
-    exec(lambda_runtime.DECODER_SOURCE, namespace)
+    exec(lambda_runtime.decoder_source(), namespace)
     assert namespace["_decode"](value) == decode(value)
