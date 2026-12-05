@@ -1321,9 +1321,7 @@ class FlowmeshRuntimeManager:
             # A python step returns {"items": [...]} as its value
             # (runtime/python_step.py); PythonResult carries it under "value".
             value = result.value
-            value_items = (
-                value.get(paths.ITEMS_FIELD) if isinstance(value, dict) else None
-            )
+            value_items = value.get(paths.ITEMS) if isinstance(value, dict) else None
             if isinstance(value_items, list):
                 return value_items
             raise RuntimeError(f"python step {output_op_id} returned no items")
@@ -1463,9 +1461,9 @@ class FlowmeshRuntimeManager:
                     ]
                 )
             ]
-        if (output_path is not None and output_path.startswith(paths.ROWS_PREFIX)) or (
-            rowwise_llm
-        ):
+        if (
+            output_path is not None and output_path.startswith(f"{paths.ITEMS}.rows")
+        ) or (rowwise_llm):
             # One group per input table: an API rowwise task's ``items.rows``
             # path, or a local rowwise LLM whose ``dataframe`` data_spec makes
             # FlowMesh group its per-row outputs back into one item per table
@@ -2981,7 +2979,7 @@ class FlowmeshRuntimeManager:
         lengths: list[int] = []
         if isinstance(value, Mapping):
             value_type = value.get("type")
-            items = value.get(paths.ITEMS_FIELD)
+            items = value.get(paths.ITEMS)
             if value_type == "list" and isinstance(items, list):
                 lengths.append(len(items))
             for item in value.values():
@@ -3142,11 +3140,11 @@ class FlowmeshRuntimeManager:
         if isinstance(value, dict):
             cloned = copy.deepcopy(value)
             if cloned.get("type") == "list" and isinstance(
-                cloned.get(paths.ITEMS_FIELD), list
+                cloned.get(paths.ITEMS), list
             ):
-                items = list(cloned.get(paths.ITEMS_FIELD, []))
+                items = list(cloned.get(paths.ITEMS, []))
                 if len(items) == total:
-                    cloned[paths.ITEMS_FIELD] = items[start:end]
+                    cloned[paths.ITEMS] = items[start:end]
                 elif len(items) != 1:
                     raise ValueError(
                         f"Unsupported shard boundary for raw node '{raw_node_id}':"
@@ -3154,7 +3152,7 @@ class FlowmeshRuntimeManager:
                         f" total {total}"
                     )
             for key, item in list(cloned.items()):
-                if key == paths.ITEMS_FIELD and isinstance(cloned.get("type"), str):
+                if key == paths.ITEMS and isinstance(cloned.get("type"), str):
                     continue
                 cloned[key] = self._slice_static_lists(
                     value=item,

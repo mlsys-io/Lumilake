@@ -35,16 +35,17 @@ from lumilake_server.utils.retrieval_spec import ROWS_TABLE
 def item_relative_path(path: str) -> str:
     """Strip the result-envelope prefix from an upstream output path, so a
     python step reads it inside the item list it already unwrapped."""
-    for prefix in (paths.VALUE_ITEMS_PREFIX, paths.ITEMS_PREFIX):
+    for prefix in (paths.VALUE_ITEMS + ".", paths.ITEMS_PREFIX):
         if path.startswith(prefix):
             return path[len(prefix) :]
     return path
 
 
-_WHOLE = paths.WHOLE_OUTPUT
-_VALUE_ROOT = paths.VALUE_WHOLE_OUTPUT
-_API_ROW_PATH = paths.API_ROWS_CHOICE
-_API_ITEM_PATH = paths.API_ITEM_CHOICE
+API_ROW_PATH = f"{paths.ITEMS}.rows.json.choices[0].message.content"
+"""The content path of an API rowwise task's grouped result."""
+
+API_ITEM_PATH = f"{paths.ITEMS}.json.choices[0].message.content"
+"""The content path of a non-rows API task's result object."""
 
 
 def _drills_index(declared: str, root: str) -> bool:
@@ -104,14 +105,15 @@ class OpOutput:
         self.refuse_position(declared, consumer)
         if self.kind is OutputKind.DECLARED:
             return declared
-        if declared == _WHOLE:
+        if declared == paths.WHOLE_OUTPUT:
             return self.path
-        if declared.startswith(_WHOLE) and self.kind not in (
+        if declared.startswith(paths.WHOLE_OUTPUT) and self.kind not in (
             OutputKind.API_ROW,
             OutputKind.API_ITEM,
         ):
             if self.kind is OutputKind.ROW_LAMBDA:
-                return paths.VALUE_ITEMS_PREFIX + "value." + declared[len(_WHOLE) + 1 :]
+                suffix = declared[len(paths.WHOLE_OUTPUT) + 1 :]
+                return f"{paths.VALUE_ITEMS}.{paths.VALUE_FIELD}.{suffix}"
             return paths.VALUE_PREFIX + declared
         raise ValueError(self._unreadable_message(declared, consumer))
 
@@ -195,13 +197,19 @@ def op_output(
     elif op.result_path is not None:
         path = default_path = op.result_path
     elif kind is OutputKind.API_ROW:
-        path = default_path = _API_ROW_PATH
+        path = default_path = API_ROW_PATH
     elif kind is OutputKind.API_ITEM:
-        path = default_path = _API_ITEM_PATH
+        path = default_path = API_ITEM_PATH
     else:
-        path = _WHOLE if kind is OutputKind.DECLARED else _VALUE_ROOT
+        path = (
+            paths.WHOLE_OUTPUT
+            if kind is OutputKind.DECLARED
+            else paths.VALUE_WHOLE_OUTPUT
+        )
         default_path = (
-            _WHOLE if kind in (OutputKind.LIST_LAMBDA, OutputKind.JOIN) else None
+            paths.WHOLE_OUTPUT
+            if kind in (OutputKind.LIST_LAMBDA, OutputKind.JOIN)
+            else None
         )
     return OpOutput(
         node=op.id,
