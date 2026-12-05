@@ -125,8 +125,7 @@ class _GraphServer(_FakeRuntimeServer):
     """The submit stubs, with the production graph compiler and builder."""
 
     def __init__(self) -> None:
-        # The drained _run_job calls into the runtime manager to set the
-        # dispatch token.
+        # The drained _run_job calls into the runtime manager to set the dispatch token.
         self.runtime_manager = Mock()
         self._runtime_builder: Any = RuntimeGraphBuilder()
 

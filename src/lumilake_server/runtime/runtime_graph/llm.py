@@ -667,9 +667,9 @@ class _LLMBuilder(_EmbeddingBuilder):
             raise ValueError(f"LLMChatOp {llm_op_id} has empty rowwise_columns")
         if len(set(row_counts.values())) > 1:
             raise ValueError(
-                f"LLMChatOp '{llm_op_id}' binds rowwise_columns of different row"
-                f" counts ({row_counts}); every multi-row column must carry the same"
-                " number of rows."
+                f"LLMChatOp '{llm_op_id}' binds rowwise_columns of different row counts"
+                f" ({row_counts}); every multi-row column must carry the same number of"
+                " rows."
             )
         messages = [
             Message(role="system", content=system_msg)

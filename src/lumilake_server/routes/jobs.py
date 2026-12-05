@@ -172,9 +172,9 @@ def _chunk_inputs(
     lengths = [len(v) for v in inputs.values()]
     max_len = max(lengths) if lengths else 0
     if max_len <= input_batch_size:
-        # Nothing is cut, so each column keeps its own length; a column of its
-        # own length is read whole by a whole-run op or broadcast, never zipped
-        # by position with a wider one.
+        # Nothing is cut, so each column keeps its own length; a column of its own
+        # length is read whole by a whole-run op or broadcast, never zipped by position
+        # with a wider one.
         return [inputs]
     for vals in inputs.values():
         if len(vals) not in {1, max_len}:
@@ -204,8 +204,8 @@ def _chunk_inputs_detail(message: str, total_length: int) -> str:
     """The slice refusal, plus the remedy for a static submission whose inputs
     differ in length but fit in one slice."""
     return (
-        f"{message}, or set input_batch_size to at least {total_length} so the job"
-        " runs in one slice"
+        f"{message}, or set input_batch_size to at least {total_length} so the job runs"
+        " in one slice"
     )
 
 
@@ -1080,11 +1080,11 @@ def _validate_output_row_counts(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
-                    f"Workflow '{slice_meta.public_graph_name}' output '{name}' "
-                    f"carries {row_count} row(s) but the slice has "
-                    f"{slice_meta.slice_length} rows; an output shorter than the "
-                    "widest input must be returned whole (a `list` Lambda or an "
-                    "`inner`/`full` join) or read a full-length column."
+                    f"Workflow '{slice_meta.public_graph_name}' output '{name}' carries"
+                    f" {row_count} row(s) but the slice has {slice_meta.slice_length} "
+                    "rows; an output shorter than the widest input must be returned"
+                    " whole (a `list` Lambda or an `inner`/`full` join) or read a"
+                    " full-length column."
                 ),
             )
 
