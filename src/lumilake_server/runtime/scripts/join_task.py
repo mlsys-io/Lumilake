@@ -18,7 +18,6 @@ from .preamble import (
 _PLAN = json.loads("__PLAN__")
 _JOIN = json.loads("__JOIN__")
 
-
 _NODE = _JOIN["node"]
 _BY = _JOIN["by"]
 _ROW_KEY = _JOIN["row_key"]
@@ -233,8 +232,8 @@ def _attach(
             continue
         if len(hits) > 1:
             raise ValueError(
-                f"{where}: duplicate key {key} in an attach source, which pairs"
-                " one value per key"
+                f"{where}: duplicate key {key} in an attach source, which pairs one"
+                " value per key"
             )
         for held_row in keyed.get(key, []):
             for hit in hits:
@@ -263,8 +262,8 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         held = keyed.setdefault(key, [])
         if held and _CARDINALITY is not JoinCardinality.MANY_TO_MANY:
             raise ValueError(
-                f"{first}: duplicate key {key} in the first input; declare"
-                " one_to_many with a row_key, or many_to_many"
+                f"{first}: duplicate key {key} in the first input; declare one_to_many"
+                " with a row_key, or many_to_many"
             )
         held.append(row)
         if carried is not None:
@@ -487,8 +486,8 @@ def _attach_broadcast(
             # An attach source pins one value to each key, since many_to_many cannot
             # reach this path.
             raise ValueError(
-                f"{where}: duplicate key {key} in an attach source, which pairs"
-                " one value per key"
+                f"{where}: duplicate key {key} in an attach source, which pairs one"
+                " value per key"
             )
         if key not in by_key and _REQUIRE_MATCH:
             raise ValueError(f"{_NODE}: key {key} is not in {where!r}")
