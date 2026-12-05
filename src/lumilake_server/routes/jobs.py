@@ -1056,8 +1056,10 @@ def _validate_output_row_counts(
     for graph_name, compiled in compiled_graphs.items():
         slice_meta = workflow_slices[graph_name]
         runtime_graph = runtime_graphs[graph_name]
-        whole_run = runtime_graph.list_lambda_cardinality_nodes()
-        whole_run |= runtime_graph.own_row_count_nodes()
+        whole_run = (
+            runtime_graph.list_lambda_cardinality_nodes()
+            | runtime_graph.own_row_count_nodes()
+        )
         whole_outputs = {
             output_name
             for node_id, output_name in runtime_graph.output_node_map.items()
