@@ -1,7 +1,6 @@
 import json
 import struct
 import textwrap
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,6 +9,7 @@ from flowmesh.models.result import (
     InferenceResult,
     OmniText2ImageResult,
 )
+from support.runtime_server import StubFm
 from support.workflows import build_runtime_graph_from_yaml
 
 import lumilake_server.runtime.runtime_manager as fm_mod
@@ -246,23 +246,6 @@ def test_embedding_op_yaml_requires_model() -> None:
         parse_yaml_payload(yaml_text)
 
 
-class _StubResults:
-    def __init__(self, payload: bytes) -> None:
-        self._payload = payload
-        self.downloaded: list[tuple[str, str]] = []
-
-    async def download_file(
-        self, task_id: str, remote_path: str, local_path: Path
-    ) -> None:
-        self.downloaded.append((task_id, remote_path))
-        Path(local_path).write_bytes(self._payload)
-
-
-class _StubFm:
-    def __init__(self, payload: bytes) -> None:
-        self.results = _StubResults(payload)
-
-
 class _StubStorage:
     def __init__(self) -> None:
         self.saved: list[tuple[str, str, bytes, str]] = []
@@ -292,8 +275,8 @@ def _embedding_items() -> list[dict]:
 
 
 @pytest.fixture
-def _archive_env(monkeypatch: pytest.MonkeyPatch) -> tuple[_StubFm, _StubStorage]:
-    stub_fm = _StubFm(b"safetensors-bytes")
+def _archive_env(monkeypatch: pytest.MonkeyPatch) -> tuple[StubFm, _StubStorage]:
+    stub_fm = StubFm(b"safetensors-bytes")
     stub_storage = _StubStorage()
     monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: stub_fm)
     monkeypatch.setattr(fm_mod, "get_job_storage", lambda: stub_storage)
@@ -303,7 +286,7 @@ def _archive_env(monkeypatch: pytest.MonkeyPatch) -> tuple[_StubFm, _StubStorage
 
 @pytest.mark.asyncio
 async def test_aggregation_surfaces_artifact_uri_and_metadata(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     stub_fm, stub_storage = _archive_env
     manager = FlowmeshRuntimeManager()
@@ -340,7 +323,7 @@ async def test_aggregation_surfaces_artifact_uri_and_metadata(
 async def test_aggregation_fails_fast_without_archive_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: _StubFm(b"x"))
+    monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: StubFm(b"x"))
     monkeypatch.setattr(fm_mod, "get_job_storage", lambda: _StubStorage())
     monkeypatch.setattr(fm_mod.envs, "S3_ARCHIVE_PREFIX", "")
     manager = FlowmeshRuntimeManager()
@@ -360,7 +343,7 @@ async def test_aggregation_fails_fast_without_archive_prefix(
 
 @pytest.mark.asyncio
 async def test_aggregation_fails_fast_on_missing_embedding_path(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     manager = FlowmeshRuntimeManager()
     bad_items = [
@@ -452,7 +435,7 @@ def test_resolve_output_items_fails_fast_without_items_or_embedding_file() -> No
 
 @pytest.mark.asyncio
 async def test_flat_embedding_result_aggregates_to_artifact_ref(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     """End-to-end regression: a flat embedding result covering a slice of 3
     input rows (no `items`, `usage.num_requests=3`) must resolve to 3
@@ -484,7 +467,7 @@ async def test_flat_embedding_result_aggregates_to_artifact_ref(
 
 @pytest.mark.asyncio
 async def test_embedding_row_count_mismatch_fails_fast(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     """If the artifact's vector count doesn't match the expected slice
     length, fail fast instead of silently padding/truncating the output."""
@@ -556,7 +539,7 @@ async def test_embedding_artifact_is_fetchable_and_loads_real_vectors(
     shape (docs/OPS.md), proving a consumer can actually load `vectors`."""
     rows = [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]
     payload = _pack_safetensors("embeddings", (2, 4), [v for row in rows for v in row])
-    stub_fm = _StubFm(payload)
+    stub_fm = StubFm(payload)
     stub_storage = _StubStorage()
     monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: stub_fm)
     monkeypatch.setattr(fm_mod, "get_job_storage", lambda: stub_storage)

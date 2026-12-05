@@ -28,6 +28,9 @@ from lumilake_server.runtime.server import (
 )
 from tests.support.data_specs import runtime_op
 
+pytestmark = pytest.mark.usefixtures("clean_providers")
+
+
 # ---------------------------------------------------------------------------
 # Minimal fake optimizer + provider
 # ---------------------------------------------------------------------------
@@ -78,16 +81,6 @@ def _make_fake_plugin_module() -> types.ModuleType:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _clean_providers():
-    """Snapshot and restore OPTIMIZER_PROVIDERS around each test."""
-    snapshot = list(OPTIMIZER_PROVIDERS)
-    OPTIMIZER_PROVIDERS.clear()
-    yield
-    OPTIMIZER_PROVIDERS.clear()
-    OPTIMIZER_PROVIDERS.extend(snapshot)
 
 
 @pytest.fixture()

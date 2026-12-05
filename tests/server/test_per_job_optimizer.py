@@ -35,15 +35,6 @@ pytestmark = pytest.mark.usefixtures("reset_hooks")
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(autouse=True)
-def _clean_providers():
-    snapshot = list(OPTIMIZER_PROVIDERS)
-    OPTIMIZER_PROVIDERS.clear()
-    yield
-    OPTIMIZER_PROVIDERS.clear()
-    OPTIMIZER_PROVIDERS.extend(snapshot)
-
-
 # ---------------------------------------------------------------------------
 # Validation helper
 # ---------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 import textwrap
-from typing import Any
 
 import pytest
 from support.retrieval import retrieval_op
+from support.runtime_server import explode_fn
 from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake import envs
@@ -30,10 +30,6 @@ _RUNTIME_TOKEN = "test" + "-pat"
 @pytest.fixture(autouse=True)
 def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
-
-
-def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
-    return [{"value": v} for v in items[0]]
 
 
 def test_list_lambda_explodes_input_feeds_rowwise_llm() -> None:
@@ -397,7 +393,7 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
 
 def test_list_lambda_data_op_input_compiles() -> None:
     constant = data(["NVDA", "AAPL"])
-    explode = LambdaOp([constant], _explode_fn, mode=PythonMode.LIST)
+    explode = LambdaOp([constant], explode_fn, mode=PythonMode.LIST)
     output = as_output("out", explode)
     compiled = Graph.from_ops([output]).compile()
 
@@ -490,7 +486,7 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
     """An API-backed rowwise LLMChatOp reading a list-mode Lambda must bind the
     column to the python stage at ``value.items.output``."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _explode_fn, mode=PythonMode.LIST)
+    explode = LambdaOp([stock], explode_fn, mode=PythonMode.LIST)
     llm = LLMChatOp(
         [OpMessage(role="user", content="Summarize the rows.")],
         config=GenerationConfig(

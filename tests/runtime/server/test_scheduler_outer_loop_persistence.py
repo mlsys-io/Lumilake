@@ -3,7 +3,11 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import attach_request_states, make_runtime_op
+from support.runtime_server import (
+    attach_request_states,
+    make_runtime_op,
+    patch_capacity,
+)
 from support.worker_profiles import worker_profile
 
 from lumilake import envs
@@ -17,32 +21,6 @@ from lumilake_server.data_specs import (
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.protocol import HardwareRequirements
 from lumilake_server.runtime.worker_capability import SessionLane
-
-
-def _patch_capacity(server: Any, cpu_ids: list[str], gpu_ids: list[str]) -> None:
-    """Feed the scheduler a fixed worker pool.
-
-    Free capacity is the pool minus whatever is busy; total capacity is the
-    whole pool. Both snapshots are patched so the loop never reaches the
-    runtime manager over HTTP.
-    """
-
-    async def _snapshot() -> FreeCapacity:
-        reservations = server._worker_reservations
-        limit = server.config.dispatch_queue_depth
-        return FreeCapacity(
-            cpu_worker_ids=tuple(w for w in cpu_ids if reservations.get(w, 0) < limit),
-            gpu_worker_ids=tuple(w for w in gpu_ids if reservations.get(w, 0) < limit),
-        )
-
-    async def _total_snapshot() -> FreeCapacity:
-        return FreeCapacity(
-            cpu_worker_ids=tuple(cpu_ids),
-            gpu_worker_ids=tuple(gpu_ids),
-        )
-
-    server._snapshot_free_capacity = _snapshot  # type: ignore[method-assign]
-    server._snapshot_total_capacity = _total_snapshot  # type: ignore[method-assign]
 
 
 class _FailThenCancelJobManager:
@@ -139,7 +117,7 @@ async def test_scheduler_loop_can_dispatch_multiple_batches_concurrently(
     async def _no_accumulation_wait(free: Any = None) -> None:
         return
 
-    _patch_capacity(
+    patch_capacity(
         server,
         ["cpu-0", "cpu-1", "cpu-2"],
         ["gpu-0", "gpu-1", "gpu-2"],
@@ -232,7 +210,7 @@ async def test_scheduler_cpu_only_batch_skips_gpu_wait(server_factory) -> None:
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
 
@@ -265,7 +243,7 @@ async def test_scheduler_cpu_batch_requests_a_cpu_worker_when_group_size_is_zero
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
 
@@ -333,7 +311,7 @@ async def test_scheduler_gpu_batch_requests_configured_gpu_group(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
 
@@ -503,7 +481,7 @@ async def _fail_unplaceable(
 
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
-    _patch_capacity(server, ["cpu-0"], [])
+    patch_capacity(server, ["cpu-0"], [])
     handlers = attach_request_states(
         server,
         [
@@ -678,7 +656,7 @@ async def test_scheduler_unplaceable_gpu_batch_does_not_block_cpu_batch(
     # is failed; only a CPU-only batch can be admitted. The pool holds a spare
     # CPU worker so the loop keeps making progress after the CPU batch claims
     # one, rather than stalling on an empty snapshot.
-    _patch_capacity(server, ["cpu-0", "cpu-1"], [])
+    patch_capacity(server, ["cpu-0", "cpu-1"], [])
 
     await server._scheduler_loop()
     await asyncio.wait_for(cpu_dispatched.wait(), timeout=5.0)
@@ -828,7 +806,7 @@ async def test_scheduler_commits_reservation_when_workers_acquired(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         return
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
 
@@ -897,7 +875,7 @@ async def test_scheduler_inference_task_type_requests_gpu_even_without_backend(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
 
@@ -958,7 +936,7 @@ async def test_scheduler_does_not_spin_when_no_eligible_capacity(
         return None
 
     # Capacity is non-empty but the claim always fails (e.g. lost a race).
-    _patch_capacity(server, ["cpu-0"], [])
+    patch_capacity(server, ["cpu-0"], [])
 
     async def _total_snapshot() -> FreeCapacity:
         return FreeCapacity(cpu_worker_ids=("cpu-0",), gpu_worker_ids=())
@@ -1043,7 +1021,7 @@ async def _run_capacity_recording_loop(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         return
 
-    _patch_capacity(server, ["cpu-0"], [])
+    patch_capacity(server, ["cpu-0"], [])
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
 
@@ -1250,7 +1228,7 @@ async def test_scheduler_releases_workers_when_commit_raises(server_factory) -> 
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         return
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], [])
+    patch_capacity(server, ["cpu-0", "cpu-1"], [])
     server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
     server._run_batch = _noop_run_batch  # type: ignore[method-assign]
 

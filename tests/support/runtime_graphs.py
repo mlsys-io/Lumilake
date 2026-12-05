@@ -1,7 +1,11 @@
+"""Runtime graphs used across tests."""
+
 from typing import Any
 
+from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import DataSpecModel
 from lumilake_server.graphs import CompiledGraph, Graph
+from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
@@ -46,3 +50,14 @@ class StubCompiledServer:
             name: CompiledGraph(Graph({}), spec["inputs"])
             for name, spec in graph_specs.items()
         }
+
+
+def tiny_preview_graphs() -> dict[str, CompiledGraph]:
+    """One chat graph over a stock input, enough for a preview schedule."""
+    stock = input_placeholder("Stock")
+    llm = LLMChatOp(
+        [OpMessage(role="user", content=stock)],
+        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
+    )
+    compiled = Graph.from_ops([as_output("result", llm)]).compile(Stock=["NVDA"])
+    return {"preview_graph": compiled}

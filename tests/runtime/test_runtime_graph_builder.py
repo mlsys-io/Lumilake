@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from support.lumid_envs import LUMID_TOKEN, LUMID_URL
 from support.retrieval import retrieval_op
+from support.runtime_server import explode_fn
 
 from lumilake import envs
 from lumilake_server.common import GenerationConfig
@@ -44,10 +45,6 @@ def _sql_spec(template: str, params: list) -> dict:
         "template": template,
         "params": params,
     }
-
-
-def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
-    return [{"value": v} for v in items[0]]
 
 
 def _s3_spec(template: str, params: list) -> dict:
@@ -1859,7 +1856,7 @@ def test_two_output_ops_on_one_list_lambda_rejected() -> None:
     one source would silently drop one. The builder must fail loudly instead
     of overwriting the first mapping."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _explode_fn, mode=PythonMode.LIST)
+    explode = LambdaOp([stock], explode_fn, mode=PythonMode.LIST)
     out_a = as_output("a", explode)
     out_b = as_output("b", explode)
     compiled = Graph.from_ops([out_a, out_b]).compile(Stock=["NVDA", "AAPL"])
@@ -1881,7 +1878,7 @@ def test_prefixed_row_step_below_a_whole_result_lambda_is_a_fanout_node(
     stock = input_placeholder("Stock")
     explode = LambdaOp(
         [stock],
-        _explode_fn,
+        explode_fn,
         mode=mode,
         by="value" if mode is PythonMode.REDUCE else None,
     )
@@ -2634,7 +2631,7 @@ def _build_read_rule_case(case: str, rows: Op, stock: Op) -> tuple[Op, Op, bool]
         accepted = False
     elif case == "rowwise_vlm_into_list_lambda":
         upstream = _rowwise_vlm(rows, stock)
-        consumer = LambdaOp([upstream], fn=_explode_fn, mode=PythonMode.LIST)
+        consumer = LambdaOp([upstream], fn=explode_fn, mode=PythonMode.LIST)
         accepted = True
     else:
         raise AssertionError(case)
@@ -2696,7 +2693,7 @@ def test_messages_column_lowers_to_a_list_fed_task() -> None:
     the task depends on instead of the rendered message; a literal producer
     binds its values decoded, one row each."""
     rows = input_placeholder("rows")
-    prompts = LambdaOp([rows], _explode_fn, mode=PythonMode.LIST)
+    prompts = LambdaOp([rows], explode_fn, mode=PythonMode.LIST)
     turn = LLMChatOp(
         [],
         config=GenerationConfig(model="m"),
@@ -2757,7 +2754,7 @@ def test_messages_column_refuses_a_row_mode_lambda_producer() -> None:
     """A row-mode Lambda does not materialize before the chat op lowers, so it
     is refused by kind, naming the kinds the column reads."""
     rows = input_placeholder("rows")
-    prompts = LambdaOp([rows], _explode_fn)
+    prompts = LambdaOp([rows], explode_fn)
     llm = LLMChatOp(
         [],
         config=GenerationConfig(model="m"),

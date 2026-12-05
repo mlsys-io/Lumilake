@@ -15,6 +15,7 @@ from flowmesh.models.result import (
     InferenceResult,
     PythonResult,
 )
+from support.runtime_server import explode_fn
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -40,10 +41,6 @@ from tests.runtime.runtime_manager.conftest import (
     python_result,
     serve,
 )
-
-
-def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
-    return [{"value": v} for v in items[0]]
 
 
 def _build_single_row_api_request() -> tuple[RequestInfo, str]:
@@ -465,7 +462,7 @@ def _split_fn(row: tuple[Any, ...]) -> list[dict[str, str]]:
 def _build_list_lambda_output_request(mode: str) -> tuple[RequestInfo, str]:
     stock = input_placeholder("Stock")
     explode = (
-        LambdaOp([stock], _explode_fn, mode=PythonMode.LIST)
+        LambdaOp([stock], explode_fn, mode=PythonMode.LIST)
         if mode == "list"
         else LambdaOp([stock], _split_fn, mode=PythonMode.EXPAND)
     )

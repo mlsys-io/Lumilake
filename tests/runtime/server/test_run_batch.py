@@ -1,7 +1,6 @@
 import dataclasses
 import json
 import queue
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -10,6 +9,7 @@ from flowmesh.models.result import APIGroupItem, APIItem
 from support.runtime_server import (
     ArtifactRuntimeManager,
     RecordingRuntimeManager,
+    StubFm,
     attach_request_states,
     make_batch,
     make_runtime_op,
@@ -849,21 +849,6 @@ async def test_generate_schedule_subprocess_timeout_terminates_and_kills(
     assert fake_process.kill_calls == 1
 
 
-class _StubResults:
-    def __init__(self, payload: bytes) -> None:
-        self._payload = payload
-
-    async def download_file(
-        self, task_id: str, remote_path: str, local_path: Path
-    ) -> None:
-        Path(local_path).write_bytes(self._payload)
-
-
-class _StubFm:
-    def __init__(self, payload: bytes) -> None:
-        self.results = _StubResults(payload)
-
-
 class _EmbeddingRuntimeManager(RecordingRuntimeManager):
     """Fakes FlowMesh dispatch but runs the real per-row embedding
     aggregation, proving the fix satisfies `_process_batch`'s per-slice
@@ -968,7 +953,7 @@ async def test_embedding_per_row_outputs_reach_downstream_consumer_one_per_doc(
     job result gets exactly as many embeddings as it submitted docs."""
     docs = ["doc one", "doc two", "doc three"]
     monkeypatch.setattr(
-        fm_mod, "flowmesh_for_context", lambda: _StubFm(b"safetensors-bytes")
+        fm_mod, "flowmesh_for_context", lambda: StubFm(b"safetensors-bytes")
     )
     monkeypatch.setattr(fm_mod.envs, "S3_ARCHIVE_PREFIX", "s3://bucket/prefix")
 

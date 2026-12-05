@@ -8,7 +8,7 @@ import time
 from typing import Any, cast
 
 import pytest
-from support.runtime_graphs import build_dummy_runtime_graph
+from support.runtime_graphs import build_dummy_runtime_graph, tiny_preview_graphs
 from support.runtime_server import (
     RecordingRuntimeManager,
     attach_request_states,
@@ -81,17 +81,6 @@ async def test_real_path_same_credential_one_partition():
     assert None not in digests
 
 
-def _tiny_preview_graphs():
-    stock = input_placeholder("Stock")
-    llm = LLMChatOp(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
-    )
-    output = as_output("result", llm)
-    compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
-    return {"preview_graph": compiled}
-
-
 @pytest.mark.asyncio
 async def test_preview_path_carries_api_credential_digest(
     monkeypatch: pytest.MonkeyPatch,
@@ -115,7 +104,7 @@ async def test_preview_path_carries_api_credential_digest(
         server, "_select_preview_workers_and_profiles", _stub_select_workers
     )
     await server.preview_schedule(
-        graphs=_tiny_preview_graphs(),
+        graphs=tiny_preview_graphs(),
         request_id="preview-1",
         data_profile_results={},
     )

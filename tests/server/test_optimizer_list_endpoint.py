@@ -1,34 +1,16 @@
 """Tests for GET /api/v1/optimizer."""
 
 import logging
-from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from support.optimizer_providers import StubProvider
 
 from lumilake_server.routes import optimizer as optimizer_routes
 from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS, OPTIMIZER_TYPES
 
-
-class _StubProvider:
-    def __init__(self, types: list[str]) -> None:
-        self._types = types
-
-    def list_optimizers(self) -> list[str]:
-        return list(self._types)
-
-    def create_optimizer(self, optimizer_type: str, **kwargs: Any) -> Any:
-        raise NotImplementedError
-
-
-@pytest.fixture(autouse=True)
-def _clean_providers():
-    snapshot = list(OPTIMIZER_PROVIDERS)
-    OPTIMIZER_PROVIDERS.clear()
-    yield
-    OPTIMIZER_PROVIDERS.clear()
-    OPTIMIZER_PROVIDERS.extend(snapshot)
+pytestmark = pytest.mark.usefixtures("clean_providers")
 
 
 @pytest.fixture()
@@ -48,9 +30,9 @@ def test_list_returns_sorted_deduped_lowercased_union(client: TestClient) -> Non
     """
     # Provider advertising mixed case (should be lowercased) + a name that
     # duplicates a known local type (should be deduped).
-    OPTIMIZER_PROVIDERS.append(_StubProvider(["RemoteX", "AlphaOpt", "halo"]))
+    OPTIMIZER_PROVIDERS.append(StubProvider(["RemoteX", "AlphaOpt", "halo"]))
     # Second provider advertising names that will sort to extremes.
-    OPTIMIZER_PROVIDERS.append(_StubProvider(["zzz-type", "aaa-type"]))
+    OPTIMIZER_PROVIDERS.append(StubProvider(["zzz-type", "aaa-type"]))
 
     resp = client.get("/optimizer")
     assert resp.status_code == 200

@@ -13,50 +13,20 @@ import datetime as dt
 import json
 import sqlite3
 import threading
-from typing import Any
 
 import pytest
+from support.job_storage import MemBlobStore, job_record
 
 import lumilake_server.utils.job_storage as job_storage_module
-from lumilake_server.records import JobRecord
 from lumilake_server.utils.job_storage import (
     JobStorage,
     PersistentJobStorage,
     SqliteJobStorage,
 )
-from lumilake_server.utils.lumid_data_client import BlobNotFound
 
 
-class _MemBlobStore:
-    def __init__(self) -> None:
-        self.store: dict[str, tuple[bytes, str]] = {}
-
-    def put_blob(self, key: str, body: bytes, content_type: str) -> None:
-        self.store[key] = (body, content_type)
-
-    def get_blob(self, key: str) -> tuple[bytes, str]:
-        if key not in self.store:
-            raise BlobNotFound(key)
-        return self.store[key]
-
-
-def _rec(job_id: str, **changes: Any) -> JobRecord:
-    return JobRecord(
-        job_id=job_id,
-        status=changes.pop("status", "pending"),
-        submitted_at=changes.pop("submitted_at", "2026-01-01T00:00:00+00:00"),
-        inputs={},
-        output_location=changes.pop(
-            "output_location", {"g": {"type": "s3", "prefix": "out/"}}
-        ),
-        org_id=changes.pop("org_id", "test-org"),
-        user_id=changes.pop("user_id", "test-user"),
-        **changes,
-    )
-
-
-def _wire_blobs(prefix: str, monkeypatch: pytest.MonkeyPatch) -> _MemBlobStore:
-    backend = _MemBlobStore()
+def _wire_blobs(prefix: str, monkeypatch: pytest.MonkeyPatch) -> MemBlobStore:
+    backend = MemBlobStore()
     monkeypatch.setattr(job_storage_module.envs, "S3_ARCHIVE_PREFIX", prefix)
     monkeypatch.setattr(
         job_storage_module.lumid_data_client, "put_blob", backend.put_blob
@@ -86,7 +56,7 @@ def _blob(prefix: str, monkeypatch: pytest.MonkeyPatch) -> PersistentJobStorage:
 def test_record_blobs_still_written(tmp_path, monkeypatch) -> None:
     """Records/artifacts must keep their blob keys -- only indexes moved."""
     storage, backend = _sqlite(tmp_path, monkeypatch, "myarchive/2026")
-    storage.save(_rec(job_id="job-abc"))
+    storage.save(job_record(job_id="job-abc"))
     assert "myarchive/2026/job-abc/record.json" in backend.store
     assert "myarchive/2026/job-abc/inputs.json" in backend.store
     assert "myarchive/2026/job-abc/progress.json" in backend.store
@@ -96,15 +66,15 @@ def test_record_blobs_still_written(tmp_path, monkeypatch) -> None:
 
 def test_save_and_load_round_trip(tmp_path, monkeypatch) -> None:
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="job-xyz", status="running"))
+    storage.save(job_record(job_id="job-xyz", status="running"))
     loaded = storage.load("job-xyz")
     assert loaded is not None and loaded["status"] == "running"
 
 
 def test_save_is_idempotent_upsert(tmp_path, monkeypatch) -> None:
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="j1", status="pending"))
-    storage.save(_rec(job_id="j1", status="completed"))
+    storage.save(job_record(job_id="j1", status="pending"))
+    storage.save(job_record(job_id="j1", status="completed"))
     rows, total = storage.list_summaries(
         org_id="test-org",
         user_id=None,
@@ -131,19 +101,19 @@ def test_save_is_idempotent_upsert(tmp_path, monkeypatch) -> None:
 def test_list_summaries_matches_blob_backend(tmp_path, monkeypatch, kwargs) -> None:
     """Filtering AND ordering must agree with the backend being replaced."""
     recs = [
-        _rec(
+        job_record(
             job_id="j1",
             user_id="u1",
             status="pending",
             submitted_at="2026-01-03T00:00:00+00:00",
         ),
-        _rec(
+        job_record(
             job_id="j2",
             user_id="u2",
             status="completed",
             submitted_at="2026-01-01T00:00:00+00:00",
         ),
-        _rec(
+        job_record(
             job_id="j3",
             user_id="u1",
             status="completed",
@@ -164,7 +134,7 @@ def test_list_summaries_matches_blob_backend(tmp_path, monkeypatch, kwargs) -> N
 
 def test_pagination_matches_blob_backend(tmp_path, monkeypatch) -> None:
     recs = [
-        _rec(job_id=f"j{i}", submitted_at=f"2026-01-{i:02d}T00:00:00+00:00")
+        job_record(job_id=f"j{i}", submitted_at=f"2026-01-{i:02d}T00:00:00+00:00")
         for i in range(1, 8)
     ]
     sq, _ = _sqlite(tmp_path, monkeypatch)
@@ -192,15 +162,15 @@ def test_pagination_matches_blob_backend(tmp_path, monkeypatch) -> None:
 
 def test_iter_summaries_status_filter(tmp_path, monkeypatch) -> None:
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="a", status="running"))
-    storage.save(_rec(job_id="b", status="completed"))
+    storage.save(job_record(job_id="a", status="running"))
+    storage.save(job_record(job_id="b", status="completed"))
     assert {s.job_id for s in storage.iter_summaries()} == {"a", "b"}
     assert {s.job_id for s in storage.iter_summaries({"running"})} == {"a"}
 
 
 def test_output_location_reserve_conflicts(tmp_path, monkeypatch) -> None:
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="owner", status="running"))
+    storage.save(job_record(job_id="owner", status="running"))
     storage.reserve_output_location("s3://bucket/out", "owner")
     with pytest.raises(ValueError):
         storage.reserve_output_location("s3://bucket/out", "intruder")
@@ -208,14 +178,14 @@ def test_output_location_reserve_conflicts(tmp_path, monkeypatch) -> None:
 
 def test_output_location_reassigned_when_owner_completed(tmp_path, monkeypatch) -> None:
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="owner", status="completed"))
+    storage.save(job_record(job_id="owner", status="completed"))
     storage.reserve_output_location("s3://bucket/out", "owner")
     storage.reserve_output_location("s3://bucket/out", "next")  # must not raise
 
 
 def test_output_location_release_is_owner_scoped(tmp_path, monkeypatch) -> None:
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="owner", status="running"))
+    storage.save(job_record(job_id="owner", status="running"))
     storage.reserve_output_location("k", "owner")
     storage.release_output_location("k", "someone-else")  # no-op
     with pytest.raises(ValueError):
@@ -267,13 +237,13 @@ def test_retention_prunes_only_terminal_jobs(tmp_path, monkeypatch) -> None:
         job_storage_module.envs, "LUMILAKE_JOB_INDEX_RETENTION_DAYS", 30
     )
     old = (dt.datetime.now(dt.UTC) - dt.timedelta(days=90)).isoformat()
-    storage.save(_rec(job_id="old-done", status="completed", submitted_at=old))
-    storage.save(_rec(job_id="old-running", status="running", submitted_at=old))
+    storage.save(job_record(job_id="old-done", status="completed", submitted_at=old))
+    storage.save(job_record(job_id="old-running", status="running", submitted_at=old))
     # _Rec's default submitted_at is a fixed 2026-01-01, which is itself outside
     # a 30-day window -- "fresh" has to be genuinely recent or this asserts the
     # wrong thing.
     now = dt.datetime.now(dt.UTC).isoformat()
-    storage.save(_rec(job_id="fresh", status="completed", submitted_at=now))
+    storage.save(job_record(job_id="fresh", status="completed", submitted_at=now))
     storage._last_prune = None  # force: None means never pruned
     storage._maybe_prune()
     remaining = {s.job_id for s in storage.iter_summaries()}
@@ -296,7 +266,7 @@ def test_first_prune_runs_on_a_fresh_process(tmp_path, monkeypatch) -> None:
     )
     monkeypatch.setattr(job_storage_module.time, "monotonic", lambda: 12.0)
     old = (dt.datetime.now(dt.UTC) - dt.timedelta(days=90)).isoformat()
-    storage.save(_rec(job_id="old-done", status="completed", submitted_at=old))
+    storage.save(job_record(job_id="old-done", status="completed", submitted_at=old))
     storage._maybe_prune()
     assert {s.job_id for s in storage.iter_summaries()} == set()
 
@@ -304,7 +274,7 @@ def test_first_prune_runs_on_a_fresh_process(tmp_path, monkeypatch) -> None:
 def test_retention_disabled_keeps_everything(tmp_path, monkeypatch) -> None:
     storage, _ = _sqlite(tmp_path, monkeypatch)
     old = (dt.datetime.now(dt.UTC) - dt.timedelta(days=900)).isoformat()
-    storage.save(_rec(job_id="ancient", status="completed", submitted_at=old))
+    storage.save(job_record(job_id="ancient", status="completed", submitted_at=old))
     storage._last_prune = None  # force: None means never pruned
     storage._maybe_prune()
     assert {s.job_id for s in storage.iter_summaries()} == {"ancient"}
@@ -315,7 +285,7 @@ def test_survives_reopen(tmp_path, monkeypatch) -> None:
     _wire_blobs("arc", monkeypatch)
     monkeypatch.setattr(job_storage_module.envs, "LUMILAKE_JOB_INDEX_RETENTION_DAYS", 0)
     s1 = SqliteJobStorage(db_path=db)
-    s1.save(_rec(job_id="persisted"))
+    s1.save(job_record(job_id="persisted"))
     s2 = SqliteJobStorage(db_path=db)
     assert {s.job_id for s in s2.iter_summaries()} == {"persisted"}
 
@@ -324,8 +294,8 @@ def test_dynamic_children_hidden_from_listing_parity(tmp_path, monkeypatch) -> N
     """A dynamic child must be hidden from the user-facing listing exactly as
     the blob backend hides it -- same ids AND same total."""
     recs = [
-        _rec(job_id="parent", status="running"),
-        _rec(job_id="child", status="running", parent_job_id="parent"),
+        job_record(job_id="parent", status="running"),
+        job_record(job_id="child", status="running", parent_job_id="parent"),
     ]
     sq, _ = _sqlite(tmp_path, monkeypatch)
     for r in recs:
@@ -360,7 +330,7 @@ def test_dynamic_children_hidden_from_listing_parity(tmp_path, monkeypatch) -> N
 def test_child_summary_round_trips(tmp_path, monkeypatch) -> None:
     """parent_job_id must survive a write/read round trip through SQLite."""
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="child", status="running", parent_job_id="parent"))
+    storage.save(job_record(job_id="child", status="running", parent_job_id="parent"))
     # iter_summaries does not hide children, so it can read the child back.
     child = next(s for s in storage.iter_summaries() if s.job_id == "child")
     assert child.parent_job_id == "parent"
@@ -370,8 +340,8 @@ def test_iter_summaries_still_sees_children(tmp_path, monkeypatch) -> None:
     """iter_summaries must NOT hide children: shutdown recovery depends on
     seeing in-flight child jobs to mark them failed."""
     storage, _ = _sqlite(tmp_path, monkeypatch)
-    storage.save(_rec(job_id="parent", status="running"))
-    storage.save(_rec(job_id="child", status="running", parent_job_id="parent"))
+    storage.save(job_record(job_id="parent", status="running"))
+    storage.save(job_record(job_id="child", status="running", parent_job_id="parent"))
     ids = {s.job_id for s in storage.iter_summaries()}
     assert "child" in ids, (
         "iter_summaries must still return children; shutdown recovery needs "
