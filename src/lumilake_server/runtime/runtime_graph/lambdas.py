@@ -106,7 +106,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         dependencies: list[str],
     ) -> python_step.ColumnPlan:
         """Tag the plan entry a seeded Lambda reads its key column from."""
-        seed = op.seed
+        seed = op.spec.seed
         if seed is None:
             return plan
         if not isinstance(seed, NodeRead):
@@ -120,7 +120,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 f"LambdaOp '{op.id}' seed references unknown node '{seed_node}'"
             )
         producer = ctx.graph_dict[seed_node]
-        is_generated = isinstance(producer, LambdaOp) and producer.seed_step
+        is_generated = isinstance(producer, LambdaOp) and producer.spec.seed_step
         if not is_generated:
             raise ValueError(
                 f"LambdaOp '{op.id}' takes its seed from a key form, not a column;"

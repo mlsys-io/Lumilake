@@ -408,19 +408,9 @@ class LambdaOp(Op):
         return self.spec.on_empty or self.ON_EMPTY_DEFAULT
 
     @property
-    def seed(self) -> KeySeed | NodeRead | None:
-        """The column a row or expand step draws each row's seed from."""
-        return self.spec.seed
-
-    @property
     def clears_markers(self) -> bool:
         """Parser-owned: set on generated router branches, never a workflow field."""
         return self.spec.clears_markers
-
-    @property
-    def seed_step(self) -> bool:
-        """Parser-owned: set on the row function a key form generates."""
-        return self.spec.seed_step
 
     @property
     def takes_whole_columns(self) -> bool:
