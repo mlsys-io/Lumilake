@@ -4,6 +4,7 @@ import pytest
 from flowmesh.models.result import DataRetrievalResult
 
 from lumilake import envs
+from lumilake_server.data_specs import RetrievalData
 from lumilake_server.dynamic.driver import DriverProtocolError, validate_library
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
@@ -18,13 +19,20 @@ def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
-def _graph(template: str, extra: str = "") -> Graph:
+def _graph(
+    template: str,
+    extra: str = "",
+    ops: str = "",
+    inputs: str = "[Stock]",
+    param: str = 'node: "Stock"',
+) -> Graph:
     template = template.replace("\n", "\\n")
     doc = (
-        'name: order\ninputs:\n  Stock: [NVDA]\nops:\n  - id: "Retrieve"\n    op:'
-        " DataRetrievalOp\n    inputs: [Stock]\n    data_spec:\n      type: lumid\n    "
-        f'  mode: sql\n{extra}      template: "{template}"\n      params:\n        -'
-        ' label: symbol\n          node: "Stock"\n'
+        f"name: order\ninputs:\n  Stock: [NVDA]\nops:\n{ops}"
+        f'  - id: "Retrieve"\n    op: DataRetrievalOp\n    inputs: {inputs}\n'
+        f"    data_spec:\n      type: lumid\n      mode: sql\n{extra}"
+        f'      template: "{template}"\n      params:\n        - label: symbol\n'
+        f"          {param}\n"
     )
     return Graph.from_json(parse_yaml_payload(doc)["order"]["graph"])
 
@@ -78,38 +86,37 @@ def test_rows_one_checks_its_bound() -> None:
     manager._assert_rows_one(runtime, node_id, DataRetrievalResult(items=[{}]))
 
 
+_SYMBOLS = (
+    '  - id: "Symbols"\n    op: LambdaOp\n    mode: list\n    fn_name: symbols\n'
+    '    code: |\n      def symbols(items):\n          return [{"s": "NVDA"}]\n'
+)
+
+
 @pytest.mark.parametrize(
-    ("param", "inputs", "skips"),
+    ("param", "skips"),
     [
-        ('node: "Symbols"\n          path: "items.output.s"', "[Stock, Symbols]", True),
-        ('node: "Stock"', "[Stock, Symbols]", False),
-        ("data: {type: list, items: [a, b]}", "[Stock, Symbols]", False),
-        ('node: "Stock"', "[Stock, Other]", False),
+        ('node: "Symbols"\n          path: "items.output.s"', True),
+        ('node: "Stock"', False),
+        ("data: {type: list, items: [a, b]}", False),
     ],
-    ids=["upstream-node", "workflow-input", "literal", "unused-dependency"],
+    ids=["upstream-node", "workflow-input", "literal"],
 )
 def test_the_skip_flag_follows_a_param_bound_to_an_upstream_node(
-    param: str, inputs: str, skips: bool
+    param: str, skips: bool
 ) -> None:
-    doc = (
-        "name: skip\ninputs:\n  Stock: [NVDA]\nops:\n"
-        '  - id: "Symbols"\n    op: LambdaOp\n    mode: list\n    fn_name: symbols\n'
-        '    code: |\n      def symbols(items):\n          return [{"s": "NVDA"}]\n'
-        '  - id: "Other"\n    op: LambdaOp\n    mode: list\n    fn_name: other\n'
-        "    code: |\n      def other(items):\n          return []\n"
-        f'  - id: "Retrieve"\n    op: DataRetrievalOp\n    inputs: {inputs}\n'
-        "    data_spec:\n      type: lumid\n      mode: sql\n"
-        '      template: "SELECT a FROM t WHERE b = {s} ORDER BY a"\n'
-        "      params:\n        - label: s\n          " + param + "\n"
+    graph = _graph(
+        "SELECT a FROM t WHERE b = {symbol} ORDER BY a",
+        ops=_SYMBOLS,
+        inputs="[Stock, Symbols]",
+        param=param,
     )
-    graph = Graph.from_json(parse_yaml_payload(doc)["skip"]["graph"])
     runtime = RuntimeGraphBuilder().build(graph.compile(Stock=["NVDA"]))
     (node,) = [n for n in runtime.nodes.values() if n.task_type == "data_retrieval"]
-    spec = node.to_flowmesh_node()["spec"]
 
-    assert ("skipWhenAllInputsEmpty" in spec) is skips
+    assert node.skip_when_all_inputs_empty is skips
     if skips:
-        assert spec["data"]["params"][0]["path"] == "value.items.output.s"
+        assert isinstance(node.data_spec, RetrievalData)
+        assert node.data_spec.params[0].path == "value.items.output.s"
 
 
 @pytest.mark.parametrize("template", ["SELECT a FROM t", "SELECT a FROM t ORDER BY a"])

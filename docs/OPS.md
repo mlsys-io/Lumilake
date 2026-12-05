@@ -37,8 +37,6 @@ YAML workflows declare user-authored ops under `ops:`. `InputOp` and `OutputOp` 
 - `rows` is accepted only on a `sql` retrieval; submit rejects it elsewhere, naming the op.
 - An `agent` retrieval replays SQL it writes at run time, so its order is the run-time SQL's. An `s3` retrieval reads one key per parameter row, in parameter-row order; a workflow `S3Location` input naming a prefix is expanded to its keys in lexicographic order.
 
-A retrieval with a parameter bound to an upstream node renders its template once per upstream row. When every such parameter reads no rows, FlowMesh skips the retrieval and the step emits no records, under `rows: table` too. A retrieval whose parameters are literal values or workflow inputs always runs.
-
 ```yaml
 ops:
   - id: "OHLC via SQL"
@@ -71,6 +69,8 @@ ops:
         - label: symbol
           node: "Stock"
 ```
+
+A retrieval with a parameter bound to an upstream node renders its template once per upstream row. When every such parameter reads no rows, FlowMesh skips the retrieval and the step emits no records, under `rows: table` too. A retrieval whose parameters are literal values or workflow inputs always runs. The skip needs a FlowMesh build that includes its skip flag (FlowMesh main after v0.1.15-rc.1); v0.1.15-rc.1 and earlier refuse such a retrieval.
 
 ### FormatOp
 
