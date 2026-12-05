@@ -46,7 +46,7 @@ from lumilake_server.utils.job_storage import InMemoryJobStorage
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
 
 
-def _shout(inputs):
+def _shout(inputs: list[Any]) -> str:
     return str(inputs[0]).upper()
 
 
@@ -350,12 +350,16 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
     )
     llm.inputs.append(source)
     if mode is PythonMode.REDUCE:
+
+        def count_rows(rows):
+            return len(rows)
+
         reading = LambdaOp(
             [llm],
-            lambda rows: len(rows),
+            count_rows,
             spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda rows: len(rows)),
+                fn_name="count_rows",
+                code=serialize_fn(count_rows),
                 mode=PythonMode.REDUCE,
                 by="v",
             ),
@@ -377,21 +381,26 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
 def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
     a = input_placeholder("A")
     b = input_placeholder("B")
+
+    def concat(inputs):
+        return str(inputs[0]) + str(inputs[1])
+
+    def total(inputs):
+        return [len(inputs[0]) + len(inputs[1])]
+
     row = LambdaOp(
         [a, b],
-        lambda inputs: str(inputs[0]) + str(inputs[1]),
+        concat,
         spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=serialize_fn(lambda inputs: str(inputs[0]) + str(inputs[1])),
-            expected_runtime_s=2,
+            fn_name="concat", code=serialize_fn(concat), expected_runtime_s=2
         ),
     )
     whole = LambdaOp(
         [a, b],
-        lambda inputs: [len(inputs[0]) + len(inputs[1])],
+        total,
         spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=serialize_fn(lambda inputs: [len(inputs[0]) + len(inputs[1])]),
+            fn_name="total",
+            code=serialize_fn(total),
             mode=PythonMode.LIST,
             expected_runtime_s=2,
         ),
@@ -415,12 +424,16 @@ def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
 def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
     a = input_placeholder("A")
     inner = lambda_op([a], lambda inputs: list(inputs[0]), mode=PythonMode.LIST)
+
+    def count(inputs):
+        return [len(inputs[0])]
+
     outer = LambdaOp(
         [inner, a],
-        lambda inputs: [len(inputs[0])],
+        count,
         spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=serialize_fn(lambda inputs: [len(inputs[0])]),
+            fn_name="count",
+            code=serialize_fn(count),
             mode=PythonMode.LIST,
             expected_runtime_s=2,
         ),
@@ -1016,15 +1029,7 @@ def test_lambda_spec_rejects_a_bad_timeout(fields: dict[str, Any]) -> None:
 @pytest.mark.parametrize("value", [1, 10**9, True])
 def test_lambda_op_rejects_a_bad_memory_limit(value: Any) -> None:
     with pytest.raises(ValueError, match="memory_mb"):
-        LambdaOp(
-            [["x"]],
-            lambda inputs: str(inputs[0]),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda inputs: str(inputs[0])),
-                memory_mb=value,
-            ),
-        )
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), memory_mb=value)
 
 
 def test_python_step_carries_image_when_set_and_omits_it_when_not() -> None:
@@ -1064,11 +1069,9 @@ def test_image_lambda_read_by_llm_via_node_column_compiles() -> None:
     stock = input_placeholder("Stock")
     shout = LambdaOp(
         [stock],
-        lambda inputs: str(inputs[0]).upper(),
+        _shout,
         spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=serialize_fn(lambda inputs: str(inputs[0]).upper()),
-            image="ghcr.io/me/sim:latest",
+            fn_name="_shout", code=serialize_fn(_shout), image="ghcr.io/me/sim:latest"
         ),
     )
     llm = LLMChatOp(
@@ -1090,50 +1093,26 @@ def test_image_lambda_read_by_llm_via_node_column_compiles() -> None:
 
 def test_image_lambda_allows_a_larger_timeout_cap() -> None:
     with pytest.raises(ValueError, match="timeout_s"):
-        LambdaOp(
-            [["x"]],
-            lambda inputs: str(inputs[0]),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda inputs: str(inputs[0])),
-                timeout_s=601,
-            ),
-        )
-    LambdaOp(
-        [["x"]],
-        lambda inputs: str(inputs[0]),
-        spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=serialize_fn(lambda inputs: str(inputs[0])),
-            timeout_s=3600,
-            image="ghcr.io/me/sim:latest",
-        ),
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), timeout_s=601)
+    LambdaSpec(
+        fn_name="_shout",
+        code=serialize_fn(_shout),
+        timeout_s=3600,
+        image="ghcr.io/me/sim:latest",
     )
     with pytest.raises(ValueError, match="timeout_s"):
-        LambdaOp(
-            [["x"]],
-            lambda inputs: str(inputs[0]),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda inputs: str(inputs[0])),
-                timeout_s=3601,
-                image="ghcr.io/me/sim:latest",
-            ),
+        LambdaSpec(
+            fn_name="_shout",
+            code=serialize_fn(_shout),
+            timeout_s=3601,
+            image="ghcr.io/me/sim:latest",
         )
 
 
 @pytest.mark.parametrize("image", ["", "   "])
 def test_lambda_op_rejects_an_empty_image(image: str) -> None:
     with pytest.raises(ValueError, match="image"):
-        LambdaOp(
-            [["x"]],
-            lambda inputs: str(inputs[0]),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda inputs: str(inputs[0])),
-                image=image,
-            ),
-        )
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), image=image)
 
 
 def test_python_step_carries_expected_runtime_when_set_and_omits_it_when_not() -> None:
@@ -1221,15 +1200,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
 @pytest.mark.parametrize("bad", [1, "yes", 0.0])
 def test_lambda_op_rejects_a_non_bool_cache(bad: Any) -> None:
     with pytest.raises(ValueError, match="cache"):
-        LambdaOp(
-            [["x"]],
-            lambda inputs: str(inputs[0]),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda inputs: str(inputs[0])),
-                cache=bad,
-            ),
-        )
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), cache=bad)
 
 
 @pytest.mark.parametrize(
@@ -1251,35 +1222,16 @@ def test_lambda_spec_rejects_a_bad_expected_runtime(
 
 def test_lambda_op_expected_runtime_must_not_exceed_the_effective_timeout() -> None:
     with pytest.raises(ValueError, match="expected_runtime_s"):
-        LambdaOp(
-            [["x"]],
-            lambda inputs: str(inputs[0]),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda inputs: str(inputs[0])),
-                expected_runtime_s=601,
-            ),
-        )
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), expected_runtime_s=601)
     with pytest.raises(ValueError, match="expected_runtime_s"):
-        LambdaOp(
-            [["x"]],
-            lambda inputs: str(inputs[0]),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=serialize_fn(lambda inputs: str(inputs[0])),
-                timeout_s=45,
-                expected_runtime_s=46,
-            ),
-        )
-    LambdaOp(
-        [["x"]],
-        lambda inputs: str(inputs[0]),
-        spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=serialize_fn(lambda inputs: str(inputs[0])),
+        LambdaSpec(
+            fn_name="_shout",
+            code=serialize_fn(_shout),
             timeout_s=45,
-            expected_runtime_s=45,
-        ),
+            expected_runtime_s=46,
+        )
+    LambdaSpec(
+        fn_name="_shout", code=serialize_fn(_shout), timeout_s=45, expected_runtime_s=45
     )
 
 
