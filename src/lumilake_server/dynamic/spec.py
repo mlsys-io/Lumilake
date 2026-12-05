@@ -64,7 +64,7 @@ class DriverSettings(BaseModel):
             return None
         if api.concurrency is not None:
             raise ValueError("driver.api does not take 'concurrency'")
-        if not api.url:
+        if api.url is None:
             raise ValueError("driver.api requires a 'url'")
         return api
 
