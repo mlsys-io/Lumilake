@@ -69,6 +69,7 @@ from lumilake import (
 )
 from lumilake.log import Logger, init_child_logger, set_trace_id
 from lumilake_hook import DataProfileResultRow, ResourceAction, ResourceKind, UsageRow
+from lumilake_server.common import ApiConfig
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import (
     STOP,
@@ -87,7 +88,7 @@ from lumilake_server.dynamic.driver import (
     validate_plan_text,
     walk_archived_items,
 )
-from lumilake_server.dynamic.spec import DriverApi, DynamicSpec
+from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
     DriverTemplate,
     archive_result_items,
@@ -1889,7 +1890,7 @@ async def _fire_parent_terminal_hooks(
 
 
 async def _call_api_planner(
-    api: DriverApi,
+    api: ApiConfig,
     *,
     model: str,
     system: str,
@@ -1914,6 +1915,9 @@ async def _call_api_planner(
     }
     if chat_template_kwargs:
         body["chat_template_kwargs"] = chat_template_kwargs
+    url = api.url
+    if url is None:
+        raise DriverProtocolError("planner api has no url")
     headers = {"Content-Type": "application/json"}
     if api.authorization:
         headers["Authorization"] = api.authorization
@@ -1923,7 +1927,7 @@ async def _call_api_planner(
     for _ in range(attempts):
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.post(api.url, json=body, headers=headers)
+                resp = await client.post(url, json=body, headers=headers)
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"]
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
@@ -1934,7 +1938,7 @@ async def _call_api_planner(
             continue
         return content
     raise DriverProtocolError(
-        f"planner endpoint {api.url} failed after {attempts} attempt(s): {last_error}"
+        f"planner endpoint {url} failed after {attempts} attempt(s): {last_error}"
     )
 
 
