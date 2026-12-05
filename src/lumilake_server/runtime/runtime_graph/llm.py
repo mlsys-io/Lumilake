@@ -14,6 +14,7 @@ from lumilake_server.data_specs import (
     FormatStep,
     GraphTemplate,
     GraphTemplateData,
+    JoinHow,
     ListData,
     LiteralColumn,
     Message,
@@ -26,6 +27,7 @@ from lumilake_server.ops import (
     DataOp,
     FormatOp,
     InputOp,
+    JoinOp,
     LambdaOp,
     LLMOp,
     MessageOp,
@@ -612,10 +614,10 @@ class _LLMBuilder(_EmbeddingBuilder):
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
         row_counts: dict[str, int] = {}
         for column in llm_op.rowwise_columns or []:
-            count = column_row_count(column, inputs_dict, graph_dict)
-            if count is not None and count > 1:
-                row_counts[column.label] = count
             if isinstance(column, LiteralColumn):
+                count = column_row_count(column, inputs_dict, graph_dict)
+                if count is not None and count > 1:
+                    row_counts[column.label] = count
                 columns.append(Column(label=column.label, data=column.data))
                 continue
             upstream = graph_dict.get(column.node)
@@ -630,6 +632,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                 label=column.label,
                 upstream=upstream,
             )
+            # An inner or full join sets its rows from its keys, not its input.
+            if not (isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT):
+                count = column_row_count(column, inputs_dict, graph_dict)
+                if count is not None and count > 1:
+                    row_counts[column.label] = count
             columns.append(
                 self._node_ref_column(
                     consumer_id=llm_op_id,
@@ -1149,18 +1156,17 @@ class _LLMBuilder(_EmbeddingBuilder):
                                 ancestor_row_counts[label] = len(projected)
                         else:
                             label = f"ref_{op.id}_{k}"
+                            node_column = NodeColumn(
+                                label=label, node=v.id, path=field_path
+                            )
                             columns[label] = self._node_ref_column(
                                 consumer_id=llm_op_id,
-                                column=NodeColumn(
-                                    label=label, node=v.id, path=field_path
-                                ),
+                                column=node_column,
                                 upstream=upstream,
                                 inputs_dict=inputs_dict,
                             )
-                            node_rows = (
-                                output_row_count(upstream, inputs_dict, graph_dict)
-                                if upstream is not None
-                                else None
+                            node_rows = column_row_count(
+                                node_column, inputs_dict, graph_dict
                             )
                             if node_rows is not None and node_rows > 1:
                                 ancestor_row_counts[label] = node_rows

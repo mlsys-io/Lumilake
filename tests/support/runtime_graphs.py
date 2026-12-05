@@ -28,10 +28,7 @@ def build_dummy_runtime_graph(
 
 class _EmptyBuilder:
     def build(
-        self,
-        compiled_graph: CompiledGraph,
-        task_type_override: str | None = None,
-        node_prefix: str | None = None,
+        self, compiled_graph: CompiledGraph, node_prefix: str | None = None
     ) -> RuntimeGraph:
         return RuntimeGraph(nodes={}, node_order=[], output_node_map={})
 

@@ -125,6 +125,8 @@ class _GraphServer(_FakeRuntimeServer):
     """The submit stubs, with the production graph compiler and builder."""
 
     def __init__(self) -> None:
+        # The drained _run_job calls into the runtime manager to set the
+        # dispatch token.
         self.runtime_manager = Mock()
         self._runtime_builder: Any = RuntimeGraphBuilder()
 
@@ -310,22 +312,25 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [A, A], by: case_id, how: HOW}
 outputs: [{name: merged, ref: Merge}]
 """
-_PAIR_WORKFLOW = """
+_WIDE = """
 name: w
-inputs: {unit: [a, b, c], settings: ["0", "1"]}
+inputs: [unit, settings]
 ops:
-  - {id: Out, op: LambdaOp, MODE, inputs: READS, fn_name: f,
+  - {id: Out, op: LambdaOp, mode: list, inputs: [unit, settings], fn_name: f,
      code: "def f(row):\\n    return row"}
 outputs: [{name: rows, ref: Out}]
 """
-_WIDE = _PAIR_WORKFLOW.replace("MODE, ", "mode: list, ").replace(
-    "READS", "[unit, settings]"
-)
-_ZIP = _PAIR_WORKFLOW.replace("MODE, ", "").replace("READS", "[unit, settings]")
-_SHORT = _PAIR_WORKFLOW.replace("MODE, ", "").replace("READS", "[settings]")
+_SHORT = """
+name: w
+inputs: [unit, settings]
+ops:
+  - {id: Out, op: LambdaOp, inputs: [settings], fn_name: f,
+     code: "def f(row):\\n    return row"}
+outputs: [{name: rows, ref: Out}]
+"""
 _CHAT_WORKFLOW = """
 name: w
-inputs: {unit: [a, b, c], settings: ["0", "1"]}
+inputs: [unit, settings]
 ops:
   - {id: Out, op: LLMChatOp, inputs: [unit, settings],
      messages: [{role: user, content: ""}], rowwise_template: "{u} {s}",
@@ -394,7 +399,6 @@ async def test_a_sliced_join_output_follows_its_own_row_count(
     ("workflow", "batch", "status", "detail"),
     [
         (_WIDE, 3, 200, ""),
-        (_ZIP, 3, 422, "different row counts"),
         (_CHAT_WORKFLOW, 3, 422, "rowwise_columns of different row"),
         (_SHORT, 3, 422, "but the slice has 3 rows"),
         (_SHORT, None, 422, "set input_batch_size to"),

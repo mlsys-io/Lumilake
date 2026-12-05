@@ -3,7 +3,6 @@ from enum import Enum
 
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import (
-    JoinHow,
     ListData,
     LiteralColumn,
     NodeColumn,
@@ -229,9 +228,6 @@ def output_row_count(
         return len(values) if values is not None else None
     if isinstance(op, DataOp):
         return len(op.data)
-    if isinstance(op, JoinOp) and op.how is not JoinHow.LEFT:
-        # An inner or full join sets its rows from its keys, not its input.
-        return None
     row_source = op.row_source
     if row_source is not None:
         return output_row_count(row_source, inputs_dict, graph_dict)
