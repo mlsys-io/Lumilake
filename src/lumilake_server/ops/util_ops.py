@@ -52,7 +52,7 @@ ListLambdaFn = Callable[[tuple[list[Any], ...]], list[Any]]
 ExpandLambdaFn = Callable[[tuple[Any, ...]], list[Any]]
 ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
 CLEARS_KEY = "_clears_markers"
-"""The serialized key for ``LambdaSpec.clears_markers``."""
+"""The private serialized key for ``LambdaSpec.clears_markers``."""
 
 
 class LambdaEntry(BaseModel):

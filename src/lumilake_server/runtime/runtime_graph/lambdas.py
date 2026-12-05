@@ -104,26 +104,27 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         dependencies: list[str],
     ) -> RuntimeOp:
         """Build the python task for one LambdaOp from its resolved plan."""
-        spec = op.spec
         data_spec = PythonData(
-            code=spec.code,
-            fn_name=spec.fn_name,
+            code=op.spec.code,
+            fn_name=op.spec.fn_name,
             plan=plan,
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
-                if spec.timeout_s is None
-                else spec.timeout_s
+                if op.spec.timeout_s is None
+                else op.spec.timeout_s
             ),
-            mode=PythonMode(spec.mode) if spec.mode is not PythonMode.ROW else None,
-            by=spec.by,
-            on_fail=spec.on_fail,
-            on_empty=spec.on_empty,
-            memory_mb=spec.memory_mb,
-            image=spec.image,
-            gpu=spec.gpu,
-            expected_runtime_s=spec.expected_runtime_s,
-            row_count=row_count if spec.expected_runtime_s is not None else None,
-            cache=spec.cache,
+            mode=(
+                PythonMode(op.spec.mode) if op.spec.mode is not PythonMode.ROW else None
+            ),
+            by=op.spec.by,
+            on_fail=op.spec.on_fail,
+            on_empty=op.spec.on_empty,
+            memory_mb=op.spec.memory_mb,
+            image=op.spec.image,
+            gpu=op.spec.gpu,
+            expected_runtime_s=op.spec.expected_runtime_s,
+            row_count=row_count if op.spec.expected_runtime_s is not None else None,
+            cache=op.spec.cache,
         )
         return self._create_runtime_op(
             name=op.id,
@@ -194,26 +195,25 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                         self._op_output(inp).row_count,
                     )
                 )
-        spec = op.spec
         row_count = self._python_step_row_count(
-            op_id, row_counts, combines_rows=spec.mode is PythonMode.ALIGNED
+            op_id, row_counts, combines_rows=op.spec.mode is PythonMode.ALIGNED
         )
         data_spec = PythonData(
-            code=spec.code,
-            fn_name=spec.fn_name,
+            code=op.spec.code,
+            fn_name=op.spec.fn_name,
             plan=plan,
-            mode=PythonMode(spec.mode),
+            mode=PythonMode(op.spec.mode),
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
-                if spec.timeout_s is None
-                else spec.timeout_s
+                if op.spec.timeout_s is None
+                else op.spec.timeout_s
             ),
-            memory_mb=spec.memory_mb,
-            image=spec.image,
-            gpu=spec.gpu,
-            expected_runtime_s=spec.expected_runtime_s,
-            row_count=row_count if spec.expected_runtime_s is not None else None,
-            cache=spec.cache,
+            memory_mb=op.spec.memory_mb,
+            image=op.spec.image,
+            gpu=op.spec.gpu,
+            expected_runtime_s=op.spec.expected_runtime_s,
+            row_count=row_count if op.spec.expected_runtime_s is not None else None,
+            cache=op.spec.cache,
         )
         node = self._create_runtime_op(
             name=op_id,
@@ -239,13 +239,12 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         if op.takes_whole_columns:
             return None
         referenced = self._referenced_row_lambdas(ctx)
-        spec = op.spec
         if (
-            spec.mode is PythonMode.ROW
+            op.spec.mode is PythonMode.ROW
             and op.id in ctx.visited
             and op.id not in ctx.outputs_by_source
-            and spec.image is None
-            and spec.gpu is None
+            and op.spec.image is None
+            and op.spec.gpu is None
             and op.id not in referenced
         ):
             return None
