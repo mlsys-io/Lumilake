@@ -73,7 +73,6 @@ from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import (
     STOP,
     DriverProtocolError,
-    StopPlan,
     SubgraphPlan,
     build_round,
     compute_observation,
@@ -1984,7 +1983,7 @@ async def _run_dynamic_job(
 
     Each round is a child job. After awaiting each round's ``_run_job``, the
     child record's status is checked: a failed/cancelled round fails the
-    parent. The loop stops on ``StopPlan`` or ``max_rounds``. A
+    parent. The loop stops on a stopped plan (``None``) or ``max_rounds``. A
     template-driven spec runs :func:`_run_template_job` instead.
     """
     if spec.driver.template is not None:
@@ -2067,7 +2066,7 @@ async def _run_dynamic_job(
                         )
                     )
                     plans.append(plan_to_dict(plan))
-                    if isinstance(plan, StopPlan):
+                    if plan is None:
                         stopped_by = STOP
                         break
                     current_subgraph, current_cleared = _admit_subgraph(
@@ -2264,7 +2263,7 @@ async def _run_dynamic_job(
                     all_results[export_internal_to_user[internal_id]] = (
                         _flatten_leaf_outputs({internal_id: values})[internal_id]
                     )
-                if isinstance(plan, StopPlan):
+                if plan is None:
                     stopped_by = STOP
                     break
                 current_subgraph, current_cleared = _admit_subgraph(
