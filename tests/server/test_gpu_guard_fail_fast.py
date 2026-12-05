@@ -314,12 +314,15 @@ _PAIR_WORKFLOW = """
 name: w
 inputs: {unit: [a, b, c], settings: ["0", "1"]}
 ops:
-  - {id: Out, op: OPP, READS, fn_name: f, code: "def f(row):\\n    return row"}
+  - {id: Out, op: LambdaOp, MODE, inputs: READS, fn_name: f,
+     code: "def f(row):\\n    return row"}
 outputs: [{name: rows, ref: Out}]
 """
-_SHORT = _PAIR_WORKFLOW.replace("OPP", "LambdaOp").replace(
-    "READS", "inputs: [settings]"
+_WIDE = _PAIR_WORKFLOW.replace("MODE, ", "mode: list, ").replace(
+    "READS", "[unit, settings]"
 )
+_ZIP = _PAIR_WORKFLOW.replace("MODE, ", "").replace("READS", "[unit, settings]")
+_SHORT = _PAIR_WORKFLOW.replace("MODE, ", "").replace("READS", "[settings]")
 _CHAT_WORKFLOW = """
 name: w
 inputs: {unit: [a, b, c], settings: ["0", "1"]}
@@ -390,22 +393,8 @@ async def test_a_sliced_join_output_follows_its_own_row_count(
 @pytest.mark.parametrize(
     ("workflow", "batch", "status", "detail"),
     [
-        (
-            _PAIR_WORKFLOW.replace("OPP", "LambdaOp, mode: list").replace(
-                "READS", "inputs: [unit, settings]"
-            ),
-            3,
-            200,
-            "",
-        ),
-        (
-            _PAIR_WORKFLOW.replace("OPP", "LambdaOp").replace(
-                "READS", "inputs: [unit, settings]"
-            ),
-            3,
-            422,
-            "different row counts",
-        ),
+        (_WIDE, 3, 200, ""),
+        (_ZIP, 3, 422, "different row counts"),
         (_CHAT_WORKFLOW, 3, 422, "rowwise_columns of different row"),
         (_SHORT, 3, 422, "but the slice has 3 rows"),
         (_SHORT, None, 422, "set input_batch_size to"),
