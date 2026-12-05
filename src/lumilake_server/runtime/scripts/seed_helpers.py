@@ -36,7 +36,7 @@ def seed_cell(cell: Any, parts: list[str], missing: str) -> Any:
 
 
 def seed_unique(seen: dict[str, int], value: Any, duplicate: str) -> None:
-    """Refuse a key this task already drew, unless the form shares them."""
+    """Refuse a key this task already drew."""
     identity = json.dumps(value, sort_keys=True, separators=(",", ":"))
     first = seen.get(identity)
     if first is not None:

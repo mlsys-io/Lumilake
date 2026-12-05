@@ -1,6 +1,5 @@
 """Deriving a per-row seed from a row key, through a generated row LambdaOp."""
 
-import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +21,7 @@ from lumilake_server.ops.spec_validation import validate_fields, validate_union
 from lumilake_server.ops.util_ops import SEED_STEP_KEY, UNDECODED_COLUMN_KEY
 from lumilake_server.parser.common import make_id
 from lumilake_server.runtime.scripts.render import program, render
+from lumilake_server.runtime.scripts.seed_helpers import seed_prf
 
 SEED_SUFFIX = "__seed"
 SEED_FN_NAME = "seed_for_row"
@@ -46,13 +46,7 @@ def keyed_seed(
     job_seed: int, template_id: str, round_number: int | None, key: Any
 ) -> int:
     """The seed the generated row function draws for one ``(op, round, key)``."""
-    payload = json.dumps(
-        [job_seed, template_id, round_number, key],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % SEED_MODULUS
+    return seed_prf(job_seed, template_id, round_number, key, SEED_MODULUS)
 
 
 def read_key_seed(op_id: str, op_kind: str, field: str, entry: Any) -> KeySeed:
@@ -502,7 +496,7 @@ class SeedEntry(BaseModel):
         field = SEED_FIELDS.get(self.op) if self.op is not None else None
         if field is None:
             return None
-        carried = self.seed if field == "seed" else self.rowwise_seed
+        carried = self.seed if self.op == LAMBDA_OP else self.rowwise_seed
         return (field, carried) if isinstance(carried, KeySeed) else None
 
 

@@ -67,7 +67,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
                         values=inputs_dict[inp.name],
-                        whole=True if inp.id in undecoded else None,
+                        whole=inp.id in undecoded or None,
                     )
                 )
                 row_counts.append((inp.id, len(inputs_dict[inp.name])))
@@ -78,7 +78,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
                         values=list(inp.data),
-                        whole=True if inp.id in undecoded else None,
+                        whole=inp.id in undecoded or None,
                     )
                 )
                 row_counts.append((inp.id, len(inp.data)))
@@ -158,21 +158,20 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         self, op: LambdaOp, plan: list[ColumnPlanEntry], undecoded: set[str]
     ) -> list[ColumnPlanEntry]:
         """Mark the plan entries a generated fan-out reads as they stand."""
-        marked = [
-            (
-                entry.model_copy(update={"whole": True})
-                if entry.kind == "stage" and entry.node in undecoded
-                else entry
-            )
-            for entry in plan
-        ]
         bound = {i.id for i in op.inputs}
         if undecoded - bound:
             raise ValueError(
                 f"LambdaOp '{op.id}' reads {sorted(undecoded - bound)} undecoded, which"
                 " are not its inputs"
             )
-        return marked
+        return [
+            (
+                entry.model_copy(update={"whole": True})
+                if entry.kind is PlanKind.STAGE and entry.node in undecoded
+                else entry
+            )
+            for entry in plan
+        ]
 
     def _python_step(
         self,
