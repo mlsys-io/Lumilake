@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable, Sequence
-from typing import Any, ClassVar, Self
+from typing import Any, Self
 
 import dill
 from pydantic import (
@@ -79,8 +79,14 @@ class LambdaEntry(BaseModel):
     gpu: GpuRequest | None = None
     expected_runtime_s: StrictFloat | None = Field(default=None, gt=0)
     cache: StrictBool | None = None
-    on_fail: ReduceOnFail | None = None
-    on_empty: ExpandOnEmpty | None = None
+    on_fail: ReduceOnFail = Field(
+        default=ReduceOnFail.FAIL_GROUP,
+        exclude_if=lambda policy: policy is ReduceOnFail.FAIL_GROUP,
+    )
+    on_empty: ExpandOnEmpty = Field(
+        default=ExpandOnEmpty.DROP,
+        exclude_if=lambda policy: policy is ExpandOnEmpty.DROP,
+    )
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -116,11 +122,11 @@ class LambdaEntry(BaseModel):
 
     @model_validator(mode="after")
     def _policy_needs_its_mode(self) -> Self:
-        if self.on_fail is not None and self.mode is not PythonMode.REDUCE:
+        if "on_fail" in self.model_fields_set and self.mode is not PythonMode.REDUCE:
             raise ValueError(
                 f"'on_fail' is only valid in reduce mode (got mode {self.mode.value!r})"
             )
-        if self.on_empty is not None and self.mode is not PythonMode.EXPAND:
+        if "on_empty" in self.model_fields_set and self.mode is not PythonMode.EXPAND:
             raise ValueError(
                 "'on_empty' is only valid in expand mode "
                 f"(got mode {self.mode.value!r})"
@@ -151,9 +157,6 @@ class LambdaSpec(LambdaEntry):
     serialized keys, which a user entry cannot carry."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    ON_FAIL_DEFAULT: ClassVar[ReduceOnFail] = ReduceOnFail.FAIL_GROUP
-    ON_EMPTY_DEFAULT: ClassVar[ExpandOnEmpty] = ExpandOnEmpty.DROP
 
     clears_markers: StrictBool = Field(
         default=False,

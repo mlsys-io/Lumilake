@@ -34,6 +34,7 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
+from lumilake_server.runtime.lambda_task_helpers import ExpandOnEmpty, ReduceOnFail
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
@@ -596,8 +597,8 @@ def _run_wrapper(
             declared,
             code,
             _entries(plan),
-            LambdaSpec.ON_FAIL_DEFAULT,
-            LambdaSpec.ON_EMPTY_DEFAULT,
+            ReduceOnFail.FAIL_GROUP,
+            ExpandOnEmpty.DROP,
             mode,
             by,
         ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),

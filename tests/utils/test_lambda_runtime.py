@@ -15,7 +15,7 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, LambdaSpec, as_output
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.runtime.lambda_task_helpers import decode
+from lumilake_server.runtime.lambda_task_helpers import ReduceOnFail, decode
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import lambda_runtime
 
@@ -450,6 +450,30 @@ def test_yaml_rejects_a_bad_expected_runtime() -> None:
                 "    memory_mb: 256\n    expected_runtime_s: true\n",
             )
         )
+
+
+def test_yaml_rejects_a_policy_outside_its_mode() -> None:
+    with pytest.raises(ValueError, match="'on_fail' is only valid in reduce mode"):
+        parse_yaml_payload(
+            _CHAIN.replace(
+                "    memory_mb: 256\n", "    memory_mb: 256\n    on_fail: fail_group\n"
+            )
+        )
+
+
+def test_yaml_accepts_a_policy_in_its_mode() -> None:
+    parsed = parse_yaml_payload(
+        _CHAIN.replace(
+            "    memory_mb: 256\n",
+            "    memory_mb: 256\n    mode: reduce\n    by: id\n"
+            "    on_fail: drop_failed\n",
+        )
+    )
+    spec = next(iter(parsed.values()))
+    (op,) = [
+        o for o in Graph.from_json(spec["graph"]).iter_ops() if isinstance(o, LambdaOp)
+    ]
+    assert op.spec.on_fail is ReduceOnFail.DROP_FAILED
 
 
 def test_native_graph_expected_runtime_round_trip() -> None:

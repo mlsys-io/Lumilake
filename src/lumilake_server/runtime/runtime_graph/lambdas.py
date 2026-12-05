@@ -16,7 +16,6 @@ from lumilake_server.ops import (
     PythonMode,
 )
 from lumilake_server.ops.join_ops import JoinOp
-from lumilake_server.ops.util_ops import LambdaSpec
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
 from lumilake_server.runtime.runtime_graph.lowering import (
@@ -117,16 +116,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             ),
             mode=PythonMode(spec.mode) if spec.mode is not PythonMode.ROW else None,
             by=spec.by,
-            on_fail=(
-                spec.on_fail or LambdaSpec.ON_FAIL_DEFAULT
-                if spec.mode is PythonMode.REDUCE
-                else None
-            ),
-            on_empty=(
-                spec.on_empty or LambdaSpec.ON_EMPTY_DEFAULT
-                if spec.mode is PythonMode.EXPAND
-                else None
-            ),
+            on_fail=spec.on_fail,
+            on_empty=spec.on_empty,
             memory_mb=spec.memory_mb,
             image=spec.image,
             gpu=spec.gpu,
