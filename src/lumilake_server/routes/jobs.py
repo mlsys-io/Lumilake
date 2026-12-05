@@ -1070,18 +1070,17 @@ def _validate_output_row_counts(
             if name in whole_outputs:
                 continue
             row_count = output_row_count(output.op, compiled.inputs, graph_dict)
-            if row_count is None or row_count >= slice_meta.slice_length:
-                continue
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=(
-                    f"Workflow '{slice_meta.public_graph_name}' output '{name}' carries"
-                    f" {row_count} row(s) but the slice has {slice_meta.slice_length} "
-                    "rows; an output shorter than the widest input must be returned"
-                    " whole (a `list` Lambda or an `inner`/`full` join) or read a"
-                    " full-length column."
-                ),
-            )
+            if row_count is not None and row_count < slice_meta.slice_length:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"Workflow '{slice_meta.public_graph_name}' output '{name}'"
+                        f" carries {row_count} row(s) but the slice has"
+                        f" {slice_meta.slice_length} rows; an output shorter than the"
+                        " widest input must be returned whole (a `list` Lambda or an"
+                        " `inner`/`full` join) or read a full-length column."
+                    ),
+                )
 
 
 _GPU_ZERO_CONFLICT = (
