@@ -557,6 +557,29 @@ def test_api_concurrency_accepts_the_cap() -> None:
     assert ApiConfig(concurrency=8).concurrency == 8
 
 
+def test_llm_config_rejects_a_negative_api_retries() -> None:
+    """An op's ``config.api`` is held to ``ApiConfig``, and the refusal names the
+    op and the field."""
+    yaml_text = textwrap.dedent("""
+        name: bad_api_retries
+        ops:
+          - id: ask
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "hello"
+            config:
+              model: dummy-model
+              api:
+                retries: -1
+        outputs:
+          - name: out
+            ref: ask
+        """)
+    with pytest.raises(ValueError, match=r"LLMChatOp 'ask' config\.api: retries:"):
+        parse_yaml_payload(yaml_text)
+
+
 def test_lambda_op_mode_round_trip() -> None:
     """``mode: list`` on a LambdaOp survives the YAML -> graph round trip, and
     an unknown mode is rejected."""

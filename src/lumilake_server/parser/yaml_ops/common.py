@@ -15,7 +15,8 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.common import GenerationConfig
+from lumilake_server.common import ApiConfig, GenerationConfig
+from lumilake_server.ops.spec_validation import validate_fields
 
 _GENERATION_CONFIG_FIELDS: frozenset[str] = frozenset(
     f.name for f in fields(GenerationConfig)
@@ -120,4 +121,7 @@ def build_generation_config(
             f"{op_kind} '{entry_id}' config has unknown fields: {sorted(unknown)}. "
             "Use 'extra_sampling_params' for keys not on GenerationConfig."
         )
+    api = config.get("api")
+    if api is not None:
+        validate_fields(ApiConfig, api, f"{op_kind} '{entry_id}' config.api")
     return dict(config)
