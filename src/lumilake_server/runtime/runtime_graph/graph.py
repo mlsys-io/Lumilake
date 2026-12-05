@@ -13,7 +13,6 @@ from lumilake_server.data_specs import (
     JoinHow,
     ListData,
     PythonData,
-    PythonMode,
     parse_data_spec,
     remap_model,
     remap_node_dict,
@@ -183,9 +182,7 @@ class RuntimeGraph(BaseModel):
         list_lambda_nodes = {
             node_id
             for node_id, node in self.nodes.items()
-            if node.task_type == PYTHON_TASK_TYPE
-            and isinstance(node.data_spec, PythonData)
-            and node.data_spec.mode in python_step.WHOLE_RESULT_MODES
+            if self._whole_result_lambda_seed(node)
         }
         list_lambda_dependent: set[str] = set()
         for node_id in self.node_order:
@@ -194,8 +191,7 @@ class RuntimeGraph(BaseModel):
                 list_lambda_dependent.add(node_id)
                 continue
             if node.task_type == PYTHON_TASK_TYPE and not (
-                isinstance(node.data_spec, PythonData)
-                and node.data_spec.mode in python_step.WHOLE_RESULT_MODES
+                self._whole_result_lambda_seed(node)
             ):
                 continue
             if any(dep in list_lambda_dependent for dep in node.dependencies):
@@ -204,11 +200,11 @@ class RuntimeGraph(BaseModel):
 
     def own_row_count_nodes(self) -> set[str]:
         """Node ids whose rows their own data sets, not the job's input rows: a
-        list-mode Lambda, its fan-out, and an ``inner`` or ``full`` join."""
+        whole-result Lambda, its fan-out, and an ``inner`` or ``full`` join."""
         return self._own_row_count_below(
             node_id
             for node_id, node in self.nodes.items()
-            if self._list_lambda_seed(node) or self._join_seed(node)
+            if self._whole_result_lambda_seed(node) or self._join_seed(node)
         )
 
     def join_row_count_nodes(self) -> set[str]:
@@ -218,11 +214,11 @@ class RuntimeGraph(BaseModel):
         )
 
     @staticmethod
-    def _list_lambda_seed(node: RuntimeOp) -> bool:
+    def _whole_result_lambda_seed(node: RuntimeOp) -> bool:
         return (
             node.task_type == PYTHON_TASK_TYPE
             and isinstance(node.data_spec, PythonData)
-            and node.data_spec.mode is PythonMode.LIST
+            and node.data_spec.mode in python_step.WHOLE_RESULT_MODES
         )
 
     @staticmethod
@@ -287,9 +283,7 @@ class RuntimeGraph(BaseModel):
             for node_id, node_ref in reads.items()
             if node_ref is not None
             and (upstream := self.nodes.get(node_ref)) is not None
-            and upstream.task_type == PYTHON_TASK_TYPE
-            and isinstance(upstream.data_spec, PythonData)
-            and upstream.data_spec.mode in python_step.WHOLE_RESULT_MODES
+            and self._whole_result_lambda_seed(upstream)
         }
 
     def with_node_prefix(self, prefix: str, separator: str = "__") -> Self:
