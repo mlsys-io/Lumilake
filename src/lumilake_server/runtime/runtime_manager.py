@@ -195,10 +195,9 @@ def _select_dataframe_column(value: Any, attr: str) -> Any:
 def _walk_output_path(
     item: Mapping[str, Any], parts: Sequence[str], output_op_id: str
 ) -> Any:
-    """Walk a dotted ``items.<a>.<b>.<c>`` path through a result item;
-    JSON-decode intermediate string fields so DataFrame-serialized columns
-    (e.g. ``items.table.symbol``) traverse cleanly. A part may carry a list
-    index (``choices[0]``)."""
+    """Walk a dotted item path through a result item; JSON-decode intermediate
+    string fields so DataFrame-serialized columns (e.g. ``items.table.symbol``)
+    traverse cleanly. A part may carry a list index (``choices[0]``)."""
     value: Any = item
     walked: list[str] = []
     for part in parts:
@@ -209,7 +208,7 @@ def _walk_output_path(
             except json.JSONDecodeError as exc:
                 raise RuntimeError(
                     f"output node {output_op_id} cannot descend into non-JSON "
-                    f"string at path 'items.{'.'.join(walked)}': {value!r}"
+                    f"string at path '{paths.ITEMS + '.'.join(walked)}': {value!r}"
                 ) from exc
         attr, index = _split_walk_part(part)
         if attr:
@@ -230,7 +229,7 @@ def _walk_output_path(
                 elif not isinstance(value, Mapping) or attr not in value:
                     raise RuntimeError(
                         f"output node {output_op_id} item missing field at path "
-                        f"'items.{'.'.join(walked)}': {item}"
+                        f"'{paths.ITEMS + '.'.join(walked)}': {item}"
                     )
                 else:
                     value = value[attr]
@@ -242,7 +241,7 @@ def _walk_output_path(
             elif not isinstance(value, list) or not -len(value) <= index < len(value):
                 raise RuntimeError(
                     f"output node {output_op_id} item missing index at path "
-                    f"'items.{'.'.join(walked)}': {item}"
+                    f"'{paths.ITEMS + '.'.join(walked)}': {item}"
                 )
             else:
                 value = value[index]
@@ -1260,7 +1259,7 @@ class FlowmeshRuntimeManager:
                 raise RuntimeError(f"item missing {ref_key}.path: {it}")
             if path in error_by_path:
                 archived.append(
-                    {paths.OUTPUT_FIELD.name: "", "error": error_by_path[path]}
+                    {paths.WHOLE_OUTPUT.name: "", "error": error_by_path[path]}
                 )
                 continue
             if path not in uri_by_path:
@@ -1301,10 +1300,10 @@ class FlowmeshRuntimeManager:
                     )
                     error_by_path[path] = str(sanitized)
                     archived.append(
-                        {paths.OUTPUT_FIELD.name: "", "error": str(sanitized)}
+                        {paths.WHOLE_OUTPUT.name: "", "error": str(sanitized)}
                     )
                     continue
-            entry: dict[str, Any] = {paths.OUTPUT_FIELD.name: uri_by_path[path]}
+            entry: dict[str, Any] = {paths.WHOLE_OUTPUT.name: uri_by_path[path]}
             for field_name in extra_fields:
                 entry[field_name] = it.get(field_name)
             archived.append(entry)
@@ -1414,7 +1413,7 @@ class FlowmeshRuntimeManager:
                 artifact_label="image",
             )
             # Archived image items expose only the artifact ``output`` uri.
-            output_field_parts: tuple[str, ...] = (paths.OUTPUT_FIELD.name,)
+            output_field_parts: tuple[str, ...] = (paths.WHOLE_OUTPUT.name,)
         elif any(isinstance(it.get("embedding_file"), dict) for it in items):
             # One artifact covers a whole slice of embedded rows; fan out
             # to one row-indexed item per row before archiving.
@@ -1430,7 +1429,7 @@ class FlowmeshRuntimeManager:
             )
             output_field_parts = ()
         else:
-            output_field_parts = (paths.OUTPUT_FIELD.name,)
+            output_field_parts = (paths.WHOLE_OUTPUT.name,)
             if output_path is not None:
                 if not isinstance(output_path, str):
                     raise RuntimeError(

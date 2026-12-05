@@ -365,7 +365,7 @@ class _RuntimeGraphBuilderBase:
         if not dotted.is_relative_to(paths.WHOLE_OUTPUT):
             raise ValueError(
                 f"InputOp '{input_name}' field path must start with"
-                f" 'items.output', got '{path}'"
+                f" '{paths.WHOLE_OUTPUT}', got '{path}'"
             )
         if dotted == paths.WHOLE_OUTPUT:
             return list(values)

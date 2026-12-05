@@ -123,7 +123,8 @@ class OpOutput:
         head = f"{consumer} reads '{declared}' from"
         if self.kind is OutputKind.FLATTENED:
             return (
-                f"{head} per-row VLM '{self.node}'; only 'items.output' is supported."
+                f"{head} per-row VLM '{self.node}'; only"
+                f" '{paths.WHOLE_OUTPUT}' is supported."
             )
         noun = (
             "join"
@@ -132,7 +133,7 @@ class OpOutput:
         )
         return (
             f"{head} {noun} '{self.node}';"
-            " only 'items.output' (the whole output) is supported."
+            f" only '{paths.WHOLE_OUTPUT}' (the whole output) is supported."
         )
 
 

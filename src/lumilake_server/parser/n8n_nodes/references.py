@@ -105,7 +105,7 @@ def path_to_label(path: str | None) -> str | None:
         return None
     dotted = paths.DotPath(path.strip())
     if dotted in paths.WHOLE_ITEM_FORMS:
-        return paths.OUTPUT_FIELD.name
+        return paths.WHOLE_OUTPUT.name
     if dotted.is_relative_to(paths.ITEM_JSON):
         dotted = dotted.relative_to(paths.ITEM_JSON)
     elif dotted.is_relative_to(paths.ITEM):

@@ -216,7 +216,7 @@ class _VisionBuilder(_RetrievalBuilder):
         if not image_dotted.is_relative_to(paths.ITEMS):
             raise ValueError(
                 f"Per-row VLM '{llm_op_id}' image path '{image_path}' must"
-                " start with 'items.'"
+                f" start with '{paths.ITEMS}.'"
             )
         image_entry = ColumnPlanEntry(
             kind=PlanKind.STAGE,
@@ -267,7 +267,7 @@ class _VisionBuilder(_RetrievalBuilder):
             ):
                 raise ValueError(
                     f"Column '{c.label}' of consumer '{llm_op_id}' reads"
-                    f" '{c.path}' from '{c.node}'; only 'items.*' paths"
+                    f" '{c.path}' from '{c.node}'; only '{paths.ITEMS}.*' paths"
                     " are supported in a flattened per-row VLM."
                 )
             plan.append(
@@ -393,7 +393,9 @@ class _VisionBuilder(_RetrievalBuilder):
 
         if isinstance(image_source_op, ImageGenerationOp):
             resolved_path = (
-                "items.image" if llm_op.image_path == "images" else llm_op.image_path
+                str(paths.ITEMS.image)
+                if llm_op.image_path == "images"
+                else llm_op.image_path
             )
             embedding_data_spec = ListData(node=image_source_id, path=resolved_path)
             batch_column = Column(

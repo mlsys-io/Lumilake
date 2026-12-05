@@ -64,9 +64,6 @@ class DotPath:
 ITEMS = DotPath("items")
 """The envelope's item list and the root of every declared item read."""
 
-OUTPUT_FIELD = DotPath("output")
-"""An item's rendered text field."""
-
 VALUE_FIELD = DotPath("value")
 """An item's raw returned value field."""
 
@@ -82,7 +79,7 @@ CONTENT_PATH = ITEMS.content
 JSON_PATH = ITEMS.json
 """The path carrying a non-rows API task's result object."""
 
-VALUE_ITEMS = DotPath("value").items
+VALUE_ITEMS = VALUE_FIELD.items
 """The item list inside a python step's value envelope."""
 
 VALUE_WHOLE_OUTPUT = VALUE_ITEMS.output
