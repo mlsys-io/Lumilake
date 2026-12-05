@@ -503,28 +503,6 @@ class SeedEntry(BaseModel):
         """This op's key form with the field it sits in, or ``None`` for none."""
         return key_seed_of(self.op, self.seed, self.rowwise_seed)
 
-    @property
-    def op_seed(self) -> KeySeed | NodeRead | None:
-        """The seed this op declares under its own kind's field."""
-        if self.op == LAMBDA_OP:
-            return self.seed
-        if self.op == CHAT_OP:
-            return self.rowwise_seed
-        return None
-
-    @property
-    def seed_field(self) -> str:
-        """The field this op's kind declares its seed under."""
-        return "seed" if self.op == LAMBDA_OP else "rowwise_seed"
-
-    def bound_for(self, path: str, seed_id: str) -> dict[str, Any]:
-        """The op dict with its own seed field and inputs bound to ``seed_id``."""
-        return {
-            **self.model_dump(by_alias=True, exclude_none=True),
-            self.seed_field: {"node": seed_id, "path": path},
-            "_inputs": [*self.inputs, seed_id],
-        }
-
 
 class YamlSeedOp(SeedEntry):
     """A YAML op entry: it names itself and may hold literal rows."""
@@ -611,7 +589,11 @@ def rewrite_native_keys(
                 native.op,
                 pairing=target.pairing,
             )
-            bound = native.bound_for("items.output", generated["_id"])
+            bound = {
+                **op,
+                field: {"node": generated["_id"], "path": "items.output"},
+                "_inputs": [*native.inputs, generated["_id"]],
+            }
         if generated["_id"] in graph:
             raise ValueError(
                 f"{native.op} '{op_id}' keyed seed generates the id"

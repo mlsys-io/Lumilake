@@ -279,7 +279,7 @@ def check_keyed_seed_duplicates(
         if entry.op == keyed_seed.DATA_OP and isinstance(entry.data, list)
     }
     for entry in entries:
-        keyed = keyed_seed.key_seed_of(entry.op, entry.seed, entry.rowwise_seed)
+        keyed = entry.key_seed()
         if keyed is None:
             continue
         _field, seed = keyed

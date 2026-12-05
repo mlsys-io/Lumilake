@@ -194,6 +194,13 @@ def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     keyed = {**native[chat_id], "rowwise_seed": {"key": {**_KEY, "node": cases_id}}}
     out = rewrite_native_keys({**native, chat_id: keyed}, job_seed=7)
     assert out[f"{chat_id}__seed"]["mode"] == "row"
+    # The rewritten op keeps every key it came with, minus the key form it bound.
+    seed_id = f"{chat_id}__seed"
+    assert out[chat_id] == {
+        **keyed,
+        "rowwise_seed": {"node": seed_id, "path": "items.output"},
+        "_inputs": [*keyed["_inputs"], seed_id],
+    }
     # The graph is built in insertion order, so the seed op comes first.
     assert list(out).index(f"{chat_id}__seed") < list(out).index(chat_id)
     with pytest.raises(ValueError, match="rowwise_seed: node: Field required"):
