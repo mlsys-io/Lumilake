@@ -534,10 +534,6 @@ class S3ProfileData(DataSpecModel):
     encoding: str | None = None
 
 
-class EmptyData(DataSpecModel):
-    """A task that carries no data spec."""
-
-
 ModelTaskData = Annotated[
     ListData | GraphTemplateData | DataFrame,
     Field(union_mode="left_to_right"),
@@ -552,7 +548,7 @@ _PROFILE_DATA: TypeAdapter[SqlProfileData | S3ProfileData] = TypeAdapter(
 def parse_data_spec(task_type: str, value: dict[str, Any]) -> DataSpecModel:
     """The model a serialized ``data_spec`` dict of ``task_type`` carries."""
     if not value:
-        return EmptyData()
+        return DataSpecModel()
     if task_type not in ALL_TASK_TYPES:
         raise ValueError(f"data_spec of unknown task type {task_type!r}")
     try:

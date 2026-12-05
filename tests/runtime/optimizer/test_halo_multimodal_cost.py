@@ -3,8 +3,8 @@ from typing import Any
 import pytest
 
 from lumilake_server.data_specs import (
+    DataSpecModel,
     DataType,
-    EmptyData,
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
@@ -35,7 +35,7 @@ def _op(
         task_type=task_type,
         backend="vllm",
         model=model,
-        data_spec=data_spec or EmptyData(),
+        data_spec=DataSpecModel() if data_spec is None else data_spec,
         inference_spec=inference_spec or {},
     )
 

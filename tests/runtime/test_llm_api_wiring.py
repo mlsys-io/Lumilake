@@ -9,8 +9,8 @@ from support.retrieval import retrieval_op
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import (
+    DataSpecModel,
     DataType,
-    EmptyData,
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
@@ -2321,7 +2321,7 @@ def test_row_fanned_api_nodes_distinguished_by_api_spec_in_dedupe() -> None:
         task_type="inference",
         backend="local",
         model="meta-llama/Llama-3.1-8B-Instruct",
-        data_spec=EmptyData(),
+        data_spec=DataSpecModel(),
         model_spec={},
         inference_spec={},
         dependencies=(row0.node_id,),
