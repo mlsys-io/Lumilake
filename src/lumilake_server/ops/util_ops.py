@@ -228,8 +228,8 @@ class SubmittedFunction:
     (``runtime/python_step.py``).
     """
 
-    def __init__(self, code: str, fn_name: str, params: int = 1) -> None:
-        validate_source(code, fn_name, params)
+    def __init__(self, code: str, fn_name: str, seeded: bool = False) -> None:
+        validate_source(code, fn_name, seeded)
         self.code = code
         self.__name__ = fn_name
 
@@ -439,7 +439,7 @@ class LambdaOp(Op):
         spec = build_lambda_spec(data, f"LambdaOp '{data['_id']}'")
         try:
             fn: Callable[..., Any] = SubmittedFunction(
-                spec.code, spec.fn_name, 1 if spec.seed is None else 2
+                spec.code, spec.fn_name, seeded=spec.seed is not None
             )
         except ValueError as exc:
             raise ValueError(

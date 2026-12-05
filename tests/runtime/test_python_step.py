@@ -423,8 +423,7 @@ def _run_wrapper(
     seeded: bool = False,
 ):
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
-    params = 2 if seeded else 1
-    declared = fn_name or lambda_runtime.validate_source(code, params=params)
+    declared = fn_name or lambda_runtime.validate_source(code, seeded=seeded)
     namespace: dict[str, Any] = {}
     runtime_mount = _materialize_task_runtime()
     exec(

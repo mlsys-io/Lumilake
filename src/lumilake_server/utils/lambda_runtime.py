@@ -328,7 +328,7 @@ def _check_free_names(code: str) -> None:
         )
 
 
-def validate_source(code: str, fn_name: str | None = None, params: int = 1) -> str:
+def validate_source(code: str, fn_name: str | None = None, seeded: bool = False) -> str:
     """Check LambdaOp source without running any of it; return the function name.
 
     Parsing only: a ``def`` runs its decorators, defaults and annotations when
@@ -336,12 +336,14 @@ def validate_source(code: str, fn_name: str | None = None, params: int = 1) -> s
     never executes the code.
 
     ``fn_name`` is the name the LambdaOp declares: the code must define a
-    top-level function of that name taking ``params`` parameters. Imports,
-    constants and helper functions may come before it. Without ``fn_name`` the
-    first top-level function is used. A lambda has no name, so ``fn_name``
-    labels it only. Imports are not restricted here: a standalone task runs in
-    its own container, so the image is the only import boundary.
+    top-level function of that name taking the row tuple, and that row's seed
+    when ``seeded``. Imports, constants and helper functions may come before
+    it. Without ``fn_name`` the first top-level function is used. A lambda has
+    no name, so ``fn_name`` labels it only. Imports are not restricted here: a
+    standalone task runs in its own container, so the image is the only import
+    boundary.
     """
+    params = 2 if seeded else 1
     tree = _parse(code)
     if isinstance(tree, ast.Expression):
         _check_free_names(code)
@@ -443,14 +445,14 @@ def _inline_names() -> frozenset[str]:
 
 
 def materialize(
-    code: str, fn_name: str | None = None, params: int = 1
+    code: str, fn_name: str | None = None, seeded: bool = False
 ) -> Callable[..., Any]:
     """Build the function from validated source in the LambdaOp namespace.
 
-    ``fn_name`` and ``params`` are checked against the source as in
-    ``validate_source``; a seeded LambdaOp declares two.
+    ``fn_name`` and ``seeded`` are checked against the source as in
+    ``validate_source``; a seeded function takes the row and its seed.
     """
-    defined_name = validate_source(code, fn_name, params)
+    defined_name = validate_source(code, fn_name, seeded)
     src = code.strip()
     used = {node.id for node in ast.walk(ast.parse(src)) if isinstance(node, ast.Name)}
     namespace: dict[str, Any] = {

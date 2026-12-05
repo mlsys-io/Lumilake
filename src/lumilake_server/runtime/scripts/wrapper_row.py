@@ -24,7 +24,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     seed_entry = next(
         (entry for entry in _PLAN if entry.get("role") == _SEED_ROLE), None
     )
-    fn = materialize(_USER_CODE, _FN_NAME, 1 if seed_entry is None else 2)
+    fn = materialize(_USER_CODE, _FN_NAME, seeded=seed_entry is not None)
     data = [entry for entry in _PLAN if entry.get("role") != _SEED_ROLE]
     columns = [_column(entry, inputs, decode) for entry in data]
     n = max((len(c) for c in columns), default=1)
