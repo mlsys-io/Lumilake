@@ -216,3 +216,48 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
     rows = server.workflow_dispatches_for_request("req-a")
     assert len(rows) == 1
     assert rows[0].flowmesh_workflow_id == "fm-failed-1"
+
+
+@pytest.mark.asyncio
+async def test_rows_carry_flowmesh_id_as_soon_as_known(
+    server_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row read right after FlowMesh accepts the batch already carries its id."""
+    server = server_factory()
+    runtime_manager = RecordingRuntimeManager()
+    server.runtime_manager = cast(Any, runtime_manager)
+    workflows = [
+        make_workflow(
+            workflow_id="wf-a",
+            request_id="req-a",
+            graph_name="ga",
+            public_graph_name="shared",
+        )
+    ]
+    attach_request_states(server, workflows)
+    batch = make_batch(workflows)
+    seen: list[str | None] = []
+
+    async def _reading_process_batch(
+        selected_batch: Any,
+        batch_id: str,
+        selected_workers: list[str],
+        worker_profiles: dict[str, dict[str, Any]],
+        *,
+        execution_request_id: str,
+        member_request_ids: set[str],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = "fm-1"
+        seen.extend(
+            row.flowmesh_workflow_id
+            for row in server.workflow_dispatches_for_request("req-a")
+        )
+        outputs = {
+            item.workflow_id: {"output": ["value"]} for item in selected_batch.workflows
+        }
+        return outputs, {}
+
+    monkeypatch.setattr(server, "_process_batch", _reading_process_batch)
+    await server._run_batch(["worker-1"], batch)
+    assert seen == ["fm-1"]
