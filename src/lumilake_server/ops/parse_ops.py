@@ -3,7 +3,7 @@
 from typing import Any, Self
 
 from lumilake_server.data_specs import ParseOnFail, ParseSpec
-from lumilake_server.ops.ops import FunctionalOp, Op
+from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 PARSE_OP = "ParseOp"
@@ -15,7 +15,7 @@ def build_parse_spec(fields: dict[str, Any], where: str) -> ParseSpec:
 
 
 @Op.registry.register(PARSE_OP)
-class ParseOp(FunctionalOp):
+class ParseOp(Op):
     """Parse each row's value with ``format`` or ``pattern``."""
 
     spec: ParseSpec

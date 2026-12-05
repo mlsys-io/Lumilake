@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from typing import Any, Self, cast
 
 from lumilake_server.data_specs import Message
-from lumilake_server.ops.ops import FunctionalOp, Op
+from lumilake_server.ops.ops import Op
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 from lumilake_server.utils.utils import check_and_cast_list
 
@@ -20,7 +20,7 @@ class OpMessage:
 
 
 @Op.registry.register("DataOp")
-class DataOp(FunctionalOp):
+class DataOp(Op):
     data: list[str]
 
     def __init__(self, data: list[str]) -> None:
@@ -36,7 +36,7 @@ class DataOp(FunctionalOp):
 
 
 @Op.registry.register("DataRetrievalOp")
-class DataRetrievalOp(FunctionalOp):
+class DataRetrievalOp(Op):
     data_spec: RetrievalSpec
 
     def __init__(
@@ -62,7 +62,7 @@ class DataRetrievalOp(FunctionalOp):
 
 
 @Op.registry.register("MessageOp")
-class MessageOp(FunctionalOp):
+class MessageOp(Op):
     def __init__(self, messages: list[OpMessage]) -> None:
         inputs: list[Op] = []
         message_refs: list[int | str] = []
@@ -133,7 +133,7 @@ def message_data(data: Sequence[Message | OpMessage]) -> MessageOp:
 
 
 @Op.registry.register("InputOp")
-class InputOp(FunctionalOp):
+class InputOp(Op):
     name: str
 
     def __init__(self, name: str) -> None:
@@ -153,7 +153,7 @@ def input_placeholder(name: str) -> InputOp:
 
 
 @Op.registry.register("OutputOp")
-class OutputOp(FunctionalOp):
+class OutputOp(Op):
     name: str
     path: str | None
 

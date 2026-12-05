@@ -37,7 +37,6 @@ from lumilake_server.ops.llm_ops import (
     llm_vision,
 )
 from lumilake_server.ops.ops import (
-    FunctionalOp,
     Op,
     RowShape,
     SingleDtype,
@@ -59,7 +58,6 @@ __all__ = [
     "EmbeddingArtifact",
     "EmbeddingOp",
     "FormatOp",
-    "FunctionalOp",
     "HttpFetchConfig",
     "HttpFetchOp",
     "ImageGenerationOp",

@@ -22,7 +22,7 @@ from lumilake_server.data_specs import (
     ReduceOnFail,
 )
 from lumilake_server.ops.data_ops import DataOp
-from lumilake_server.ops.ops import FunctionalOp, Op, SingleDtype
+from lumilake_server.ops.ops import Op, SingleDtype
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.utils.lambda_runtime import validate_source
 
@@ -213,7 +213,7 @@ class SubmittedFunction:
 
 
 @Op.registry.register("FormatOp")
-class FormatOp(FunctionalOp):
+class FormatOp(Op):
     template: str
     format_paths: dict[str, str]
 
