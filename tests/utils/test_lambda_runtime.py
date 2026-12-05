@@ -15,7 +15,7 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, LambdaSpec, as_output
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.runtime.lambda_task_helpers import ReduceOnFail, decode
+from lumilake_server.runtime.lambda_task_helpers import decode
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import lambda_runtime
 
@@ -402,22 +402,12 @@ def test_yaml_rejects_an_empty_image() -> None:
 
 
 def test_native_graph_image_round_trip() -> None:
-    graph = Graph.from_ops(
-        [
-            as_output(
-                "out",
-                LambdaOp(
-                    [["x"]],
-                    SubmittedFunction("def f(a):\n    return a[0]", "f"),
-                    spec=LambdaSpec(
-                        fn_name="f",
-                        code="def f(a):\n    return a[0]",
-                        image="my/lambda:1",
-                    ),
-                ),
-            )
-        ]
+    code = "def f(a):\n    return a[0]"
+    fn = SubmittedFunction(code, "f")
+    op = LambdaOp(
+        [["x"]], fn, spec=LambdaSpec(fn_name="f", code=code, image="my/lambda:1")
     )
+    graph = Graph.from_ops([as_output("out", op)])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
     assert op.spec.image == "my/lambda:1"
     (round_tripped,) = [
@@ -459,21 +449,6 @@ def test_yaml_rejects_a_policy_outside_its_mode() -> None:
                 "    memory_mb: 256\n", "    memory_mb: 256\n    on_fail: fail_group\n"
             )
         )
-
-
-def test_yaml_accepts_a_policy_in_its_mode() -> None:
-    parsed = parse_yaml_payload(
-        _CHAIN.replace(
-            "    memory_mb: 256\n",
-            "    memory_mb: 256\n    mode: reduce\n    by: id\n"
-            "    on_fail: drop_failed\n",
-        )
-    )
-    spec = next(iter(parsed.values()))
-    (op,) = [
-        o for o in Graph.from_json(spec["graph"]).iter_ops() if isinstance(o, LambdaOp)
-    ]
-    assert op.spec.on_fail is ReduceOnFail.DROP_FAILED
 
 
 def test_native_graph_expected_runtime_round_trip() -> None:

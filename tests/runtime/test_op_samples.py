@@ -7,13 +7,11 @@ from lumilake_server.data_specs import Message
 from lumilake_server.ops import (
     EmbeddingOp,
     ImageGenerationOp,
-    LambdaOp,
-    LambdaSpec,
     LLMChatOp,
     LLMCompletionOp,
     Op,
     OpMessage,
-    _serialize_fn,
+    lambda_op,
 )
 
 _MODEL = "model-a"
@@ -53,11 +51,7 @@ def _echo(rows: tuple[str | list[Message], ...]) -> str:
             EmbeddingOp("text", GenerationConfig(model=_MODEL)), False, id="embedding"
         ),
         pytest.param(
-            LambdaOp(
-                [["a"]],
-                _echo,
-                spec=LambdaSpec(fn_name=_echo.__name__, code=_serialize_fn(_echo)),
-            ),
+            lambda_op([["a"]], _echo),
             False,
             id="lambda",
         ),

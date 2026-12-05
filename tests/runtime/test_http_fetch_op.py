@@ -17,13 +17,11 @@ from lumilake_server.ops import (
     ClassificationConfig,
     ClassificationOp,
     HttpFetchOp,
-    LambdaOp,
-    LambdaSpec,
     LLMChatOp,
     OpMessage,
-    _serialize_fn,
     as_output,
     input_placeholder,
+    lambda_op,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
@@ -238,14 +236,7 @@ def test_chat_message_reads_a_classification_column() -> None:
 def test_chat_message_refuses_a_join() -> None:
     """A join groups its rows, so a message chain refuses it and says how to read it."""
     stock = input_placeholder("Stock")
-    keyed = LambdaOp(
-        [stock],
-        lambda columns: [{"id": "".join(columns[0])}],
-        spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=_serialize_fn(lambda columns: [{"id": "".join(columns[0])}]),
-        ),
-    )
+    keyed = lambda_op([stock], lambda columns: [{"id": "".join(columns[0])}])
     join = JoinOp([keyed], JoinSpec(by=["id"]))
     chat = LLMChatOp(
         [OpMessage(role="user", content=join)],

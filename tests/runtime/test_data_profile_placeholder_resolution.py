@@ -14,12 +14,11 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
     LambdaOp,
-    LambdaSpec,
     LLMChatOp,
     OpMessage,
-    _serialize_fn,
     as_output,
     input_placeholder,
+    lambda_op,
 )
 from lumilake_server.runtime import runtime_graph as rg
 from lumilake_server.runtime.runtime_graph import _default_sql_sampler
@@ -595,14 +594,7 @@ class TestLambdaOpUpstreamSampleValue:
 
     def test_lambda_upstream_without_sample_value_is_rejected(self) -> None:
         stock = input_placeholder("Stock")
-        terms = LambdaOp(
-            [stock],
-            lambda inputs: str(inputs[0]).upper(),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
-            ),
-        )
+        terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
         with pytest.raises(ValueError) as excinfo:
             self._build(terms)
         message = str(excinfo.value)
@@ -612,15 +604,8 @@ class TestLambdaOpUpstreamSampleValue:
 
     def test_lambda_upstream_sample_value_is_used_directly(self) -> None:
         stock = input_placeholder("Stock")
-        terms = LambdaOp(
-            [stock],
-            lambda inputs: str(inputs[0]).upper(),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
-            ),
-            sample_value="K-123",
-        )
+        terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+        terms.sample_value = "K-123"
         node = self._build(terms)
         sample = node.data_spec.model_dump(exclude_none=True)["params"][0]["data"][
             "items"
@@ -629,15 +614,8 @@ class TestLambdaOpUpstreamSampleValue:
 
     def test_lambda_upstream_sample_value_projects_by_path(self) -> None:
         stock = input_placeholder("Stock")
-        terms = LambdaOp(
-            [stock],
-            lambda inputs: str(inputs[0]).upper(),
-            spec=LambdaSpec(
-                fn_name="<lambda>",
-                code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
-            ),
-            sample_value={"key": "K-7", "label": "alpha"},
-        )
+        terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+        terms.sample_value = {"key": "K-7", "label": "alpha"}
         node = self._build(terms, path="items.output.key")
         sample = node.data_spec.model_dump(exclude_none=True)["params"][0]["data"][
             "items"

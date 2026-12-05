@@ -21,7 +21,7 @@ from lumilake_server.ops import (
     MessageOp,
     OpMessage,
     OutputOp,
-    _serialize_fn,
+    serialize_fn,
 )
 
 INPUT_NODE_ID = "Symbols"
@@ -117,7 +117,7 @@ def fused_round_graph(
             rendered_leaves,
             observe,
             spec=LambdaSpec(
-                fn_name=observe.__name__, code=lambda_code or _serialize_fn(observe)
+                fn_name=observe.__name__, code=lambda_code or serialize_fn(observe)
             ),
         )
         observation.id = OBSERVATION_NODE_ID

@@ -21,14 +21,12 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaOp,
-    LambdaSpec,
     LLMChatOp,
     OpMessage,
     PythonMode,
-    _serialize_fn,
     as_output,
     input_placeholder,
+    lambda_op,
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
@@ -467,25 +465,9 @@ def _split_fn(row: tuple[Any, ...]) -> list[dict[str, str]]:
 def _build_list_lambda_output_request(mode: str) -> tuple[RequestInfo, str]:
     stock = input_placeholder("Stock")
     explode = (
-        LambdaOp(
-            [stock],
-            _explode_fn,
-            spec=LambdaSpec(
-                fn_name=_explode_fn.__name__,
-                code=_serialize_fn(_explode_fn),
-                mode=PythonMode.LIST,
-            ),
-        )
+        lambda_op([stock], _explode_fn, mode=PythonMode.LIST)
         if mode == "list"
-        else LambdaOp(
-            [stock],
-            _split_fn,
-            spec=LambdaSpec(
-                fn_name=_split_fn.__name__,
-                code=_serialize_fn(_split_fn),
-                mode=PythonMode.EXPAND,
-            ),
-        )
+        else lambda_op([stock], _split_fn, mode=PythonMode.EXPAND)
     )
     output = as_output("observations", explode)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
@@ -795,14 +777,7 @@ def _build_rowwise_lambda_output_request() -> tuple[RequestInfo, str, str]:
     Returns ``(request_info, lambda_row_id, llm_row_id)``.
     """
     stock = input_placeholder("Stock")
-    shout = LambdaOp(
-        [stock],
-        lambda inputs: str(inputs[0]).upper(),
-        spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
-        ),
-    )
+    shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
     llm = LLMChatOp(
         [OpMessage(role="user", content="Result: {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),

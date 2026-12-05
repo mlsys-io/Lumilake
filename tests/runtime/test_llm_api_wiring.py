@@ -30,9 +30,9 @@ from lumilake_server.ops import (
     LLMChatOp,
     LLMVisionOp,
     OpMessage,
-    _serialize_fn,
     as_output,
     input_placeholder,
+    lambda_op,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
@@ -505,11 +505,7 @@ def test_api_lambda_op_message_input_renders_literal() -> None:
         assert isinstance(greeting, dict)
         return {"name": greeting["name"].upper()}
 
-    shout = LambdaOp(
-        [greeting],
-        _shout,
-        spec=LambdaSpec(fn_name=_shout.__name__, code=_serialize_fn(_shout)),
-    )
+    shout = lambda_op([greeting], _shout)
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(
@@ -540,14 +536,7 @@ def test_api_lambda_over_runtime_output_fails_closed() -> None:
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
     relay = FormatOp("{prior}", prior=local)
-    shout = LambdaOp(
-        [relay],
-        lambda inputs: str(inputs[0]).upper(),
-        spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
-        ),
-    )
+    shout = lambda_op([relay], lambda inputs: str(inputs[0]).upper())
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(
@@ -2306,11 +2295,7 @@ def test_api_lambda_over_multi_row_input_fails_closed() -> None:
         (text,) = inputs
         return str(text)
 
-    lam = LambdaOp(
-        [stock],
-        _shout,
-        spec=LambdaSpec(fn_name=_shout.__name__, code=_serialize_fn(_shout)),
-    )
+    lam = lambda_op([stock], _shout)
     src = LLMChatOp(
         [OpMessage(role="user", content=lam)],
         config=GenerationConfig(

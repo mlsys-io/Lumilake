@@ -9,13 +9,11 @@ from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaOp,
-    LambdaSpec,
     LLMCompletionOp,
     PythonMode,
-    _serialize_fn,
     as_output,
     input_placeholder,
+    lambda_op,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -83,14 +81,7 @@ def test_completion_yaml_uses_string_prompt_and_no_chat_template() -> None:
 
 def test_completion_prompt_from_upstream_lambda_binds_exact_runtime_path() -> None:
     prompt = input_placeholder("Prompt")
-    render = LambdaOp(
-        [prompt],
-        lambda inputs: str(inputs[0]).upper(),
-        spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
-        ),
-    )
+    render = lambda_op([prompt], lambda inputs: str(inputs[0]).upper())
     completion = LLMCompletionOp(
         prompt=render,
         config=GenerationConfig(model="Qwen/Qwen3-8B"),
@@ -113,14 +104,10 @@ def test_completion_prompt_from_upstream_lambda_binds_exact_runtime_path() -> No
 
 def test_completion_prompt_from_list_mode_lambda_skips_message_inference() -> None:
     prompt = input_placeholder("Prompt")
-    render = LambdaOp(
+    render = lambda_op(
         [prompt],
         lambda inputs: [f"{value}?" for value in inputs[0]],
-        spec=LambdaSpec(
-            fn_name="<lambda>",
-            code=_serialize_fn(lambda inputs: [f"{value}?" for value in inputs[0]]),
-            mode=PythonMode.LIST,
-        ),
+        mode=PythonMode.LIST,
     )
     completion = LLMCompletionOp(
         prompt=render,

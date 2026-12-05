@@ -46,9 +46,9 @@ from lumilake_server.ops.util_ops import (
     FormatOp,
     LambdaOp,
     LambdaSpec,
-    _serialize_fn,
     format_op,
     lambda_op,
+    serialize_fn,
 )
 
 __all__ = [
@@ -89,10 +89,10 @@ __all__ = [
     "image_generation",
     "input_placeholder",
     "lambda_op",
-    "_serialize_fn",
     "llm_chat",
     "llm_completion",
     "llm_vision",
     "message_data",
     "parse_op",
+    "serialize_fn",
 ]

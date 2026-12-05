@@ -63,7 +63,7 @@ class LambdaEntry(BaseModel):
     parser-owned ``clears_markers`` is not one of them.
     """
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(extra="forbid")
 
     fn_name: StrictStr
     code: StrictStr = Field(
@@ -156,7 +156,7 @@ class LambdaSpec(LambdaEntry):
     """A serialized `LambdaOp`, with the parser-owned marker flag and the op's own
     serialized keys, which a user entry cannot carry."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     clears_markers: StrictBool = Field(
         default=False,
@@ -173,7 +173,7 @@ def build_lambda_spec(
     return validate_fields(LambdaSpec, fields, where, names)
 
 
-def _serialize_fn(fn: Callable[..., Any]) -> str:
+def serialize_fn(fn: Callable[..., Any]) -> str:
     """The source of a Python-authored Lambda, with its closure values inlined."""
     fn_serialized = (
         dill.source.getsource(fn)
@@ -342,6 +342,13 @@ class LambdaOp(Op):
         )
 
 
-def lambda_op(inputs: list[list[str] | Op], fn: RowLambdaFn) -> LambdaOp:
-    spec = LambdaSpec(fn_name=fn.__name__, code=_serialize_fn(fn))
-    return LambdaOp(inputs, fn, spec=spec)
+def lambda_op(
+    inputs: list[list[str] | Op],
+    fn: Callable[..., Any],
+    mode: PythonMode = PythonMode.ROW,
+) -> LambdaOp:
+    return LambdaOp(
+        inputs,
+        fn,
+        spec=LambdaSpec(fn_name=fn.__name__, code=serialize_fn(fn), mode=mode),
+    )

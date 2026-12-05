@@ -23,11 +23,9 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaOp,
-    LambdaSpec,
-    _serialize_fn,
     as_output,
     input_placeholder,
+    lambda_op,
 )
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
@@ -383,14 +381,7 @@ def test_halo_dp_places_generated_python_steps_on_the_advertising_worker() -> No
     steps = [
         as_output(
             f"out{i}",
-            LambdaOp(
-                [stock],
-                lambda inputs: str(inputs[0]),
-                spec=LambdaSpec(
-                    fn_name="<lambda>",
-                    code=_serialize_fn(lambda inputs: str(inputs[0])),
-                ),
-            ),
+            lambda_op([stock], lambda inputs: str(inputs[0])),
         )
         for i in range(4)
     ]
