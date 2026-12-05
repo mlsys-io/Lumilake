@@ -53,11 +53,15 @@ def _on_an_api_backend(payload: dict[str, Any]) -> None:
     )
 
 
-@pytest.mark.parametrize("mutate", [lambda payload: None, _on_an_api_backend])
+@pytest.mark.parametrize(
+    "mutate, task_type",
+    [(lambda payload: None, "inference"), (_on_an_api_backend, "api")],
+)
 def test_rowwise_seed_lowers_to_task_seeds(
-    mutate: Callable[[dict[str, Any]], None],
+    mutate: Callable[[dict[str, Any]], None], task_type: str
 ) -> None:
     node = _build(mutate)
+    assert node.task_type == task_type
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
         "node": next(dep for dep in node.dependencies if "Seeds" in dep),
         "path": "value.items.output",
