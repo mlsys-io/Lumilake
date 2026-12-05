@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from flowmesh.models.result import PythonResult
 from support.retrieval import retrieval_op
+from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -261,9 +262,7 @@ outputs:
   - name: lowercased
     ref: "Lowercase"
 """
-    spec = parse_yaml_payload(payload)["lambda-output"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    graph = RuntimeGraphBuilder().build(compiled)
+    graph = build_runtime_graph_from_yaml(payload)
     assert len(_python_nodes(graph)) == 1
 
 

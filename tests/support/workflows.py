@@ -22,6 +22,11 @@ def compile_n8n(payload: dict, name: str) -> CompiledGraph:
     return compile_spec(parse_n8n_payload(payload)[name])
 
 
+def compile_all(graph_specs: dict[str, dict[str, Any]]) -> dict[str, CompiledGraph]:
+    """Compile every parsed graph spec, keyed by name."""
+    return {name: compile_spec(spec) for name, spec in graph_specs.items()}
+
+
 def build_runtime_graph(compiled: CompiledGraph) -> RuntimeGraph:
     """Build the runtime graph of a compiled graph."""
     return RuntimeGraphBuilder().build(compiled)

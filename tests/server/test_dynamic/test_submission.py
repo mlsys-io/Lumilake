@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from flowmesh.models.result import ResultEnvelope
 from lumid_hooks import PrincipalContext, ResourceRef
 from support.hooks import AllowAllPermissions
+from support.workflows import compile_all
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import envs
@@ -172,12 +173,7 @@ class _FakeRuntimeServer:
 
     def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         self.parse_query_calls.append(graph_specs)
-        from lumilake_server.graphs import Graph
-
-        return {
-            name: Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-            for name, spec in graph_specs.items()
-        }
+        return compile_all(graph_specs)
 
     async def execute(
         self,

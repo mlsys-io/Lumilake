@@ -9,11 +9,11 @@ import copy
 from typing import Any
 
 import pytest
+from support.workflows import compile_n8n
 
 from lumilake import envs
 from lumilake_hook import DataProfileCostEstimate
-from lumilake_server.graphs.graph import CompiledGraph, Graph
-from lumilake_server.parser.n8n import parse_n8n_payload
+from lumilake_server.graphs.graph import CompiledGraph
 from lumilake_server.runtime.data_profile_utils import (
     DataProfileSource,
     collect_data_profile,
@@ -97,8 +97,7 @@ def _parse_slices(
                 }
             ]
         }
-        spec = parse_n8n_payload(payload)[name]
-        graphs[name] = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+        graphs[name] = compile_n8n(payload, name)
         slices[name] = WorkflowSliceMeta(
             public_graph_name="g0",
             slice_index=idx,

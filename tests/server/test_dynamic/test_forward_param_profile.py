@@ -3,12 +3,12 @@
 from typing import Any
 
 import pytest
+from support.workflows import compile_all
 
 from lumilake import envs
 from lumilake_hook import DataProfileCostEstimate
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import forward_refs
-from lumilake_server.graphs import Graph
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _chunk_inputs,
@@ -116,11 +116,7 @@ def _build_child_submission(
             idx=0,
         )
         slice_start += slice_length
-    graphs = {
-        name: Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-        for name, spec in graph_specs.items()
-    }
-    return graphs, workflow_slices
+    return compile_all(graph_specs), workflow_slices
 
 
 def test_forwarded_sql_param_resolves_from_round_input() -> None:
