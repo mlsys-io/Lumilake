@@ -52,6 +52,7 @@ from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     DataFrame,
     ListData,
+    NodeRead,
     PythonData,
     RetrievalData,
 )
@@ -834,7 +835,7 @@ class FlowmeshRuntimeManager:
                 if row.task_id not in pending_task_ids or row.status is None:
                     continue
                 task_status[row.task_id] = row.status
-                if row.status == "FAILED":
+                if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
             cursor = page.next_cursor
             if not page.has_more:
@@ -884,7 +885,7 @@ class FlowmeshRuntimeManager:
     ) -> None:
         """Mark a batch as pending (not yet started)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "PENDING"
+        self._batch_status[batch_key] = BatchStatus.PENDING
         self._batch_metadata[batch_key] = {
             "total_nodes": total_nodes,
             "output_nodes": output_nodes,
@@ -897,7 +898,7 @@ class FlowmeshRuntimeManager:
     def mark_batch_running(self, request_id: str, batch_id: str) -> None:
         """Mark a batch as running (started processing)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "RUNNING"
+        self._batch_status[batch_key] = BatchStatus.RUNNING
         metadata = self._batch_metadata.setdefault(
             batch_key,
             {
@@ -916,7 +917,7 @@ class FlowmeshRuntimeManager:
     def mark_batch_completed(self, request_id: str, batch_id: str) -> None:
         """Mark a batch as completed (all tasks finished successfully)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "COMPLETED"
+        self._batch_status[batch_key] = BatchStatus.COMPLETED
         metadata = self._batch_metadata.setdefault(
             batch_key,
             {
@@ -936,7 +937,7 @@ class FlowmeshRuntimeManager:
     def mark_batch_failed(self, request_id: str, batch_id: str) -> None:
         """Mark a batch as failed (one or more tasks failed)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "FAILED"
+        self._batch_status[batch_key] = BatchStatus.FAILED
         metadata = self._batch_metadata.setdefault(
             batch_key,
             {
@@ -987,7 +988,7 @@ class FlowmeshRuntimeManager:
         completed_batches_elapsed = 0.0
 
         for batch_key in batch_keys:
-            status = self._batch_status.get(batch_key, "PENDING")
+            status = self._batch_status.get(batch_key, BatchStatus.PENDING)
             metadata = self._batch_metadata.get(batch_key, {})
 
             flowmesh_nodes = _as_non_negative_int(metadata.get("flowmesh_nodes"))
@@ -998,11 +999,11 @@ class FlowmeshRuntimeManager:
             flowmesh_nodes_overall += flowmesh_nodes
 
             # Count batch statuses
-            if status == "COMPLETED":
+            if status is BatchStatus.COMPLETED:
                 completed_count += 1
-            elif status == "RUNNING":
+            elif status is BatchStatus.RUNNING:
                 running_count += 1
-            elif status == "FAILED":
+            elif status is BatchStatus.FAILED:
                 failed_count += 1
             else:  # PENDING
                 pending_count += 1
@@ -1011,8 +1012,8 @@ class FlowmeshRuntimeManager:
             # Add elapsed time if batch has started
             if start_time is not None:
                 if isinstance(end_time, (int, float)) and status in {
-                    "COMPLETED",
-                    "FAILED",
+                    BatchStatus.COMPLETED,
+                    BatchStatus.FAILED,
                 }:
                     elapsed = end_time - start_time
                 else:
@@ -1020,7 +1021,7 @@ class FlowmeshRuntimeManager:
                 if elapsed < 0:
                     elapsed = 0.0
                 elapsed_time = round(elapsed, 1)
-                if status == "COMPLETED":
+                if status is BatchStatus.COMPLETED:
                     completed_batches_elapsed += elapsed
 
             # Add detailed node stats for execution tasks
@@ -2750,7 +2751,9 @@ class FlowmeshRuntimeManager:
             start, end = partitions[shard_idx]
             if end <= start:
                 continue
-            merge_items.append({"node": shard_name, "path": "items.output"})
+            merge_items.append(
+                NodeRead(node=shard_name, path="items.output").model_dump()
+            )
 
         merge_spec: dict[str, Any] = {
             "taskType": "echo",
@@ -3039,10 +3042,10 @@ class FlowmeshRuntimeManager:
             for source_idx in range(start, end):
                 resolved_idx = 0 if dep_total == 1 else source_idx
                 items.append(
-                    {
-                        "node": dep_id,
-                        "path": f"{prefix}items[{resolved_idx}]{suffix}",
-                    }
+                    NodeRead(
+                        node=dep_id,
+                        path=f"{prefix}items[{resolved_idx}]{suffix}",
+                    ).model_dump()
                 )
             column.pop("node", None)
             column.pop("path", None)

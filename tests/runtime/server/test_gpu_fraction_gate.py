@@ -1,4 +1,3 @@
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +8,8 @@ from lumilake_hook import GpuDevice
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
-_OP = replace(
-    make_runtime_op("n"), model_spec={"vllm": {"gpu_memory_utilization": 0.8}}
+_OP = make_runtime_op("n").model_copy(
+    update={"model_spec": {"vllm": {"gpu_memory_utilization": 0.8}}}
 )
 _FRACS = {"gpu-small": 0.1, "gpu-big": 0.8}
 

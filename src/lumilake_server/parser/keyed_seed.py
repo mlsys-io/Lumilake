@@ -5,18 +5,21 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    TypeAdapter,
+    ValidationError,
+)
 
 from lumilake_server.common import GenerationConfig
-from lumilake_server.data_specs import PythonMode
-from lumilake_server.ops.llm_ops import RowwiseSeed, check_rowwise_seed
-from lumilake_server.ops.seed_spec import (
-    ColumnSeed,
-    KeySeed,
-    Pairing,
-)
-from lumilake_server.ops.spec_validation import validate_fields
-from lumilake_server.ops.util_ops import UNDECODED_COLUMN_KEY
+from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode
+from lumilake_server.ops.llm_ops import check_rowwise_seed
+from lumilake_server.ops.spec_validation import validate_fields, validate_union
+from lumilake_server.ops.util_ops import SEED_STEP_KEY, UNDECODED_COLUMN_KEY
 from lumilake_server.parser.common import make_id
 from lumilake_server.runtime import scripts
 
@@ -27,6 +30,16 @@ SAMPLE_FN_NAME = "samples_for_row"
 SAMPLE_SEED_LABEL = "__seed"
 _OUTPUT = "output"
 SEED_MODULUS = 2**31
+
+LAMBDA_OP = "LambdaOp"
+CHAT_OP = "LLMChatOp"
+SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
+"""The op kinds a key form fits, and the field each carries it in."""
+DATA_OP = "DataOp"
+INPUT_OP = "InputOp"
+
+_SEED_FORM: TypeAdapter[NodeRead | KeySeed] = TypeAdapter(NodeRead | KeySeed)
+"""A seed in either form: a column read, or a key that derives it per row."""
 
 
 def keyed_seed(
@@ -49,11 +62,9 @@ def read_key_seed(op_id: str, op_kind: str, field: str, entry: Any) -> KeySeed:
 
 def read_seed_spec(
     op_id: str, op_kind: str, field: str, entry: Any
-) -> ColumnSeed | KeySeed:
+) -> NodeRead | KeySeed:
     """One op entry's seed in either form, naming the op and field in the error."""
-    if isinstance(entry, dict) and "key" in entry:
-        return read_key_seed(op_id, op_kind, field, entry)
-    return validate_fields(ColumnSeed, entry, f"{op_kind} '{op_id}' {field}")
+    return validate_union(_SEED_FORM, entry, f"{op_kind} '{op_id}' {field}")
 
 
 class NodeColumn(BaseModel):
@@ -64,47 +75,6 @@ class NodeColumn(BaseModel):
     label: str
     node: str
     path: str | None = None
-
-
-class NativeOp(BaseModel):
-    """The native fields this pass reads; every other field passes through.
-
-    A native payload reaches this pass before any op model validates it, so a
-    missing ``_op`` or a non-mapping ``config`` is read leniently here and left
-    for the graph builder to refuse.
-    """
-
-    model_config = ConfigDict(extra="allow")
-
-    kind: str = Field(default="", alias="_op")
-    inputs: list[str] = Field(default_factory=list, alias="_inputs")
-    config: dict[str, Any] | str | None = None
-    rowwise_template: str | None = None
-    rowwise_columns: list[Any] | None = None
-    rowwise_seed: dict[str, Any] | None = None
-    seed: dict[str, Any] | None = None
-
-    @property
-    def op_seed(self) -> dict[str, Any] | None:
-        """The seed this op declares under its own kind's field."""
-        if self.kind == "LambdaOp":
-            return self.seed
-        if self.kind == "LLMChatOp":
-            return self.rowwise_seed
-        return None
-
-    def bound_for(self, path: str, seed_id: str) -> dict[str, Any]:
-        """The op dict with its own seed field and inputs bound to ``seed_id``."""
-        return {
-            **self.model_dump(by_alias=True, exclude_none=True),
-            self.seed_field: {"node": seed_id, "path": path},
-            "_inputs": [*self.inputs, seed_id],
-        }
-
-    @property
-    def seed_field(self) -> str:
-        """The field this op's kind declares its seed under."""
-        return "seed" if self.kind == "LambdaOp" else "rowwise_seed"
 
 
 _SAMPLE_COLUMNS: TypeAdapter[list[NodeColumn]] = TypeAdapter(list[NodeColumn])
@@ -137,9 +107,6 @@ def read_sample_columns(op_id: str, columns: Any) -> list[NodeColumn]:
     return validated
 
 
-# Generated task source lives in lumilake_server.runtime.scripts.
-
-
 def key_parts(path: str) -> list[str]:
     """The field names a key path drills below ``items``."""
     if not path:
@@ -152,7 +119,7 @@ def key_parts(path: str) -> list[str]:
     return parts
 
 
-def key_cells(values: list[str], parts: list[str]) -> list[Any]:
+def key_cells(values: list[Any], parts: list[str]) -> list[Any]:
     """The key each row of a literal or forwarded key column carries."""
     return [_decode_cell(value, parts) for value in values]
 
@@ -192,6 +159,33 @@ def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: Pairing) ->
                 " same key should draw the same seed"
             )
         seen[identity] = index
+
+
+def check_native_key_duplicates(
+    graph: dict[str, dict[str, Any]], inputs: dict[str, list[str]]
+) -> None:
+    """Refuse a repeated key over a native graph's whole input set, before slicing."""
+    native_ops = {op_id: NativeSeedOp.model_validate(op) for op_id, op in graph.items()}
+    producers: dict[str, list[Any]] = {}
+    for op_id, native in native_ops.items():
+        if native.op == INPUT_OP and native.name is not None:
+            producers[op_id] = inputs.get(native.name, [])
+        elif native.op == DATA_OP and native.data is not None:
+            producers[op_id] = native.data
+    for op_id, native in native_ops.items():
+        keyed = native.key_seed()
+        if keyed is None or native.op is None:
+            continue
+        _field, spec = keyed
+        values = producers.get(spec.key.node)
+        if values is None:
+            continue
+        check_unique(
+            op_id,
+            native.op,
+            key_cells(values, key_parts(spec.key.path)),
+            spec.pairing,
+        )
 
 
 def seed_op_id(chat_op_id: str, scope: str | None = None) -> str:
@@ -239,7 +233,11 @@ def seed_source(
 
 
 def _seed_message(message: str) -> str:
-    """One runtime message with its value placeholder appended."""
+    """One runtime message with its value placeholder appended.
+
+    The rendered source interpolates it with ``%``, so a literal ``%`` in the
+    message is escaped for that interpolation.
+    """
     return message.replace("%", "%%") + " %s"
 
 
@@ -272,7 +270,7 @@ def key_target(
     """The key form's column, pairing and samples per row, checked for this op."""
     column = spec.key
     samples = 1
-    if op_kind != "LambdaOp":
+    if op_kind == CHAT_OP:
         if config is None:
             config = {}
         elif not isinstance(config, dict):
@@ -282,7 +280,7 @@ def key_target(
         except TypeError as exc:
             raise ValueError(f"{op_kind} '{op_id}' config is not valid: {exc}") from exc
         check_rowwise_seed(
-            RowwiseSeed(column.node, column.path),
+            column,
             rowwise_template,
             generation_config,
             op_id,
@@ -305,7 +303,7 @@ def seed_op(
     """The row-mode ``LambdaOp`` that returns each row's seed from its key."""
     return {
         "_id": seed_op_id(op_id, scope),
-        "_op": "LambdaOp",
+        "_op": LAMBDA_OP,
         "_max_iter": None,
         "_inputs": [key_node],
         "fn_name": SEED_FN_NAME,
@@ -318,6 +316,7 @@ def seed_op(
             pairing is Pairing.SHARED,
         ),
         "mode": PythonMode.ROW,
+        SEED_STEP_KEY: True,
     }
 
 
@@ -412,7 +411,7 @@ def rewire_sample_fan_out(
 ) -> dict[str, Any]:
     """Point a chat op's columns and seed at a fan-out over its rows, one per sample."""
     op_id = spec.op_id
-    bound = NativeOp.model_validate(op)
+    bound = NativeSeedOp.model_validate(op)
     columns = read_sample_columns(op_id, bound.rowwise_columns)
     fan_out_inputs = _fan_out_inputs(columns)
     whole_nodes = [column.node for column in columns if not _column_parts(column.path)]
@@ -472,30 +471,115 @@ def _fan_out_inputs(columns: list[NodeColumn]) -> list[str]:
     return node_ids
 
 
+class SeedEntry(BaseModel):
+    """The fields of one op entry a keyed-seed check and rewrite read.
+
+    A YAML entry writes ``id`` and ``op``; a native entry writes ``_op`` and
+    an InputOp its ``name``. The base reads every field a check or a rewrite
+    needs from either form; each door subclasses it to tighten the fields only
+    its own entries must satisfy (see ``YamlSeedOp`` and
+    ``NativeSeedOp``). ``config`` and ``rowwise_template`` stay as written:
+    ``key_target`` names the op in their errors, which a field-level
+    validation would not. A seed is the key form or a column read, which
+    Pydantic tells apart by its fields.
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: StrictStr | None = None
+    op: StrictStr | None = Field(
+        default=None, validation_alias=AliasChoices("op", "_op")
+    )
+    name: StrictStr | None = None
+    data: Any = None
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    rowwise_template: Any = None
+    rowwise_columns: list[Any] | None = None
+    config: Any = {}
+    seed: KeySeed | NodeRead | None = None
+    rowwise_seed: KeySeed | NodeRead | None = None
+
+    def key_seed(self) -> tuple[str, KeySeed] | None:
+        """This op's key form with the field it sits in, or ``None`` for none."""
+        return key_seed_of(self.op, self.seed, self.rowwise_seed)
+
+    @property
+    def op_seed(self) -> KeySeed | NodeRead | None:
+        """The seed this op declares under its own kind's field."""
+        if self.op == LAMBDA_OP:
+            return self.seed
+        if self.op == CHAT_OP:
+            return self.rowwise_seed
+        return None
+
+    @property
+    def seed_field(self) -> str:
+        """The field this op's kind declares its seed under."""
+        return "seed" if self.op == LAMBDA_OP else "rowwise_seed"
+
+    def bound_for(self, path: str, seed_id: str) -> dict[str, Any]:
+        """The op dict with its own seed field and inputs bound to ``seed_id``."""
+        return {
+            **self.model_dump(by_alias=True, exclude_none=True),
+            self.seed_field: {"node": seed_id, "path": path},
+            "_inputs": [*self.inputs, seed_id],
+        }
+
+
+class YamlSeedOp(SeedEntry):
+    """A YAML op entry: it names itself and may hold literal rows."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: StrictStr
+    op: StrictStr
+
+
+class NativeSeedOp(SeedEntry):
+    """A native op entry: a ``DataOp``'s ``data`` is its list of rows."""
+
+    data: list[Any] | None = None
+
+
+def key_seed_of(
+    op: str | None,
+    seed: KeySeed | NodeRead | None,
+    rowwise_seed: KeySeed | NodeRead | None,
+) -> tuple[str, KeySeed] | None:
+    """The key form one op entry carries in its seed field, or ``None`` for none.
+
+    A LambdaOp keeps its seed in ``seed`` and a chat op in ``rowwise_seed``;
+    either field holds a column read when the entry is not a key form.
+    """
+    field = SEED_FIELDS.get(op) if op is not None else None
+    if field is None:
+        return None
+    carried = seed if field == "seed" else rowwise_seed
+    return (field, carried) if isinstance(carried, KeySeed) else None
+
+
 def rewrite_native_keys(
     graph: dict[str, dict[str, Any]], *, job_seed: int
 ) -> dict[str, dict[str, Any]]:
     """Rewrite every key-form seed of a native graph in place."""
     rewritten: dict[str, dict[str, Any]] = {}
     for op_id, op in graph.items():
-        entry = NativeOp.model_validate(op)
-        op_kind = entry.kind
-        field = entry.seed_field
-        seed = entry.op_seed
-        if seed is None or "key" not in seed:
+        native = NativeSeedOp.model_validate(op)
+        keyed = native.key_seed()
+        if keyed is None or native.op is None:
             rewritten[op_id] = op
             continue
-        spec = read_key_seed(op_id, op_kind, field, seed)
+        field, spec = keyed
         target = key_target(
             op_id,
             spec,
-            op_kind,
-            entry.rowwise_template,
-            entry.config,
+            native.op,
+            native.rowwise_template,
+            native.config,
         )
-        if target.node not in entry.inputs:
+        if target.node not in native.inputs:
             raise ValueError(
-                f"{op_kind} '{op_id}' seed reads '{target.node}', which is not listed"
+                f"{native.op} '{op_id}' seed reads '{target.node}', which is not listed"
                 " in the op's inputs; add it there so the seed's producer is built"
                 " before it"
             )
@@ -505,7 +589,7 @@ def rewrite_native_keys(
                 bound,
                 FanOut(
                     op_id=op_id,
-                    op_kind=op_kind,
+                    op_kind=native.op,
                     key_node=target.node,
                     key_path=target.path,
                     samples=target.samples,
@@ -524,15 +608,15 @@ def rewrite_native_keys(
                 target.path,
                 job_seed,
                 None,
-                op_kind,
+                native.op,
                 pairing=target.pairing,
             )
-            bound = entry.bound_for("items.output", generated["_id"])
+            bound = native.bound_for("items.output", generated["_id"])
         if generated["_id"] in graph:
             raise ValueError(
-                f"{op_kind} '{op_id}' keyed seed generates the id '{generated['_id']}',"
-                " which the graph already holds; rename that op so the generated row"
-                " function has its own id"
+                f"{native.op} '{op_id}' keyed seed generates the id"
+                f" '{generated['_id']}', which the graph already holds; rename that op"
+                " so the generated row function has its own id"
             )
         rewritten[generated["_id"]] = generated
         rewritten[op_id] = bound

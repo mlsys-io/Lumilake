@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PythonData
+from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PlanKind, PythonData
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import join_step, python_step
@@ -142,7 +142,7 @@ outputs:
         node for node in runtime.nodes.values() if "Summary_" in node.node_id
     )
     (entry,) = summary.data_spec.plan
-    assert entry == ColumnPlanEntry(kind="stage", node=merge.node_id)
+    assert entry == ColumnPlanEntry(kind=PlanKind.STAGE, node=merge.node_id)
     assert summary.dependencies == (merge.node_id,)
     assert runtime.output_node_map == {merge.node_id: "merged"}
     assert runtime.output_paths[merge.node_id] == "items.output"
@@ -269,7 +269,7 @@ def test_join_reads_a_workflow_input_as_its_first_column(tmp_path: Path) -> None
 
 
 def test_join_refuses_an_empty_key_or_one_that_is_not_a_field_name() -> None:
-    for by, match in [("[]", "requires 'by'"), ("[case_id, 3]", "dotted field")]:
+    for by, match in [("[]", "dotted field name"), ("[case_id, 3]", "dotted field")]:
         with pytest.raises(ValueError, match=f"Merge.*{match}"):
             _join_node(f"  - {{id: Merge, op: JoinOp, inputs: [State], by: {by}}}\n")
 

@@ -35,7 +35,6 @@ from flowmesh.exceptions import (
     FlowMeshConnectionError,
     NotFoundError,
 )
-from flowmesh.models.common import LogEvent
 from flowmesh.models.result import (
     AnyExecutorResult,
     APIResult,
@@ -60,15 +59,22 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake import envs
+from lumilake import (
+    JobWorkflowInfo,
+    LogEntry,
+    LogEvent,
+    LogQueryResponse,
+    WorkflowUsage,
+    envs,
+)
 from lumilake.log import Logger, init_child_logger, set_trace_id
 from lumilake_hook import DataProfileResultRow, ResourceAction, ResourceKind, UsageRow
+from lumilake_server.common import ApiConfig
 from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData, PythonMode
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import (
     STOP,
     DriverProtocolError,
-    StopPlan,
     SubgraphPlan,
     build_round,
     compute_observation,
@@ -83,7 +89,7 @@ from lumilake_server.dynamic.driver import (
     validate_plan_text,
     walk_archived_items,
 )
-from lumilake_server.dynamic.spec import DriverApi, DynamicSpec
+from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
     DriverTemplate,
     archive_result_items,
@@ -103,17 +109,21 @@ from lumilake_server.hooks.security import (
     run_submission_guards,
 )
 from lumilake_server.ops.router_ops import expand_routers
-from lumilake_server.ops.util_ops import CLEARS_KEY
+from lumilake_server.ops.util_ops import CLEARS_KEY, SEED_STEP_KEY
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.common import read_workflow_seed
-from lumilake_server.parser.keyed_seed import SAMPLE_FN_NAME, rewrite_native_keys
+from lumilake_server.parser.keyed_seed import (
+    SAMPLE_FN_NAME,
+    check_native_key_duplicates,
+    rewrite_native_keys,
+)
 from lumilake_server.parser.yaml_parser import check_keyed_seed_duplicates
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
-    JOB_STATUS_DESCRIPTION,
-    JOB_STATUS_VALUES,
     TERMINAL_JOB_STATUSES,
+    JobListItem,
     JobRecord,
+    JobRefPayload,
     JobStatus,
 )
 from lumilake_server.runtime import python_step
@@ -138,13 +148,14 @@ from lumilake_server.runtime.runtime_graph import (
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import DBLocation, IOLocation, S3Location
+from lumilake_server.schemas.io import DBLocation, IOLocation, LocationType, S3Location
+from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.schemas.progress import (
     JobProgress,
     ProgressDetails,
     ProgressStep,
-    WorkflowUsage,
 )
+from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.data_profile_offload import (
     build_request_data_profile_tasks,
     data_profile_registry,
@@ -417,10 +428,13 @@ def _refuse_repeated_seed_keys(
     workflow_format: str, workflow_payload: Any, inputs: dict[str, list[str]]
 ) -> None:
     """Refuse a repeated seed key before slicing splits the input set."""
-    if workflow_format != "yaml" or not isinstance(workflow_payload, dict):
+    if not isinstance(workflow_payload, dict):
         return
     try:
-        check_keyed_seed_duplicates(workflow_payload, inputs)
+        if workflow_format == "yaml":
+            check_keyed_seed_duplicates(workflow_payload, inputs)
+        elif workflow_format == "native":
+            check_native_key_duplicates(_native_graph_ops(workflow_payload), inputs)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -527,6 +541,7 @@ def _dispatch_workflow_to_graph_specs(
     idx: int,
     parser_scope: str | None = None,
     cleared_ids: Collection[str] = (),
+    seed_step_allowed: bool = False,
 ) -> None:
     """Parse one workflow slice and merge it into ``graph_specs`` in place.
 
@@ -614,7 +629,18 @@ def _dispatch_workflow_to_graph_specs(
         )
     graph_payload = _native_graph_ops(workflow_payload)
     for op_id, op in graph_payload.items():
-        if not isinstance(op, dict) or CLEARS_KEY not in op:
+        if not isinstance(op, dict):
+            continue
+        if SEED_STEP_KEY in op and not seed_step_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"native op '{op_id}' of the graph at index {idx} declares"
+                    f" '{SEED_STEP_KEY}', which a key form's lowering sets and is not"
+                    " a workflow field"
+                ),
+            )
+        if CLEARS_KEY not in op:
             continue
         if op_id not in cleared_ids:
             raise HTTPException(
@@ -674,48 +700,7 @@ def _submitted_job_seed(
     return seeds.pop() if seeds else 0
 
 
-class JobSubmitPayload(BaseModel):
-    job_id: str = Field(description="Job identifier.")
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-
-
-class JobSubmitResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobSubmitPayload = Field(description="Job submission payload.")
-
-
-class JobStatusPayload(BaseModel):
-    job_id: str = Field(description="Job identifier.")
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-    submitted_at: dt.datetime = Field(description="Submission timestamp.")
-    started_at: dt.datetime | None = Field(default=None, description="Start timestamp.")
-    finished_at: dt.datetime | None = Field(
-        default=None, description="Finish timestamp."
-    )
-    optimization_seconds: float | None = Field(
-        default=None,
-        description="Accumulated optimizer scheduling time in seconds.",
-    )
-    selection_seconds: float | None = Field(
-        default=None,
-        description=(
-            "Accumulated job-manager batch-selection time in seconds, excluding"
-            " the substep reported in clustering_seconds."
-        ),
-    )
-    clustering_seconds: float | None = Field(
-        default=None,
-        description=(
-            "Accumulated time in seconds spent in the policy's batch selection"
-            " when no candidate is starved, and in the starvation path's"
-            " affinity clustering when one is, attributed to this request as"
-            " its share of the batches it participated in."
-        ),
-    )
-    error: str | None = Field(
-        default=None,
-        description="Error message, if any.",
-    )
+class JobStatusPayload(JobListItem):
     parent_job_id: str | None = Field(
         default=None,
         description=(
@@ -736,23 +721,6 @@ class JobStatusPayload(BaseModel):
     )
 
 
-class JobStatusResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobStatusPayload = Field(description="Job status payload.")
-
-
-class JobListItem(BaseModel):
-    job_id: str
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-    submitted_at: dt.datetime
-    started_at: dt.datetime | None = None
-    finished_at: dt.datetime | None = None
-    optimization_seconds: float | None = None
-    selection_seconds: float | None = None
-    clustering_seconds: float | None = None
-    error: str | None = None
-
-
 class JobListPayload(BaseModel):
     items: list[JobListItem]
     page: int
@@ -761,19 +729,9 @@ class JobListPayload(BaseModel):
     total_pages: int
 
 
-class JobListResponse(BaseModel):
-    ok: bool
-    data: JobListPayload
-
-
 class JobProgressPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     progress: JobProgress = Field(description="Progress payload.")
-
-
-class JobProgressResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobProgressPayload = Field(description="Progress payload.")
 
 
 class JobResultPayload(BaseModel):
@@ -781,29 +739,9 @@ class JobResultPayload(BaseModel):
     result: LumilakeResponse = Field(description="Result payload.")
 
 
-class JobResultResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobResultPayload = Field(description="Result payload.")
-
-
-class JobCancelPayload(BaseModel):
-    job_id: str = Field(description="Job identifier.")
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
-
-
-class JobCancelResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobCancelPayload = Field(description="Job cancellation payload.")
-
-
 class JobInputsPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     inputs: dict[str, dict[str, list[str]]] = Field(description="Inputs payload.")
-
-
-class JobInputsResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobInputsPayload = Field(description="Inputs payload.")
 
 
 class EmptyInputsErrorDetail(BaseModel):
@@ -846,9 +784,6 @@ def _validate_optimizer_type(optimizer_type: str) -> None:
     )
 
 
-_IO_LOCATION_TYPES = {"db", "s3"}
-
-
 def _validate_inputs_shape(data: Any) -> None:
     """Validate raw inputs before Pydantic union parsing to give clear errors."""
     if not isinstance(data, dict):
@@ -868,7 +803,7 @@ def _validate_inputs_shape(data: Any) -> None:
                 f" {type(value).__name__}"
             )
         if isinstance(value, dict):
-            if value.get("type") not in _IO_LOCATION_TYPES:
+            if value.get("type") not in set(LocationType):
                 raise ValueError(
                     f"inputs['{key}']: expected a list of strings or an IO location "
                     f'({{"type": "db"|"s3", ...}}), got a dict with keys '
@@ -887,7 +822,9 @@ def _validate_inputs_shape(data: Any) -> None:
                     )
 
 
-class JobSubmitItem(BaseModel):
+class JobWorkflowItemFields(BaseModel):
+    """The fields a submission and a preview entry share."""
+
     workflow: str = Field(
         description=(
             "Workflow JSON string. For native submissions, this should be the "
@@ -897,7 +834,15 @@ class JobSubmitItem(BaseModel):
     inputs: dict[str, list[str] | IOLocation] = Field(
         description="Input mapping from input name to list of strings or location."
     )
-    output_location: IOLocation = Field(description="Output location.")
+    # Preview's wording: the submit item narrows this field to required, so
+    # only a preview entry accepts a location it ignores.
+    output_location: IOLocation | None = Field(
+        default=None,
+        description=(
+            "Output location (accepted for payload compatibility, ignored during"
+            " preview)."
+        ),
+    )
     input_batch_size: int | None = Field(
         default=None,
         description=(
@@ -918,6 +863,12 @@ class JobSubmitItem(BaseModel):
         if not self.inputs:
             raise ValueError("inputs is required")
         return self
+
+
+class JobSubmitItem(JobWorkflowItemFields):
+    """A submission entry: the workflow fields plus a required output location."""
+
+    output_location: IOLocation = Field(description="Output location.")
 
 
 LUMID_JOB_BIND_SCOPE = "lumid-job:bind"
@@ -991,12 +942,12 @@ async def _lumid_job_credential(
     return DataCredential(url=data_url.rstrip("/"), token=body.token)
 
 
-class JobSubmitRequest(BaseModel):
-    data: list[JobSubmitItem] = Field(description="Workflow submission entries.")
-    lumid_job: LumidJobBinding | None = Field(
-        default=None,
-        description="Run this submission as a lum.id/data job (see LumidJobBinding).",
-    )
+class JobWorkflowRequest[ItemT](BaseModel):
+    """One workflow submission or preview: the workflow items, the priority,
+    optimizer and hardware overrides both accept, and an optional lum.id/data
+    job binding."""
+
+    data: list[ItemT] = Field(description="Workflow entries.")
     priority: Priority = Field(
         default=Priority.MEDIUM,
         description="Job scheduling priority: `low`, `medium`, or `high`.",
@@ -1020,123 +971,10 @@ class JobSubmitRequest(BaseModel):
             " env-resolved value."
         ),
     )
-
-
-class JobPreviewItem(BaseModel):
-    """Preview entry accepting the same fields as ``JobSubmitItem``, so one
-    payload works against both ``/jobs`` and ``/jobs/preview``.
-    ``output_location`` is accepted but ignored during preview."""
-
-    workflow: str = Field(
-        description=(
-            "Workflow JSON string. For native submissions, this should be the "
-            "serialized graph only (json.dumps of graph)."
-        )
-    )
-    inputs: dict[str, list[str] | IOLocation] = Field(
-        description="Input mapping from input name to list of strings or location."
-    )
-    output_location: IOLocation | None = Field(
-        default=None,
-        description=(
-            "Output location (accepted for payload compatibility, ignored during"
-            " preview)."
-        ),
-    )
-    input_batch_size: int | None = Field(
-        default=None,
-        description=(
-            "Optional batch size for slicing list inputs. "
-            "When omitted, list inputs are sliced with batch size 1."
-        ),
-    )
-    name: str | None = Field(default=None, description="Optional workflow name.")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _check_inputs_shape(cls, data: Any) -> Any:
-        _validate_inputs_shape(data)
-        return data
-
-    @model_validator(mode="after")
-    def _validate_inputs(self) -> Self:
-        if not self.inputs:
-            raise ValueError("inputs is required")
-        return self
-
-
-class JobPreviewRequest(BaseModel):
-    """Preview request accepting the same fields as ``JobSubmitRequest``, so
-    one payload works against both ``/jobs`` and ``/jobs/preview``.
-    ``priority`` and ``lumid_job`` are accepted but ignored during preview."""
-
-    data: list[JobPreviewItem] = Field(description="Workflow preview entries.")
-    priority: Priority = Field(
-        default=Priority.MEDIUM,
-        description="Accepted for payload compatibility; ignored during preview.",
-    )
-    optimizer: str | None = Field(
-        default=None,
-        description=(
-            "Select the optimizer for this preview. Must be a name in"
-            " ``OPTIMIZER_TYPES`` or advertised by a loaded"
-            " ``OptimizerProvider`` (see GET /api/v1/optimizer). If omitted,"
-            " ``LUMILAKE_DEFAULT_OPTIMIZER`` is used."
-        ),
-    )
-    hardware: HardwareRequirements | None = Field(
-        default=None,
-        description=(
-            "Hardware overrides applied during schedule preview. Accepts the"
-            " same value as ``JobSubmitRequest.hardware`` so one payload works"
-            " against both ``/jobs`` and ``/jobs/preview``."
-        ),
-    )
     lumid_job: LumidJobBinding | None = Field(
         default=None,
-        description=(
-            "Accepted for payload compatibility; ignored during preview, which reads"
-            " with the server's data token."
-        ),
+        description="Run this submission as a lum.id/data job (see LumidJobBinding).",
     )
-
-
-class JobPreviewPayload(BaseModel):
-    request_id: str = Field(description="Preview request identifier.")
-    selected_workers: list[str] = Field(
-        description="Workers selected for schedule generation."
-    )
-    worker_assignment: dict[str, list[str]] = Field(
-        description="Generated schedule mapping of worker to node execution order."
-    )
-    runtime_graph_node_counts: dict[str, int] = Field(
-        description="Per-graph runtime node counts before merge optimization."
-    )
-    merged_runtime_node_count: int = Field(
-        description="Merged runtime node count used by optimizer."
-    )
-    selection_seconds: float = Field(
-        description=(
-            "Wall-clock seconds spent inside the transient job manager's"
-            " batch-selection path (excluding the substep reported in"
-            " clustering_seconds)."
-        ),
-    )
-    clustering_seconds: float = Field(
-        description=(
-            "Wall-clock seconds spent in the policy's batch selection when no"
-            " candidate is starved, and in the starvation path's affinity"
-            " clustering when one is, during the transient batch selection."
-        ),
-    )
-    optimization_seconds: float = Field(
-        description="Wall-clock seconds spent in optimizer.generate_schedule.",
-    )
-
-
-class JobPreviewResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobPreviewPayload = Field(description="Preview schedule payload.")
 
 
 jobs: dict[str, JobRecord] = {}
@@ -1351,12 +1189,12 @@ async def mark_running_jobs_failed(reason: str = "server shutdown") -> None:
         active = [
             record
             for record in jobs.values()
-            if record.status in {"pending", "running"}
+            if record.status in {JobStatus.PENDING, JobStatus.RUNNING}
         ]
         if not active:
             return
         for record in active:
-            record.status = "failed"
+            record.status = JobStatus.FAILED
             if not record.error:
                 record.error = reason
             record.finished_at = _now()
@@ -1427,7 +1265,7 @@ async def recover_in_flight_jobs(
                 continue
             repaired += 1
             continue
-        record.status = "failed"
+        record.status = JobStatus.FAILED
         if not record.error:
             record.error = reason
         record.finished_at = _now()
@@ -1496,7 +1334,12 @@ async def recover_in_flight_jobs_until_done(
 def _record_from_payload(loaded: dict[str, Any]) -> JobRecord:
     """Rebuild a record from storage, treating a record already terminal as
     usage-finalized since its stored usage is the whole story."""
-    finalized = loaded["status"] in TERMINAL_JOB_STATUSES
+    try:
+        status = JobStatus(loaded["status"])
+    except ValueError:
+        raise ValueError(f"unknown job status {loaded['status']!r}") from None
+    loaded["status"] = status
+    finalized = status in TERMINAL_JOB_STATUSES
     return JobRecord(**{"terminal_usage_finalized": finalized, **loaded})
 
 
@@ -1797,7 +1640,7 @@ async def _validate_db_location_live(location: DBLocation) -> DBLocation:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"column {column} not found on {schema}.{table} (compute DB)",
         )
-    return DBLocation(type="db", table=f"{schema}.{table}", column=column)
+    return DBLocation(type=LocationType.DB, table=f"{schema}.{table}", column=column)
 
 
 def _data_blob_prefix(logical: str) -> str:
@@ -2000,6 +1843,7 @@ async def _submit_dynamic_child(
             graph_specs=graph_specs,
             idx=0,
             cleared_ids=cleared_ids,
+            seed_step_allowed=True,
         )
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
@@ -2022,14 +1866,14 @@ async def _submit_dynamic_child(
                     or parent_record.status in TERMINAL_JOB_STATUSES
                 ):
                     return None
-                parent_record.status = "failed"
+                parent_record.status = JobStatus.FAILED
                 parent_record.error = error
                 parent_record.finished_at = _now()
             await asyncio.to_thread(_job_storage.save, parent_record)
             return None
     child_record = JobRecord(
         job_id=child_job_id,
-        status="pending",
+        status=JobStatus.PENDING,
         submitted_at=_now(),
         inputs={graph_name: inputs},
         output_location={graph_name: output_location},
@@ -2088,7 +1932,7 @@ async def _submit_dynamic_child(
             await server.cancel_request(child_job_id)
         except Exception as exc:
             async with jobs_lock:
-                child_record.status = "failed"
+                child_record.status = JobStatus.FAILED
                 child_record.error = f"cancellation failed after timeout: {exc}"
                 child_record.finished_at = _now()
             await asyncio.to_thread(_job_storage.save, child_record)
@@ -2097,7 +1941,7 @@ async def _submit_dynamic_child(
                 f"job_timeout {job_timeout}s and backend cancellation failed"
             ) from exc
         async with jobs_lock:
-            child_record.status = "cancelled"
+            child_record.status = JobStatus.CANCELLED
             child_record.finished_at = _now()
         await asyncio.to_thread(_job_storage.save, child_record)
         raise TimeoutError(
@@ -2161,7 +2005,8 @@ async def _fire_parent_terminal_hooks(
 
 
 async def _call_api_planner(
-    api: DriverApi,
+    api: ApiConfig,
+    url: str,
     *,
     model: str,
     system: str,
@@ -2170,7 +2015,7 @@ async def _call_api_planner(
     temperature: float,
     chat_template_kwargs: dict[str, Any] | None,
 ) -> str:
-    """POST the planner messages to ``api.url`` and return the reply text.
+    """POST the planner messages to ``url`` and return the reply text.
 
     A failed call, after ``api.retries`` retries, raises
     :class:`DriverProtocolError`.
@@ -2195,7 +2040,7 @@ async def _call_api_planner(
     for _ in range(attempts):
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.post(api.url, json=body, headers=headers)
+                resp = await client.post(url, json=body, headers=headers)
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"]
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
@@ -2206,7 +2051,7 @@ async def _call_api_planner(
             continue
         return content
     raise DriverProtocolError(
-        f"planner endpoint {api.url} failed after {attempts} attempt(s): {last_error}"
+        f"planner endpoint {url} failed after {attempts} attempt(s): {last_error}"
     )
 
 
@@ -2250,7 +2095,7 @@ async def _run_dynamic_job(
 
     Each round is a child job. After awaiting each round's ``_run_job``, the
     child record's status is checked: a failed/cancelled round fails the
-    parent. The loop stops on ``StopPlan`` or ``max_rounds``. A
+    parent. The loop stops on a stopped plan (``None``) or ``max_rounds``. A
     template-driven spec runs :func:`_run_template_job` instead.
     """
     if spec.driver.template is not None:
@@ -2273,7 +2118,7 @@ async def _run_dynamic_job(
         async with jobs_lock:
             terminal_before_start = record.status in TERMINAL_JOB_STATUSES
             if not terminal_before_start:
-                record.status = "running"
+                record.status = JobStatus.RUNNING
                 record.started_at = _now()
         if terminal_before_start:
             return
@@ -2307,6 +2152,7 @@ async def _run_dynamic_job(
         current_cleared: frozenset[str] = frozenset()
         api = spec.driver.api
         include_proposer = api is None
+        planner_url = "" if api is None or api.url is None else api.url
         while round_index < max_rounds:
             topology = list(node_registry.keys())
             if api is not None and round_index == 0:
@@ -2324,6 +2170,7 @@ async def _run_dynamic_job(
                     plan = validate_plan_text(
                         await _call_api_planner(
                             api,
+                            planner_url,
                             model=spec.driver.model,
                             system=system,
                             user=user,
@@ -2333,7 +2180,7 @@ async def _run_dynamic_job(
                         )
                     )
                     plans.append(plan_to_dict(plan))
-                    if isinstance(plan, StopPlan):
+                    if plan is None:
                         stopped_by = STOP
                         break
                     current_subgraph, current_cleared = _admit_subgraph(
@@ -2344,7 +2191,7 @@ async def _run_dynamic_job(
                     async with jobs_lock:
                         if record.status in TERMINAL_JOB_STATUSES:
                             return
-                        record.status = "failed"
+                        record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} produced an invalid plan: "
                             f"{exc}"
@@ -2385,7 +2232,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} failed to build: {exc}"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2413,7 +2260,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = str(exc)
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2423,21 +2270,21 @@ async def _run_dynamic_job(
             async with jobs_lock:
                 child = jobs[child_job_id]
                 child_status = child.status
-            if child_status != "completed":
+            if child_status is not JobStatus.COMPLETED:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    if child_status == "cancelled":
-                        record.status = "cancelled"
+                    if child_status is JobStatus.CANCELLED:
+                        record.status = JobStatus.CANCELLED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
                             "was cancelled"
                         )
                     else:
-                        record.status = "failed"
+                        record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
-                            f"terminated with status {child_status!r}"
+                            f"terminated with status {child_status.value!r}"
                         )
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2447,7 +2294,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} produced no result"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2494,6 +2341,7 @@ async def _run_dynamic_job(
                     plan = validate_plan_text(
                         await _call_api_planner(
                             api,
+                            planner_url,
                             model=spec.driver.model,
                             system=system,
                             user=user,
@@ -2532,7 +2380,7 @@ async def _run_dynamic_job(
                     all_results[export_internal_to_user[internal_id]] = (
                         _flatten_leaf_outputs({internal_id: values})[internal_id]
                     )
-                if isinstance(plan, StopPlan):
+                if plan is None:
                     stopped_by = STOP
                     break
                 current_subgraph, current_cleared = _admit_subgraph(
@@ -2543,7 +2391,7 @@ async def _run_dynamic_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = (
                         f"dynamic round {round_index} produced an invalid plan: {exc}"
                     )
@@ -2569,7 +2417,7 @@ async def _run_dynamic_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "completed"
+            record.status = JobStatus.COMPLETED
             record.finished_at = _now()
             record.progress.execution = ProgressStep(
                 completed=True,
@@ -2593,7 +2441,7 @@ async def _run_dynamic_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "failed"
+            record.status = JobStatus.FAILED
             record.error = f"dynamic run failed: {exc}"
             record.finished_at = _now()
         try:
@@ -2634,7 +2482,7 @@ async def _run_template_job(
         async with jobs_lock:
             terminal_before_start = record.status in TERMINAL_JOB_STATUSES
             if not terminal_before_start:
-                record.status = "running"
+                record.status = JobStatus.RUNNING
                 record.started_at = _now()
         if terminal_before_start:
             return
@@ -2708,7 +2556,7 @@ async def _run_template_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} failed to build: {exc}"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2737,7 +2585,7 @@ async def _run_template_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = str(exc)
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2747,21 +2595,21 @@ async def _run_template_job(
             async with jobs_lock:
                 child = jobs[child_job_id]
                 child_status = child.status
-            if child_status != "completed":
+            if child_status is not JobStatus.COMPLETED:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    if child_status == "cancelled":
-                        record.status = "cancelled"
+                    if child_status is JobStatus.CANCELLED:
+                        record.status = JobStatus.CANCELLED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
                             "was cancelled"
                         )
                     else:
-                        record.status = "failed"
+                        record.status = JobStatus.FAILED
                         record.error = (
                             f"dynamic round {round_index} ({child_job_id}) "
-                            f"terminated with status {child_status!r}"
+                            f"terminated with status {child_status.value!r}"
                         )
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2771,7 +2619,7 @@ async def _run_template_job(
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
                         return
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     record.error = f"dynamic round {round_index} produced no result"
                     record.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, record)
@@ -2835,7 +2683,7 @@ async def _run_template_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "completed"
+            record.status = JobStatus.COMPLETED
             record.finished_at = _now()
             record.progress.execution = ProgressStep(
                 completed=True,
@@ -2854,7 +2702,7 @@ async def _run_template_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = "failed"
+            record.status = JobStatus.FAILED
             record.error = f"dynamic run failed: {exc}"
             record.finished_at = _now()
         try:
@@ -2922,7 +2770,7 @@ async def _run_job(
             terminal_before_start = True
         else:
             terminal_before_start = False
-            record.status = "running"
+            record.status = JobStatus.RUNNING
             record.started_at = _now()
             record.progress.queuing.completed = True
     if terminal_before_start:
@@ -2956,7 +2804,7 @@ async def _run_job(
                 workflow_slices=workflow_slices,
             )
             for task in data_profile_tasks:
-                result = await asyncio.to_thread(run_data_profile_task, task.payload)
+                result = await asyncio.to_thread(run_data_profile_task, task)
                 data_profile_registry[task.task_key] = result
             if data_profile_tasks:
                 logger.info(
@@ -3024,12 +2872,12 @@ async def _run_job(
                     record.clustering_seconds = clustering_seconds
                 record.finished_at = _now()
                 if validated_result.error_info:
-                    record.status = "failed"
+                    record.status = JobStatus.FAILED
                     summary = _summarize_error_info(validated_result.error_info)
                     if summary:
                         record.error = summary
                 else:
-                    record.status = "completed"
+                    record.status = JobStatus.COMPLETED
                     do_dump = True
         if not already_terminal:
             await asyncio.to_thread(_job_storage.save, record)
@@ -3076,14 +2924,14 @@ async def _run_job(
         logger.info("Job %s cancelled", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
-                record.status = "cancelled"
+                record.status = JobStatus.CANCELLED
                 record.finished_at = _now()
         return
     except Exception as exc:  # pragma: no cover
         logger.exception("Job %s failed with exception", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
-                record.status = "failed"
+                record.status = JobStatus.FAILED
                 if not record.error:
                     record.error = str(exc)
                 record.finished_at = _now()
@@ -3143,7 +2991,7 @@ async def _run_job(
     ),
     response_description="Preview schedule result.",
     status_code=status.HTTP_200_OK,
-    response_model=JobPreviewResponse,
+    response_model=OkResponse[JobPreviewPayload],
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -3267,7 +3115,7 @@ async def preview_job(
             "`n8n` (n8n workflow payload), `yaml` (Lumilake YAML workflow)."
         ),
     ),
-) -> dict[str, Any]:
+) -> OkResponse[JobPreviewPayload]:
     hook_logger = request.app.state.logger
     await require_permission(
         principal, ResourceKind.JOB, None, ResourceAction.WRITE, hook_logger
@@ -3288,7 +3136,9 @@ async def preview_job(
         )
 
     try:
-        preview_request = JobPreviewRequest.model_validate(json_body)
+        preview_request = JobWorkflowRequest[JobWorkflowItemFields].model_validate(
+            json_body
+        )
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -3459,13 +3309,11 @@ async def preview_job(
                     workflow_slices=workflow_slices,
                 )
                 for task in data_profile_tasks:
-                    result = await asyncio.to_thread(
-                        run_data_profile_task, task.payload
-                    )
+                    result = await asyncio.to_thread(run_data_profile_task, task)
                     data_profile_registry[task.task_key] = result
                     preview_task_keys.append(task.task_key)
                     preview_data_profile_sources.setdefault(
-                        task.payload.public_graph_name, []
+                        task.public_graph_name, []
                     ).append(
                         DataProfileSource(task_key=task.task_key, org_id="default")
                     )
@@ -3506,19 +3354,7 @@ async def preview_job(
         for key in preview_task_keys:
             data_profile_registry.pop(key, None)
 
-    return {
-        "ok": True,
-        "data": {
-            "request_id": preview.request_id,
-            "selected_workers": preview.selected_workers,
-            "worker_assignment": preview.schedule.worker_assignment,
-            "runtime_graph_node_counts": preview.runtime_graph_node_counts,
-            "merged_runtime_node_count": preview.merged_runtime_node_count,
-            "selection_seconds": preview.selection_seconds,
-            "clustering_seconds": preview.clustering_seconds,
-            "optimization_seconds": preview.optimization_seconds,
-        },
-    }
+    return OkResponse[JobPreviewPayload](ok=True, data=preview)
 
 
 @router.post(
@@ -3530,7 +3366,7 @@ async def preview_job(
     ),
     response_description="Job submission result.",
     status_code=status.HTTP_200_OK,
-    response_model=JobSubmitResponse,
+    response_model=OkResponse[JobRefPayload],
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -3665,7 +3501,7 @@ async def submit_job(
         )
 
     try:
-        submit_request = JobSubmitRequest.model_validate(json_body)
+        submit_request = JobWorkflowRequest[JobSubmitItem].model_validate(json_body)
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -3865,7 +3701,7 @@ async def submit_job(
 
     record = JobRecord(
         job_id=job_id,
-        status="pending",
+        status=JobStatus.PENDING,
         submitted_at=_now(),
         inputs=resolved_inputs,
         output_location=output_locations,
@@ -3939,7 +3775,7 @@ async def submit_job(
     description="List jobs with pagination and optional status filters.",
     response_description="Paginated job list.",
     status_code=status.HTTP_200_OK,
-    response_model=JobListResponse,
+    response_model=OkResponse[JobListPayload],
 )
 async def list_jobs(
     request: Request,
@@ -3956,7 +3792,7 @@ async def list_jobs(
     ),
 ) -> dict[str, Any]:
     hook_logger = request.app.state.logger
-    allowed = set(JOB_STATUS_VALUES)
+    allowed = set(JobStatus)
     statuses = set(status_filter or [])
     invalid = sorted(status for status in statuses if status not in allowed)
     if invalid:
@@ -4006,7 +3842,7 @@ async def list_jobs(
     description="Fetch job status metadata.",
     response_description="Job status metadata.",
     status_code=status.HTTP_200_OK,
-    response_model=JobStatusResponse,
+    response_model=OkResponse[JobStatusPayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4038,7 +3874,7 @@ async def get_job(
     description="Request cancellation for a pending or running job.",
     response_description="Job cancellation result.",
     status_code=status.HTTP_200_OK,
-    response_model=JobCancelResponse,
+    response_model=OkResponse[JobRefPayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4069,7 +3905,7 @@ async def cancel_job(
                     job_id=job_id,
                 ).model_dump(),
             )
-        record.status = "cancelled"
+        record.status = JobStatus.CANCELLED
         if not record.error:
             record.error = "cancelled by user"
         record.finished_at = _now()
@@ -4091,7 +3927,7 @@ async def cancel_job(
             child = jobs.get(child_id)
             if child is None or child.status in TERMINAL_JOB_STATUSES:
                 continue
-            child.status = "cancelled"
+            child.status = JobStatus.CANCELLED
             if not child.error:
                 child.error = "cancelled by parent"
             child.finished_at = _now()
@@ -4101,7 +3937,7 @@ async def cancel_job(
                 await server.cancel_request(child_id)
             except Exception as exc:
                 async with jobs_lock:
-                    child.status = "failed"
+                    child.status = JobStatus.FAILED
                     child.error = f"cancellation failed: {exc}"
                     child.finished_at = _now()
                 await asyncio.to_thread(_job_storage.save, child)
@@ -4123,7 +3959,7 @@ async def cancel_job(
     ),
     response_description="Job progress payload.",
     status_code=status.HTTP_200_OK,
-    response_model=JobProgressResponse,
+    response_model=OkResponse[JobProgressPayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4143,7 +3979,7 @@ async def get_job_progress(
         hook_logger,
     )
 
-    if record.status == "cancelled":
+    if record.status is JobStatus.CANCELLED:
         cancelled_progress = record.progress.model_copy(deep=True)
         return {
             "ok": True,
@@ -4230,7 +4066,7 @@ async def get_job_progress(
     description="Fetch job result for a completed job (returns 409 if not completed).",
     response_description="Job result payload.",
     status_code=status.HTTP_200_OK,
-    response_model=JobResultResponse,
+    response_model=OkResponse[JobResultPayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4251,12 +4087,15 @@ async def get_job_result(
         hook_logger,
     )
 
-    if record.status == "cancelled":
+    if record.status is JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",
         )
-    if record.status not in {"completed", "failed"} or record.result is None:
+    if (
+        record.status not in {JobStatus.COMPLETED, JobStatus.FAILED}
+        or record.result is None
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job not finished yet",
@@ -4285,7 +4124,7 @@ async def get_job_result(
     description="Fetch job inputs payload.",
     response_description="Job inputs payload.",
     status_code=status.HTTP_200_OK,
-    response_model=JobInputsResponse,
+    response_model=OkResponse[JobInputsPayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4339,12 +4178,15 @@ async def get_job_artifact(
         hook_logger,
     )
 
-    if record.status == "cancelled":
+    if record.status is JobStatus.CANCELLED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job cancelled",
         )
-    if record.status not in {"completed", "failed"} or record.result is None:
+    if (
+        record.status not in {JobStatus.COMPLETED, JobStatus.FAILED}
+        or record.result is None
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="job not finished yet",
@@ -4388,68 +4230,12 @@ async def get_job_artifact(
     return Response(content=data, media_type=content_type, headers=headers)
 
 
-class JobWorkflowInfo(BaseModel):
-    workflow_id: str = Field(description="FlowMesh workflow identifier.")
-    status: str = Field(description="FlowMesh workflow status.")
-    submitted_at: str | None = Field(
-        default=None, description="ISO timestamp when the workflow was submitted."
-    )
-    task_count: int | None = Field(
-        default=None, description="Total number of tasks in the workflow."
-    )
-    succeeded_count: int | None = Field(
-        default=None, description="Number of succeeded tasks."
-    )
-    failed_count: int | None = Field(
-        default=None, description="Number of failed tasks."
-    )
-    usage: WorkflowUsage | None = Field(
-        default=None, description="Token usage summed over the workflow's task results."
-    )
-
-
 class JobWorkflowsPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     workflows: list[JobWorkflowInfo] = Field(
         default_factory=list,
         description="FlowMesh workflows associated with the job.",
     )
-
-
-class JobWorkflowsResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: JobWorkflowsPayload = Field(description="Job workflows payload.")
-
-
-class LogEventPayload(LogEvent):
-    model_config = ConfigDict(from_attributes=True)
-
-
-class LogEntryPayload(BaseModel):
-    cursor: str = Field(description="Opaque pagination cursor for this entry.")
-    event: LogEventPayload = Field(description="Structured log event fields.")
-
-
-class LogQueryPayload(BaseModel):
-    job_id: str = Field(description="Job identifier.")
-    workflow_id: str = Field(description="FlowMesh workflow identifier.")
-    entries: list[LogEntryPayload] = Field(
-        default_factory=list,
-        description="Log entries returned for this page, oldest-first.",
-    )
-    next_cursor: str | None = Field(
-        default=None,
-        description="Cursor to pass as ``after`` to fetch newer entries.",
-    )
-    prev_cursor: str | None = Field(
-        default=None,
-        description="Cursor to pass as ``before`` to fetch older entries.",
-    )
-
-
-class JobWorkflowLogsResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: LogQueryPayload = Field(description="Workflow log query payload.")
 
 
 def _job_workflow_ids(record: JobRecord) -> list[str]:
@@ -4723,7 +4509,7 @@ async def _persist_terminal_usage(
     ),
     response_description="Job workflows payload.",
     status_code=status.HTTP_200_OK,
-    response_model=JobWorkflowsResponse,
+    response_model=OkResponse[JobWorkflowsPayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
@@ -4814,7 +4600,7 @@ async def list_job_workflows(
     ),
     response_description="Workflow log query payload.",
     status_code=status.HTTP_200_OK,
-    response_model=JobWorkflowLogsResponse,
+    response_model=OkResponse[LogQueryResponse],
     openapi_extra={
         "responses": {
             "404": {"description": "Job or workflow not found"},
@@ -4882,13 +4668,12 @@ async def get_job_workflow_logs(
             detail="upstream workflow log fetch failed",
         ) from exc
     entries = [
-        LogEntryPayload(
-            cursor=entry.cursor,
-            event=LogEventPayload.model_validate(entry.event),
+        LogEntry(
+            cursor=entry.cursor, event=LogEvent.model_validate(entry.event.model_dump())
         )
         for entry in response.entries
     ]
-    payload = LogQueryPayload(
+    payload = LogQueryResponse(
         job_id=job_id,
         workflow_id=workflow_id,
         entries=entries,
@@ -4943,9 +4728,9 @@ async def stream_job_workflow_logs(
         try:
             async for entry in fm.workflows.stream_logs(workflow_id, cursor=cursor):
                 data = json.dumps(
-                    LogEntryPayload(
+                    LogEntry(
                         cursor=entry.cursor,
-                        event=LogEventPayload.model_validate(entry.event),
+                        event=LogEvent.model_validate(entry.event.model_dump()),
                     ).model_dump()
                 )
                 yield f"data: {data}\n\n"

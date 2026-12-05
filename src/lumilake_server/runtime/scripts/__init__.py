@@ -1,9 +1,12 @@
-"""Generated task programs, kept as source files rather than string literals.
+"""Generated-source programs for standalone python tasks.
 
-A generated task's source is its program file with each ``_NAME = <default>``
-slot line replaced by the real value. The files are ordinary modules the hooks
-lint and type-check, and the server reads their text back instead of importing
-them, so no task code lives in a string constant.
+Each task program is a real module in this package. The python-step programs
+carry quoted ``__NAME__`` slots that :func:`render` fills; the seed and sample
+programs carry ``_NAME = <default>`` slot lines that :func:`program_text` fills,
+so the defaults keep them valid, typed Python. The server never imports one:
+:func:`~lumilake_server.runtime.scripts.render.program` reads a program's text
+and splices in the shared runtime-mount preamble, so the emitted task source is
+one standalone script.
 """
 
 import re

@@ -8,11 +8,20 @@ from typing import Any
 
 import pytest
 
-from lumilake_server.data_specs import ColumnPlanEntry, PythonMode
+from lumilake_server.data_specs import (
+    ColumnPlanEntry,
+    ExpandOnEmpty,
+    PythonMode,
+    ReduceOnFail,
+)
 from lumilake_server.dynamic.driver import build_round
 from lumilake_server.dynamic.template import DriverTemplate, plan_for_round
 from lumilake_server.graphs import Graph
-from lumilake_server.parser import keyed_seed, parse_yaml_payload, yaml_parser
+from lumilake_server.parser import (
+    keyed_seed,
+    parse_yaml_payload,
+    yaml_parser,
+)
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import (
     SAMPLE_FN_NAME,
@@ -149,6 +158,15 @@ def test_a_repeated_key_is_refused_unless_paired() -> None:
         _graph(literal)
 
 
+def test_a_keyed_seed_check_skips_an_entry_that_is_no_mapping() -> None:
+    """The duplicate pass reads only mapping entries and keeps its refusal."""
+    literal = _payload()
+    literal["ops"][1]["rowwise_seed"].pop("pairing")
+    entries = {"ops": ["not a mapping", *literal["ops"]]}
+    with pytest.raises(ValueError, match="Answer' .*rows 0 and 2 share the key"):
+        yaml_parser.check_keyed_seed_duplicates(entries, {})
+
+
 def test_the_key_form_is_refused() -> None:
     """A row with no key or a null key fails, as does a seed that fits no field."""
     bad, null = _payload(), _payload()
@@ -279,6 +297,8 @@ def _run_fan_out(
         spec["fn_name"],
         spec["code"],
         [ColumnPlanEntry.model_validate(entry) for entry in spec["plan"]],
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
         PythonMode.EXPAND,
     ).replace(python_step.TASK_RUNTIME_MOUNT, str(mount))
     exec(code, namespace)
@@ -445,3 +465,61 @@ def test_a_column_labelled_like_the_sample_seed_is_refused() -> None:
         ValueError, match="Answer' config.n > 1 labels a rowwise column"
     ):
         parse_yaml_payload(sampled)
+
+
+def test_a_column_seed_on_a_lambda_is_refused() -> None:
+    """A Lambda reads its seed from a key form; a column seed naming a data
+    input would drop that column from the row, so it is refused."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Cases", "path": "items.output.case_id"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())
+
+
+def test_a_user_lambda_named_like_the_seed_step_is_not_a_seed_source() -> None:
+    """A generated seed step is marked by its flag, not by a function name, so a
+    user Lambda that happens to use that name is refused as a seed source."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Look": {
+            "_id": "Look",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": SEED_FN_NAME,
+            "_code": f"def {SEED_FN_NAME}(row):\n    return row[0]\n",
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Look"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Look", "path": "items.output"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())

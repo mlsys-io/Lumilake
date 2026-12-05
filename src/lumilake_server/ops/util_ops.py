@@ -1,6 +1,5 @@
 import re
 from collections.abc import Callable, Sequence
-from enum import StrEnum
 from typing import Any, Self
 
 import dill
@@ -16,10 +15,16 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import ExpandOnEmpty, GpuRequest, ReduceOnFail
+from lumilake_server.data_specs import (
+    ExpandOnEmpty,
+    GpuRequest,
+    KeySeed,
+    NodeRead,
+    PythonMode,
+    ReduceOnFail,
+)
 from lumilake_server.ops.data_ops import DataOp
-from lumilake_server.ops.ops import FunctionalOp, Op, SingleDtype
-from lumilake_server.ops.seed_spec import ColumnSeed
+from lumilake_server.ops.ops import Op, SingleDtype
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.utils.lambda_runtime import validate_source
 
@@ -31,14 +36,16 @@ MIN_MEMORY_MB = 128
 MAX_MEMORY_MB = 8192
 
 
-class LambdaMode(StrEnum):
-    """The modes a LambdaOp accepts: the row and whole-result python modes."""
-
-    ROW = "row"
-    LIST = "list"
-    ALIGNED = "aligned"
-    EXPAND = "expand"
-    REDUCE = "reduce"
+LAMBDA_MODES = frozenset(
+    {
+        PythonMode.ROW,
+        PythonMode.LIST,
+        PythonMode.ALIGNED,
+        PythonMode.EXPAND,
+        PythonMode.REDUCE,
+    }
+)
+_LAMBDA_MODE_WORDS = frozenset(mode.value for mode in LAMBDA_MODES)
 
 
 RowLambdaFn = Callable[[tuple[SingleDtype, ...]], str]
@@ -47,21 +54,28 @@ ExpandLambdaFn = Callable[[tuple[Any, ...]], list[Any]]
 ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
 # A seeded function takes each row's seed as its second argument, so only a mode that
 # calls it once per row carries one.
-SEED_MODES = ("row", "expand")
+SEED_MODES = frozenset({PythonMode.ROW, PythonMode.EXPAND})
 CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaOp.clears_markers``."""
 UNDECODED_COLUMN_KEY = "_undecoded_columns"
 """The private serialized key for the inputs a fan-out reads undecoded."""
+SEED_STEP_KEY = "_seed_step"
+"""The private serialized key marking the row function a key form generates."""
 
 
-class LambdaSpec(BaseModel):
-    """The YAML `LambdaOp` entry fields, built by every source of the op."""
+class LambdaEntry(BaseModel):
+    """The fields a user writes on a `LambdaOp` entry.
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    ``extra="forbid"`` closes the entry: a user key this model does not name is
+    a validation error rather than a silently dropped field, and the
+    parser-owned ``clears_markers`` is not one of them.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     fn_name: StrictStr
     code: StrictStr = Field(alias="_code")
-    mode: LambdaMode = LambdaMode.ROW
+    mode: PythonMode = PythonMode.ROW
     by: StrictStr | None = None
     timeout_s: StrictFloat | None = Field(default=None, gt=0)
     memory_mb: StrictInt | None = Field(
@@ -73,11 +87,16 @@ class LambdaSpec(BaseModel):
     cache: StrictBool | None = None
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
-    seed: ColumnSeed | None = None
-    clears_markers: StrictBool | None = Field(default=None, alias="_clears_markers")
-    undecoded_columns: list[StrictStr] | None = Field(
-        default=None, alias="_undecoded_columns"
-    )
+    seed: KeySeed | NodeRead | None = None
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _lambda_mode(cls, value: object) -> object:
+        """Refuse a word no Lambda mode names before the enum lists every
+        python mode it holds."""
+        if isinstance(value, str) and value not in _LAMBDA_MODE_WORDS:
+            raise ValueError(f"must be one of {sorted(_LAMBDA_MODE_WORDS)}")
+        return value
 
     @field_validator("image")
     @classmethod
@@ -88,7 +107,7 @@ class LambdaSpec(BaseModel):
 
     @model_validator(mode="after")
     def _by_needs_reduce(self) -> Self:
-        if self.mode is not LambdaMode.REDUCE:
+        if self.mode is not PythonMode.REDUCE:
             if self.by is not None:
                 raise ValueError(
                     f"'by' is only valid in reduce mode (got mode {self.mode.value!r})"
@@ -104,13 +123,14 @@ class LambdaSpec(BaseModel):
 
     @model_validator(mode="after")
     def _policy_needs_its_mode(self) -> Self:
-        if self.on_fail is not None and self.mode != "reduce":
+        if self.on_fail is not None and self.mode is not PythonMode.REDUCE:
             raise ValueError(
-                f"'on_fail' is only valid in reduce mode (got mode {self.mode!r})"
+                f"'on_fail' is only valid in reduce mode (got mode {self.mode.value!r})"
             )
-        if self.on_empty is not None and self.mode != "expand":
+        if self.on_empty is not None and self.mode is not PythonMode.EXPAND:
             raise ValueError(
-                f"'on_empty' is only valid in expand mode (got mode {self.mode!r})"
+                "'on_empty' is only valid in expand mode "
+                f"(got mode {self.mode.value!r})"
             )
         return self
 
@@ -139,6 +159,23 @@ class LambdaSpec(BaseModel):
         return self
 
 
+class LambdaSpec(LambdaEntry):
+    """A serialized `LambdaOp`, with the parser-owned marker flag and the op's own
+    serialized keys, which a user entry cannot carry."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    clears_markers: StrictBool = Field(
+        default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
+    )
+    seed_step: StrictBool = Field(
+        default=False, alias="_seed_step", exclude_if=lambda flag: not flag
+    )
+    undecoded_columns: list[StrictStr] | None = Field(
+        default=None, alias="_undecoded_columns"
+    )
+
+
 def build_lambda_spec(
     fields: dict[str, Any], where: str, names: dict[str, str] | None = None
 ) -> LambdaSpec:
@@ -146,15 +183,15 @@ def build_lambda_spec(
     return validate_fields(LambdaSpec, fields, where, names)
 
 
-def check_seed_mode(mode: LambdaMode, where: str = "") -> None:
+def check_seed_mode(mode: PythonMode, where: str = "") -> None:
     """Refuse a seed on a mode whose function does not run once per row."""
-    if mode in SEED_MODES:
-        return
-    detail = (
-        f"seed is available in modes {SEED_MODES}, where the function runs once per row"
-        f" (got mode {mode!r})"
-    )
-    raise ValueError(f"{where}: {detail}" if where else detail)
+    if mode not in SEED_MODES:
+        modes = ", ".join(seeded.value for seeded in PythonMode if seeded in SEED_MODES)
+        detail = (
+            f"seed is available in modes ({modes}), where the function runs once per"
+            f" row (got mode {mode.value!r})"
+        )
+        raise ValueError(f"{where}: {detail}" if where else detail)
 
 
 def _serialize_fn(fn: Callable[..., Any]) -> str:
@@ -196,8 +233,8 @@ class SubmittedFunction:
     (``runtime/python_step.py``).
     """
 
-    def __init__(self, code: str, fn_name: str, params: int = 1) -> None:
-        validate_source(code, fn_name, params)
+    def __init__(self, code: str, fn_name: str, seeded: bool = False) -> None:
+        validate_source(code, fn_name, seeded)
         self.code = code
         self.__name__ = fn_name
 
@@ -209,7 +246,7 @@ class SubmittedFunction:
 
 
 @Op.registry.register("FormatOp")
-class FormatOp(FunctionalOp):
+class FormatOp(Op):
     template: str
     format_paths: dict[str, str]
 
@@ -281,14 +318,15 @@ def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) ->
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
 
-    ON_EMPTY_DROP: ExpandOnEmpty = "drop"
+    ON_FAIL_DEFAULT: ReduceOnFail = ReduceOnFail.FAIL_GROUP
+    ON_EMPTY_DEFAULT: ExpandOnEmpty = ExpandOnEmpty.DROP
 
     def __init__(
         self,
         inputs: Sequence[list[str] | Op],
         fn: Callable[..., Any],
         code: str | None = None,
-        mode: LambdaMode = LambdaMode.ROW,
+        mode: PythonMode = PythonMode.ROW,
         timeout_s: float | None = None,
         memory_mb: int | None = None,
         image: str | None = None,
@@ -299,8 +337,9 @@ class LambdaOp(Op):
         by: str | None = None,
         on_fail: ReduceOnFail | None = None,
         on_empty: ExpandOnEmpty | None = None,
-        seed: ColumnSeed | None = None,
+        seed: KeySeed | NodeRead | None = None,
         clears_markers: bool = False,
+        seed_step: bool = False,
         undecoded_columns: list[str] | None = None,
     ) -> None:
         input_ops: list[Op] = [
@@ -325,14 +364,15 @@ class LambdaOp(Op):
                 "on_fail": on_fail,
                 "on_empty": on_empty,
                 "seed": seed,
-                CLEARS_KEY: clears_markers or None,
+                CLEARS_KEY: clears_markers,
+                SEED_STEP_KEY: seed_step,
                 UNDECODED_COLUMN_KEY: undecoded_columns,
             },
             "LambdaOp",
         )
 
     @property
-    def mode(self) -> LambdaMode:
+    def mode(self) -> PythonMode:
         return self.spec.mode
 
     @property
@@ -367,22 +407,17 @@ class LambdaOp(Op):
     @property
     def on_fail(self) -> ReduceOnFail:
         """What a reduce group holding a failed record does."""
-        return self.spec.on_fail or "fail_group"
+        return self.spec.on_fail or self.ON_FAIL_DEFAULT
 
     @property
     def on_empty(self) -> ExpandOnEmpty:
         """What a parent expanding to no children does."""
-        return self.spec.on_empty or self.ON_EMPTY_DROP
-
-    @property
-    def seed(self) -> ColumnSeed | None:
-        """The column a row or expand step draws each row's seed from."""
-        return self.spec.seed
+        return self.spec.on_empty or self.ON_EMPTY_DEFAULT
 
     @property
     def clears_markers(self) -> bool:
         """Parser-owned: set on generated router branches, never a workflow field."""
-        return bool(self.spec.clears_markers)
+        return self.spec.clears_markers
 
     @property
     def undecoded_columns(self) -> Sequence[str]:
@@ -392,7 +427,7 @@ class LambdaOp(Op):
     @property
     def takes_whole_columns(self) -> bool:
         """List and aligned Lambdas receive whole columns and return a list."""
-        return self.mode in (LambdaMode.LIST, LambdaMode.ALIGNED)
+        return self.mode in (PythonMode.LIST, PythonMode.ALIGNED)
 
     def _serialize(self) -> dict[str, Any]:
         data = self.spec.model_dump(by_alias=True, exclude_none=True)
@@ -406,7 +441,7 @@ class LambdaOp(Op):
         spec = build_lambda_spec(data, f"LambdaOp '{data['_id']}'")
         try:
             fn: Callable[..., Any] = SubmittedFunction(
-                spec.code, spec.fn_name, 1 if spec.seed is None else 2
+                spec.code, spec.fn_name, seeded=spec.seed is not None
             )
         except ValueError as exc:
             raise ValueError(
@@ -428,7 +463,8 @@ class LambdaOp(Op):
             on_fail=spec.on_fail,
             on_empty=spec.on_empty,
             seed=spec.seed,
-            clears_markers=bool(spec.clears_markers),
+            clears_markers=spec.clears_markers,
+            seed_step=spec.seed_step,
             undecoded_columns=spec.undecoded_columns,
         )
         return op

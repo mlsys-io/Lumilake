@@ -2,6 +2,8 @@ import json
 from dataclasses import asdict, dataclass, fields
 from typing import Any, ClassVar, Self, TypedDict
 
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
+
 RETRIEVAL_MODES = ("sql", "s3", "agent")
 
 # FlowMesh's cap on in-flight API requests; the SDK does not export it.
@@ -82,38 +84,20 @@ def retrieval_items_path(mode: str) -> str:
     )
 
 
-@dataclass(slots=True)
-class Message:
-    role: str
-    content: str
-
-    def to_dict(self) -> dict[str, str]:
-        return asdict(self)
-
-
-@dataclass
-class ApiConfig:
+class ApiConfig(BaseModel):
     """External OpenAI-compatible LLM API endpoint; ``url`` defaults to the
     serving endpoint ``lum.id/llm``, ``authorization`` supplies a caller
     credential for an untrusted origin, and ``model`` overrides the top-level
     ``config.model`` for the request."""
 
-    url: str | None = None
-    model: str | None = None
-    authorization: str | None = None
-    timeout_sec: float | None = None
-    retries: int | None = None
-    concurrency: int | None = None
+    model_config = ConfigDict(extra="forbid")
 
-    def __post_init__(self) -> None:
-        if self.concurrency is not None and not (
-            isinstance(self.concurrency, int)
-            and 1 <= self.concurrency <= _CONCURRENCY_LIMIT
-        ):
-            raise ValueError(
-                "ApiConfig.concurrency must be an integer from 1 to "
-                f"{_CONCURRENCY_LIMIT}"
-            )
+    url: StrictStr | None = None
+    model: StrictStr | None = None
+    authorization: StrictStr | None = None
+    timeout_sec: StrictFloat | StrictInt | None = Field(default=None, gt=0)
+    retries: StrictInt | None = Field(default=None, ge=0)
+    concurrency: StrictInt | None = Field(default=None, ge=1, le=_CONCURRENCY_LIMIT)
 
 
 @dataclass
@@ -269,7 +253,10 @@ class GenerationConfig:
         return self.model
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.api is not None:
+            data["api"] = self.api.model_dump()
+        return data
 
     def openai_kwargs(self) -> dict[str, Any]:
         kwargs = self.to_dict()

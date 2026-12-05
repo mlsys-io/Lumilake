@@ -30,7 +30,7 @@ from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
 _DEMO_PRINCIPAL = PrincipalContext(
@@ -326,6 +326,106 @@ async def test_native_key_form_is_refused_with_422_naming_the_op(
 
 
 @pytest.mark.anyio
+async def test_submit_refuses_a_repeated_key_over_the_whole_input(
+    app: FastAPI,
+) -> None:
+    """A key column that repeats a key across two inputs is refused at submit,
+    naming both rows, before slicing would hide the repeat in one slice."""
+    workflow = {
+        "seed": 7,
+        "ops": [
+            {
+                "id": "Answer",
+                "op": "LLMChatOp",
+                "inputs": ["Cases"],
+                "config": {"model": "m"},
+                "messages": [{"role": "user", "content": "placeholder"}],
+                "rowwise_template": "{question}",
+                "rowwise_columns": [{"label": "question", "node": "Cases"}],
+                "rowwise_seed": {
+                    "key": {"node": "Cases", "path": "items.output.case_id"}
+                },
+            }
+        ],
+    }
+    body = _submit_body()
+    body["data"][0]["workflow"] = json.dumps(workflow)
+    body["data"][0]["input_batch_size"] = 1
+    body["data"][0]["inputs"] = {
+        "Cases": [
+            json.dumps({"case_id": "c1", "question": "q1"}),
+            json.dumps({"case_id": "c2", "question": "q2"}),
+            json.dumps({"case_id": "c1", "question": "q3"}),
+        ]
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={
+                "Authorization": "Bearer token",
+                "Workflow-Format": "yaml",
+            },
+        )
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert "rows 0 and 2" in detail and "LLMChatOp 'Answer'" in detail
+
+
+@pytest.mark.anyio
+async def test_native_submit_refuses_a_repeated_key_over_the_whole_input(
+    app: FastAPI,
+) -> None:
+    """A native graph's key column that repeats a key across rows is refused at
+    submit, before slicing would hide the repeat in one slice."""
+    graph = {
+        "graph": {
+            "cases": {
+                "_id": "cases",
+                "_op": "InputOp",
+                "_max_iter": None,
+                "_inputs": [],
+                "name": "Cases",
+            },
+            "Answer": {
+                "_id": "Answer",
+                "_op": "LLMChatOp",
+                "_max_iter": None,
+                "_inputs": ["cases"],
+                "config": {"model": "m"},
+                "messages": [{"role": "user", "content": "placeholder"}],
+                "rowwise_template": "{question}",
+                "rowwise_columns": [{"label": "question", "node": "cases"}],
+                "rowwise_seed": {
+                    "key": {"node": "cases", "path": "items.output.case_id"}
+                },
+            },
+        }
+    }
+    body = _submit_body()
+    body["data"][0]["workflow"] = json.dumps(graph)
+    body["data"][0]["input_batch_size"] = 1
+    body["data"][0]["inputs"] = {
+        "Cases": [
+            json.dumps({"case_id": "c1", "question": "q1"}),
+            json.dumps({"case_id": "c2", "question": "q2"}),
+            json.dumps({"case_id": "c1", "question": "q3"}),
+        ]
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "native"},
+        )
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert "rows 0 and 2" in detail and "LLMChatOp 'Answer'" in detail
+
+
+@pytest.mark.anyio
 async def test_invalid_status_filter_returns_422(app: FastAPI) -> None:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -351,7 +451,7 @@ async def test_cancel_409_body_names_actual_status(
         status=terminal_status,
         submitted_at=dt.datetime.now(dt.UTC).isoformat(),
         inputs={},
-        output_location={"out": S3Location(type="s3", prefix="x/y")},
+        output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
         org_id="demo",
         user_id="alice@example.com",
     )

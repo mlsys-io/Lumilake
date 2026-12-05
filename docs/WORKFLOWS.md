@@ -37,11 +37,11 @@ outputs:
 
 `inputs` declares workflow-level input names. `ops` declares user-facing operation IDs, operation types, dependencies, and op-specific fields. `outputs` exposes selected op values as named workflow outputs.
 
-A workflow with an unquoted `on`, `yes` or bare-number key is refused with a 400, because YAML reads such a key as a boolean or number and workflow keys must be strings.
-
 `seed` is the job seed, an integer that defaults to 0 and is recorded with the job; a keyed `rowwise_seed` derives each row's seed from it. A native graph payload takes the same top-level field, and workflows submitted together must share one seed. A bare native payload reserves the key `seed` for it, so an op there cannot carry that id.
 
-Supported YAML op types are `DataOp`, `DataRetrievalOp`, `MessageOp`, `LLMChatOp`, `LLMCompletionOp`, `LLMVisionOp`, `ImageGenerationOp`, `EmbeddingOp`, `ClassificationOp`, `HttpFetchOp`, `FormatOp`, `LambdaOp`, `ParseOp`, `RouterOp`, `JoinOp`, and `RepeatOp`. `InputOp` and `OutputOp` are generated from the `inputs` and `outputs` blocks. A `LambdaOp` in expand mode takes `on_empty: drop | fail`, as `docs/OPS.md` describes.
+A workflow with an unquoted `on`, `yes` or bare-number key is refused with a 400, because YAML reads such a key as a boolean or number and workflow keys must be strings.
+
+Supported YAML op types are `DataOp`, `DataRetrievalOp`, `MessageOp`, `LLMChatOp`, `LLMCompletionOp`, `LLMVisionOp`, `ImageGenerationOp`, `EmbeddingOp`, `ClassificationOp`, `HttpFetchOp`, `FormatOp`, `LambdaOp`, `ParseOp`, `RouterOp`, `JoinOp`, and `RepeatOp`. `InputOp` and `OutputOp` are generated from the `inputs` and `outputs` blocks.
 
 `RepeatOp` repeats an op body a fixed number of times, unrolled at submit into one ordinary op per iteration:
 
@@ -58,7 +58,7 @@ ops:
       - {id: Gated, op: JoinOp, inputs: [$in, Status.fail, Answer], by: row_id}
 ```
 
-A router inside a body gives the round a gate: `Status` routes `$in` into `ok` and `fail`, `Answer` reads only the `fail` rows, and `Gated` joins the round's `$in`, the `fail` branch and `Answer` so every row of the round carries forward.
+A router inside a body gives the round a gate: `Status` routes `$in` into `ok` and `fail`, `Answer` reads only the `fail` rows, and `Gated` joins `$in`, `fail` and `Answer` so every row carries forward.
 
 Iteration `i` copies each body entry to `Retry.i.<bodyId>`; a body entry's router branches are copied beside it as `Retry.i.<bodyId>.<branch>`, and an op inside the body names one as `<bodyId>.<branch>`. `$in` reads `input` on the first iteration and `Retry.<i-1>.<output>` afterwards, elsewhere `Retry` reads the last iteration, and `input` may name another repeat or a router branch outside every repeat. A body entry's literal `config.seed` is redrawn per iteration from that seed, the body id and the iteration, so two iterations never share a draw; a keyed (row-derived) seed is likewise drawn per iteration: a static submission draws it from the body id and the iteration, and a repeat inside a dynamic round draws it from the unrolled copy's own id and the dynamic round, so iterations and rounds both draw apart. Submit refuses an invalid `times`, an unknown field or colliding id, an `input` that names nothing, an `output` that is not a body id or names a body `RouterOp`, a `config.seed` that is not an integer, a body entry that is not a mapping or whose id contains `.`, a body holding a `RepeatOp` or reading its own repeat id, a body id read from outside, `$in` outside a body, a cycle, or more than 1,000 unrolled entries in total.
 
@@ -166,5 +166,6 @@ Runnable examples live in `examples/templates/`. Each is shipped as a YAML + n8n
 - `examples/templates/yaml/trading-agent.yaml` + `examples/templates/n8n/trading-agent.json`
 - `examples/templates/yaml/agent-retrieval.yaml` + `examples/templates/n8n/agent-retrieval.json`
 - `examples/templates/yaml/image-generation.yaml` + `examples/templates/n8n/image-generation.json`
+- `examples/templates/yaml/lambda-json-rows.yaml` + `examples/templates/n8n/lambda-json-rows.json`
 
 Use `lumilake job preview examples/templates/yaml/trading-agent.yaml --format yaml --input Stock=NVDA` to validate and inspect a YAML schedule without dispatching runtime work. Add `--optimizer <name>` to preview with a specific optimizer instead of the server default.

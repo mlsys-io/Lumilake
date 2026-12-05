@@ -3,6 +3,7 @@ from lumilake_server.ops import Op, OutputOp
 from lumilake_server.runtime.runtime_graph.graph import (
     RuntimeGraph,
     make_node_prefix,
+    topological_node_order,
 )
 from lumilake_server.runtime.runtime_graph.join import _JoinBuilder
 from lumilake_server.runtime.runtime_graph.lowering import (
@@ -68,12 +69,11 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
 
         runtime_graph = RuntimeGraph(
             nodes=nodes,
-            node_order=node_order,
+            node_order=topological_node_order(nodes, node_order),
             output_node_map=output_node_map,
             output_paths=output_paths,
             dsl_to_runtime=dsl_to_runtime,
         )
-        runtime_graph.node_order = runtime_graph.topological_order()
         if node_prefix:
             runtime_graph = runtime_graph.with_node_prefix(
                 make_node_prefix(node_prefix)
