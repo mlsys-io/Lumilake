@@ -23,8 +23,6 @@ class AllowAllIdentity:
     async def resolve(
         self, token: str, logger: logging.Logger
     ) -> PrincipalContext | None:
-        if token == "unscoped":
-            return DEMO_PRINCIPAL.model_copy(update={"scopes": ["admin"]})
         return DEMO_PRINCIPAL.model_copy(deep=True) if token == "token" else None
 
 
