@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from lumid_hooks import PrincipalContext
-from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.routes.jobs as job_routes_module
 from lumilake_server.records import TERMINAL_JOB_STATUSES, JobRecord, JobStatus

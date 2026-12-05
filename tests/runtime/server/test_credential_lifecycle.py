@@ -8,7 +8,11 @@ import time
 from typing import Any, cast
 
 import pytest
-from support.runtime_graphs import build_dummy_runtime_graph, tiny_preview_graphs
+from support.runtime_graphs import (
+    build_dummy_runtime_graph,
+    chat_over_stock_graph,
+    tiny_preview_graphs,
+)
 from support.runtime_server import (
     RecordingRuntimeManager,
     attach_request_states,
@@ -18,9 +22,6 @@ from support.runtime_server import (
 
 from lumilake import envs
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
-from lumilake_server.common import GenerationConfig
-from lumilake_server.graphs import Graph
-from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
 from lumilake_server.runtime.job_manager.base import WorkflowItem
 from lumilake_server.runtime.job_manager.priority_queue import PriorityJobManager
 from lumilake_server.runtime.optimizer.base import Schedule
@@ -157,18 +158,8 @@ def test_releasing_one_member_keeps_the_other_members_workflows_and_tasks() -> N
     assert server._unreleased_execution_members == {}
 
 
-def _compiled():
-    stock = input_placeholder("Stock")
-    llm = LLMChatOp(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
-    )
-    output = as_output("result", llm)
-    return Graph.from_ops([output]).compile(Stock=["NVDA"])
-
-
 def _workflow(workflow_id: str, request_id: str, graph_name: str) -> WorkflowItem:
-    compiled = _compiled()
+    compiled = chat_over_stock_graph()
     runtime_graph = server_runtime_builder().build(compiled, node_prefix=graph_name)
     return WorkflowItem(
         workflow_id=workflow_id,

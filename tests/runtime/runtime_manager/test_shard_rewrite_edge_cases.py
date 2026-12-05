@@ -1,12 +1,12 @@
 import pytest
-
-from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
-from tests.support.shard_rewrite import (
+from support.shard_rewrite import (
     rewrite_shard_intent,
     shard_graph,
     shard_op,
     two_node_graph,
 )
+
+from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 
 
 def test_shard_rewrite_skips_internal_merge_nodes(

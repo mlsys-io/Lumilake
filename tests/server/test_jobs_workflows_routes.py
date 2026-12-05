@@ -13,7 +13,6 @@ import pytest
 from fastapi import FastAPI
 from flowmesh.exceptions import APIError, FlowMeshConnectionError, NotFoundError
 from flowmesh.models.result import ResultEnvelope
-from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import LogEvent

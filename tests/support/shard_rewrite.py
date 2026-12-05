@@ -1,12 +1,13 @@
 """Runtime graphs and shard rewrites for the FlowMesh shard-intent tests."""
 
+from support.data_specs import runtime_op
+
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import (
     FlowmeshRuntimeManager,
     ShardRewriteResult,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
-from tests.support.data_specs import runtime_op
 
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
 

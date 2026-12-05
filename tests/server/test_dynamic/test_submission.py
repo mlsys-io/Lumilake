@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from flowmesh.models.result import ResultEnvelope
 from lumid_hooks import PrincipalContext, ResourceRef
+from support.hooks import AllowAllPermissions
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import envs
@@ -84,28 +85,6 @@ class _AllowAllIdentity:
         if token == "unscoped":
             return _DEMO_PRINCIPAL.model_copy(update={"scopes": ["admin"]})
         return _DEMO_PRINCIPAL.model_copy(deep=True) if token == "token" else None
-
-
-class _AllowAllPermissions:
-    name = "test.permissions"
-
-    async def accessible_ids(
-        self,
-        principal: PrincipalContext,
-        kind: str,
-        action: str,
-        logger: logging.Logger,
-    ) -> frozenset[str] | None:
-        return None
-
-    async def require(
-        self,
-        principal: PrincipalContext,
-        resource: ResourceRef,
-        action: str,
-        logger: logging.Logger,
-    ) -> None:
-        return None
 
 
 class _AllowAllRegistrar:
@@ -364,7 +343,7 @@ def _reset_hook_state() -> Iterator[None]:
     hooks.PERMISSION_CHECKERS.clear()
     hooks.RESOURCE_REGISTRARS.clear()
     hooks.IDENTITY_PROVIDERS.append(_AllowAllIdentity())
-    hooks.PERMISSION_CHECKERS.append(_AllowAllPermissions())
+    hooks.PERMISSION_CHECKERS.append(AllowAllPermissions())
     hooks.SUBMISSION_GUARDS.append(_AllowAllGuards())
     hooks.RESOURCE_REGISTRARS.append(_AllowAllRegistrar())
     yield

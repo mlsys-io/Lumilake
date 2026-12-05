@@ -15,7 +15,6 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
-from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.routes.jobs as jmod
 import lumilake_server.utils.job_storage as job_storage_module

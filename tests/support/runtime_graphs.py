@@ -52,12 +52,16 @@ class StubCompiledServer:
         }
 
 
-def tiny_preview_graphs() -> dict[str, CompiledGraph]:
-    """One chat graph over a stock input, enough for a preview schedule."""
+def chat_over_stock_graph() -> CompiledGraph:
+    """One chat graph over a stock input."""
     stock = input_placeholder("Stock")
     llm = LLMChatOp(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    compiled = Graph.from_ops([as_output("result", llm)]).compile(Stock=["NVDA"])
-    return {"preview_graph": compiled}
+    return Graph.from_ops([as_output("result", llm)]).compile(Stock=["NVDA"])
+
+
+def tiny_preview_graphs() -> dict[str, CompiledGraph]:
+    """The chat graph a preview schedule runs on."""
+    return {"preview_graph": chat_over_stock_graph()}
