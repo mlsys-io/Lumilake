@@ -164,6 +164,11 @@ from lumilake_server.utils.lumid_data_client import (
 from lumilake_server.utils.parsing import split_bucket_prefix
 from lumilake_server.utils.utils import unique_id
 
+_SLICE_REMEDY = (
+    "{message}, or set input_batch_size to at least {total_length} so the job runs"
+    " in one slice"
+)
+
 
 def _chunk_inputs(
     inputs: dict[str, list[str]],
@@ -198,15 +203,6 @@ def _input_shape(inputs: dict[str, list[str]]) -> tuple[int, tuple[str, ...]]:
     max_len = max(lengths) if lengths else 0
     varying = tuple(sorted(key for key, vals in inputs.items() if len(vals) > 1))
     return max_len, varying
-
-
-def _chunk_inputs_detail(message: str, total_length: int) -> str:
-    """The slice refusal, plus the remedy for a static submission whose inputs
-    differ in length but fit in one slice."""
-    return (
-        f"{message}, or set input_batch_size to at least {total_length} so the job runs"
-        " in one slice"
-    )
 
 
 def _redact_api_credentials(value: Any) -> Any:
@@ -3167,7 +3163,7 @@ async def preview_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=_chunk_inputs_detail(str(exc), total_length),
+                detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
         first_batch = input_batches[0]
@@ -3524,7 +3520,7 @@ async def submit_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=_chunk_inputs_detail(str(exc), total_length),
+                detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
         resolved_inputs[name] = inputs
