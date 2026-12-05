@@ -3095,8 +3095,8 @@ class FlowmeshRuntimeManager:
     def _extract_unindexed_items_suffix(path: str) -> str:
         normalized = path.strip()
         prefix = (
-            paths.VALUE_ITEMS_PREFIX.rstrip(".")
-            if normalized.startswith(paths.VALUE_ITEMS_PREFIX)
+            paths.VALUE_ITEMS
+            if normalized.startswith(paths.VALUE_ITEMS)
             else paths.ITEMS
         )
         if not normalized.startswith(prefix):
@@ -3109,7 +3109,7 @@ class FlowmeshRuntimeManager:
     @staticmethod
     def _is_unindexed_items_path(path: str) -> bool:
         normalized = path.strip()
-        if normalized.startswith(paths.VALUE_ITEMS_PREFIX):
+        if normalized.startswith(paths.VALUE_ITEMS):
             normalized = normalized[len(paths.VALUE_PREFIX) :]
         return normalized.startswith(paths.ITEMS) and not normalized.startswith(
             paths.ITEMS + "["
