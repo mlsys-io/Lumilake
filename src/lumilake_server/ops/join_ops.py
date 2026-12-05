@@ -11,10 +11,14 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import JoinFields, JoinHow, OnMissing
+from lumilake_server.data_specs import (
+    JoinCardinality,
+    JoinFields,
+    JoinHow,
+    OnMissing,
+)
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
-from lumilake_server.runtime.lambda_task_helpers import JoinCardinality
 
 JOIN_OP = "JoinOp"
 
