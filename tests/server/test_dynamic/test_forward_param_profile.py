@@ -159,7 +159,7 @@ def test_forwarded_sql_param_resolves_from_round_input() -> None:
     (task,) = data_profile_offload.build_request_data_profile_tasks(
         request_id="req-fwd", graphs=graphs, workflow_slices=workflow_slices
     )
-    (node,) = task.payload.nodes.values()
+    (node,) = task.nodes.values()
     queries = data_profile_offload._build_sample_data_profile_queries(
         template=node.data_spec.template,
         params=node.data_spec.params,

@@ -12,6 +12,7 @@ Anything that is specific to the n8n wire format lives in
 
 import hashlib
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictInt
@@ -30,6 +31,14 @@ class WorkflowSeed(BaseModel):
 def read_workflow_seed(document: Any, where: str) -> int:
     """A workflow document's ``seed``, naming the field in the error."""
     return validate_fields(WorkflowSeed, document, where).seed
+
+
+@dataclass
+class ParsedGraphSpec:
+    """One graph a parser produced: its serialized op dict and its inputs."""
+
+    graph: dict[str, dict[str, Any]]
+    inputs: dict[str, list[str]]
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:

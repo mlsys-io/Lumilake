@@ -19,5 +19,12 @@ def runtime_op(
     """A runtime op whose ``data_spec`` is parsed from its dict."""
     spec = parse_data_spec(task_type, data_spec)
     return RuntimeOp(
-        node_id, task_type, backend, model, spec, model_spec, inference_spec, **fields
+        node_id=node_id,
+        task_type=task_type,
+        backend=backend,
+        model=model,
+        data_spec=spec,
+        model_spec=model_spec,
+        inference_spec=inference_spec,
+        **fields,
     )

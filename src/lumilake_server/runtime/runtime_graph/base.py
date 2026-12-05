@@ -18,6 +18,7 @@ from lumilake_server.data_specs import (
     NodeRead,
     PlanKind,
     PythonData,
+    PythonMode,
     RetrievalData,
     S3ProfileData,
     SqlProfileData,
@@ -25,7 +26,6 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops import (
     DataOp,
     InputOp,
-    LambdaMode,
     LambdaOp,
     LLMOp,
     Op,
@@ -63,7 +63,7 @@ def _carries_markers(
             cache[op.id] = True
         elif (
             isinstance(op, LambdaOp)
-            and op.mode is LambdaMode.EXPAND
+            and op.mode is PythonMode.EXPAND
             and op.on_empty is ExpandOnEmpty.FAIL
         ):
             # An expand that fails an empty parent is a marker source whatever it reads;

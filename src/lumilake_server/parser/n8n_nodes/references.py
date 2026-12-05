@@ -5,6 +5,7 @@ by the type strings the walk uses.
 from typing import Any
 
 from lumilake_server.common import InputRef, project_input_values, retrieval_items_path
+from lumilake_server.data_specs import NodeRead
 
 from .constants import N8N_AGENT_NODE, N8N_CHAT_TRIGGER, N8N_POSTGRES_NODE, N8N_S3_NODE
 from .entries import ColumnRef, Incoming, NodeDict, NodeMap, NodeReference
@@ -27,32 +28,29 @@ def _agent_items_path(_: str | None) -> str:
     return retrieval_items_path("agent")
 
 
+def _read(ref: ColumnRef, path: str) -> NodeRead:
+    """The read one column makes of its referenced node at ``path``."""
+    return NodeRead(node=ref.op_ids[ref.node_name], path=path)
+
+
 def _postgres_column(ref: ColumnRef) -> NodeDict:
     column = path_to_label(ref.path)
     if not column:
         raise ValueError(
             f"Rowwise reference to SQL node '{ref.node_name}' requires a field path"
         )
-    return {
-        "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": f"{retrieval_items_path('sql')}.{column}",
-    }
+    path = f"{retrieval_items_path('sql')}.{column}"
+    return {"label": ref.label, **_read(ref, path).model_dump()}
 
 
 def _s3_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": retrieval_items_path("s3"),
-    }
+    return {"label": ref.label, **_read(ref, retrieval_items_path("s3")).model_dump()}
 
 
 def _agent_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": retrieval_items_path("agent"),
+        **_read(ref, retrieval_items_path("agent")).model_dump(),
     }
 
 
@@ -60,16 +58,14 @@ def _postgres_table_column(ref: ColumnRef) -> NodeDict:
     suffix = path_to_label(ref.path) or ref.label
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": f"{retrieval_items_path('sql')}.{suffix}",
+        **_read(ref, f"{retrieval_items_path('sql')}.{suffix}").model_dump(),
     }
 
 
 def _agent_table_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": retrieval_items_path("agent"),
+        **_read(ref, retrieval_items_path("agent")).model_dump(),
     }
 
 
@@ -155,8 +151,7 @@ def _node_type(node_map: NodeMap, node_name: str) -> str | None:
 def _generic_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": to_runtime_output_path(ref.path) or "items.output",
+        **_read(ref, to_runtime_output_path(ref.path) or "items.output").model_dump(),
     }
 
 

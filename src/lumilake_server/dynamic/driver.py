@@ -115,12 +115,6 @@ class DriverProtocolError(Exception):
     """
 
 
-class StopPlan(BaseModel):
-    """Validated plan indicating the loop should halt with ``STOP``."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
 class SubgraphPlan(BaseModel):
     """Validated plan selecting the next round's subgraph."""
 
@@ -986,7 +980,7 @@ def result_outputs(result: Any) -> dict[str, Any]:
     return outputs
 
 
-def validate_plan(raw_outputs: dict[str, Any]) -> StopPlan | SubgraphPlan:
+def validate_plan(raw_outputs: dict[str, Any]) -> SubgraphPlan | None:
     """Parse and validate the proposer's plan from a job result.
 
     Requires exactly one ``plan`` output carrying one serialized value.
@@ -1024,11 +1018,11 @@ def validate_plan(raw_outputs: dict[str, Any]) -> StopPlan | SubgraphPlan:
     return validate_plan_text(value)
 
 
-def validate_plan_text(value: str) -> StopPlan | SubgraphPlan:
+def validate_plan_text(value: str) -> SubgraphPlan | None:
     """Parse and validate one serialized plan string.
 
     ``next`` must be drawn from ``{STOP, SUBGRAPH}``; anything malformed raises
-    :class:`DriverProtocolError`.
+    :class:`DriverProtocolError`. A ``STOP`` plan returns ``None``.
     """
     try:
         plan = json.loads(_strip_plan_wrappers(value))
@@ -1046,7 +1040,7 @@ def validate_plan_text(value: str) -> StopPlan | SubgraphPlan:
     if raw.next == STOP:
         if raw.ops:
             raise DriverProtocolError("STOP plan must not include ops")
-        return StopPlan()
+        return None
     if raw.next == SUBGRAPH:
         if raw.ops is None:
             raise DriverProtocolError("subgraph plan requires an 'ops' list")
@@ -1056,9 +1050,9 @@ def validate_plan_text(value: str) -> StopPlan | SubgraphPlan:
     )
 
 
-def plan_to_dict(plan: StopPlan | SubgraphPlan) -> dict[str, Any]:
-    """Render a validated plan back to a plain dict."""
-    if isinstance(plan, StopPlan):
+def plan_to_dict(plan: SubgraphPlan | None) -> dict[str, Any]:
+    """Render a validated plan back to a plain dict; ``None`` renders as STOP."""
+    if plan is None:
         return {"next": STOP}
     return {"next": SUBGRAPH, "ops": plan.ops, "export": plan.export}
 

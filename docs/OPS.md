@@ -197,9 +197,13 @@ ops:
 
 `config.api.url` is optional and defaults to `LUMILAKE_API_DEFAULT_URL`, whose own default is the serving endpoint `https://lum.id/llm/v1/chat/completions`. An operator can point every API-mode op that leaves the URL unset at a local OpenAI-compatible endpoint by setting `LUMILAKE_API_DEFAULT_URL`; an explicit `config.api.url` always wins over it. `config.model` is required in both local and API mode — `config.api` is a backend switch and does not relax the model requirement, so the workflow spec reads the same either way. The request model resolves from `config.api.model`, then the top-level `config.model`. Sampler fields on `config` (e.g. `max_tokens`, `temperature`) are merged into the request body.
 
-`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds. When set, it is emitted into the FlowMesh `api` task spec and overrides the executor's default; when unset, no timeout key is emitted and the executor's own default applies. Use it for long-running extractions over large documents, which can exceed the executor's default.
+`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds; it must be a number greater than 0. When set, it is emitted into the FlowMesh `api` task spec and overrides the executor's default; when unset, no timeout key is emitted and the executor's own default applies. Use it for long-running extractions over large documents, which can exceed the executor's default.
+
+`config.api.retries` sets the number of extra attempts after a failed request; it must be an integer of at least 0, and when unset the executor makes one attempt.
 
 `config.api.concurrency` sets the number of in-flight requests for the API task. It must be a positive integer no greater than 8, the cap FlowMesh sets; when unset, FlowMesh uses 8.
+
+Every `config.api` field is typed and checked at parse time: `url`, `model` and `authorization` are strings, `timeout_sec` is a number, and `retries` and `concurrency` are integers as stated above. A key `config.api` does not name is refused. In a YAML workflow the error names the op and the field.
 
 The credential is resolved server-side, not supplied by the caller. If `config.api.url`'s origin is on the trusted-origin allowlist (the default `https://lum.id`, the origin of `LUMILAKE_API_DEFAULT_URL`, and everything listed in `LUMILAKE_API_TRUSTED_ORIGINS`), the server attaches `Authorization: Bearer <LUMILAKE_RUNTIME_TOKEN>` itself; for any other origin the caller must set `config.api.authorization` explicitly, or the request is rejected before dispatch. This header does become part of the FlowMesh task spec that is actually submitted for execution — it is not kept out of the spec — but it is redacted (replaced with `***REDACTED***`) before the job is archived or an error body is logged.
 

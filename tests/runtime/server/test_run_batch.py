@@ -1484,17 +1484,20 @@ def _install_rowwise_python_downstream_build_and_schedule(
             dependencies=(lambda_id,),
         )
         if mixed_read == "column":
-            row_op = dataclasses.replace(
-                row_op,
-                data_spec=DataFrame(
-                    type=DataType.DATAFRAME,
-                    columns=[
-                        Column(
-                            data=ListData(type=DataType.LIST, items=["NVDA", "AAPL"]),
-                        ),
-                        Column(node=lambda_id, path="items"),
-                    ],
-                ),
+            row_op = row_op.model_copy(
+                update={
+                    "data_spec": DataFrame(
+                        type=DataType.DATAFRAME,
+                        columns=[
+                            Column(
+                                data=ListData(
+                                    type=DataType.LIST, items=["NVDA", "AAPL"]
+                                ),
+                            ),
+                            Column(node=lambda_id, path="items"),
+                        ],
+                    )
+                }
             )
         output_node_map = (
             {} if task_type_override == "data_profile" else {row_id: output_name}

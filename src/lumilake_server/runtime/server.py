@@ -101,6 +101,7 @@ from lumilake_server.runtime.worker_capability import (
     session_memory_bytes,
 )
 from lumilake_server.schemas.dispatch import WorkflowDispatch
+from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.schemas.progress import (
     BatchProgress,
     BatchProgressEntry,
@@ -201,19 +202,6 @@ class ExecutionBatchContext:
     batch_id: str
     request_ids: tuple[str, ...]
     workflow_ids: tuple[str, ...]
-
-
-@dataclass(slots=True)
-class SchedulePreview:
-    request_id: str
-    selected_workers: list[str]
-    worker_profiles: dict[str, WorkerProfile]
-    runtime_graph_node_counts: dict[str, int]
-    merged_runtime_node_count: int
-    schedule: Schedule
-    selection_seconds: float
-    clustering_seconds: float
-    optimization_seconds: float
 
 
 _subprocess_logger = init_child_logger("OptimizerSubprocess")
@@ -3776,7 +3764,7 @@ class LumilakeServer:
         data_profile_results: dict[str, list[DataProfileResultRow]] | None = None,
         data_profile_sources: dict[str, list[DataProfileSource]] | None = None,
         config: LumilakeRequestConfig | None = None,
-    ) -> SchedulePreview:
+    ) -> JobPreviewPayload:
         if not graphs:
             raise ValueError("No graphs provided for preview")
 
@@ -3882,15 +3870,14 @@ class LumilakeServer:
         optimizer_elapsed = time.perf_counter() - optimize_start
         self._validate_schedule(schedule, resolved_workers, merged_nodes)
 
-        return SchedulePreview(
+        return JobPreviewPayload(
             request_id=resolved_request_id,
             selected_workers=resolved_workers,
-            worker_profiles=resolved_worker_profiles,
+            worker_assignment=schedule.worker_assignment,
             runtime_graph_node_counts={
                 name: graph.node_count for name, graph in runtime_graphs_by_name.items()
             },
             merged_runtime_node_count=merged_graph.node_count,
-            schedule=schedule,
             selection_seconds=selection_only_elapsed,
             clustering_seconds=clustering_elapsed,
             optimization_seconds=optimizer_elapsed,

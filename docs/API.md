@@ -59,6 +59,8 @@ Most API responses use an envelope:
 }
 ```
 
+Every such response is the typed `OkResponse` envelope, generic over the route's own payload model: one envelope class serves every route, and `/openapi.json` names it per route as `OkResponse_<Payload>_`.
+
 Errors use normal HTTP status codes with a JSON error body. The Python SDK unwraps successful envelopes and raises typed exceptions for HTTP failures.
 
 ### Error Status Codes

@@ -7,7 +7,7 @@ from typing import Any, cast
 from support.runtime_graphs import build_dummy_runtime_graph
 
 from lumilake_hook import WorkerProfile
-from lumilake_server.data_specs import EmptyData
+from lumilake_server.data_specs import DataSpecModel
 from lumilake_server.runtime.job_manager.base import BatchSelection, WorkflowItem
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
@@ -292,7 +292,7 @@ def make_runtime_op(node_id: str) -> RuntimeOp:
         task_type="inference",
         backend="dummy",
         model="dummy-model",
-        data_spec=EmptyData(),
+        data_spec=DataSpecModel(),
         model_spec={},
         inference_spec={},
     )

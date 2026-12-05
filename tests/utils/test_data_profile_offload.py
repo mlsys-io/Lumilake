@@ -136,11 +136,8 @@ def test_build_request_data_profile_tasks_builds_one_node_from_merged_slices(
     assert merged_inputs_seen == [{"q": ["A", "B"], "k": ["fixed"]}]
     assert build_calls == [(expected_key, ["A", "B"])]
     expected_node_id = f"{expected_key}__db_node"
-    assert task.payload.node_order == [expected_node_id]
-    assert (
-        task.payload.nodes[expected_node_id].raw_node_id
-        == f"{expected_key}__raw_db_node"
-    )
+    assert task.node_order == [expected_node_id]
+    assert task.nodes[expected_node_id].raw_node_id == f"{expected_key}__raw_db_node"
 
 
 def test_project_data_profile_results_to_runtime_graph_maps_raw_node_ids() -> None:

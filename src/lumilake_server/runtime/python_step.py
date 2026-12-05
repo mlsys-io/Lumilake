@@ -17,7 +17,7 @@ from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
     ExpandOnEmpty,
-    ParseDescription,
+    ParseSpec,
     PlanKind,
     PlanRole,
     PythonData,
@@ -223,7 +223,7 @@ def _blob_entry(blob: PublishedBlob) -> dict[str, Any]:
     }
 
 
-def parse_source(op_id: str, plan: ColumnPlan, parse_spec: ParseDescription) -> str:
+def parse_source(op_id: str, plan: ColumnPlan, parse_spec: ParseSpec) -> str:
     """The python-task code for a ParseOp: one parsed record per row."""
     return render(
         program("parse_task"),

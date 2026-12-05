@@ -1,3 +1,4 @@
+from lumilake_server.data_specs import PythonMode
 from lumilake_server.ops.classification_ops import (
     ClassificationConfig,
     ClassificationOp,
@@ -36,7 +37,6 @@ from lumilake_server.ops.llm_ops import (
     llm_vision,
 )
 from lumilake_server.ops.ops import (
-    FunctionalOp,
     Op,
     RowShape,
     SingleDtype,
@@ -44,7 +44,6 @@ from lumilake_server.ops.ops import (
 from lumilake_server.ops.parse_ops import ParseOp, parse_op
 from lumilake_server.ops.util_ops import (
     FormatOp,
-    LambdaMode,
     LambdaOp,
     format_op,
     lambda_op,
@@ -59,7 +58,6 @@ __all__ = [
     "EmbeddingArtifact",
     "EmbeddingOp",
     "FormatOp",
-    "FunctionalOp",
     "HttpFetchConfig",
     "HttpFetchOp",
     "ImageGenerationOp",
@@ -69,13 +67,13 @@ __all__ = [
     "LLMCompletionOp",
     "LLMOp",
     "LLMVisionOp",
-    "LambdaMode",
     "LambdaOp",
     "MessageOp",
     "Op",
     "OpMessage",
     "OutputOp",
     "ParseOp",
+    "PythonMode",
     "RowShape",
     "RowwiseMessages",
     "SingleDtype",

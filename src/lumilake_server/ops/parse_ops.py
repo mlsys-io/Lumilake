@@ -1,70 +1,12 @@
 """The ``ParseOp``: parse one value per row, marking a row it cannot parse."""
 
-import re
 from typing import Any, Self
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    StrictStr,
-    field_validator,
-    model_validator,
-)
-
-from lumilake_server.data_specs import ParseDescription, ParseFormat, ParseOnFail
-from lumilake_server.ops.ops import FunctionalOp, Op
+from lumilake_server.data_specs import ParseOnFail, ParseSpec
+from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 PARSE_OP = "ParseOp"
-FLAGS = "ism"
-
-
-class ParseSpec(BaseModel):
-    """The YAML `ParseOp` entry fields, built by every source of the op."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    format: ParseFormat = ParseFormat.JSON
-    on_fail: ParseOnFail = ParseOnFail.MARKER
-    pattern: StrictStr | None = None
-    require: list[StrictStr] | None = None
-    flags: StrictStr | None = None
-
-    @field_validator("require")
-    @classmethod
-    def _field_names(cls, value: list[str] | None) -> list[str] | None:
-        if value is not None and (not value or not all(value)):
-            raise ValueError("must be a non-empty list of field names")
-        return value
-
-    @field_validator("flags")
-    @classmethod
-    def _flag_letters(cls, value: str | None) -> str | None:
-        if value is not None and set(value) - set(FLAGS):
-            raise ValueError(f"must be a string of {list(FLAGS)}")
-        return value
-
-    @model_validator(mode="after")
-    def _format_fields(self) -> Self:
-        if self.format is ParseFormat.JSON:
-            if self.pattern is not None:
-                raise ValueError("takes 'pattern' only with format: regex")
-            if self.flags:
-                raise ValueError("takes 'flags' only with format: regex")
-            return self
-        if self.require is not None:
-            raise ValueError("takes 'require' only with format: json")
-        if not self.pattern:
-            raise ValueError("format: regex requires a non-empty 'pattern'")
-        try:
-            compiled = re.compile(self.pattern)
-        except re.error as exc:
-            raise ValueError(f"pattern does not compile: {exc}") from exc
-        if not compiled.groupindex:
-            raise ValueError(
-                "pattern must name at least one group, such as (?P<name>...)"
-            )
-        return self
 
 
 def build_parse_spec(fields: dict[str, Any], where: str) -> ParseSpec:
@@ -73,7 +15,7 @@ def build_parse_spec(fields: dict[str, Any], where: str) -> ParseSpec:
 
 
 @Op.registry.register(PARSE_OP)
-class ParseOp(FunctionalOp):
+class ParseOp(Op):
     """Parse each row's value with ``format`` or ``pattern``."""
 
     spec: ParseSpec
@@ -95,9 +37,9 @@ class ParseOp(FunctionalOp):
         return self.spec.on_fail is ParseOnFail.MARKER
 
     @property
-    def parse_spec(self) -> ParseDescription:
-        """The parse step's description of this op."""
-        return ParseDescription.model_validate(self.spec.model_dump())
+    def parse_spec(self) -> ParseSpec:
+        """The parse step's spec, as the python task carries it."""
+        return self.spec
 
     def _serialize(self) -> dict[str, Any]:
         return self.spec.model_dump(exclude_none=True)

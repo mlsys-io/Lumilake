@@ -1,5 +1,3 @@
-from dataclasses import replace
-
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
 
@@ -58,8 +56,12 @@ def test_diffusion_includes_model_and_inference() -> None:
 
 
 def test_empty_input_declaration_is_projected_only_when_set() -> None:
-    declared = replace(_build_runtime_op("api"), skip_when_all_inputs_empty=True)
-    undeclared = replace(_build_runtime_op("api"), skip_when_all_inputs_empty=False)
+    declared = _build_runtime_op("api").model_copy(
+        update={"skip_when_all_inputs_empty": True}
+    )
+    undeclared = _build_runtime_op("api").model_copy(
+        update={"skip_when_all_inputs_empty": False}
+    )
 
     assert "skipWhenAllInputsEmpty" not in undeclared.to_flowmesh_node()["spec"]
     assert declared.to_flowmesh_node()["spec"]["skipWhenAllInputsEmpty"] is True

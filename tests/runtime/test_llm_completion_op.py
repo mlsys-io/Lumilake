@@ -9,9 +9,9 @@ from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaMode,
     LambdaOp,
     LLMCompletionOp,
+    PythonMode,
     as_output,
     input_placeholder,
 )
@@ -107,7 +107,7 @@ def test_completion_prompt_from_list_mode_lambda_skips_message_inference() -> No
     render = LambdaOp(
         [prompt],
         fn=lambda inputs: [f"{value}?" for value in inputs[0]],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     completion = LLMCompletionOp(
         prompt=render,

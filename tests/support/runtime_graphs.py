@@ -1,4 +1,4 @@
-from lumilake_server.data_specs import EmptyData
+from lumilake_server.data_specs import DataSpecModel
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
@@ -12,7 +12,7 @@ def build_dummy_runtime_graph(
         task_type="inference",
         backend="dummy",
         model="dummy-model",
-        data_spec=EmptyData(),
+        data_spec=DataSpecModel(),
         model_spec={},
         inference_spec={},
     )

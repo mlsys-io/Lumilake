@@ -9,10 +9,10 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, TypeAdapter
 
 from lumilake_server.common import GenerationConfig
-from lumilake_server.data_specs import KeySeed, NodeRead, Pairing
+from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode
 from lumilake_server.ops.llm_ops import check_rowwise_seed
 from lumilake_server.ops.spec_validation import validate_fields, validate_union
-from lumilake_server.ops.util_ops import SEED_STEP_KEY, LambdaMode
+from lumilake_server.ops.util_ops import SEED_STEP_KEY
 from lumilake_server.parser import seed_fn_template as seed_module
 from lumilake_server.parser.common import make_id
 
@@ -262,7 +262,7 @@ def seed_op(
             op_kind,
             pairing is Pairing.SHARED,
         ),
-        "mode": LambdaMode.ROW.value,
+        "mode": PythonMode.ROW.value,
         SEED_STEP_KEY: True,
     }
 

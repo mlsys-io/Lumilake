@@ -261,10 +261,19 @@ class LLMChatOp(LLMOp):
         seed: NodeRead | None = None
         seed_op: Op | None = None
         if seed_data is not None:
-            column_seed = validate_fields(
-                NodeRead, seed_data, f"LLMChatOp '{data['_id']}' rowwise_seed"
+            seed = validate_fields(
+                NodeRead,
+                {
+                    key: seed_data[key]
+                    for key in ("node", "path")
+                    if seed_data.get(key) is not None
+                },
+                f"LLMChatOp '{data['_id']}' rowwise_seed",
             )
-            seed = column_seed
+            if not seed.node.strip():
+                raise ValueError(
+                    "LLMChatOp rowwise_seed node must be a non-empty string"
+                )
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(

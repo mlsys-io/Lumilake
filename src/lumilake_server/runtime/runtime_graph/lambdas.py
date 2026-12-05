@@ -7,16 +7,15 @@ from lumilake_server.data_specs import (
     PlanKind,
     PlanRole,
     PythonData,
-    PythonMode,
 )
 from lumilake_server.ops import (
     DataOp,
     DataRetrievalOp,
     InputOp,
-    LambdaMode,
     LambdaOp,
     LLMOp,
     ParseOp,
+    PythonMode,
 )
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.runtime import python_step
@@ -162,10 +161,10 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 if op.timeout_s is None
                 else op.timeout_s
             ),
-            mode=PythonMode(op.mode) if op.mode is not LambdaMode.ROW else None,
+            mode=PythonMode(op.mode) if op.mode is not PythonMode.ROW else None,
             by=op.by,
-            on_fail=op.on_fail if op.mode is LambdaMode.REDUCE else None,
-            on_empty=op.on_empty if op.mode is LambdaMode.EXPAND else None,
+            on_fail=op.on_fail if op.mode is PythonMode.REDUCE else None,
+            on_empty=op.on_empty if op.mode is PythonMode.EXPAND else None,
             memory_mb=op.memory_mb,
             image=op.image,
             gpu=op.gpu,
@@ -243,7 +242,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                     )
                 )
         row_count = self._python_step_row_count(
-            op_id, row_counts, combines_rows=op.mode is LambdaMode.ALIGNED
+            op_id, row_counts, combines_rows=op.mode is PythonMode.ALIGNED
         )
         data_spec = PythonData(
             code=op.code,
@@ -287,7 +286,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             return None
         referenced = self._referenced_row_lambdas(ctx)
         if (
-            op.mode is LambdaMode.ROW
+            op.mode is PythonMode.ROW
             and op.id in ctx.visited
             and op.id not in ctx.outputs_by_source
             and op.image is None
