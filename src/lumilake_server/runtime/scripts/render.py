@@ -27,8 +27,23 @@ def _read(name: str) -> str:
     return files(__package__).joinpath(f"{name}.py").read_text(encoding="utf-8")
 
 
-def _body(name: str) -> str:
-    """A helper module's imports and functions, with its module docstring out."""
+def _import_lines(text: str) -> set[str]:
+    """The exact source lines of a module's top-level imports."""
+    tree = ast.parse(text)
+    return {
+        line
+        for node in tree.body
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for line in text.splitlines(keepends=True)[node.lineno - 1 : node.end_lineno]
+    }
+
+
+def _body(name: str, program_text: str) -> str:
+    """A helper module's imports and functions, with its module docstring out.
+
+    A helper import the program already carries at its top is left to the
+    program, so the emitted task does not import the same name twice.
+    """
     text = _read(name)
     tree = ast.parse(text)
     first = next(
@@ -39,13 +54,15 @@ def _body(name: str) -> str:
         for node in tree.body
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef))
     )
-    return "".join(text.splitlines(keepends=True)[first.lineno - 1 : last])
+    repeated = _import_lines(program_text)
+    lines = text.splitlines(keepends=True)[first.lineno - 1 : last]
+    return "".join(line for line in lines if line not in repeated)
 
 
 def program(name: str) -> str:
     """One program's source, with its local imports spliced in as their text."""
     text = _PREAMBLE_IMPORT.sub(lambda _: _read("preamble") + "\n", _read(name), 1)
-    return _LOCAL_IMPORT.sub(lambda match: _body(match.group(1)), text)
+    return _LOCAL_IMPORT.sub(lambda match: _body(match.group(1), text), text, count=1)
 
 
 def render(template: str, slots: Mapping[str, Any]) -> str:
