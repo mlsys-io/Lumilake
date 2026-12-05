@@ -351,7 +351,7 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
     llm.inputs.append(source)
     if mode is PythonMode.REDUCE:
 
-        def count_rows(rows):
+        def count_rows(rows: list[Any]) -> int:
             return len(rows)
 
         reading = LambdaOp(
@@ -382,10 +382,10 @@ def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
     a = input_placeholder("A")
     b = input_placeholder("B")
 
-    def concat(inputs):
+    def concat(inputs: list[Any]) -> str:
         return str(inputs[0]) + str(inputs[1])
 
-    def total(inputs):
+    def total(inputs: list[Any]) -> list[int]:
         return [len(inputs[0]) + len(inputs[1])]
 
     row = LambdaOp(
@@ -425,7 +425,7 @@ def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
     a = input_placeholder("A")
     inner = lambda_op([a], lambda inputs: list(inputs[0]), mode=PythonMode.LIST)
 
-    def count(inputs):
+    def count(inputs: list[Any]) -> list[int]:
         return [len(inputs[0])]
 
     outer = LambdaOp(
@@ -1027,7 +1027,7 @@ def test_lambda_spec_rejects_a_bad_timeout(fields: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("value", [1, 10**9, True])
-def test_lambda_op_rejects_a_bad_memory_limit(value: Any) -> None:
+def test_lambda_spec_rejects_a_bad_memory_limit(value: Any) -> None:
     with pytest.raises(ValueError, match="memory_mb"):
         LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), memory_mb=value)
 
@@ -1110,7 +1110,7 @@ def test_image_lambda_allows_a_larger_timeout_cap() -> None:
 
 
 @pytest.mark.parametrize("image", ["", "   "])
-def test_lambda_op_rejects_an_empty_image(image: str) -> None:
+def test_lambda_spec_rejects_an_empty_image(image: str) -> None:
     with pytest.raises(ValueError, match="image"):
         LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), image=image)
 
@@ -1189,7 +1189,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
 
 
 @pytest.mark.parametrize("bad", [1, "yes", 0.0])
-def test_lambda_op_rejects_a_non_bool_cache(bad: Any) -> None:
+def test_lambda_spec_rejects_a_non_bool_cache(bad: Any) -> None:
     with pytest.raises(ValueError, match="cache"):
         LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), cache=bad)
 
@@ -1209,7 +1209,7 @@ def test_lambda_spec_rejects_a_bad_expected_runtime(fields: dict[str, Any]) -> N
         LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), **fields)
 
 
-def test_lambda_op_expected_runtime_must_not_exceed_the_effective_timeout() -> None:
+def test_lambda_spec_expected_runtime_must_not_exceed_the_effective_timeout() -> None:
     with pytest.raises(ValueError, match="expected_runtime_s"):
         LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), expected_runtime_s=601)
     with pytest.raises(ValueError, match="expected_runtime_s"):

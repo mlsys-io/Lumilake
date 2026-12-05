@@ -22,11 +22,7 @@ from lumilake_server.data_specs import (
     PythonData,
 )
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import (
-    as_output,
-    input_placeholder,
-    lambda_op,
-)
+from lumilake_server.ops import as_output, input_placeholder, lambda_op
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_ops import RuntimeOp
