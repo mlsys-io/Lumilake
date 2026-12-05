@@ -58,9 +58,9 @@ class _RepeatSpec(BaseModel):
     id: StrictStr | None = None
     op: StrictStr | None = None
     times: int
-    input: Any
-    output: Any
-    body: Any
+    input: str
+    output: str
+    body: list[Any]
 
     @field_validator("id")
     @classmethod
@@ -76,9 +76,9 @@ class _RepeatSpec(BaseModel):
             raise ValueError("must be a positive integer")
         return value
 
-    @field_validator("input", "output")
+    @field_validator("input", "output", mode="before")
     @classmethod
-    def _ref(cls, value: Any, info: ValidationInfo) -> str:
+    def _ref(cls, value: Any, info: ValidationInfo) -> Any:
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"requires a non-empty '{info.field_name}'")
         if INPUT_REF in value:
@@ -168,7 +168,7 @@ class _Scoped(Mapping[str, str]):
             return self._names[ref]
         if ref == INPUT_REF:
             raise ValueError(f"{self._where} may not read '{INPUT_REF}'")
-        owner = self._body_owner[ref] if ref in self._body_owner else None
+        owner = self._body_owner.get(ref)
         if owner is not None:
             raise ValueError(f"{self._where} reads '{ref}', a body id of '{owner}'")
         return ref
@@ -260,9 +260,7 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> Unrolled:
     sources: dict[str, str] = {}
     total = 0
     for spec in ordered:
-        sources[spec.id] = (
-            outside[spec.input_ref] if spec.input_ref in outside else spec.input_ref
-        )
+        sources[spec.id] = outside.get(spec.input_ref, spec.input_ref)
         outside[spec.id] = spec.at(spec.times, spec.output_ref)
         total += spec.times * len(spec.body)
         if total > _MAX_UNROLLED:
@@ -309,8 +307,8 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> Unrolled:
             ids,
             where,
             owner,
-            frames[referrer] if referrer in frames else outside,
-            frame_owner[referrer] if referrer in frame_owner else None,
+            frames.get(referrer, outside),
+            frame_owner.get(referrer),
         )
 
     return Unrolled(unrolled, bind, copies, frozenset(copied_routers))

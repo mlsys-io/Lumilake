@@ -90,7 +90,14 @@ from dataclasses import dataclass
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    ValidationInfo,
+    field_validator,
+)
 
 from ..ops.router_ops import expand_routers
 from ..ops.spec_validation import validate_fields
@@ -203,14 +210,18 @@ def _coerce_to_dict(payload: dict | str) -> dict[str, Any]:
 
 
 class _WorkflowSpec(BaseModel):
-    """The top-level YAML workflow fields this parser reads itself."""
+    """The top-level YAML workflow fields this parser reads itself.
+
+    A null or missing field takes the empty value of its type, so a workflow
+    that leaves ``inputs`` or ``outputs`` out still parses.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     name: StrictStr | None = None
-    ops: Any
-    inputs: Any = None
-    outputs: Any = None
+    ops: list[Any] = Field(default_factory=list)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    outputs: list[Any] = Field(default_factory=list)
     functions: Any = None
 
     @field_validator("name")
@@ -220,33 +231,19 @@ class _WorkflowSpec(BaseModel):
             raise ValueError("must be a non-empty string")
         return value.strip() if value is not None else None
 
-
-def _read_field(spec: dict[str, Any], key: str, empty: Any) -> Any:
-    """One top-level field, ``empty`` when the workflow leaves it out or null."""
-    return (spec[key] if key in spec else empty) or empty
+    @field_validator("ops", "inputs", "outputs", mode="before")
+    @classmethod
+    def _none_as_empty(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is not None:
+            return value
+        return [] if info.field_name in ("ops", "outputs") else {}
 
 
 def _read_workflow(spec: dict[str, Any]) -> _WorkflowSpec:
-    """The workflow's top-level fields, each checked as the parser reads it."""
+    """The workflow's top-level fields, each checked as it is read."""
     if "ops" not in spec:
         raise ValueError("YAML workflow must declare an 'ops:' list at the top level")
-    workflow = validate_fields(
-        _WorkflowSpec,
-        {
-            **spec,
-            "ops": _read_field(spec, "ops", []),
-            "inputs": _read_field(spec, "inputs", {}),
-            "outputs": _read_field(spec, "outputs", []),
-        },
-        "workflow",
-    )
-    if not isinstance(workflow.ops, list):
-        raise ValueError("'ops' must be a list")
-    if not isinstance(workflow.inputs, dict):
-        raise ValueError("'inputs' must be a mapping of name -> list[str]")
-    if not isinstance(workflow.outputs, list):
-        raise ValueError("'outputs' must be a list")
-    return workflow
+    return validate_fields(_WorkflowSpec, spec, "workflow")
 
 
 def _get_graph_name(workflow: _WorkflowSpec) -> str:
@@ -306,9 +303,9 @@ def _compile_workflow(
     round_number: int | None = None,
     template_ids: dict[str, str] | None = None,
 ) -> ParsedGraphSpec:
+    inputs_block = workflow.inputs
+    outputs_block = workflow.outputs
     ops_block = workflow.ops
-    outputs_block = workflow.outputs if workflow.outputs is not None else []
-    inputs_block = workflow.inputs if workflow.inputs is not None else {}
 
     inputs = _validate_inputs(inputs_block)
     functions = parse_functions(workflow.functions)
