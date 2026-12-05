@@ -83,8 +83,3 @@ WHOLE_ITEM_FORMS = frozenset({ITEM, ITEM_JSON, ITEM_OUTPUT})
 def items_parts(path: str) -> tuple[str, ...]:
     """The dotted segments below a declared path's ``items.`` root."""
     return tuple(path[len(ITEMS_PREFIX) :].split("."))
-
-
-def under_items(path: str) -> bool:
-    """Whether a declared path names the item list or a field inside it."""
-    return path.startswith(ITEMS)
