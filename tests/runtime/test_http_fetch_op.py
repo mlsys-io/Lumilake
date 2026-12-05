@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import yaml
 from support.retrieval import retrieval_op
+from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -84,10 +85,7 @@ def test_http_fetch_op_yaml_lowers_to_an_api_node() -> None:
                       headers: {Accept: application/json, x-api-key: s3cret-key}}}
         outputs: [{name: candidates, ref: Search}]
         """)
-    spec = parse_yaml_payload(yaml_text)["fetch_candidates"]
-    runtime_graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
     [node] = [node for node in runtime_graph.nodes.values() if node.task_type == "api"]
 
     assert node.data_spec.model_dump(exclude_none=True) == {

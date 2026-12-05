@@ -5,12 +5,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.workflows import build_runtime_graph, compile_spec
 
 from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PlanKind, PythonData
-from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import join_step, python_step
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
 _ROWS = [
     {"case_id": "a", "text": "hello"},
@@ -68,10 +67,7 @@ def _join_of(runtime: Any) -> Any:
 
 
 def _build(ops: str) -> Any:
-    spec = _parse(ops)
-    return RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    return build_runtime_graph(compile_spec(_parse(ops)))
 
 
 def _join_node(ops: str) -> Any:

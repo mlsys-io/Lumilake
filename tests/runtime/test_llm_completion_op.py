@@ -4,6 +4,7 @@ import textwrap
 
 import pytest
 from support.retrieval import retrieval_op
+from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -15,7 +16,6 @@ from lumilake_server.ops import (
     as_output,
     input_placeholder,
 )
-from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
 
@@ -64,9 +64,7 @@ def test_completion_yaml_uses_string_prompt_and_no_chat_template() -> None:
           - name: answer
             ref: Generate
         """)
-    spec = parse_yaml_payload(yaml_text)["raw_prompts"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
     [node] = [
         node for node in runtime_graph.nodes.values() if node.task_type == "inference"
     ]

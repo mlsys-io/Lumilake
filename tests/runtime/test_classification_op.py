@@ -2,6 +2,7 @@
 
 import pytest
 import yaml
+from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake import envs
 from lumilake_server.common import GenerationConfig
@@ -56,17 +57,12 @@ def _classification_yaml(fields: dict) -> str:
 def test_classification_yaml_lowers_to_a_classification_node(
     backend: str, model_block: dict[str, str]
 ) -> None:
-    spec = parse_yaml_payload(
-        _classification_yaml(
-            {
-                "inputs": ["Query", "Query"],
-                "candidates": "Query",
-                "config": {"model": "org/reranker", "backend": backend},
-            }
-        )
-    )["classify_pairs"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    fields = {
+        "inputs": ["Query", "Query"],
+        "candidates": "Query",
+        "config": {"model": "org/reranker", "backend": backend},
+    }
+    runtime_graph = build_runtime_graph_from_yaml(_classification_yaml(fields))
     [node] = [
         node
         for node in runtime_graph.nodes.values()

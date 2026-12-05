@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 from support.retrieval import retrieval_op
+from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -19,7 +20,7 @@ from lumilake_server.ops import (
     input_placeholder,
 )
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
-from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
 _LUMID_URL = "http://lumid-data"
 _LUMID_TOKEN = "test-token"
@@ -31,13 +32,6 @@ def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(envs, "LUMID_DATA_URL", _LUMID_URL)
     monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", _LUMID_TOKEN)
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
-
-
-def _build(yaml_text: str) -> RuntimeGraph:
-    specs = parse_yaml_payload(yaml_text)
-    spec = next(iter(specs.values()))
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    return RuntimeGraphBuilder().build(compiled)
 
 
 def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
@@ -71,7 +65,7 @@ def test_list_lambda_explodes_input_feeds_rowwise_llm() -> None:
         outputs:
           - { name: out, ref: summarize }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     explode_node = next(
         n for n in runtime_graph.nodes.values() if n.task_type == "python"
@@ -131,7 +125,7 @@ def test_list_lambda_groups_then_collapses() -> None:
         outputs:
           - { name: out, ref: collapse }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     python_nodes = [n for n in runtime_graph.nodes.values() if n.task_type == "python"]
     assert len(python_nodes) == 2
@@ -175,7 +169,7 @@ def test_list_lambda_as_workflow_output() -> None:
         outputs:
           - { name: out, ref: explode }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     (explode_node,) = [
         n for n in runtime_graph.nodes.values() if n.task_type == "python"
@@ -210,7 +204,7 @@ def test_list_lambda_in_message_chain_raises() -> None:
           - { name: out, ref: summarize }
         """)
     with pytest.raises(ValueError, match="node column"):
-        _build(yaml_text)
+        build_runtime_graph_from_yaml(yaml_text)
 
 
 def test_per_row_lambda_behaviour_unchanged() -> None:
@@ -236,7 +230,7 @@ def test_per_row_lambda_behaviour_unchanged() -> None:
         outputs:
           - { name: out, ref: summarize }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     assert not any(n.task_type == "echo" for n in runtime_graph.nodes.values())
     assert not any(n.task_type == "python" for n in runtime_graph.nodes.values())
@@ -282,7 +276,7 @@ def test_list_lambda_over_llm_output_feeds_rowwise_llm() -> None:
         outputs:
           - { name: out, ref: summarize }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     explode_node = next(
         n for n in runtime_graph.nodes.values() if n.task_type == "python"

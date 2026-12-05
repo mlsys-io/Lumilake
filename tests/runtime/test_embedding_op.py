@@ -10,6 +10,7 @@ from flowmesh.models.result import (
     InferenceResult,
     OmniText2ImageResult,
 )
+from support.workflows import build_runtime_graph_from_yaml
 
 import lumilake_server.runtime.runtime_manager as fm_mod
 from lumilake import envs
@@ -217,9 +218,7 @@ def test_embedding_op_yaml_end_to_end() -> None:
           - name: vectors
             ref: Embed
         """)
-    spec = parse_yaml_payload(yaml_text)["embed_docs"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
     embedding_nodes = [
         node for node in runtime_graph.nodes.values() if node.task_type == "embedding"
     ]
