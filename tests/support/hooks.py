@@ -58,7 +58,7 @@ def clear_hooks() -> None:
     hooks.RESOURCE_REGISTRARS.clear()
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def reset_hooks() -> Iterator[None]:
     """Start each test from the allow-all identity and permission hooks."""
     clear_hooks()

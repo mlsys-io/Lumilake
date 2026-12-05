@@ -39,7 +39,7 @@ class StubProvider:
         return StubOptimizer()
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def clean_providers():
     """Snapshot and restore OPTIMIZER_PROVIDERS around each test."""
     snapshot = list(OPTIMIZER_PROVIDERS)
