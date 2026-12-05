@@ -3052,7 +3052,7 @@ class FlowmeshRuntimeManager:
                 items.append(
                     NodeRead(
                         node=dep_id,
-                        path=f"{prefix}items[{resolved_idx}]{suffix}",
+                        path=f"{prefix}{paths.ITEMS}[{resolved_idx}]{suffix}",
                     ).model_dump()
                 )
             column.pop("node", None)

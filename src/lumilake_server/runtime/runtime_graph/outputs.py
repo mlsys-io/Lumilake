@@ -44,7 +44,7 @@ def item_relative_path(path: str) -> str:
 API_ROW_PATH = f"{paths.ITEMS}.rows.json.choices[0].message.content"
 """The content path of an API rowwise task's grouped result."""
 
-API_ITEM_PATH = f"{paths.ITEMS}.json.choices[0].message.content"
+API_ITEM_PATH = f"{paths.JSON_PATH}.choices[0].message.content"
 """The content path of a non-rows API task's result object."""
 
 
