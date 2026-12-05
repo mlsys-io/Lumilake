@@ -314,8 +314,7 @@ def _validate_rowwise_seed(
     rowwise_template: str | None,
     config: GenerationConfig,
 ) -> None:
-    """A per-row seed column ref fits a rowwise chat op, which is the only op
-    that runs one generation per row for a seed to pair with."""
+    """A per-row seed needs a rowwise template and a single-beam decode."""
     if rowwise_seed is None:
         return
     if rowwise_template is None:
