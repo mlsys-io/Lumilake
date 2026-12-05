@@ -1,6 +1,6 @@
 """Optimizer provider fixtures shared by the optimizer route tests."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -40,7 +40,7 @@ class StubProvider:
 
 
 @pytest.fixture
-def clean_providers():
+def clean_providers() -> Iterator[None]:
     """Snapshot and restore OPTIMIZER_PROVIDERS around each test."""
     snapshot = list(OPTIMIZER_PROVIDERS)
     OPTIMIZER_PROVIDERS.clear()

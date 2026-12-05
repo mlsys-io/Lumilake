@@ -27,10 +27,7 @@ from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.runtime_graphs import StubCompiledServer
 
-pytestmark = [
-    pytest.mark.usefixtures("reset_hooks"),
-    pytest.mark.usefixtures("clean_providers"),
-]
+pytestmark = pytest.mark.usefixtures("reset_hooks", "clean_providers")
 
 
 # ---------------------------------------------------------------------------

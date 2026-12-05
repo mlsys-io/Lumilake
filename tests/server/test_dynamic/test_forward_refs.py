@@ -906,7 +906,6 @@ def test_forward_aligned_materializers_are_row_cardinality():
     # multi-row group: the materializer runtime nodes are aligned (not list),
     # so neither they nor News Report are whole-list-per-run, and News Report's
     # columns still read the materializers at value.items.output.
-
     sql_id = "s1"
     sql_id2 = "s2"
     results = {
