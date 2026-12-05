@@ -1021,8 +1021,8 @@ def _validate_row_count_slice_span(
         for node_id, output_name in graph.output_node_map.items():
             if node_id in list_lambda_dependent:
                 produced = (
-                    f"by {WHOLE_RESULT_LAMBDA_WORDS}, which yields one"
-                    " whole-list result per run"
+                    f"by {WHOLE_RESULT_LAMBDA_WORDS}, which yields one whole-list"
+                    " result per run"
                 )
             elif node_id in join_row_count:
                 produced = (
@@ -1030,8 +1030,8 @@ def _validate_row_count_slice_span(
                 )
             elif node_id in own_row_count:
                 produced = (
-                    f"below {WHOLE_RESULT_LAMBDA_WORDS} whose fan-out"
-                    " sets its row count"
+                    f"below {WHOLE_RESULT_LAMBDA_WORDS} whose fan-out sets its row"
+                    " count"
                 )
             else:
                 continue

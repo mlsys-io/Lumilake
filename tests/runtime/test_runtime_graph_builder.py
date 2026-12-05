@@ -1882,8 +1882,8 @@ def _row_lambda_fn(row: tuple) -> str:
 def test_prefixed_row_step_below_a_whole_result_lambda_is_a_fanout_node(
     mode: PythonMode,
 ) -> None:
-    """The node prefix must keep each whole-result mode a ``PythonMode`` member,
-    so a row step reading only that Lambda stays in its fan-out."""
+    """The node prefix must keep each whole-result mode a ``PythonMode`` member, so a
+    row step reading only that Lambda stays in its fan-out."""
     stock = input_placeholder("Stock")
     explode = LambdaOp(
         [stock],
