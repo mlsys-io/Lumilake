@@ -1891,6 +1891,7 @@ async def _fire_parent_terminal_hooks(
 
 async def _call_api_planner(
     api: ApiConfig,
+    url: str,
     *,
     model: str,
     system: str,
@@ -1899,7 +1900,7 @@ async def _call_api_planner(
     temperature: float,
     chat_template_kwargs: dict[str, Any] | None,
 ) -> str:
-    """POST the planner messages to ``api.url`` and return the reply text.
+    """POST the planner messages to ``url`` and return the reply text.
 
     A failed call, after ``api.retries`` retries, raises
     :class:`DriverProtocolError`.
@@ -1915,9 +1916,6 @@ async def _call_api_planner(
     }
     if chat_template_kwargs:
         body["chat_template_kwargs"] = chat_template_kwargs
-    url = api.url
-    if url is None:
-        raise DriverProtocolError("planner api has no url")
     headers = {"Content-Type": "application/json"}
     if api.authorization:
         headers["Authorization"] = api.authorization
@@ -2039,6 +2037,7 @@ async def _run_dynamic_job(
         current_cleared: frozenset[str] = frozenset()
         api = spec.driver.api
         include_proposer = api is None
+        planner_url = "" if api is None or api.url is None else api.url
         while round_index < max_rounds:
             topology = list(node_registry.keys())
             if api is not None and round_index == 0:
@@ -2056,6 +2055,7 @@ async def _run_dynamic_job(
                     plan = validate_plan_text(
                         await _call_api_planner(
                             api,
+                            planner_url,
                             model=spec.driver.model,
                             system=system,
                             user=user,
@@ -2224,6 +2224,7 @@ async def _run_dynamic_job(
                     plan = validate_plan_text(
                         await _call_api_planner(
                             api,
+                            planner_url,
                             model=spec.driver.model,
                             system=system,
                             user=user,
