@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
 from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, as_output
@@ -19,13 +18,9 @@ from lumilake_server.runtime.lambda_task_helpers import decode
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import lambda_runtime
 
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 _SHOUT = "def shout(inputs):\n    (text,) = inputs\n    return text.upper()"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
 def test_materialized_function_keeps_the_contract() -> None:

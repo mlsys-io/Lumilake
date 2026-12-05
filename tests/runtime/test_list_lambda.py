@@ -22,15 +22,13 @@ from lumilake_server.ops import (
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
-_LUMID_URL = "http://lumid-data"
-_LUMID_TOKEN = "test-token"
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 _RUNTIME_TOKEN = "test" + "-pat"
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", _LUMID_URL)
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", _LUMID_TOKEN)
+def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
 
 

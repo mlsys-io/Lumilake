@@ -11,6 +11,8 @@ from lumilake_server.data_specs import PythonData
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 _WORKFLOW = """\
 name: trading-news
 inputs:
@@ -136,9 +138,7 @@ outputs:
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-runtime")
 
 

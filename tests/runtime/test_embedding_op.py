@@ -13,7 +13,6 @@ from flowmesh.models.result import (
 from support.workflows import build_runtime_graph_from_yaml
 
 import lumilake_server.runtime.runtime_manager as fm_mod
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
@@ -26,13 +25,9 @@ from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 _MODEL = "BAAI/bge-small-en-v1.5"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
 def _build_literal_graph(**config_kwargs):

@@ -7,19 +7,18 @@ from typing import Any
 import pytest
 from support.workflows import build_runtime_graph_from_yaml
 
-from lumilake import envs
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.utils.lambda_runtime import materialize
 
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 _RUNTIME_NAME = "lumilake-runtime.py"
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+def _runtime_files(tmp_path: Path) -> None:
     (tmp_path / _RUNTIME_NAME).write_bytes(python_step.runtime_blob().body)
 
 

@@ -3,6 +3,7 @@ import textwrap
 from typing import Any
 
 import pytest
+from support.lumid_envs import LUMID_TOKEN, LUMID_URL
 from support.retrieval import retrieval_op
 
 from lumilake import envs
@@ -33,14 +34,7 @@ from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
 
-_LUMID_URL = "http://lumid-data"
-_LUMID_TOKEN = "test-token"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", _LUMID_URL)
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", _LUMID_TOKEN)
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 
 def _sql_spec(template: str, params: list) -> dict:
@@ -90,8 +84,8 @@ def test_runtime_graph_builder_accepts_input_used_only_by_retrieval() -> None:
     ds = runtime_graph.nodes[retrieval.id].data_spec.model_dump(exclude_none=True)
     assert ds["type"] == "lumid"
     assert ds["mode"] == "sql"
-    assert ds["lumid_data_url"] == _LUMID_URL
-    assert ds["lumid_data_token"] == _LUMID_TOKEN
+    assert ds["lumid_data_url"] == LUMID_URL
+    assert ds["lumid_data_token"] == LUMID_TOKEN
     assert "connection_string" not in ds
 
 
@@ -1281,8 +1275,8 @@ def test_attach_lumid_cfg_injected_for_s3_image_inputs() -> None:
     ds = embedding.data_spec.model_dump(exclude_none=True)
     assert ds["type"] == "list"
     assert ds["lumid_cfg"] == {
-        "lumid_data_url": _LUMID_URL,
-        "lumid_data_token": _LUMID_TOKEN,
+        "lumid_data_url": LUMID_URL,
+        "lumid_data_token": LUMID_TOKEN,
     }
     assert "s3_cfg" not in ds
 

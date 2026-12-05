@@ -14,6 +14,8 @@ for path in (str(_TESTS_DIR), str(_ROOT_DIR)):
 for _key in ("LUMILAKE_REQUIRE_IDENTITY_PROVIDER",):
     os.environ[_key] = ""
 
+from support.lumid_envs import lumid_envs  # noqa: E402,F401
+
 from lumilake_server.runtime import flowmesh_client  # noqa: E402
 
 

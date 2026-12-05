@@ -4,6 +4,7 @@ import types
 from typing import Any
 
 import pytest
+from support.lumid_envs import LUMID_TOKEN, LUMID_URL
 from support.retrieval import retrieval_op
 
 from lumilake import envs
@@ -43,16 +44,14 @@ from lumilake_server.runtime.runtime_graph import (
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
-_LUMID_URL = "http://lumid-data"
-_LUMID_TOKEN = "test-token"
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 _RUNTIME_TOKEN = "test" + "-pat"
 _DEFAULT_API_URL = "https://lum.id/llm/v1/chat/completions"
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", _LUMID_URL)
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", _LUMID_TOKEN)
+def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
     monkeypatch.setattr(envs, "LUMILAKE_API_DEFAULT_URL", _DEFAULT_API_URL)
 
@@ -903,8 +902,8 @@ def _reload_envs_with_default_url(
     else:
         monkeypatch.setenv("LUMILAKE_API_DEFAULT_URL", raw)
     reloaded = importlib.reload(envs)
-    monkeypatch.setattr(reloaded, "LUMID_DATA_URL", _LUMID_URL)
-    monkeypatch.setattr(reloaded, "LUMID_DATA_TOKEN", _LUMID_TOKEN)
+    monkeypatch.setattr(reloaded, "LUMID_DATA_URL", LUMID_URL)
+    monkeypatch.setattr(reloaded, "LUMID_DATA_TOKEN", LUMID_TOKEN)
     monkeypatch.setattr(reloaded, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
     return reloaded
 

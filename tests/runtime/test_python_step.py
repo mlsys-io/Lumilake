@@ -10,7 +10,6 @@ import pytest
 from flowmesh.models.result import PythonResult
 from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
@@ -39,14 +38,14 @@ from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
+def _job_storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
     """Point blob publishing at an in-memory store and return that store."""
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
     storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -1095,7 +1094,7 @@ def test_python_step_passes_cache_through_when_set_and_omits_it_when_not() -> No
 
 @pytest.mark.asyncio
 async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
-    _lumid_envs: InMemoryJobStorage,
+    _job_storage: InMemoryJobStorage,
 ) -> None:
     shared = ["x" * 2000]
     graph = RuntimeGraphBuilder().build(
@@ -1116,7 +1115,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     )
 
     runtime_key = python_step.runtime_blob().key
-    (literal_key,) = [key for key in _lumid_envs._blobs if key != runtime_key]
+    (literal_key,) = [key for key in _job_storage._blobs if key != runtime_key]
     specs = [node["spec"] for node in spec["spec"]["graph"]["nodes"]]
     mounted = [blob["mountPath"] for blob in specs[0]["blobs"]]
     assert mounted == [
