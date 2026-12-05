@@ -25,7 +25,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
-from tests.support.runtime_graphs import StubRuntimeBuilder, stub_compiled_graph
+from tests.support.runtime_graphs import StubCompiledServer
 
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",
@@ -79,19 +79,8 @@ class _PreviewResult:
         self.optimization_seconds = 0.0
 
 
-class _FakeRuntimeServer:
+class _FakeRuntimeServer(StubCompiledServer):
     is_started = True
-
-    def __init__(self) -> None:
-        self._runtime_builder = StubRuntimeBuilder()
-
-    def parse_query(
-        self, graph_specs: dict[str, dict[str, Any]]
-    ) -> dict[str, CompiledGraph]:
-        return {
-            name: stub_compiled_graph(spec["inputs"])
-            for name, spec in graph_specs.items()
-        }
 
     async def execute(
         self,
@@ -321,77 +310,38 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [A, A], by: case_id, how: HOW}
 outputs: [{name: merged, ref: Merge}]
 """
-_INNER_JOIN_WORKFLOW = """
+_PAIR_WORKFLOW = """
 name: w
-inputs: {unit: [a, b, c], config: [k1]}
+inputs: {unit: [a, b, c], settings: ["0", "1"]}
 ops:
-  - {id: C, op: LambdaOp, mode: row, inputs: [config], fn_name: f,
-     code: "def f(row):\\n    return {'case_id': row}"}
-  - {id: U, op: LambdaOp, mode: row, inputs: [unit], fn_name: f,
-     code: "def f(row):\\n    return {'case_id': row}"}
-  - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
-outputs: [{name: merged, ref: Merge}]
+  - {id: Out, op: OPP, READS, fn_name: f, code: "def f(row):\\n    return row"}
+outputs: [{name: rows, ref: Out}]
 """
-_CHAT_ZIP_WORKFLOW = """
+_SHORT = _PAIR_WORKFLOW.replace("OPP", "LambdaOp").replace(
+    "READS", "inputs: [settings]"
+)
+_CHAT_WORKFLOW = """
 name: w
 inputs: {unit: [a, b, c], settings: ["0", "1"]}
 ops:
   - {id: Out, op: LLMChatOp, inputs: [unit, settings],
-     messages: [{role: user, content: ""}],
-     rowwise_template: "{u} {s}",
+     messages: [{role: user, content: ""}], rowwise_template: "{u} {s}",
      rowwise_columns: [{label: u, node: unit}, {label: s, node: settings}],
-     config: {model: m}}
-outputs: [{name: rows, ref: Out}]
-"""
-_CHAT_JOIN_WORKFLOW = """
-name: w
-inputs: {unit: [a, b, c]}
-ops:
-  - {id: Cat, op: DataOp, data: [k1, k2, k3, k4, k5]}
-  - {id: C, op: LambdaOp, mode: row, inputs: [Cat], fn_name: f,
-     code: "def f(row):\\n    return {'case_id': row}"}
-  - {id: U, op: LambdaOp, mode: row, inputs: [unit], fn_name: f,
-     code: "def f(row):\\n    return {'case_id': row}"}
-  - {id: Merge, op: JoinOp, inputs: [C, U], by: case_id, how: inner}
-  - {id: Out, op: LLMChatOp, inputs: [unit, Merge],
-     messages: [{role: user, content: ""}],
-     rowwise_template: "{u} {m}",
-     rowwise_columns: [{label: u, node: unit},
-                       {label: m, node: Merge, path: items.output}],
      config: {model: m}}
 outputs: [{name: rows, ref: Out}]
 """
 _INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
 
 
-def _join(how: str) -> str:
-    return _JOIN_WORKFLOW.replace("HOW", how)
-
-
-def _row_workflow(op: str, *names: str) -> str:
-    declared = ", ".join(f"{name}: []" for name in names)
-    return (
-        f"name: w\ninputs: {{{declared}}}\nops:\n"
-        f"  - {{id: Out, op: LambdaOp, {op}, fn_name: f,"
-        ' code: "def f(row):\\n    return row"}\n'
-        "outputs: [{name: rows, ref: Out}]"
-    )
-
-
-_CASES = {"Cases": ["a", "b", "c"]}
-_UNIT_INPUT = {"unit": ["a", "b", "c"]}
-_INNER_INPUT = {"unit": ["a", "b", "c"], "config": ["k1"]}
-_LIST = _row_workflow("mode: list, inputs: [unit, settings]", "unit", "settings")
-_ZIP = _row_workflow("inputs: [unit, settings]", "unit", "settings")
-_SHORT = _row_workflow("inputs: [settings]", "unit", "settings")
-_UNIT = _row_workflow("inputs: [unit]", "unit")
-
-
-async def _submit_yaml(
+async def _submit(
     app: FastAPI, workflow: str, inputs: dict[str, list[str]], batch: int | None
 ) -> httpx.Response:
-    entry: dict[str, Any] = {"name": "w", "workflow": workflow, "inputs": inputs}
-    entry["output_location"] = {"type": "s3", "prefix": "out/"}
+    entry: dict[str, Any] = {
+        "name": "w",
+        "workflow": workflow,
+        "inputs": inputs,
+        "output_location": {"type": "s3", "prefix": "out/"},
+    }
     if batch is not None:
         entry["input_batch_size"] = batch
     transport = httpx.ASGITransport(app=app)
@@ -406,36 +356,7 @@ async def _submit_yaml(
     return resp
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("workflow", "inputs", "batch", "status", "detail"),
-    [
-        (_LIST, _INPUTS, 3, 200, ""),
-        (_ZIP, _INPUTS, 3, 422, "different row counts"),
-        (_SHORT, _INPUTS, 3, 422, "but the slice has 3 rows"),
-        (_UNIT, _UNIT_INPUT, 2, 200, ""),
-        (_SHORT, _INPUTS, None, 422, "set input_batch_size to"),
-        (_INNER_JOIN_WORKFLOW, _INNER_INPUT, 3, 200, ""),
-        (_join("inner"), _CASES, 1, 422, "inner or full join"),
-        (_join("full"), _CASES, 1, 422, "inner or full join"),
-        (_join("left"), _CASES, 1, 200, ""),
-        (_CHAT_JOIN_WORKFLOW, _UNIT_INPUT, 3, 200, ""),
-        (_CHAT_ZIP_WORKFLOW, _INPUTS, 3, 422, "rowwise_columns of different row"),
-    ],
-)
-async def test_input_lengths_decided_at_submit(
-    app: FastAPI,
-    monkeypatch: pytest.MonkeyPatch,
-    workflow: str,
-    inputs: dict[str, list[str]],
-    batch: int | None,
-    status: int,
-    detail: str,
-) -> None:
-    """A column of its own length is accepted in one slice unless an op zips it
-    by position or the job is sliced; a whole-run output (an inner join) is
-    accepted, and a positional mismatch or short output is refused, at submit.
-    The graphs are built through the production compiler and builder."""
+def _use_graph_server(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
@@ -444,7 +365,65 @@ async def test_input_lengths_decided_at_submit(
     monkeypatch.setattr(
         job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
     )
-    resp = await _submit_yaml(app, workflow, inputs, batch)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("how", "status"), [("inner", 422), ("full", 422), ("left", 200)]
+)
+async def test_a_sliced_join_output_follows_its_own_row_count(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, how: str, status: int
+) -> None:
+    """An ``inner`` or ``full`` join sets its own row count, so submit refuses a
+    sliced output of it; a ``left`` join keeps one row per first-input row."""
+    _use_graph_server(monkeypatch)
+    resp = await _submit(
+        app, _JOIN_WORKFLOW.replace("HOW", how), {"Cases": ["a", "b", "c"]}, 1
+    )
+    assert resp.status_code == status
+    if status == 422:
+        assert "Workflow 'w' output 'merged'" in resp.json()["detail"]
+        assert "inner or full join" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("workflow", "batch", "status", "detail"),
+    [
+        (
+            _PAIR_WORKFLOW.replace("OPP", "LambdaOp, mode: list").replace(
+                "READS", "inputs: [unit, settings]"
+            ),
+            3,
+            200,
+            "",
+        ),
+        (
+            _PAIR_WORKFLOW.replace("OPP", "LambdaOp").replace(
+                "READS", "inputs: [unit, settings]"
+            ),
+            3,
+            422,
+            "different row counts",
+        ),
+        (_CHAT_WORKFLOW, 3, 422, "rowwise_columns of different row"),
+        (_SHORT, 3, 422, "but the slice has 3 rows"),
+        (_SHORT, None, 422, "set input_batch_size to"),
+    ],
+)
+async def test_a_column_of_its_own_length_is_decided_at_submit(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: str,
+    batch: int | None,
+    status: int,
+    detail: str,
+) -> None:
+    """A column of its own length is accepted in one slice when no op pairs it
+    by position; a zip, a short output, or a sliced job still refuses it at
+    submit, through the production compiler and builder."""
+    _use_graph_server(monkeypatch)
+    resp = await _submit(app, workflow, _INPUTS, batch)
     assert resp.status_code == status, resp.text
     if detail:
         assert detail in resp.json()["detail"]

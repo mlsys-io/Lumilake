@@ -36,7 +36,7 @@ outputs:
 
 `inputs` declares workflow-level input names. `ops` declares user-facing operation IDs, operation types, dependencies, and op-specific fields. `outputs` exposes selected op values as named workflow outputs.
 
-A submission gives each input a list of values. `input_batch_size` defaults to slicing with batch size 1, which cuts any list longer than one value; set it to at least the longest list so the job runs in one slice.
+A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
 In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner` or `full` `JoinOp`), or broadcast when it holds one value, and is never paired by position with a wider column.
 
