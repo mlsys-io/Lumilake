@@ -17,7 +17,7 @@ for _key in ("LUMILAKE_REQUIRE_IDENTITY_PROVIDER",):
 from support.hooks import reset_hooks  # noqa: E402,F401
 from support.lumid_envs import lumid_envs  # noqa: E402,F401
 from support.optimizer_providers import clean_providers  # noqa: E402,F401
-from support.task_runtime import task_runtime_mount  # noqa: E402,F401
+from support.task_runtime import task_runtime_path  # noqa: E402,F401
 
 from lumilake_server.runtime import flowmesh_client  # noqa: E402
 
