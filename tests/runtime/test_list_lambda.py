@@ -10,10 +10,12 @@ from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     LambdaOp,
+    LambdaSpec,
     LLMChatOp,
     LLMVisionOp,
     OpMessage,
     PythonMode,
+    _serialize_fn,
     as_output,
     data,
     input_placeholder,
@@ -322,7 +324,14 @@ def test_list_lambda_over_rowwise_llm_flattens_grouped_item() -> None:
     ``flatten`` so the python step expands the grouped item back to one value
     per row (instead of handing the list-mode Lambda a single grouped element)."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
+    shout = LambdaOp(
+        [stock],
+        lambda inputs: str(inputs[0]).upper(),
+        spec=LambdaSpec(
+            fn_name="<lambda>",
+            code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
+        ),
+    )
     reply = LLMChatOp(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -335,8 +344,12 @@ def test_list_lambda_over_rowwise_llm_flattens_grouped_item() -> None:
     reply.inputs.append(shout)
     tally = LambdaOp(
         [reply],
-        fn=lambda items: [{"n": len(items[0])}],
-        mode=PythonMode.LIST,
+        lambda items: [{"n": len(items[0])}],
+        spec=LambdaSpec(
+            fn_name="<lambda>",
+            code=_serialize_fn(lambda items: [{"n": len(items[0])}]),
+            mode=PythonMode.LIST,
+        ),
     )
     output = as_output("out", tally)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL", "MSFT"])
@@ -390,8 +403,12 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
     )
     tally = LambdaOp(
         [vision],
-        fn=lambda items: [{"n": len(items[0])}],
-        mode=PythonMode.LIST,
+        lambda items: [{"n": len(items[0])}],
+        spec=LambdaSpec(
+            fn_name="<lambda>",
+            code=_serialize_fn(lambda items: [{"n": len(items[0])}]),
+            mode=PythonMode.LIST,
+        ),
     )
     output = as_output("out", tally)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
@@ -405,7 +422,15 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
 
 def test_list_lambda_data_op_input_compiles() -> None:
     constant = data(["NVDA", "AAPL"])
-    explode = LambdaOp([constant], _explode_fn, mode=PythonMode.LIST)
+    explode = LambdaOp(
+        [constant],
+        _explode_fn,
+        spec=LambdaSpec(
+            fn_name=_explode_fn.__name__,
+            code=_serialize_fn(_explode_fn),
+            mode=PythonMode.LIST,
+        ),
+    )
     output = as_output("out", explode)
     compiled = Graph.from_ops([output]).compile()
 
@@ -445,8 +470,12 @@ def test_list_lambda_accepts_retrieval_input_feeding_llm() -> None:
     judge.inputs.append(retrieval)
     combine = LambdaOp(
         [judge, retrieval],
-        fn=lambda items: [{"n": len(items[0])}],
-        mode=PythonMode.LIST,
+        lambda items: [{"n": len(items[0])}],
+        spec=LambdaSpec(
+            fn_name="<lambda>",
+            code=_serialize_fn(lambda items: [{"n": len(items[0])}]),
+            mode=PythonMode.LIST,
+        ),
     )
     llm = LLMChatOp(
         [OpMessage(role="user", content="Summarize {c}")],
@@ -498,7 +527,15 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
     """An API-backed rowwise LLMChatOp reading a list-mode Lambda must bind the
     column to the python stage at ``value.items.output``."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _explode_fn, mode=PythonMode.LIST)
+    explode = LambdaOp(
+        [stock],
+        _explode_fn,
+        spec=LambdaSpec(
+            fn_name=_explode_fn.__name__,
+            code=_serialize_fn(_explode_fn),
+            mode=PythonMode.LIST,
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content="Summarize the rows.")],
         config=GenerationConfig(

@@ -45,6 +45,8 @@ from lumilake_server.ops.parse_ops import ParseOp, parse_op
 from lumilake_server.ops.util_ops import (
     FormatOp,
     LambdaOp,
+    LambdaSpec,
+    _serialize_fn,
     format_op,
     lambda_op,
 )
@@ -68,6 +70,7 @@ __all__ = [
     "LLMOp",
     "LLMVisionOp",
     "LambdaOp",
+    "LambdaSpec",
     "MessageOp",
     "Op",
     "OpMessage",
@@ -86,6 +89,7 @@ __all__ = [
     "image_generation",
     "input_placeholder",
     "lambda_op",
+    "_serialize_fn",
     "llm_chat",
     "llm_completion",
     "llm_vision",

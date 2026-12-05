@@ -4,6 +4,7 @@ from typing import Any, ClassVar, Self
 
 import dill
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -65,7 +66,9 @@ class LambdaEntry(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     fn_name: StrictStr
-    code: StrictStr = Field(alias="_code")
+    code: StrictStr = Field(
+        validation_alias=AliasChoices("_code", "code"), serialization_alias="_code"
+    )
     mode: PythonMode = PythonMode.ROW
     by: StrictStr | None = None
     timeout_s: StrictFloat | None = Field(default=None, gt=0)
@@ -153,7 +156,10 @@ class LambdaSpec(LambdaEntry):
     ON_EMPTY_DEFAULT: ClassVar[ExpandOnEmpty] = ExpandOnEmpty.DROP
 
     clears_markers: StrictBool = Field(
-        default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
+        default=False,
+        validation_alias=AliasChoices("_clears_markers", "clears_markers"),
+        serialization_alias="_clears_markers",
+        exclude_if=lambda flag: not flag,
     )
 
 
@@ -293,41 +299,16 @@ class LambdaOp(Op):
         self,
         inputs: Sequence[list[str] | Op],
         fn: Callable[..., Any],
-        code: str | None = None,
-        mode: PythonMode = PythonMode.ROW,
-        timeout_s: float | None = None,
-        memory_mb: int | None = None,
-        image: str | None = None,
-        gpu: GpuRequest | None = None,
-        expected_runtime_s: float | None = None,
-        cache: bool | None = None,
+        spec: LambdaSpec,
         sample_value: Any | None = None,
-        by: str | None = None,
-        on_fail: ReduceOnFail | None = None,
-        on_empty: ExpandOnEmpty | None = None,
-        clears_markers: bool = False,
     ) -> None:
         input_ops: list[Op] = [
             inp if isinstance(inp, Op) else DataOp(inp) for inp in inputs
         ]
         super().__init__(input_ops)
         self.fn = fn
+        self.spec = spec
         self.sample_value = sample_value
-        self.spec = LambdaSpec(
-            fn_name=fn.__name__,
-            _code=code or _serialize_fn(fn),
-            mode=mode,
-            by=by,
-            timeout_s=timeout_s,
-            memory_mb=memory_mb,
-            image=image,
-            gpu=gpu,
-            expected_runtime_s=expected_runtime_s,
-            cache=cache,
-            on_fail=on_fail,
-            on_empty=on_empty,
-            _clears_markers=clears_markers,
-        )
 
     @property
     def takes_whole_columns(self) -> bool:
@@ -350,25 +331,14 @@ class LambdaOp(Op):
             raise ValueError(
                 f"Invalid LambdaOp function '{spec.fn_name}': {exc}"
             ) from exc
-        op = cls(
+        return cls(
             inputs=[other_ops[inp] for inp in data["_inputs"]],
             fn=fn,
-            code=spec.code,
-            mode=spec.mode,
-            by=spec.by,
-            timeout_s=spec.timeout_s,
-            memory_mb=spec.memory_mb,
-            image=spec.image,
-            gpu=spec.gpu,
-            expected_runtime_s=spec.expected_runtime_s,
-            cache=spec.cache,
+            spec=spec,
             sample_value=data.get("sample_value"),
-            on_fail=spec.on_fail,
-            on_empty=spec.on_empty,
-            clears_markers=spec.clears_markers,
         )
-        return op
 
 
 def lambda_op(inputs: list[list[str] | Op], fn: RowLambdaFn) -> LambdaOp:
-    return LambdaOp(inputs, fn)
+    spec = LambdaSpec(fn_name=fn.__name__, code=_serialize_fn(fn))
+    return LambdaOp(inputs, fn, spec=spec)

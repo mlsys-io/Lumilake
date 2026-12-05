@@ -11,9 +11,11 @@ from lumilake_server.ops import (
     ClassificationOp,
     HttpFetchOp,
     LambdaOp,
+    LambdaSpec,
     LLMChatOp,
     OpMessage,
     PythonMode,
+    _serialize_fn,
     as_output,
     input_placeholder,
 )
@@ -122,13 +124,31 @@ def test_mixed_derived_chain_builds_in_dependency_order() -> None:
     fetch = HttpFetchOp("https://search.example/api?q={query}", llm)
     classification = ClassificationOp(
         query,
-        LambdaOp([fetch], first_line),
+        LambdaOp(
+            [fetch],
+            first_line,
+            spec=LambdaSpec(
+                fn_name=first_line.__name__, code=_serialize_fn(first_line)
+            ),
+        ),
         config=ClassificationConfig(model="org/reranker"),
     )
     head = LambdaOp(
-        [LambdaOp([classification], titles, mode=PythonMode.LIST)],
+        [
+            LambdaOp(
+                [classification],
+                titles,
+                spec=LambdaSpec(
+                    fn_name=titles.__name__,
+                    code=_serialize_fn(titles),
+                    mode=PythonMode.LIST,
+                ),
+            )
+        ],
         titles,
-        mode=PythonMode.LIST,
+        spec=LambdaSpec(
+            fn_name=titles.__name__, code=_serialize_fn(titles), mode=PythonMode.LIST
+        ),
     )
     compiled = Graph.from_ops([as_output("out", head)]).compile(Query=["a", "b"])
     runtime_graph: RuntimeGraph = RuntimeGraphBuilder().build(compiled)

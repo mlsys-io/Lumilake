@@ -8,10 +8,12 @@ from lumilake_server.ops import (
     EmbeddingOp,
     ImageGenerationOp,
     LambdaOp,
+    LambdaSpec,
     LLMChatOp,
     LLMCompletionOp,
     Op,
     OpMessage,
+    _serialize_fn,
 )
 
 _MODEL = "model-a"
@@ -50,7 +52,15 @@ def _echo(rows: tuple[str | list[Message], ...]) -> str:
         pytest.param(
             EmbeddingOp("text", GenerationConfig(model=_MODEL)), False, id="embedding"
         ),
-        pytest.param(LambdaOp([["a"]], _echo), False, id="lambda"),
+        pytest.param(
+            LambdaOp(
+                [["a"]],
+                _echo,
+                spec=LambdaSpec(fn_name=_echo.__name__, code=_serialize_fn(_echo)),
+            ),
+            False,
+            id="lambda",
+        ),
     ],
 )
 def test_samples_is_a_property_of_the_op(op: Op, samples: bool) -> None:

@@ -14,8 +14,10 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
     LambdaOp,
+    LambdaSpec,
     LLMChatOp,
     OpMessage,
+    _serialize_fn,
     as_output,
     input_placeholder,
 )
@@ -593,7 +595,14 @@ class TestLambdaOpUpstreamSampleValue:
 
     def test_lambda_upstream_without_sample_value_is_rejected(self) -> None:
         stock = input_placeholder("Stock")
-        terms = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
+        terms = LambdaOp(
+            [stock],
+            lambda inputs: str(inputs[0]).upper(),
+            spec=LambdaSpec(
+                fn_name="<lambda>",
+                code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
+            ),
+        )
         with pytest.raises(ValueError) as excinfo:
             self._build(terms)
         message = str(excinfo.value)
@@ -605,7 +614,11 @@ class TestLambdaOpUpstreamSampleValue:
         stock = input_placeholder("Stock")
         terms = LambdaOp(
             [stock],
-            fn=lambda inputs: str(inputs[0]).upper(),
+            lambda inputs: str(inputs[0]).upper(),
+            spec=LambdaSpec(
+                fn_name="<lambda>",
+                code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
+            ),
             sample_value="K-123",
         )
         node = self._build(terms)
@@ -618,7 +631,11 @@ class TestLambdaOpUpstreamSampleValue:
         stock = input_placeholder("Stock")
         terms = LambdaOp(
             [stock],
-            fn=lambda inputs: str(inputs[0]).upper(),
+            lambda inputs: str(inputs[0]).upper(),
+            spec=LambdaSpec(
+                fn_name="<lambda>",
+                code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
+            ),
             sample_value={"key": "K-7", "label": "alpha"},
         )
         node = self._build(terms, path="items.output.key")

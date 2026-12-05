@@ -16,6 +16,7 @@ from lumilake_server.ops import (
     ImageGenerationOp,
     InputOp,
     LambdaOp,
+    LambdaSpec,
     LLMChatOp,
     LLMCompletionOp,
     LLMVisionOp,
@@ -23,6 +24,7 @@ from lumilake_server.ops import (
     Op,
     OpMessage,
     RowwiseMessages,
+    _serialize_fn,
     as_output,
     input_placeholder,
 )
@@ -595,7 +597,13 @@ def test_row_lambda_message_step_keeps_multi_message_arguments() -> None:
     def join_contents(messages):
         return "|".join(message["content"] for message in messages)
 
-    step = LambdaOp([chat], fn=join_contents)
+    step = LambdaOp(
+        [chat],
+        join_contents,
+        spec=LambdaSpec(
+            fn_name=join_contents.__name__, code=_serialize_fn(join_contents)
+        ),
+    )
     consumer = LLMChatOp(
         [OpMessage(role="user", content=step)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -1612,7 +1620,13 @@ def test_embedding_op_consuming_list_lambda_uses_value_items_output(
     """An EmbeddingOp whose content is a LambdaOp binds ``value.items.output``,
     the field of the python step's result holding the emitted column."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _emit_column, mode=mode)
+    explode = LambdaOp(
+        [stock],
+        _emit_column,
+        spec=LambdaSpec(
+            fn_name=_emit_column.__name__, code=_serialize_fn(_emit_column), mode=mode
+        ),
+    )
     emb = EmbeddingOp(content=explode, config=GenerationConfig(model="bge-small"))
     compiled = Graph.from_ops([as_output("vectors", emb)]).compile(
         Stock=["NVDA", "AAPL"]
@@ -1865,7 +1879,15 @@ def test_two_output_ops_on_one_list_lambda_rejected() -> None:
     one source would silently drop one. The builder must fail loudly instead
     of overwriting the first mapping."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _explode_fn, mode=PythonMode.LIST)
+    explode = LambdaOp(
+        [stock],
+        _explode_fn,
+        spec=LambdaSpec(
+            fn_name=_explode_fn.__name__,
+            code=_serialize_fn(_explode_fn),
+            mode=PythonMode.LIST,
+        ),
+    )
     out_a = as_output("a", explode)
     out_b = as_output("b", explode)
     compiled = Graph.from_ops([out_a, out_b]).compile(Stock=["NVDA", "AAPL"])
@@ -1888,10 +1910,20 @@ def test_prefixed_row_step_below_a_whole_result_lambda_is_a_fanout_node(
     explode = LambdaOp(
         [stock],
         _explode_fn,
-        mode=mode,
-        by="value" if mode is PythonMode.REDUCE else None,
+        spec=LambdaSpec(
+            fn_name=_explode_fn.__name__,
+            code=_serialize_fn(_explode_fn),
+            mode=mode,
+            by="value" if mode is PythonMode.REDUCE else None,
+        ),
     )
-    shout = LambdaOp([explode], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [explode],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     compiled = Graph.from_ops([as_output("shouted", shout)]).compile(
         Stock=["NVDA", "AAPL"]
     )
@@ -1911,7 +1943,13 @@ def test_rowwise_llm_reads_standalone_row_lambda_via_value_path() -> None:
     column to ``value.items.output`` (the PythonResult field), not
     ``items.output``."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -1946,7 +1984,13 @@ def test_aggregate_llm_reads_standalone_row_lambda_via_value_path() -> None:
     """An aggregate LLM reading a standalone row-mode LambdaOp must bind the
     table column to ``value.items.output``."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content="Summarize {df}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -1980,7 +2024,13 @@ def test_inlined_row_lambda_referenced_by_column_materializes() -> None:
     also referenced by a node column is materialized as a python task, so the
     column reads the step's output instead of a node that does not exist."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2005,7 +2055,13 @@ def test_inlined_row_lambda_materialized_as_python_dependency_builds() -> None:
     an output LambdaOp is materialized as a real python task, so the graph
     must build without the inlined-reference error."""
     stock = input_placeholder("Stock")
-    inner = LambdaOp([stock], fn=_row_lambda_fn)
+    inner = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=inner)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2016,7 +2072,13 @@ def test_inlined_row_lambda_materialized_as_python_dependency_builds() -> None:
         ),
     )
     llm.inputs.append(inner)
-    outer = LambdaOp([inner], fn=_row_lambda_fn)
+    outer = LambdaOp(
+        [inner],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     output = as_output("result", outer)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL"])
 
@@ -2029,8 +2091,21 @@ def test_inlined_row_lambda_materialized_as_python_dependency_builds() -> None:
 def test_inlined_row_lambda_read_by_a_join_materializes() -> None:
     """A row Lambda an LLM inlined materializes when a join attaches it."""
     stock = input_placeholder("Stock")
-    state = LambdaOp([stock], fn=lambda columns: [{"id": "".join(columns[0])}])
-    inner = LambdaOp([state], fn=_row_lambda_fn)
+    state = LambdaOp(
+        [stock],
+        lambda columns: [{"id": "".join(columns[0])}],
+        spec=LambdaSpec(
+            fn_name="<lambda>",
+            code=_serialize_fn(lambda columns: [{"id": "".join(columns[0])}]),
+        ),
+    )
+    inner = LambdaOp(
+        [state],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=inner)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2051,7 +2126,13 @@ def test_inlined_row_lambda_referenced_by_condition_materializes() -> None:
     referenced by a condition is materialized as a python task, so the
     condition reads the step's output."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2077,7 +2158,13 @@ def test_inlined_row_lambda_literal_items_not_treated_as_ref() -> None:
     data, not runtime references, so an inlined LambdaOp in that payload must
     not be rejected."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2109,7 +2196,13 @@ def test_inlined_row_lambda_literal_item_with_expr_not_treated_as_ref() -> None:
     (FlowMesh reads only ``node``+``path`` inside literal items), so an inlined
     LambdaOp in that payload must not be rejected."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2140,7 +2233,13 @@ def test_inlined_row_lambda_literal_item_with_path_materializes() -> None:
     """A literal list item carrying ``node`` plus ``path`` is a FlowMesh read,
     so an inlined LambdaOp in that payload is materialized as a python task."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2173,7 +2272,13 @@ def test_inlined_row_lambda_as_embedding_content_materializes() -> None:
     EmbeddingOp content is materialized as a python task so the embedding
     reads its output."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=_row_lambda_fn)
+    shout = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -2212,7 +2317,13 @@ def test_retrieval_param_reading_row_lambda_whole_output_maps_to_value() -> None
     must bind to the python step's ``value.items.output``, the same mapping
     _node_ref_column applies to a row LambdaOp."""
     stock = input_placeholder("Stock")
-    terms = LambdaOp([stock], fn=_row_lambda_fn)
+    terms = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     retrieval = retrieval_op(
         data_spec=_sql_spec(
             "SELECT * FROM t WHERE q = :q",
@@ -2248,7 +2359,13 @@ def test_retrieval_param_reading_row_lambda_field_maps_to_value() -> None:
     (the row wrapper keeps the raw fn return under ``value``), and that path
     must resolve against a PythonResult-shaped result."""
     stock = input_placeholder("Stock")
-    terms = LambdaOp([stock], fn=_row_lambda_fn)
+    terms = LambdaOp(
+        [stock],
+        _row_lambda_fn,
+        spec=LambdaSpec(
+            fn_name=_row_lambda_fn.__name__, code=_serialize_fn(_row_lambda_fn)
+        ),
+    )
     retrieval = retrieval_op(
         data_spec=_sql_spec(
             "SELECT * FROM t WHERE q = :q",
@@ -2640,7 +2757,15 @@ def _build_read_rule_case(case: str, rows: Op, stock: Op) -> tuple[Op, Op, bool]
         accepted = False
     elif case == "rowwise_vlm_into_list_lambda":
         upstream = _rowwise_vlm(rows, stock)
-        consumer = LambdaOp([upstream], fn=_explode_fn, mode=PythonMode.LIST)
+        consumer = LambdaOp(
+            [upstream],
+            _explode_fn,
+            spec=LambdaSpec(
+                fn_name=_explode_fn.__name__,
+                code=_serialize_fn(_explode_fn),
+                mode=PythonMode.LIST,
+            ),
+        )
         accepted = True
     else:
         raise AssertionError(case)
@@ -2702,7 +2827,15 @@ def test_messages_column_lowers_to_a_list_fed_task() -> None:
     the task depends on instead of the rendered message; a literal producer
     binds its values decoded, one row each."""
     rows = input_placeholder("rows")
-    prompts = LambdaOp([rows], _explode_fn, mode=PythonMode.LIST)
+    prompts = LambdaOp(
+        [rows],
+        _explode_fn,
+        spec=LambdaSpec(
+            fn_name=_explode_fn.__name__,
+            code=_serialize_fn(_explode_fn),
+            mode=PythonMode.LIST,
+        ),
+    )
     turn = LLMChatOp(
         [],
         config=GenerationConfig(model="m"),
@@ -2763,7 +2896,11 @@ def test_messages_column_refuses_a_row_mode_lambda_producer() -> None:
     """A row-mode Lambda does not materialize before the chat op lowers, so it
     is refused by kind, naming the kinds the column reads."""
     rows = input_placeholder("rows")
-    prompts = LambdaOp([rows], _explode_fn)
+    prompts = LambdaOp(
+        [rows],
+        _explode_fn,
+        spec=LambdaSpec(fn_name=_explode_fn.__name__, code=_serialize_fn(_explode_fn)),
+    )
     llm = LLMChatOp(
         [],
         config=GenerationConfig(model="m"),

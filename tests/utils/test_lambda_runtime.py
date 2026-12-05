@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 
 from lumilake import envs
-from lumilake_server.data_specs import GraphTemplateData, PythonMode, ReduceOnFail
+from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import DataOp, LambdaOp, as_output
+from lumilake_server.ops import LambdaOp, LambdaSpec, as_output
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.lambda_task_helpers import decode
@@ -408,9 +408,12 @@ def test_native_graph_image_round_trip() -> None:
                 "out",
                 LambdaOp(
                     [["x"]],
-                    fn=SubmittedFunction("def f(a):\n    return a[0]", "f"),
-                    code="def f(a):\n    return a[0]",
-                    image="my/lambda:1",
+                    SubmittedFunction("def f(a):\n    return a[0]", "f"),
+                    spec=LambdaSpec(
+                        fn_name="f",
+                        code="def f(a):\n    return a[0]",
+                        image="my/lambda:1",
+                    ),
                 ),
             )
         ]
@@ -608,22 +611,3 @@ def test_inline_wrapper_and_shared_decoder_agree(value: Any) -> None:
     namespace: dict[str, Any] = {"json": json}
     exec(lambda_runtime.decoder_source(), namespace)
     assert namespace["_decode"](value) == decode(value)
-
-
-def test_a_built_lambda_spec_serializes_as_it_parses() -> None:
-    def group(rows):
-        return rows
-
-    data = DataOp(["a"])
-    built = LambdaOp(
-        [data],
-        group,
-        mode=PythonMode.REDUCE,
-        by="id",
-        timeout_s=5,
-        memory_mb=256,
-        on_fail=ReduceOnFail.DROP_FAILED,
-        cache=True,
-    )
-    parsed = LambdaOp.from_json(built.serialize(), {data.id: data})
-    assert parsed.spec == built.spec

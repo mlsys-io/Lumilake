@@ -26,9 +26,11 @@ from lumilake_server.ops import (
     FormatOp,
     ImageGenerationOp,
     LambdaOp,
+    LambdaSpec,
     LLMChatOp,
     LLMVisionOp,
     OpMessage,
+    _serialize_fn,
     as_output,
     input_placeholder,
 )
@@ -503,7 +505,11 @@ def test_api_lambda_op_message_input_renders_literal() -> None:
         assert isinstance(greeting, dict)
         return {"name": greeting["name"].upper()}
 
-    shout = LambdaOp([greeting], fn=_shout)
+    shout = LambdaOp(
+        [greeting],
+        _shout,
+        spec=LambdaSpec(fn_name=_shout.__name__, code=_serialize_fn(_shout)),
+    )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(
@@ -536,7 +542,11 @@ def test_api_lambda_over_runtime_output_fails_closed() -> None:
     relay = FormatOp("{prior}", prior=local)
     shout = LambdaOp(
         [relay],
-        fn=lambda inputs: str(inputs[0]).upper(),
+        lambda inputs: str(inputs[0]).upper(),
+        spec=LambdaSpec(
+            fn_name="<lambda>",
+            code=_serialize_fn(lambda inputs: str(inputs[0]).upper()),
+        ),
     )
     llm = LLMChatOp(
         [OpMessage(role="user", content=shout)],
@@ -1795,7 +1805,11 @@ def test_field_ref_over_a_join_pairs_nothing() -> None:
 
     def keyed(inp: Any) -> LambdaOp:
         return LambdaOp(
-            [inp], _row_key, code='def _row_key(row):\n    return {"k": row}'
+            [inp],
+            _row_key,
+            spec=LambdaSpec(
+                fn_name="_row_key", code='def _row_key(row):\n    return {"k": row}'
+            ),
         )
 
     join = JoinOp([keyed(left), keyed(right)], JoinSpec(by=["k"], how=JoinHow.INNER))
@@ -2292,7 +2306,11 @@ def test_api_lambda_over_multi_row_input_fails_closed() -> None:
         (text,) = inputs
         return str(text)
 
-    lam = LambdaOp([stock], fn=_shout)
+    lam = LambdaOp(
+        [stock],
+        _shout,
+        spec=LambdaSpec(fn_name=_shout.__name__, code=_serialize_fn(_shout)),
+    )
     src = LLMChatOp(
         [OpMessage(role="user", content=lam)],
         config=GenerationConfig(
