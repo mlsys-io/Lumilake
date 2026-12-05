@@ -1259,7 +1259,7 @@ class FlowmeshRuntimeManager:
             if not path:
                 raise RuntimeError(f"item missing {ref_key}.path: {it}")
             if path in error_by_path:
-                archived.append({"output": "", "error": error_by_path[path]})
+                archived.append({paths.OUTPUT_FIELD: "", "error": error_by_path[path]})
                 continue
             if path not in uri_by_path:
                 raw_name = ref.get("filename") or Path(path).name
@@ -1298,9 +1298,9 @@ class FlowmeshRuntimeManager:
                         f"Failed to archive artifact for {output_op_id}: {sanitized}"
                     )
                     error_by_path[path] = str(sanitized)
-                    archived.append({"output": "", "error": str(sanitized)})
+                    archived.append({paths.OUTPUT_FIELD: "", "error": str(sanitized)})
                     continue
-            entry: dict[str, Any] = {"output": uri_by_path[path]}
+            entry: dict[str, Any] = {paths.OUTPUT_FIELD: uri_by_path[path]}
             for field_name in extra_fields:
                 entry[field_name] = it.get(field_name)
             archived.append(entry)
@@ -1410,7 +1410,7 @@ class FlowmeshRuntimeManager:
                 artifact_label="image",
             )
             # Archived image items expose only the artifact ``output`` uri.
-            output_field_parts: tuple[str, ...] = ("output",)
+            output_field_parts: tuple[str, ...] = (paths.OUTPUT_FIELD,)
         elif any(isinstance(it.get("embedding_file"), dict) for it in items):
             # One artifact covers a whole slice of embedded rows; fan out
             # to one row-indexed item per row before archiving.
@@ -1426,7 +1426,7 @@ class FlowmeshRuntimeManager:
             )
             output_field_parts = ()
         else:
-            output_field_parts = ("output",)
+            output_field_parts = (paths.OUTPUT_FIELD,)
             if output_path is not None:
                 if (
                     not isinstance(output_path, str)
