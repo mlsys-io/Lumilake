@@ -24,20 +24,16 @@ class ProgressStep(BaseModel):
     )
 
 
-class BatchNodeStats(BaseModel):
+class BatchNodeStats(ProgressDetails):
+    """A batch's node status breakdown: a step's four status counts and a total."""
+
     model_config = ConfigDict(extra="allow")
 
-    succeeded: int = Field(default=0, description="Succeeded node count.")
-    failed: int = Field(default=0, description="Failed node count.")
-    pending: int = Field(default=0, description="Pending node count.")
-    dispatched: int = Field(default=0, description="Dispatched node count.")
     total: int = Field(default=0, description="Total node count.")
 
-    @field_validator(
-        "succeeded", "failed", "pending", "dispatched", "total", mode="before"
-    )
+    @field_validator("total", mode="before")
     @classmethod
-    def _coerce_none_to_zero(cls, value: int | None) -> int:
+    def _coerce_total_to_zero(cls, value: int | None) -> int:
         return 0 if value is None else value
 
 
