@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from enum import Enum
 
+from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import (
     ListData,
@@ -34,16 +35,16 @@ from lumilake_server.utils.retrieval_spec import ROWS_TABLE
 def item_relative_path(path: str) -> str:
     """Strip the result-envelope prefix from an upstream output path, so a
     python step reads it inside the item list it already unwrapped."""
-    for prefix in ("value.items.", "items."):
+    for prefix in (paths.VALUE_ITEMS_PREFIX, paths.ITEMS_PREFIX):
         if path.startswith(prefix):
             return path[len(prefix) :]
     return path
 
 
-_WHOLE = "items.output"
-_VALUE_ROOT = "value.items.output"
-_API_ROW_PATH = "items.rows.json.choices[0].message.content"
-_API_ITEM_PATH = "items.json.choices[0].message.content"
+_WHOLE = paths.WHOLE_OUTPUT
+_VALUE_ROOT = paths.VALUE_WHOLE_OUTPUT
+_API_ROW_PATH = paths.API_ROWS_CHOICE
+_API_ITEM_PATH = paths.API_ITEM_CHOICE
 
 
 def _drills_index(declared: str, root: str) -> bool:
@@ -110,8 +111,8 @@ class OpOutput:
             OutputKind.API_ITEM,
         ):
             if self.kind is OutputKind.ROW_LAMBDA:
-                return "value.items.value." + declared[len(_WHOLE) + 1 :]
-            return "value." + declared
+                return paths.VALUE_ITEMS_PREFIX + "value." + declared[len(_WHOLE) + 1 :]
+            return paths.VALUE_PREFIX + declared
         raise ValueError(self._unreadable_message(declared, consumer))
 
     def _unreadable_message(self, declared: str, consumer: str) -> str:

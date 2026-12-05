@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from lumilake_server import ops as ops_pkg
+from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import (
     NodeRead,
@@ -322,8 +323,10 @@ def _default_forward_path(op_type: str, op: dict[str, Any]) -> str:
             if isinstance(op.get("data_spec"), dict)
             else None
         )
-        return retrieval_items_path(mode) if isinstance(mode, str) else "items.output"
-    return "items.output"
+        return (
+            retrieval_items_path(mode) if isinstance(mode, str) else paths.WHOLE_OUTPUT
+        )
+    return paths.WHOLE_OUTPUT
 
 
 def _forward_values(
@@ -430,7 +433,7 @@ def walk_archived_items(
         config = configs.get(node_id, {})
         op_type = config.get("op", "")
         default_path = _default_forward_path(op_type, config)
-        parts = tuple(default_path[len("items.") :].split("."))
+        parts = paths.items_parts(default_path)
         items: list[dict[str, Any]] = []
         for value in values:
             try:
@@ -489,7 +492,7 @@ def forward_refs(
             return None
         op_type = configs[ref].get("op", "")
         default_path = _default_forward_path(op_type, configs[ref])
-        parts = tuple(default_path[len("items.") :].split("."))
+        parts = paths.items_parts(default_path)
         if rows > 1:
             walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
             if any(isinstance(v, list) for v in walked):
@@ -519,9 +522,9 @@ def forward_refs(
         """
         input_id = f"{ref} | {path}"
         if input_id in materialized:
-            return f"{input_id} | rows", "items.output"
+            return f"{input_id} | rows", paths.WHOLE_OUTPUT
         if input_id not in inputs:
-            parts = tuple(path[len("items.") :].split("."))
+            parts = paths.items_parts(path)
             if rows > 1:
                 walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
                 if any(isinstance(v, list) for v in walked):
@@ -532,7 +535,7 @@ def forward_refs(
                             f"{'.'.join(parts)!r}, which cannot be forwarded"
                         )
                     materializer = add_materializer(ref, path, walked)
-                    return materializer, "items.output"
+                    return materializer, paths.WHOLE_OUTPUT
                 bind_input(input_id, walked)
             else:
                 walked = _forward_values_flattened(results[ref], parts, ref)

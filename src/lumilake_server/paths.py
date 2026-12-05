@@ -49,6 +49,12 @@ JSON_RESULT = "items.json"
 ROWS_PREFIX = "items.rows"
 """The dotted prefix of an API rowwise task's grouped result."""
 
+API_ROWS_CHOICE = "items.rows.json.choices[0].message.content"
+"""The content path of an API rowwise task's grouped result."""
+
+API_ITEM_CHOICE = "items.json.choices[0].message.content"
+"""The content path of a non-rows API task's result object."""
+
 ITEM = "item"
 """An n8n reference to a node's whole item."""
 

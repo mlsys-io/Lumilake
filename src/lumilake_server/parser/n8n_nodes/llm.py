@@ -5,6 +5,7 @@ and model-config helpers they use.
 import re
 from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import NodeColumn, NodeRead, build_column_table
 
@@ -382,7 +383,7 @@ def _build_prompt_content(
             detail_matches = shared.extract_ref_details(full)
             ref_path = detail_matches[0][1] if detail_matches else None
             runtime_path = references.to_runtime_output_path(ref_path)
-            if runtime_path and runtime_path != "items.output":
+            if runtime_path and runtime_path != paths.WHOLE_OUTPUT:
                 format_paths[key] = runtime_path
         fmt_op = _build_format_op(
             scope, node_name, template, format_kwargs, format_paths

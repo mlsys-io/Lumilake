@@ -4,6 +4,7 @@ by the type strings the walk uses.
 
 from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.common import InputRef, project_input_values, retrieval_items_path
 from lumilake_server.data_specs import NodeRead
 
@@ -90,30 +91,29 @@ def to_runtime_output_path(path: str | None) -> str | None:
     normalized = path.strip()
     if not normalized:
         return None
-    if normalized in {"item", "item.output"}:
-        return "items.output"
-    if normalized.startswith("item.output."):
-        suffix = normalized[len("item.output.") :]
-        return f"items.output.{suffix}" if suffix else "items.output"
-    if normalized.startswith("item.json."):
-        suffix = normalized[len("item.json.") :]
-        return f"items.output.{suffix}" if suffix else "items.output"
-    if normalized.startswith("item."):
-        suffix = normalized[len("item.") :]
-        return f"items.output.{suffix}" if suffix else "items.output"
-    return f"items.output.{normalized}"
+    if normalized in {paths.ITEM, paths.ITEM_OUTPUT}:
+        return paths.WHOLE_OUTPUT
+    for prefix in (
+        paths.ITEM_OUTPUT_PREFIX,
+        paths.ITEM_JSON_PREFIX,
+        paths.ITEM_PREFIX,
+    ):
+        if normalized.startswith(prefix):
+            suffix = normalized[len(prefix) :]
+            return paths.WHOLE_OUTPUT_PREFIX + suffix if suffix else paths.WHOLE_OUTPUT
+    return paths.WHOLE_OUTPUT_PREFIX + normalized
 
 
 def path_to_label(path: str | None) -> str | None:
     if not path:
         return None
     normalized = path.strip()
-    if normalized in {"item", "item.output", "item.json"}:
-        return "output"
-    if normalized.startswith("item.json."):
-        normalized = normalized[len("item.json.") :]
-    elif normalized.startswith("item."):
-        normalized = normalized[len("item.") :]
+    if normalized in paths.WHOLE_ITEM_FORMS:
+        return paths.OUTPUT_FIELD
+    if normalized.startswith(paths.ITEM_JSON_PREFIX):
+        normalized = normalized[len(paths.ITEM_JSON_PREFIX) :]
+    elif normalized.startswith(paths.ITEM_PREFIX):
+        normalized = normalized[len(paths.ITEM_PREFIX) :]
     if not normalized:
         return None
     return normalized.split(".")[-1]
@@ -151,7 +151,9 @@ def _node_type(node_map: NodeMap, node_name: str) -> str | None:
 def _generic_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        **_read(ref, to_runtime_output_path(ref.path) or "items.output").model_dump(),
+        **_read(
+            ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT
+        ).model_dump(),
     }
 
 
@@ -163,7 +165,7 @@ def items_path(node_type: str | None, ref_path: str | None) -> str:
         if resolved is not None:
             return resolved
     runtime_path = to_runtime_output_path(ref_path)
-    return runtime_path or "items.output"
+    return runtime_path or paths.WHOLE_OUTPUT
 
 
 def column(

@@ -4,6 +4,7 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from lumilake_server import paths
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op
 
@@ -113,7 +114,7 @@ class ClassificationOp(Op):
     def candidates(self) -> Op:
         return self.inputs[1]
 
-    result_path = "items"
+    result_path = paths.ITEMS
 
     @property
     def row_source(self) -> Op:

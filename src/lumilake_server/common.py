@@ -4,6 +4,8 @@ from typing import Any, ClassVar, Self, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
+from lumilake_server import paths
+
 RETRIEVAL_MODES = ("sql", "s3", "agent")
 
 # FlowMesh's cap on in-flight API requests; the SDK does not export it.
@@ -25,14 +27,14 @@ def project_input_values(
     forms are ``item``, ``item.output`` and the documented ``item.json``; any
     other path walks the nested JSON keys in order."""
     normalized = (path or "").strip()
-    if normalized in {"item", "item.output", "item.json"}:
+    if normalized in paths.WHOLE_ITEM_FORMS:
         return list(values)
-    if normalized.startswith("item.json."):
-        keys = normalized[len("item.json.") :].split(".")
-    elif normalized.startswith("item.output."):
-        keys = normalized[len("item.output.") :].split(".")
-    elif normalized.startswith("item."):
-        keys = normalized[len("item.") :].split(".")
+    if normalized.startswith(paths.ITEM_JSON_PREFIX):
+        keys = normalized[len(paths.ITEM_JSON_PREFIX) :].split(".")
+    elif normalized.startswith(paths.ITEM_OUTPUT_PREFIX):
+        keys = normalized[len(paths.ITEM_OUTPUT_PREFIX) :].split(".")
+    elif normalized.startswith(paths.ITEM_PREFIX):
+        keys = normalized[len(paths.ITEM_PREFIX) :].split(".")
     else:
         keys = normalized.split(".")
     if not keys or keys == [""]:
@@ -72,12 +74,10 @@ def retrieval_items_path(mode: str) -> str:
     rejected loudly rather than silently bound to a field the executor never
     emits.
     """
-    if mode == "sql":
-        return "items.table"
+    if mode in ("sql", "agent"):
+        return paths.TABLE_PATH
     if mode == "s3":
-        return "items.content"
-    if mode == "agent":
-        return "items.table"
+        return paths.CONTENT_PATH
     raise ValueError(
         f"Unsupported retrieval mode {mode!r}; expected one of "
         f"{', '.join(RETRIEVAL_MODES)}"

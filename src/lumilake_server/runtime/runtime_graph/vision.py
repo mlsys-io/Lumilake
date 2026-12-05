@@ -1,3 +1,4 @@
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     Column,
@@ -211,7 +212,7 @@ class _VisionBuilder(_RetrievalBuilder):
         image_node = embedding_data_spec.node
         image_path = embedding_data_spec.path
         assert image_node is not None and image_path is not None
-        if not image_path.startswith("items."):
+        if not image_path.startswith(paths.ITEMS_PREFIX):
             raise ValueError(
                 f"Per-row VLM '{llm_op_id}' image path '{image_path}' must"
                 " start with 'items.'"
@@ -219,7 +220,7 @@ class _VisionBuilder(_RetrievalBuilder):
         image_entry = ColumnPlanEntry(
             kind=PlanKind.STAGE,
             node=image_node,
-            path=image_path[len("items.") :],
+            path=image_path[len(paths.ITEMS_PREFIX) :],
             label=batch_column.label,
             grouped=True,
         )
@@ -257,7 +258,7 @@ class _VisionBuilder(_RetrievalBuilder):
                     f" list-mode Lambda '{c.node}'; a flattened per-row VLM"
                     " cannot read a whole-column Lambda."
                 )
-            if c.path is None or not c.path.startswith("items."):
+            if c.path is None or not c.path.startswith(paths.ITEMS_PREFIX):
                 raise ValueError(
                     f"Column '{c.label}' of consumer '{llm_op_id}' reads"
                     f" '{c.path}' from '{c.node}'; only 'items.*' paths"
@@ -267,7 +268,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 ColumnPlanEntry(
                     kind=PlanKind.STAGE,
                     node=c.node,
-                    path=c.path[len("items.") :],
+                    path=c.path[len(paths.ITEMS_PREFIX) :],
                     label=c.label,
                     grouped=isinstance(up, DataRetrievalOp),
                 )
@@ -299,11 +300,11 @@ class _VisionBuilder(_RetrievalBuilder):
         infer_template = GraphTemplate(
             name="format",
             columns=[
-                Column(label="prompt", node=flatten_id, path="value.items.output"),
+                Column(label="prompt", node=flatten_id, path=paths.VALUE_WHOLE_OUTPUT),
                 Column(
                     label=batch_column.label,
                     node=flatten_id,
-                    path="value.items.output",
+                    path=paths.VALUE_WHOLE_OUTPUT,
                 ),
             ],
             options=TemplateOptions(format=FormatConfig(messages=infer_messages)),

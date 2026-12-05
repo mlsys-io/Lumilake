@@ -7,6 +7,7 @@ from sqlparse.sql import TokenList
 from sqlparse.tokens import Keyword
 
 from lumilake import envs
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     DataSpecModel,
     DataType,
@@ -492,8 +493,8 @@ class _RetrievalBuilder(_LLMBuilder):
             )
 
         field_name: str | None = None
-        if isinstance(path, str) and path.startswith("items.output."):
-            field_name = path[len("items.output.") :]
+        if isinstance(path, str) and path.startswith(paths.WHOLE_OUTPUT_PREFIX):
+            field_name = path[len(paths.WHOLE_OUTPUT_PREFIX) :]
 
         template_entry: dict[str, Any] | None = None
         if field_name:
@@ -614,7 +615,11 @@ class _RetrievalBuilder(_LLMBuilder):
     def _column_from_path(path: Any) -> str | None:
         if not isinstance(path, str):
             return None
-        for prefix in ("items.output.", "items.table.", "items."):
+        for prefix in (
+            paths.WHOLE_OUTPUT_PREFIX,
+            paths.TABLE_PATH + ".",
+            paths.ITEMS_PREFIX,
+        ):
             if path.startswith(prefix):
                 tail = path[len(prefix) :]
                 return tail or None
@@ -843,14 +848,16 @@ class _RetrievalBuilder(_LLMBuilder):
             path = param.path
             if label is None or node_id is None:
                 continue
-            if path is None or not path.startswith("items.output"):
+            if path is None or not path.startswith(paths.WHOLE_OUTPUT):
                 continue
             if label in seen:
                 continue
 
             field_name: str | None = None
-            if path != "items.output" and path.startswith("items.output."):
-                field_name = path[len("items.output.") :]
+            if path != paths.WHOLE_OUTPUT and path.startswith(
+                paths.WHOLE_OUTPUT_PREFIX
+            ):
+                field_name = path[len(paths.WHOLE_OUTPUT_PREFIX) :]
 
             op = graph_dict.get(node_id)
             if not isinstance(op, LLMChatOp):
