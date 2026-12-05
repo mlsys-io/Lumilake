@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from flowmesh.models.result import PythonResult
 from support.retrieval import retrieval_op
+from support.task_runtime import runtime_mount_path
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -423,7 +424,7 @@ def _run_wrapper(
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
     declared = fn_name or lambda_runtime.validate_source(code)
     namespace: dict[str, Any] = {}
-    runtime_mount = _materialize_task_runtime()
+    runtime_mount = str(runtime_mount_path())
     exec(
         python_step.wrapper_source(
             "op-1",
@@ -448,7 +449,7 @@ def _run_reshape(
 ):
     """Run a generated flatten/regroup step, which never calls user code."""
     namespace: dict[str, Any] = {}
-    runtime_mount = _materialize_task_runtime()
+    runtime_mount = str(runtime_mount_path())
     if mode is PythonMode.FLATTEN:
         code = python_step.flatten_source("reshape", _entries(plan), template).replace(
             python_step.TASK_RUNTIME_MOUNT, runtime_mount
@@ -459,21 +460,6 @@ def _run_reshape(
         )
     exec(code, namespace)
     return namespace["main"](inputs)
-
-
-_RUNTIME_MOUNT: dict[str, str] = {}
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _task_runtime_mount(tmp_path_factory: pytest.TempPathFactory) -> None:
-    """Write the generated task runtime once into a pytest-managed directory."""
-    path = tmp_path_factory.mktemp("lambda-runtime") / "lumilake-runtime.py"
-    path.write_bytes(python_step.runtime_blob().body)
-    _RUNTIME_MOUNT["path"] = str(path)
-
-
-def _materialize_task_runtime() -> str:
-    return _RUNTIME_MOUNT["path"]
 
 
 def test_runtime_blob_imports_where_lumilake_server_is_absent(tmp_path: Path) -> None:
@@ -945,7 +931,7 @@ def test_python_step_carries_the_declared_fn_name() -> None:
     assert node.data_spec.model_dump(exclude_none=True)["fn_name"] == "shout"
     code = _spec(node)["code"]
     namespace: dict[str, Any] = {}
-    runtime_mount = _materialize_task_runtime()
+    runtime_mount = str(runtime_mount_path())
     code = code.replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount)
     exec(code, namespace)
     assert namespace["main"]({}) == {"items": [{"output": "NVDA", "value": "NVDA"}]}

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.task_runtime import runtime_mount_path
 from support.workflows import build_runtime_graph, compile_spec
 
 from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PlanKind, PythonData
@@ -74,16 +75,6 @@ def _join_node(ops: str) -> Any:
     return _join_of(_build(ops))
 
 
-_RUNTIME_MOUNT: dict[str, str] = {}
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _task_runtime_mount(tmp_path_factory: pytest.TempPathFactory) -> None:
-    path = tmp_path_factory.mktemp("join-runtime") / "lumilake-runtime.py"
-    path.write_bytes(python_step.runtime_blob().body)
-    _RUNTIME_MOUNT["path"] = str(path)
-
-
 def _run(
     tmp_path: Path,
     node: Any,
@@ -102,7 +93,7 @@ def _run(
         stages[str(plan[index].node)] = str(stage)
     code = join_step.join_source(
         node.node_id, node.data_spec.join, plan, python_step.TASK_RUNTIME_MOUNT
-    ).replace(python_step.TASK_RUNTIME_MOUNT, _RUNTIME_MOUNT["path"])
+    ).replace(python_step.TASK_RUNTIME_MOUNT, str(runtime_mount_path()))
     namespace: dict[str, Any] = {}
     exec(code, namespace)
     return namespace["main"](stages)

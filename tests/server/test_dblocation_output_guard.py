@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
+from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.routes.jobs as jmod
 import lumilake_server.utils.job_storage as job_storage_module
@@ -102,11 +103,6 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     application.add_middleware(TraceIdMiddleware)
     application.include_router(job_routes_module.router)
     return application
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
 
 
 # ---- DBLocation output: 422 at submit ----

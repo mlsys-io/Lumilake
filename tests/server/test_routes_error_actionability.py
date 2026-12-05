@@ -16,6 +16,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from fastapi import FastAPI
+from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake.log import trace_id_var
@@ -404,8 +405,3 @@ async def test_empty_inputs_after_resolution_echoes_input_name(
         "message": "input 'my_input' resolved to an empty value list",
         "parsed_input_names": ["my_input"],
     }
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"

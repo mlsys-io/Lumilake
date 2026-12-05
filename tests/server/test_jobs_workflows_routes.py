@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from flowmesh.exceptions import APIError, FlowMeshConnectionError, NotFoundError
 from flowmesh.models.result import ResultEnvelope
+from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import LogEvent
@@ -2176,11 +2177,6 @@ async def test_download_logs_spool_spills_to_disk(
     buf.seek(0)
     with tarfile.open(fileobj=buf, mode="r") as tf:
         assert tf.extractfile("tsk-aa000001-logs.jsonl").read() == member_bytes  # type: ignore[union-attr]
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
 
 
 @pytest.mark.anyio
