@@ -21,7 +21,7 @@ from lumilake_server.ops.llm_ops import check_rowwise_seed
 from lumilake_server.ops.spec_validation import validate_fields, validate_union
 from lumilake_server.ops.util_ops import SEED_STEP_KEY, UNDECODED_COLUMN_KEY
 from lumilake_server.parser.common import make_id
-from lumilake_server.runtime import scripts
+from lumilake_server.runtime.scripts.render import program, render
 
 SEED_SUFFIX = "__seed"
 SEED_FN_NAME = "seed_for_row"
@@ -213,21 +213,20 @@ def seed_source(
     """The source of a keyed-seed row function, which returns one row's seed."""
     named = f"{op_kind} '{template_id}'"
     columns = ".".join(parts) or "<the value itself>"
-    return scripts.program_text(
-        "seed",
+    return render(
+        program("seed_task"),
         {
-            "_SEEN": {},
-            "_PARTS": parts,
-            "_MISSING": _seed_message(
+            "__PARTS__": parts,
+            "__MISSING__": _seed_message(
                 f"{named} has no row key in the value with path {columns}:"
             ),
-            "_NULL": _seed_message(f"{named} has a null row key in {columns}:"),
-            "_DUPLICATE": _duplicate_message(named),
-            "_UNIQUE": not shared,
-            "_JOB_SEED": job_seed,
-            "_TEMPLATE_ID": template_id,
-            "_ROUND": round_number,
-            "_MODULUS": SEED_MODULUS,
+            "__NULL__": _seed_message(f"{named} has a null row key in {columns}:"),
+            "__DUPLICATE__": _duplicate_message(named),
+            "__UNIQUE__": not shared,
+            "__JOB_SEED__": job_seed,
+            "__TEMPLATE_ID__": template_id,
+            "__ROUND__": round_number,
+            "__MODULUS__": SEED_MODULUS,
         },
     )
 
@@ -334,11 +333,10 @@ def sample_source(
     """The source of a fan-out function: one row becomes one row per sample."""
     parts = key_parts(key_path)
     key_at = ".".join(parts) or "<the value itself>"
-    return scripts.program_text(
-        "sample",
+    return render(
+        program("sample_task"),
         {
-            "_SEEN": {},
-            "_COLUMNS": [
+            "__COLUMNS__": [
                 (
                     label,
                     slot,
@@ -347,18 +345,18 @@ def sample_source(
                 )
                 for label, slot, path in columns
             ],
-            "_KEY_SLOT": key_slot,
-            "_KEY_PARTS": parts,
-            "_KEY_MISSING": _seed_message(f"{where} has no row key at {key_at}:"),
-            "_KEY_NULL": _seed_message(f"{where} has a null row key at {key_at}:"),
-            "_SEED_LABEL": SAMPLE_SEED_LABEL,
-            "_SAMPLES": samples,
-            "_JOB_SEED": job_seed,
-            "_TEMPLATE_ID": template_id,
-            "_ROUND": round_number,
-            "_SHARED": shared,
-            "_DUPLICATE": _duplicate_message(where),
-            "_MODULUS": SEED_MODULUS,
+            "__KEY_SLOT__": key_slot,
+            "__KEY_PARTS__": parts,
+            "__KEY_MISSING__": _seed_message(f"{where} has no row key at {key_at}:"),
+            "__KEY_NULL__": _seed_message(f"{where} has a null row key at {key_at}:"),
+            "__SEED_LABEL__": SAMPLE_SEED_LABEL,
+            "__SAMPLES__": samples,
+            "__JOB_SEED__": job_seed,
+            "__TEMPLATE_ID__": template_id,
+            "__ROUND__": round_number,
+            "__SHARED__": shared,
+            "__DUPLICATE__": _duplicate_message(where),
+            "__MODULUS__": SEED_MODULUS,
         },
     )
 

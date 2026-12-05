@@ -124,14 +124,14 @@ def test_a_body_keyed_seed_draws_apart_per_iteration_and_round() -> None:
     step = _chat("Ask", "$in").replace("model: m}", "model: m, seed: 7}")
     graph = _graph(_repeat("2", "Start", "Ask", step))
     literal = [o["config"]["seed"] for o in graph.values() if o["_op"] == "LLMChatOp"]
-    assert all("_TEMPLATE_ID = 'Ask'" in code for code in static)
-    assert "_ROUND = 1\n" in static[0] and "_ROUND = 2\n" in static[1]
+    assert all("_TEMPLATE_ID: Any = 'Ask'" in code for code in static)
+    assert "_ROUND: Any = 1\n" in static[0] and "_ROUND: Any = 2\n" in static[1]
     assert all("R{{round}}.1.Ask" in code for code in (round_2[0], round_3[0]))
     assert round_2[0] != round_2[1] and round_2[0] != round_3[0]
     assert literal[0] != literal[1] and max(literal) < 2**31
     fan = _draws(None, "samples_for_row")
-    assert all("_TEMPLATE_ID = 'Ask'" in code for code in fan)
-    assert "_ROUND = 1\n" in fan[0] and "_ROUND = 2\n" in fan[1]
+    assert all("_TEMPLATE_ID: Any = 'Ask'" in code for code in fan)
+    assert "_ROUND: Any = 1\n" in fan[0] and "_ROUND: Any = 2\n" in fan[1]
 
 
 def test_a_repeat_reads_a_router_branch_outside_it_beside_its_own_branch() -> None:
