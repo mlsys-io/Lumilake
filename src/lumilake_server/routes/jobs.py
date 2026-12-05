@@ -991,9 +991,11 @@ def _now() -> str:
 
 
 def _build_runtime_graphs(
-    server: LumilakeServer, graphs: dict[str, CompiledGraph]
+    server: LumilakeServer,
+    graphs: dict[str, CompiledGraph],
+    workflow_slices: dict[str, WorkflowSliceMeta],
 ) -> dict[str, RuntimeGraph]:
-    """Build each graph's runtime graph, refusing an unbuildable one with a 422."""
+    """Build each graph's runtime graph, refusing one unbuildable or short of rows."""
     builder = server._runtime_builder
     runtime_graphs: dict[str, RuntimeGraph] = {}
     for name, compiled in graphs.items():
@@ -1004,6 +1006,7 @@ def _build_runtime_graphs(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Workflow is not runnable: {exc}",
             ) from exc
+    _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
     return runtime_graphs
 
 
@@ -3198,8 +3201,7 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Graph compilation failed: {exc}",
         ) from exc
-    runtime_graphs = _build_runtime_graphs(server, graphs)
-    _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
+    _build_runtime_graphs(server, graphs, workflow_slices)
     if (
         preview_hardware is not None
         and preview_hardware.gpu == 0
@@ -3581,8 +3583,7 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Graph compilation failed: {exc}",
             ) from exc
-        runtime_graphs = _build_runtime_graphs(server, graphs)
-        _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
+        runtime_graphs = _build_runtime_graphs(server, graphs, workflow_slices)
         if (
             hardware is not None
             and hardware.gpu == 0
