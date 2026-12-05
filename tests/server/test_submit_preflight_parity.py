@@ -5,8 +5,8 @@ from fastapi import HTTPException
 
 from lumilake_server.graphs import CompiledGraph
 from lumilake_server.routes.jobs import (
+    _build_runtime_graphs,
     _validate_row_count_slice_span,
-    _validate_runtime_graphs,
 )
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -51,7 +51,7 @@ def _server(builder: Any) -> LumilakeServer:
 def test_unrunnable_graph_becomes_422_not_an_accepted_job() -> None:
     builder = _RejectingBuilder()
     with pytest.raises(HTTPException) as exc_info:
-        _validate_runtime_graphs(_server(builder), {"g": _GRAPH})
+        _build_runtime_graphs(_server(builder), {"g": _GRAPH})
     assert exc_info.value.status_code == 422
     # The caller must be told WHICH op is wrong, not just that something is.
     assert _BUILD_ERROR in exc_info.value.detail
@@ -60,7 +60,7 @@ def test_unrunnable_graph_becomes_422_not_an_accepted_job() -> None:
 
 def test_runnable_graph_passes_through() -> None:
     builder = _AcceptingBuilder()
-    _validate_runtime_graphs(_server(builder), {"a": _GRAPH, "b": _GRAPH})
+    _build_runtime_graphs(_server(builder), {"a": _GRAPH, "b": _GRAPH})
     assert builder.calls == ["a", "b"]
 
 
@@ -77,7 +77,7 @@ def test_every_graph_is_checked_not_just_the_first() -> None:
 
     builder = _FailsOnSecond()
     with pytest.raises(HTTPException) as exc_info:
-        _validate_runtime_graphs(_server(builder), {"first": _GRAPH, "second": _GRAPH})
+        _build_runtime_graphs(_server(builder), {"first": _GRAPH, "second": _GRAPH})
     assert exc_info.value.status_code == 422
     assert builder.calls == ["first", "second"]
 
@@ -89,13 +89,13 @@ def test_the_builder_s_error_kinds_all_become_422(raised: type[Exception]) -> No
             raise raised("nope")
 
     with pytest.raises(HTTPException) as exc_info:
-        _validate_runtime_graphs(_server(_Raises()), {"g": _GRAPH})
+        _build_runtime_graphs(_server(_Raises()), {"g": _GRAPH})
     assert exc_info.value.status_code == 422
 
 
 def test_no_graphs_is_not_an_error() -> None:
     builder = _AcceptingBuilder()
-    _validate_runtime_graphs(_server(builder), {})
+    _build_runtime_graphs(_server(builder), {})
     assert builder.calls == []
 
 

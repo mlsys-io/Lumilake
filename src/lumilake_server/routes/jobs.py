@@ -990,11 +990,10 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat()
 
 
-def _validate_runtime_graphs(
+def _build_runtime_graphs(
     server: LumilakeServer, graphs: dict[str, CompiledGraph]
 ) -> dict[str, RuntimeGraph]:
-    """Build each graph's runtime graph, refusing any that cannot be built, and
-    return them."""
+    """Build each graph's runtime graph, refusing an unbuildable one with a 422."""
     builder = server._runtime_builder
     runtime_graphs: dict[str, RuntimeGraph] = {}
     for name, compiled in graphs.items():
@@ -3198,7 +3197,7 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Graph compilation failed: {exc}",
         ) from exc
-    runtime_graphs = _validate_runtime_graphs(server, graphs)
+    runtime_graphs = _build_runtime_graphs(server, graphs)
     _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
     if (
         preview_hardware is not None
@@ -3581,7 +3580,7 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Graph compilation failed: {exc}",
             ) from exc
-        runtime_graphs = _validate_runtime_graphs(server, graphs)
+        runtime_graphs = _build_runtime_graphs(server, graphs)
         _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
         if (
             hardware is not None
