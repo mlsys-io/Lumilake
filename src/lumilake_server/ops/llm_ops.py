@@ -272,13 +272,15 @@ class LLMChatOp(LLMOp):
             )
             if not seed.node.strip():
                 raise ValueError(
-                    "LLMChatOp rowwise_seed node must be a non-empty string"
+                    f"LLMChatOp '{data['_id']}' rowwise_seed node must be a"
+                    " non-empty string"
                 )
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(
-                    f"LLMChatOp rowwise_seed references '{seed.node}', which is"
-                    " not built before it; list it in the op's inputs"
+                    f"LLMChatOp '{data['_id']}' rowwise_seed references"
+                    f" '{seed.node}', which is not built before it; list it in the"
+                    " op's inputs"
                 )
         op = cls(
             message,
