@@ -13,12 +13,9 @@ Scope (optional): deploy, server, cli, runtime, docker, ...
 
 ## Purpose
 
-<!--
-Both parts are required:
-1. The existing issue, with a short snippet that shows it (a workflow, a call, or the error it gives).
-2. How this PR addresses it.
-Reference related issues with "Fixes #123" or "Relates to #123".
--->
+<!-- Required: the existing issue, with a short snippet that shows it (a workflow, a call, or the error it gives). Reference related issues with "Fixes #123" or "Relates to #123". -->
+
+<!-- Required: how this PR addresses the issue, starting "This PR ...". -->
 
 ## Changes
 
