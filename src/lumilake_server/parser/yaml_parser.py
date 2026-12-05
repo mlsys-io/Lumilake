@@ -90,9 +90,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field
 
-from ..data_specs import KeySeed, NodeRead
 from ..ops.router_ops import expand_routers
 from ..ops.spec_validation import validate_fields
 from ..ops.util_ops import CLEARS_KEY
@@ -219,24 +218,12 @@ def _get_job_seed(spec: dict[str, Any]) -> int:
     return read_workflow_seed(spec, "workflow")
 
 
-class _SeedCheckEntry(BaseModel):
-    """The fields of one op entry a keyed-seed duplicate check reads."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    id: StrictStr
-    op: StrictStr
-    data: Any = None
-    seed: KeySeed | NodeRead | None = None
-    rowwise_seed: KeySeed | NodeRead | None = None
-
-
 class _SeedCheckDocument(BaseModel):
-    """A workflow document as a keyed-seed duplicate check reads it."""
+    """A YAML workflow document as a keyed-seed duplicate check reads it."""
 
     model_config = ConfigDict(extra="ignore")
 
-    ops: list[_SeedCheckEntry] = Field(default_factory=list)
+    ops: list[keyed_seed.YamlSeedOp] = Field(default_factory=list)
 
 
 def check_keyed_seed_duplicates(

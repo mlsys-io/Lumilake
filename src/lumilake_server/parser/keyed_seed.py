@@ -6,7 +6,14 @@ import json
 from functools import cache
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, TypeAdapter
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    TypeAdapter,
+)
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode
@@ -267,21 +274,27 @@ def seed_op(
     }
 
 
-class NativeSeedOp(BaseModel):
-    """The fields of a native op a keyed-seed rewrite and its check read.
+class SeedEntry(BaseModel):
+    """The fields of one op entry a keyed-seed check and rewrite read.
 
-    ``config`` and ``rowwise_template`` stay as written: ``key_target`` names
-    the op in their errors, which a field-level validation would not. A seed
-    is the key form or a column read, which Pydantic tells apart by its fields.
-    ``name`` and ``data`` let the duplicate check read a key producer: an
-    input op's name, or a data op's literal values.
+    A YAML entry writes ``id`` and ``op``; a native entry writes ``_op`` and
+    an InputOp its ``name``. The base reads every field a check or a rewrite
+    needs from either form; each door subclasses it to tighten the fields only
+    its own entries must satisfy (see ``YamlSeedOp`` and
+    ``NativeSeedOp``). ``config`` and ``rowwise_template`` stay as written:
+    ``key_target`` names the op in their errors, which a field-level
+    validation would not. A seed is the key form or a column read, which
+    Pydantic tells apart by its fields.
     """
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    op: StrictStr | None = Field(default=None, alias="_op")
+    id: StrictStr | None = None
+    op: StrictStr | None = Field(
+        default=None, validation_alias=AliasChoices("op", "_op")
+    )
     name: StrictStr | None = None
-    data: list[Any] | None = None
+    data: Any = None
     inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
     rowwise_template: Any = None
     config: Any = {}
@@ -291,6 +304,21 @@ class NativeSeedOp(BaseModel):
     def key_seed(self) -> tuple[str, KeySeed] | None:
         """This op's key form with the field it sits in, or ``None`` for none."""
         return key_seed_of(self.op, self.seed, self.rowwise_seed)
+
+
+class YamlSeedOp(SeedEntry):
+    """A YAML op entry: it names itself and may hold literal rows."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: StrictStr
+    op: StrictStr
+
+
+class NativeSeedOp(SeedEntry):
+    """A native op entry: a ``DataOp``'s ``data`` is its list of rows."""
+
+    data: list[Any] | None = None
 
 
 def key_seed_of(
