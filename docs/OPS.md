@@ -70,7 +70,7 @@ ops:
           node: "Stock"
 ```
 
-A retrieval with a parameter bound to an upstream node renders its template once per upstream row. When every such parameter reads no rows, FlowMesh skips the retrieval and the step emits no records, under `rows: table` too. A retrieval whose parameters are literal values or workflow inputs always runs. The skip needs a FlowMesh build that includes its skip flag (FlowMesh main after v0.1.15-rc.1); v0.1.15-rc.1 and earlier refuse such a retrieval.
+A retrieval with a parameter bound to an upstream node renders its template once per upstream row. When every such parameter reads no rows, FlowMesh skips the retrieval and the step emits no records, under `rows: table` too. A retrieval whose parameters are literal values or workflow inputs always runs.
 
 ### FormatOp
 
