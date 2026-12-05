@@ -15,6 +15,23 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, StrictInt
+
+from lumilake_server.ops.spec_validation import validate_fields
+
+
+class WorkflowSeed(BaseModel):
+    """The workflow-level ``seed``, the draw a job's keyed seeds start from."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    seed: StrictInt = 0
+
+
+def read_workflow_seed(document: Any, where: str) -> int:
+    """A workflow document's ``seed``, naming the field in the error."""
+    return validate_fields(WorkflowSeed, document, where).seed
+
 
 @dataclass
 class ParsedGraphSpec:

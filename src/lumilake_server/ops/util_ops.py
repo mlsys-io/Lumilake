@@ -18,6 +18,8 @@ from pydantic import (
 from lumilake_server.data_specs import (
     ExpandOnEmpty,
     GpuRequest,
+    KeySeed,
+    NodeRead,
     PythonMode,
     ReduceOnFail,
 )
@@ -50,8 +52,13 @@ RowLambdaFn = Callable[[tuple[SingleDtype, ...]], str]
 ListLambdaFn = Callable[[tuple[list[Any], ...]], list[Any]]
 ExpandLambdaFn = Callable[[tuple[Any, ...]], list[Any]]
 ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
+# A seeded function takes each row's seed as its second argument, so only a mode that
+# calls it once per row carries one.
+SEED_MODES = frozenset({PythonMode.ROW, PythonMode.EXPAND})
 CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaOp.clears_markers``."""
+SEED_STEP_KEY = "_seed_step"
+"""The private serialized key marking the row function a key form generates."""
 
 
 class LambdaEntry(BaseModel):
@@ -78,6 +85,7 @@ class LambdaEntry(BaseModel):
     cache: StrictBool | None = None
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
+    seed: KeySeed | NodeRead | None = None
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -125,6 +133,12 @@ class LambdaEntry(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _seed_needs_a_per_row_mode(self) -> Self:
+        if self.seed is not None:
+            check_seed_mode(self.mode)
+        return self
+
+    @model_validator(mode="after")
     def _runtime_within_timeout(self) -> Self:
         cap = MAX_IMAGE_TIMEOUT_S if self.image else MAX_TIMEOUT_S
         if self.timeout_s is not None and self.timeout_s > cap:
@@ -152,6 +166,9 @@ class LambdaSpec(LambdaEntry):
     clears_markers: StrictBool = Field(
         default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
     )
+    seed_step: StrictBool = Field(
+        default=False, alias="_seed_step", exclude_if=lambda flag: not flag
+    )
 
 
 def build_lambda_spec(
@@ -159,6 +176,17 @@ def build_lambda_spec(
 ) -> LambdaSpec:
     """Validate one `LambdaOp` entry, naming the op and field in the error."""
     return validate_fields(LambdaSpec, fields, where, names)
+
+
+def check_seed_mode(mode: PythonMode, where: str = "") -> None:
+    """Refuse a seed on a mode whose function does not run once per row."""
+    if mode not in SEED_MODES:
+        modes = ", ".join(seeded.value for seeded in PythonMode if seeded in SEED_MODES)
+        detail = (
+            f"seed is available in modes ({modes}), where the function runs once per"
+            f" row (got mode {mode.value!r})"
+        )
+        raise ValueError(f"{where}: {detail}" if where else detail)
 
 
 def _serialize_fn(fn: Callable[..., Any]) -> str:
@@ -200,8 +228,8 @@ class SubmittedFunction:
     (``runtime/python_step.py``).
     """
 
-    def __init__(self, code: str, fn_name: str) -> None:
-        validate_source(code, fn_name)
+    def __init__(self, code: str, fn_name: str, seeded: bool = False) -> None:
+        validate_source(code, fn_name, seeded)
         self.code = code
         self.__name__ = fn_name
 
@@ -304,7 +332,9 @@ class LambdaOp(Op):
         by: str | None = None,
         on_fail: ReduceOnFail | None = None,
         on_empty: ExpandOnEmpty | None = None,
+        seed: KeySeed | NodeRead | None = None,
         clears_markers: bool = False,
+        seed_step: bool = False,
     ) -> None:
         input_ops: list[Op] = [
             inp if isinstance(inp, Op) else DataOp(inp) for inp in inputs
@@ -327,7 +357,9 @@ class LambdaOp(Op):
                 "cache": cache,
                 "on_fail": on_fail,
                 "on_empty": on_empty,
+                "seed": seed,
                 CLEARS_KEY: clears_markers,
+                SEED_STEP_KEY: seed_step,
             },
             "LambdaOp",
         )
@@ -396,7 +428,9 @@ class LambdaOp(Op):
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         spec = build_lambda_spec(data, f"LambdaOp '{data['_id']}'")
         try:
-            fn: Callable[..., Any] = SubmittedFunction(spec.code, spec.fn_name)
+            fn: Callable[..., Any] = SubmittedFunction(
+                spec.code, spec.fn_name, seeded=spec.seed is not None
+            )
         except ValueError as exc:
             raise ValueError(
                 f"Invalid LambdaOp function '{spec.fn_name}': {exc}"
@@ -416,7 +450,9 @@ class LambdaOp(Op):
             sample_value=data.get("sample_value"),
             on_fail=spec.on_fail,
             on_empty=spec.on_empty,
+            seed=spec.seed,
             clears_markers=spec.clears_markers,
+            seed_step=spec.seed_step,
         )
         return op
 

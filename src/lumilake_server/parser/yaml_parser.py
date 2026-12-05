@@ -90,12 +90,13 @@ from dataclasses import dataclass
 from typing import Any
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..ops.router_ops import expand_routers
 from ..ops.spec_validation import validate_fields
 from ..ops.util_ops import CLEARS_KEY
-from .common import ParsedGraphSpec
-from .common import make_id as _make_id
+from . import keyed_seed
+from .common import ParsedGraphSpec, make_id, read_workflow_seed
 from .repeat import unroll_repeats
 from .yaml_functions import WorkflowFunctions, parse_functions
 from .yaml_ops.common import EmitContext, OpEntry
@@ -115,6 +116,8 @@ def parse_yaml_payload(
     payload: dict | str,
     *,
     cleared_ids: Collection[str] = (),
+    round_number: int | None = None,
+    template_ids: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Parse a Lumilake YAML workflow spec into graph_specs.
 
@@ -122,10 +125,15 @@ def parse_yaml_payload(
         payload: Either the raw YAML text, or an already-parsed dict.
         cleared_ids: The ids ``expand_routers`` returned as cleared, so a round that
             re-parses its own expansion keeps the flag on those branches.
+        round_number: The dynamic round the ops run in, when they run inside one; a
+            keyed row seed derives its draw from it.
+        template_ids: Rendered op id -> the id a template body wrote, so a keyed row
+            seed keeps a draw across rounds.
 
     Returns:
-        ``{graph_name: {"graph": ops_dict, "inputs": inputs_dict}}``,
-        matching the shape produced by ``parse_n8n_payload``.
+        ``{graph_name: {"graph": ops_dict, "inputs": inputs_dict,
+        "seed": job_seed}}``, matching the shape produced by
+        ``parse_n8n_payload``.
 
     Raises:
         ValueError: on any schema / reference / duplicate id problem.
@@ -136,11 +144,20 @@ def parse_yaml_payload(
     if "ops" not in spec_dict:
         raise ValueError("YAML workflow must declare an 'ops:' list at the top level")
 
-    compiled_ops = _compile_workflow(spec_dict, graph_name, cleared_ids=cleared_ids)
+    job_seed = _get_job_seed(spec_dict)
+    compiled_ops = _compile_workflow(
+        spec_dict,
+        graph_name,
+        job_seed,
+        cleared_ids=cleared_ids,
+        round_number=round_number,
+        template_ids=template_ids,
+    )
     return {
         graph_name: {
             "graph": compiled_ops.graph,
             "inputs": compiled_ops.inputs,
+            "seed": job_seed,
         }
     }
 
@@ -196,11 +213,53 @@ def _get_graph_name(spec: dict[str, Any]) -> str:
     return name.strip()
 
 
+def _get_job_seed(spec: dict[str, Any]) -> int:
+    """The workflow's job seed."""
+    return read_workflow_seed(spec, "workflow")
+
+
+class _SeedCheckDocument(BaseModel):
+    """A YAML workflow document as a keyed-seed duplicate check reads it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    ops: list[keyed_seed.YamlSeedOp] = Field(default_factory=list)
+
+
+def check_keyed_seed_duplicates(
+    spec: dict[str, Any], inputs: dict[str, list[str]]
+) -> None:
+    """Refuse a repeated key over the whole input set, before slicing."""
+    document = _SeedCheckDocument.model_validate(spec)
+    literal = {
+        entry.id: entry.data
+        for entry in document.ops
+        if entry.op == keyed_seed.DATA_OP and isinstance(entry.data, list)
+    }
+    for entry in document.ops:
+        keyed = keyed_seed.key_seed_of(entry.op, entry.seed, entry.rowwise_seed)
+        if keyed is None:
+            continue
+        _field, seed = keyed
+        values = inputs.get(seed.key.node, literal.get(seed.key.node))
+        if values is None:
+            continue
+        keyed_seed.check_unique(
+            entry.id,
+            entry.op,
+            keyed_seed.key_cells(values, keyed_seed.key_parts(seed.key.path)),
+            seed.pairing,
+        )
+
+
 def _compile_workflow(
     spec: dict[str, Any],
     scope: str,
+    job_seed: int,
     *,
     cleared_ids: Collection[str] = (),
+    round_number: int | None = None,
+    template_ids: dict[str, str] | None = None,
 ) -> ParsedGraphSpec:
     inputs_block = spec.get("inputs", {}) or {}
     ops_block = spec.get("ops", []) or []
@@ -233,7 +292,7 @@ def _compile_workflow(
     for input_name in inputs:
         if input_name in user_id_to_internal:
             raise ValueError(f"duplicate id '{input_name}' (input collides with op)")
-        op_id = _make_id(scope, "input", input_name)
+        op_id = make_id(scope, "input", input_name)
         graph_ops[op_id] = {
             "_id": op_id,
             "_op": "InputOp",
@@ -253,9 +312,7 @@ def _compile_workflow(
                 f"unsupported op type '{entry.op}' for id '{entry.id}'. "
                 f"Supported: {sorted(SUPPORTED_OPS)}"
             )
-        user_id_to_internal[entry.id] = _make_id(
-            scope, op_id_prefix(entry.op), entry.id
-        )
+        user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
 
     # Topological order: emit ops whose dependencies are already resolved.
     pending = {entry.id: entry for entry in op_entries}
@@ -274,6 +331,9 @@ def _compile_workflow(
                 refs,
                 scope,
                 graph_ops,
+                job_seed,
+                round_number=round_number,
+                template_ids=template_ids,
             )
             if user_id in cleared:
                 op_dict[CLEARS_KEY] = True
@@ -292,7 +352,7 @@ def _compile_workflow(
         refs = unroll(user_id_to_internal, where, where)
         if out.ref not in refs:
             raise ValueError(f"output '{out.name}' references unknown id '{out.ref}'")
-        op_id = _make_id(scope, "output", out.name)
+        op_id = make_id(scope, "output", out.name)
         if op_id in graph_ops:
             raise ValueError(f"duplicate output id derived for '{out.name}'")
         out_dict: dict[str, Any] = {
@@ -365,6 +425,10 @@ def _build_op_dict(
     user_id_to_internal: Mapping[str, str],
     scope: str,
     graph_ops: dict[str, dict[str, Any]],
+    job_seed: int,
+    *,
+    round_number: int | None = None,
+    template_ids: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     internal_id = user_id_to_internal[entry.id]
     input_ids = [user_id_to_internal[ref] for ref in entry.inputs]
@@ -381,6 +445,9 @@ def _build_op_dict(
         user_id_to_internal=user_id_to_internal,
         scope=scope,
         graph_ops=graph_ops,
+        job_seed=job_seed,
+        round_number=round_number,
+        template_ids=template_ids or {},
     )
     EMITTERS[entry.op].emit(op_dict, ctx)
     return op_dict
