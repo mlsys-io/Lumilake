@@ -411,9 +411,9 @@ async def test_a_column_of_its_own_length_is_decided_at_submit(
     status: int,
     detail: str,
 ) -> None:
-    """A column of its own length is accepted in one slice when no op pairs it
-    by position; a zip, a short output, or a sliced job still refuses it at
-    submit, through the production compiler and builder."""
+    """A column of its own length is accepted in one slice when every op reads it
+    whole; a zip, a short output, or a sliced job refuses it at submit, through
+    the production compiler and builder."""
     _use_graph_server(monkeypatch)
     resp = await _submit(app, workflow, _INPUTS, batch)
     assert resp.status_code == status, resp.text

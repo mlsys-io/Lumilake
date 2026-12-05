@@ -113,9 +113,8 @@ class _LLMBuilder(_EmbeddingBuilder):
         inputs_dict: dict[str, list[str]],
         graph_dict: dict[str, Op],
     ) -> int | None:
-        """The rows a column pairs by position, or ``None`` when it pairs
-        nothing: an inner or full join sets its rows from its keys, not its
-        input, so a column over one is left out of a pairing comparison."""
+        """The rows a column pairs by position, or ``None`` when its upstream is
+        an inner or full join, which sets its own row count from its keys."""
         if isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT:
             return None
         return column_row_count(column, inputs_dict, graph_dict)

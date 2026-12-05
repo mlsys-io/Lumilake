@@ -165,8 +165,8 @@ from lumilake_server.utils.parsing import split_bucket_prefix
 from lumilake_server.utils.utils import unique_id
 
 _SLICE_REMEDY = (
-    "{message}, or set input_batch_size to at least {total_length} so the job runs"
-    " in one slice"
+    "{message}, or set input_batch_size to at least {total_length} so the job runs in"
+    " one slice"
 )
 
 
@@ -177,9 +177,7 @@ def _chunk_inputs(
     lengths = [len(v) for v in inputs.values()]
     max_len = max(lengths) if lengths else 0
     if max_len <= input_batch_size:
-        # Nothing is cut, so each column keeps its own length; a column of its own
-        # length is read whole by a whole-run op or broadcast, never zipped by position
-        # with a wider one.
+        # One slice, so each column keeps its own length.
         return [inputs]
     for vals in inputs.values():
         if len(vals) not in {1, max_len}:
