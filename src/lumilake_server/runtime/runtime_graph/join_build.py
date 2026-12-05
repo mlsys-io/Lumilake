@@ -34,7 +34,7 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
     """The inputs ``op`` emits one output row per, one candidate where one is named."""
     graph = ctx.graph_dict
     if isinstance(op, LambdaOp):
-        if op.mode not in (PythonMode.ROW, PythonMode.ALIGNED):
+        if op.spec.mode not in (PythonMode.ROW, PythonMode.ALIGNED):
             # A whole-result mode may filter, reorder or expand rows.
             return []
         return _drop_broadcasts(_non_literal(op), ctx)

@@ -262,7 +262,7 @@ def test_deserialized_lambda_op_never_runs_its_code() -> None:
         {"_id": "f", "fn_name": "f", "_code": code, "_inputs": [], "timeout_s": 5}, {}
     )
     assert isinstance(op.fn, SubmittedFunction)
-    assert op.timeout_s == 5
+    assert op.spec.timeout_s == 5
     assert op._serialize()["timeout_s"] == 5
     with pytest.raises(RuntimeError, match="does not execute submitted code"):
         op.fn(("x",))
@@ -354,7 +354,7 @@ def test_yaml_limits_reach_the_op() -> None:
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
     assert isinstance(op.fn, SubmittedFunction)
-    assert (op.timeout_s, op.memory_mb) == (10, 256)
+    assert (op.spec.timeout_s, op.spec.memory_mb) == (10, 256)
 
 
 def test_submitted_literal_lambda_is_not_folded_by_the_server() -> None:
@@ -391,7 +391,7 @@ def test_yaml_image_reaches_the_op() -> None:
     assert lambda_dict["image"] == "my/lambda:1"
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.image == "my/lambda:1"
+    assert op.spec.image == "my/lambda:1"
 
 
 def test_yaml_rejects_an_empty_image() -> None:
@@ -416,13 +416,13 @@ def test_native_graph_image_round_trip() -> None:
         ]
     )
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.image == "my/lambda:1"
+    assert op.spec.image == "my/lambda:1"
     (round_tripped,) = [
         o
         for o in Graph.from_json(graph.serialize()).iter_ops()
         if isinstance(o, LambdaOp)
     ]
-    assert round_tripped.image == "my/lambda:1"
+    assert round_tripped.spec.image == "my/lambda:1"
 
 
 def test_yaml_expected_runtime_reaches_the_op() -> None:
@@ -435,7 +435,7 @@ def test_yaml_expected_runtime_reaches_the_op() -> None:
     assert lambda_dict["expected_runtime_s"] == 5
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.expected_runtime_s == 5
+    assert op.spec.expected_runtime_s == 5
     assert op._serialize()["expected_runtime_s"] == 5
 
 
@@ -461,7 +461,7 @@ def test_native_graph_expected_runtime_round_trip() -> None:
         },
         {},
     )
-    assert op.expected_runtime_s == 3
+    assert op.spec.expected_runtime_s == 3
     assert op._serialize()["expected_runtime_s"] == 3
 
 
@@ -475,7 +475,7 @@ def test_yaml_cache_reaches_the_op() -> None:
     assert lambda_dict["cache"] is True
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.cache is True
+    assert op.spec.cache is True
     assert op._serialize()["cache"] is True
 
 
@@ -501,7 +501,7 @@ def test_native_graph_cache_round_trip() -> None:
         },
         {},
     )
-    assert op.cache is False
+    assert op.spec.cache is False
     assert op._serialize()["cache"] is False
 
 

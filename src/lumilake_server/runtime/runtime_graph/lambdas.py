@@ -16,6 +16,7 @@ from lumilake_server.ops import (
     PythonMode,
 )
 from lumilake_server.ops.join_ops import JoinOp
+from lumilake_server.ops.util_ops import LambdaSpec
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
 from lumilake_server.runtime.runtime_graph.lowering import (
@@ -104,25 +105,34 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         dependencies: list[str],
     ) -> RuntimeOp:
         """Build the python task for one LambdaOp from its resolved plan."""
+        spec = op.spec
         data_spec = PythonData(
-            code=op.code,
-            fn_name=op.fn.__name__,
+            code=spec.code,
+            fn_name=spec.fn_name,
             plan=plan,
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
-                if op.timeout_s is None
-                else op.timeout_s
+                if spec.timeout_s is None
+                else spec.timeout_s
             ),
-            mode=PythonMode(op.mode) if op.mode is not PythonMode.ROW else None,
-            by=op.by,
-            on_fail=op.on_fail if op.mode is PythonMode.REDUCE else None,
-            on_empty=op.on_empty if op.mode is PythonMode.EXPAND else None,
-            memory_mb=op.memory_mb,
-            image=op.image,
-            gpu=op.gpu,
-            expected_runtime_s=op.expected_runtime_s,
-            row_count=row_count if op.expected_runtime_s is not None else None,
-            cache=op.cache,
+            mode=PythonMode(spec.mode) if spec.mode is not PythonMode.ROW else None,
+            by=spec.by,
+            on_fail=(
+                spec.on_fail or LambdaSpec.ON_FAIL_DEFAULT
+                if spec.mode is PythonMode.REDUCE
+                else None
+            ),
+            on_empty=(
+                spec.on_empty or LambdaSpec.ON_EMPTY_DEFAULT
+                if spec.mode is PythonMode.EXPAND
+                else None
+            ),
+            memory_mb=spec.memory_mb,
+            image=spec.image,
+            gpu=spec.gpu,
+            expected_runtime_s=spec.expected_runtime_s,
+            row_count=row_count if spec.expected_runtime_s is not None else None,
+            cache=spec.cache,
         )
         return self._create_runtime_op(
             name=op.id,
@@ -193,25 +203,26 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                         self._op_output(inp).row_count,
                     )
                 )
+        spec = op.spec
         row_count = self._python_step_row_count(
-            op_id, row_counts, combines_rows=op.mode is PythonMode.ALIGNED
+            op_id, row_counts, combines_rows=spec.mode is PythonMode.ALIGNED
         )
         data_spec = PythonData(
-            code=op.code,
-            fn_name=op.fn.__name__,
+            code=spec.code,
+            fn_name=spec.fn_name,
             plan=plan,
-            mode=PythonMode(op.mode),
+            mode=PythonMode(spec.mode),
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
-                if op.timeout_s is None
-                else op.timeout_s
+                if spec.timeout_s is None
+                else spec.timeout_s
             ),
-            memory_mb=op.memory_mb,
-            image=op.image,
-            gpu=op.gpu,
-            expected_runtime_s=op.expected_runtime_s,
-            row_count=row_count if op.expected_runtime_s is not None else None,
-            cache=op.cache,
+            memory_mb=spec.memory_mb,
+            image=spec.image,
+            gpu=spec.gpu,
+            expected_runtime_s=spec.expected_runtime_s,
+            row_count=row_count if spec.expected_runtime_s is not None else None,
+            cache=spec.cache,
         )
         node = self._create_runtime_op(
             name=op_id,
@@ -237,12 +248,13 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         if op.takes_whole_columns:
             return None
         referenced = self._referenced_row_lambdas(ctx)
+        spec = op.spec
         if (
-            op.mode is PythonMode.ROW
+            spec.mode is PythonMode.ROW
             and op.id in ctx.visited
             and op.id not in ctx.outputs_by_source
-            and op.image is None
-            and op.gpu is None
+            and spec.image is None
+            and spec.gpu is None
             and op.id not in referenced
         ):
             return None

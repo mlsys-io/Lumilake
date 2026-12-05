@@ -178,7 +178,7 @@ def op_output(
     elif isinstance(op, LambdaOp):
         kind = (
             OutputKind.LIST_LAMBDA
-            if op.mode is not PythonMode.ROW
+            if op.spec.mode is not PythonMode.ROW
             else OutputKind.ROW_LAMBDA
         )
     elif isinstance(op, JoinOp):
@@ -232,7 +232,8 @@ def output_row_count(
     if row_source is not None:
         return output_row_count(row_source, inputs_dict, graph_dict)
     if isinstance(op, FormatOp) or (
-        isinstance(op, LambdaOp) and op.mode in (PythonMode.ROW, PythonMode.ALIGNED)
+        isinstance(op, LambdaOp)
+        and op.spec.mode in (PythonMode.ROW, PythonMode.ALIGNED)
     ):
         return _max_known(
             [output_row_count(inp, inputs_dict, graph_dict) for inp in op.inputs]

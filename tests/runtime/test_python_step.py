@@ -30,6 +30,7 @@ from lumilake_server.ops import (
     as_output,
     input_placeholder,
 )
+from lumilake_server.ops.util_ops import LambdaSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
@@ -431,8 +432,8 @@ def _run_wrapper(
             declared,
             code,
             _entries(plan),
-            LambdaOp.ON_FAIL_DEFAULT,
-            LambdaOp.ON_EMPTY_DEFAULT,
+            LambdaSpec.ON_FAIL_DEFAULT,
+            LambdaSpec.ON_EMPTY_DEFAULT,
             mode,
             by,
         ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),

@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable, Sequence
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 import dill
 from pydantic import (
@@ -51,7 +51,7 @@ ListLambdaFn = Callable[[tuple[list[Any], ...]], list[Any]]
 ExpandLambdaFn = Callable[[tuple[Any, ...]], list[Any]]
 ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
 CLEARS_KEY = "_clears_markers"
-"""The private serialized key for ``LambdaOp.clears_markers``."""
+"""The serialized key for ``LambdaSpec.clears_markers``."""
 
 
 class LambdaEntry(BaseModel):
@@ -148,6 +148,9 @@ class LambdaSpec(LambdaEntry):
     serialized keys, which a user entry cannot carry."""
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    ON_FAIL_DEFAULT: ClassVar[ReduceOnFail] = ReduceOnFail.FAIL_GROUP
+    ON_EMPTY_DEFAULT: ClassVar[ExpandOnEmpty] = ExpandOnEmpty.DROP
 
     clears_markers: StrictBool = Field(
         default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
@@ -284,9 +287,7 @@ def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) ->
 @Op.registry.register("LambdaOp")
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
-
-    ON_FAIL_DEFAULT: ReduceOnFail = ReduceOnFail.FAIL_GROUP
-    ON_EMPTY_DEFAULT: ExpandOnEmpty = ExpandOnEmpty.DROP
+    spec: LambdaSpec
 
     def __init__(
         self,
@@ -312,78 +313,26 @@ class LambdaOp(Op):
         super().__init__(input_ops)
         self.fn = fn
         self.sample_value = sample_value
-        self.code = code or _serialize_fn(fn)
-        self.spec = build_lambda_spec(
-            {
-                "fn_name": fn.__name__,
-                "_code": self.code,
-                "mode": mode,
-                "by": by,
-                "timeout_s": timeout_s,
-                "memory_mb": memory_mb,
-                "image": image,
-                "gpu": gpu,
-                "expected_runtime_s": expected_runtime_s,
-                "cache": cache,
-                "on_fail": on_fail,
-                "on_empty": on_empty,
-                CLEARS_KEY: clears_markers,
-            },
-            "LambdaOp",
+        self.spec = LambdaSpec(
+            fn_name=fn.__name__,
+            _code=code or _serialize_fn(fn),
+            mode=mode,
+            by=by,
+            timeout_s=timeout_s,
+            memory_mb=memory_mb,
+            image=image,
+            gpu=gpu,
+            expected_runtime_s=expected_runtime_s,
+            cache=cache,
+            on_fail=on_fail,
+            on_empty=on_empty,
+            _clears_markers=clears_markers,
         )
-
-    @property
-    def mode(self) -> PythonMode:
-        return self.spec.mode
-
-    @property
-    def by(self) -> str | None:
-        return self.spec.by
-
-    @property
-    def timeout_s(self) -> float | None:
-        return self.spec.timeout_s
-
-    @property
-    def memory_mb(self) -> int | None:
-        return self.spec.memory_mb
-
-    @property
-    def image(self) -> str | None:
-        return self.spec.image
-
-    @property
-    def gpu(self) -> GpuRequest | None:
-        return self.spec.gpu
-
-    @property
-    def expected_runtime_s(self) -> float | None:
-        return self.spec.expected_runtime_s
-
-    @property
-    def cache(self) -> bool | None:
-        """Opt-in task caching; passed to FlowMesh only when set."""
-        return self.spec.cache
-
-    @property
-    def on_fail(self) -> ReduceOnFail:
-        """What a reduce group holding a failed record does."""
-        return self.spec.on_fail or self.ON_FAIL_DEFAULT
-
-    @property
-    def on_empty(self) -> ExpandOnEmpty:
-        """What a parent expanding to no children does."""
-        return self.spec.on_empty or self.ON_EMPTY_DEFAULT
-
-    @property
-    def clears_markers(self) -> bool:
-        """Parser-owned: set on generated router branches, never a workflow field."""
-        return self.spec.clears_markers
 
     @property
     def takes_whole_columns(self) -> bool:
         """List and aligned Lambdas receive whole columns and return a list."""
-        return self.mode in (PythonMode.LIST, PythonMode.ALIGNED)
+        return self.spec.mode in (PythonMode.LIST, PythonMode.ALIGNED)
 
     def _serialize(self) -> dict[str, Any]:
         data = self.spec.model_dump(by_alias=True, exclude_none=True)

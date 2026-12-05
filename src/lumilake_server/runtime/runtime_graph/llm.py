@@ -1192,7 +1192,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 ancestor_buffer[op.id] = [(Roles.USER, label)]
 
             elif isinstance(op, LambdaOp):
-                if op.image is not None or op.gpu is not None:
+                if op.spec.image is not None or op.spec.gpu is not None:
                     raise ValueError(
                         f"LLMOp '{llm_op_id}' consumes LambdaOp '{op.id}' that asks for"
                         " an image or GPUs through its message chain; such a LambdaOp"
@@ -1200,9 +1200,9 @@ class _LLMBuilder(_EmbeddingBuilder):
                         " through a node column (rowwise_columns / aggregate_table)"
                         " instead."
                     )
-                if op.mode is not PythonMode.ROW:
+                if op.spec.mode is not PythonMode.ROW:
                     raise ValueError(
-                        f"LLMOp '{llm_op_id}' consumes the {op.mode.value}-mode"
+                        f"LLMOp '{llm_op_id}' consumes the {op.spec.mode.value}-mode"
                         f" LambdaOp '{op.id}' through its message chain; a list,"
                         " aligned, expand or reduce Lambda must be read through a"
                         " node column (rowwise_columns / aggregate_table)."
@@ -1288,7 +1288,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                         fn_arg if len(fn_arg) > 1 else fn_arg[0]["content"]
                         for fn_arg in fn_args
                     ]
-                    code = lambda_runtime.callable_source(op.fn, op.code)
+                    code = lambda_runtime.callable_source(op.fn, op.spec.code)
                     if not code:
                         raise ValueError(
                             f"LambdaOp '{op.id}': the source of its function cannot be"

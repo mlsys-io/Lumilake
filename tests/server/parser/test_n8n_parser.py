@@ -392,7 +392,7 @@ def test_n8n_code_node_image_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.image == "my/lambda:1"
+    assert op.spec.image == "my/lambda:1"
 
 
 def test_n8n_code_node_expected_runtime_reaches_the_op() -> None:
@@ -407,7 +407,7 @@ def test_n8n_code_node_expected_runtime_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.expected_runtime_s == 5
+    assert op.spec.expected_runtime_s == 5
 
 
 def test_n8n_code_node_mode_reaches_the_op() -> None:
@@ -422,8 +422,8 @@ def test_n8n_code_node_mode_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.mode == "reduce"
-    assert op.by == "id"
+    assert op.spec.mode == "reduce"
+    assert op.spec.by == "id"
 
 
 def test_n8n_code_node_rejects_an_unknown_mode() -> None:
@@ -451,8 +451,8 @@ def test_n8n_code_node_limits_reach_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.timeout_s == 1800
-    assert op.memory_mb == 4096
+    assert op.spec.timeout_s == 1800
+    assert op.spec.memory_mb == 4096
 
 
 def test_n8n_code_node_rejects_a_bad_timeout() -> None:
@@ -500,7 +500,7 @@ def test_n8n_code_node_cache_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.cache is True
+    assert op.spec.cache is True
 
 
 def test_n8n_code_node_rejects_a_non_bool_cache() -> None:

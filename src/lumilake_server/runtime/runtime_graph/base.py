@@ -31,6 +31,7 @@ from lumilake_server.ops import (
     Op,
     ParseOp,
 )
+from lumilake_server.ops.util_ops import LambdaSpec
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY, failure_of
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
@@ -63,8 +64,8 @@ def _carries_markers(
             cache[op.id] = True
         elif (
             isinstance(op, LambdaOp)
-            and op.mode is PythonMode.EXPAND
-            and op.on_empty is ExpandOnEmpty.FAIL
+            and op.spec.mode is PythonMode.EXPAND
+            and (op.spec.on_empty or LambdaSpec.ON_EMPTY_DEFAULT) is ExpandOnEmpty.FAIL
         ):
             # An expand that fails an empty parent is a marker source whatever it reads;
             # a drop-mode expand falls through and passes its parent's markers on.
@@ -73,7 +74,7 @@ def _carries_markers(
             cache[op.id] = any(
                 _holds_marker(value) for value in inputs_dict.get(op.name, [])
             )
-        elif isinstance(op, LambdaOp) and op.clears_markers:
+        elif isinstance(op, LambdaOp) and op.spec.clears_markers:
             cache[op.id] = False
         else:
             cache[op.id] = any(
