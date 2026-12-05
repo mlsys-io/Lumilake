@@ -1087,8 +1087,11 @@ def _as_python_job(job: Job, memory_mb: int | None = None) -> Job:
     graphs = {
         name: RuntimeGraph(
             nodes={
-                node_id: replace(
-                    op, task_type="python", data_spec=PythonData(memory_mb=memory_mb)
+                node_id: op.model_copy(
+                    update={
+                        "task_type": "python",
+                        "data_spec": PythonData(memory_mb=memory_mb),
+                    }
                 )
                 for node_id, op in graph.nodes.items()
             },

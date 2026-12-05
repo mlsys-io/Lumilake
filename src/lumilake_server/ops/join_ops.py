@@ -4,62 +4,29 @@ import re
 from typing import Any, Self
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
-    StrictBool,
     StrictStr,
     field_validator,
     model_validator,
 )
 
-from lumilake_server.data_specs import JoinCardinality, JoinHow, OnMissing
+from lumilake_server.data_specs import JoinFields, JoinHow, OnMissing
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.runtime.lambda_task_helpers import JoinCardinality
 
 JOIN_OP = "JoinOp"
 
 _FIELD_RE = re.compile(r"^\w+$")
-_PATH_RE = re.compile(r"^\w+(\.\w+)*$")
 
 
-def _key_paths(value: Any, field: str) -> Any:
-    """One key's dotted paths, from a single dotted name or a list of them."""
-    if value is None and field == "row_key":
-        return value
-    paths = [value] if isinstance(value, str) else value
-    if not isinstance(paths, list) or not paths:
-        raise ValueError("must be a dotted field name or a list of them")
-    for path in paths:
-        if not isinstance(path, str) or not _PATH_RE.match(path):
-            raise ValueError(f"must be dotted field names, got {path!r}")
-    return paths
-
-
-class JoinSpec(BaseModel):
+class JoinSpec(JoinFields):
     """The YAML `JoinOp` entry fields, built by every source of the op."""
 
     model_config = ConfigDict(extra="ignore")
 
-    by: list[StrictStr]
-    row_key: list[StrictStr] | None = None
-    how: JoinHow = JoinHow.LEFT
-    require_match: StrictBool = False
-    cardinality: JoinCardinality = JoinCardinality.ONE_TO_ONE
     attach: dict[StrictStr, StrictStr] = Field(default_factory=dict)
-    on_missing: OnMissing = OnMissing.NULL_FILL
-
-    @field_validator("by", mode="before")
-    @classmethod
-    def _by_paths(cls, value: Any) -> Any:
-        """Take the key as its dotted paths, from one name or a list."""
-        return _key_paths(value, "by")
-
-    @field_validator("row_key", mode="before")
-    @classmethod
-    def _row_key_paths(cls, value: Any) -> Any:
-        """Take the record key as its dotted paths, from one name or a list."""
-        return _key_paths(value, "row_key")
 
     @field_validator("attach")
     @classmethod

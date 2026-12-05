@@ -1,6 +1,8 @@
 """A LambdaOp that no LLM consumes compiles to its own FlowMesh python task."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -9,30 +11,31 @@ from flowmesh.models.result import PythonResult
 from support.retrieval import retrieval_op
 
 from lumilake import envs
-from lumilake_server.common import GenerationConfig, Message
+from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
     GpuRequest,
+    Message,
+    PlanKind,
     PythonData,
-    PythonMode,
     build_column_table,
 )
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
-    LambdaMode,
     LambdaOp,
     LLMChatOp,
     OpMessage,
+    PythonMode,
     as_output,
     input_placeholder,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
-from lumilake_server.runtime.optimizer.schedule.models import Node
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
@@ -295,7 +298,7 @@ def test_aligned_mode_rejects_unequal_multi_row_inputs() -> None:
         fn=lambda inputs: [
             str(inputs[0][i]) + str(inputs[1][i]) for i in range(len(inputs[0]))
         ],
-        mode=LambdaMode.ALIGNED,
+        mode=PythonMode.ALIGNED,
     )
     compiled = Graph.from_ops([as_output("out", combine)]).compile(
         A=["a1", "a2"], B=["b1", "b2", "b3"]
@@ -312,7 +315,7 @@ def test_list_mode_accepts_unequal_multi_row_inputs() -> None:
         fn=lambda inputs: [
             str(inputs[0][i]) + str(inputs[1][i]) for i in range(len(inputs[0]))
         ],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     compiled = Graph.from_ops([as_output("out", combine)]).compile(
         A=["a1", "a2"], B=["b1", "b2", "b3"]
@@ -321,9 +324,9 @@ def test_list_mode_accepts_unequal_multi_row_inputs() -> None:
     assert len(_python_nodes(graph)) == 1
 
 
-@pytest.mark.parametrize("mode", [LambdaMode.EXPAND, LambdaMode.REDUCE])
+@pytest.mark.parametrize("mode", [PythonMode.EXPAND, PythonMode.REDUCE])
 def test_expand_and_reduce_build_standalone_steps_with_their_mode(
-    mode: LambdaMode,
+    mode: PythonMode,
 ) -> None:
     """An expand or reduce LambdaOp compiles to its own python task with its mode."""
     stock = input_placeholder("Stock")
@@ -338,13 +341,13 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
         ),
     )
     llm.inputs.append(source)
-    if mode is LambdaMode.REDUCE:
+    if mode is PythonMode.REDUCE:
         reading = LambdaOp(
-            [llm], fn=lambda rows: len(rows), mode=LambdaMode.REDUCE, by="v"
+            [llm], fn=lambda rows: len(rows), mode=PythonMode.REDUCE, by="v"
         )
     else:
         reading = LambdaOp(
-            [llm], fn=lambda row: [row[0], row[0]], mode=LambdaMode.EXPAND
+            [llm], fn=lambda row: [row[0], row[0]], mode=PythonMode.EXPAND
         )
     compiled = Graph.from_ops([as_output("out", reading)]).compile(Stock=["a", "b"])
     graph = RuntimeGraphBuilder().build(compiled)
@@ -369,7 +372,7 @@ def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
     whole = LambdaOp(
         [a, b],
         fn=lambda inputs: [len(inputs[0]) + len(inputs[1])],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
         expected_runtime_s=2,
     )
     plain = LambdaOp([a, b], fn=lambda inputs: str(inputs[0]) + str(inputs[1]))
@@ -390,11 +393,11 @@ def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
 
 def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
     a = input_placeholder("A")
-    inner = LambdaOp([a], fn=lambda inputs: list(inputs[0]), mode=LambdaMode.LIST)
+    inner = LambdaOp([a], fn=lambda inputs: list(inputs[0]), mode=PythonMode.LIST)
     outer = LambdaOp(
         [inner, a],
         fn=lambda inputs: [len(inputs[0])],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
         expected_runtime_s=2,
     )
     compiled = Graph.from_ops([as_output("out", outer)]).compile(A=["a1", "a2"])
@@ -420,13 +423,19 @@ def _run_wrapper(
     seeded: bool = False,
 ):
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
-    params = 2 if seeded else 1
-    declared = fn_name or lambda_runtime.validate_source(code, params=params)
+    declared = fn_name or lambda_runtime.validate_source(code, seeded=seeded)
     namespace: dict[str, Any] = {}
     runtime_mount = _materialize_task_runtime()
     exec(
         python_step.wrapper_source(
-            "op-1", declared, code, _entries(plan), mode, by
+            "op-1",
+            declared,
+            code,
+            _entries(plan),
+            LambdaOp.ON_FAIL_DEFAULT,
+            LambdaOp.ON_EMPTY_DEFAULT,
+            mode,
+            by,
         ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),
         namespace,
     )
@@ -467,6 +476,24 @@ def _task_runtime_mount(tmp_path_factory: pytest.TempPathFactory) -> None:
 
 def _materialize_task_runtime() -> str:
     return _RUNTIME_MOUNT["path"]
+
+
+def test_runtime_blob_imports_where_lumilake_server_is_absent(tmp_path: Path) -> None:
+    """The worker loads the blob with no ``lumilake_server`` package, so nothing
+    the blob runs at import may reach it."""
+    blob = tmp_path / "lumilake-runtime.py"
+    blob.write_bytes(python_step.runtime_blob().body)
+    script = (
+        f"ns = {{}}\n"
+        f"exec(compile(open({str(blob)!r}).read(), 'blob', 'exec'), ns)\n"
+        "assert ns['decode']('{\"a\": 1}') == {'a': 1}\n"
+        "assert ns['decode']('plain') == 'plain'\n"
+        "assert ns['text']({'k': 1}) == '{\"k\": 1}'\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", script], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def _stage(tmp_path: Path, name: str, result: dict[str, Any]) -> str:
@@ -1153,7 +1180,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     assert "def materialize(" not in specs[0]["code"]
 
     too_many: python_step.ColumnPlan = [
-        ColumnPlanEntry(kind="literal", values=[f"literal-{i}"] * 200)
+        ColumnPlanEntry(kind=PlanKind.LITERAL, values=[f"literal-{i}"] * 200)
         for i in range(python_step.MAX_BLOBS_PER_TASK)
     ]
     with pytest.raises(ValueError, match="limit of 16 per task"):
@@ -1207,8 +1234,14 @@ def test_halo_costs_a_default_python_step_at_five_percent_of_its_timeout() -> No
     optimizer = HaloOptimizer()
 
     def cost(spec: PythonData) -> float:
-        node = Node(id="n", type="python", engine="python", model="", data_spec=spec)
-        return optimizer._python_exec_cost(node)
+        op = RuntimeOp(
+            node_id="n",
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec=spec,
+        )
+        return optimizer._python_exec_cost(op)
 
     assert cost(PythonData()) == 0.05 * python_step.DEFAULT_TIMEOUT_SECONDS == 30.0
     assert cost(PythonData(timeout_s=100)) == 5.0

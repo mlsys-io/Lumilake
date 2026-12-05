@@ -1,27 +1,35 @@
-from dataclasses import dataclass, field
-from typing import Any, Literal, Self
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op
 
 
-@dataclass(frozen=True)
-class ClassificationConfig:
+class ClassificationBackend(StrEnum):
+    """The executor a classification task runs on."""
+
+    VLLM = "vllm"
+    TRANSFORMERS = "transformers"
+
+
+class ClassificationConfig(BaseModel):
     """Model and backend settings for a FlowMesh classification task."""
 
-    model: str
-    backend: Literal["vllm", "transformers"] = "vllm"
-    vllm: dict[str, Any] = field(default_factory=dict)
+    model_config = ConfigDict(frozen=True)
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.model, str) or not self.model.strip():
+    model: str
+    backend: ClassificationBackend = ClassificationBackend.VLLM
+    vllm: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("model")
+    @classmethod
+    def _model_named(cls, value: str) -> str:
+        if not value.strip():
             raise ValueError("ClassificationOp config.model must be a non-empty string")
-        if self.backend not in {"vllm", "transformers"}:
-            raise ValueError(
-                "ClassificationOp config.backend must be vllm or transformers"
-            )
-        if not isinstance(self.vllm, dict):
-            raise ValueError("ClassificationOp config.vllm must be a mapping")
+        return value
 
     def to_dict(self) -> dict[str, Any]:
         return {

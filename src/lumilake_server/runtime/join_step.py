@@ -5,17 +5,9 @@ checks cover the program the worker runs.
 """
 
 import json
-from functools import cache
-from importlib.resources import files
 
 from lumilake_server.data_specs import ColumnPlanEntry, JoinDescription
-from lumilake_server.runtime.scripts.render import render
-
-
-@cache
-def join_program() -> str:
-    """The join task template, read from its module without importing it."""
-    return files("lumilake_server.runtime.scripts").joinpath("join_task.py").read_text()
+from lumilake_server.runtime.scripts.render import program, render
 
 
 def join_source(
@@ -26,7 +18,7 @@ def join_source(
 ) -> str:
     """The python-task code for one lowered join."""
     return render(
-        join_program(),
+        program("join_task"),
         {
             "__OP_ID__": op_id,
             "__MODULE__": "lumilake_runtime",

@@ -87,86 +87,22 @@ YAML equivalent of the n8n wire format exists in this parser.
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any
 
 import yaml
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictInt,
-    StrictStr,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..ops.router_ops import expand_routers
-from ..ops.seed_spec import Pairing, SeedKey
 from ..ops.spec_validation import validate_fields
 from ..ops.util_ops import CLEARS_KEY
 from . import keyed_seed
-from .common import make_id as _make_id
-from .common import read_workflow_seed
+from .common import ParsedGraphSpec, make_id, read_workflow_seed
 from .repeat import unroll_repeats
 from .yaml_functions import WorkflowFunctions, parse_functions
 from .yaml_ops.common import EmitContext, OpEntry
 from .yaml_ops.emitters import EMITTERS, op_id_prefix
 
 SUPPORTED_OPS: frozenset[str] = frozenset(EMITTERS)
-
-
-class _OpEntrySpec(BaseModel):
-    """One YAML op entry: its id, op, inputs, iteration cap and used functions."""
-
-    model_config = ConfigDict(extra="allow")
-
-    id: StrictStr
-    op: StrictStr
-    inputs: list[StrictStr] = Field(default_factory=list)
-    max_iter: StrictInt | None = None
-    uses: list[StrictStr] = Field(default_factory=list)
-    code: str | None = None
-
-    @field_validator("id", "op")
-    @classmethod
-    def _named(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must be a non-empty string")
-        return value.strip()
-
-    @field_validator("inputs", "uses", mode="before")
-    @classmethod
-    def _none_as_empty(cls, value: Any) -> Any:
-        return [] if value is None else value
-
-    @model_validator(mode="after")
-    def _uses_on_a_lambda(self) -> Self:
-        if not self.uses:
-            return self
-        if self.op != "LambdaOp":
-            raise ValueError("declares 'uses', which only a LambdaOp accepts")
-        if self.code is not None and self.code.strip().startswith("lambda"):
-            raise ValueError(
-                "cannot combine 'uses' with lambda-expression code; write the function "
-                "as a 'def'"
-            )
-        for name in self.uses:
-            if self.uses.count(name) > 1:
-                raise ValueError(f"names the function {name!r} more than once")
-        return self
-
-    def op_fields(self) -> dict[str, Any]:
-        """Every key the user wrote beyond the entry's own, ``code`` included."""
-        fields = (self.model_extra or {}).copy()
-        if self.code is not None:
-            fields["code"] = self.code
-        return fields
-
-
-@dataclass
-class _YamlGraphSpec:
-    graph: dict[str, dict[str, Any]]
-    inputs: dict[str, list[str]]
 
 
 @dataclass
@@ -282,41 +218,37 @@ def _get_job_seed(spec: dict[str, Any]) -> int:
     return read_workflow_seed(spec, "workflow")
 
 
+class _SeedCheckDocument(BaseModel):
+    """A YAML workflow document as a keyed-seed duplicate check reads it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    ops: list[keyed_seed.YamlSeedOp] = Field(default_factory=list)
+
+
 def check_keyed_seed_duplicates(
     spec: dict[str, Any], inputs: dict[str, list[str]]
 ) -> None:
     """Refuse a repeated key over the whole input set, before slicing."""
-    ops_block = spec.get("ops")
-    if not isinstance(ops_block, list):
-        return
-    literal: dict[str, list[Any]] = {}
-    declared: list[tuple[str, str, SeedKey, Pairing]] = []
-    for op in ops_block:
-        if not isinstance(op, dict):
+    document = _SeedCheckDocument.model_validate(spec)
+    literal = {
+        entry.id: entry.data
+        for entry in document.ops
+        if entry.op == keyed_seed.DATA_OP and isinstance(entry.data, list)
+    }
+    for entry in document.ops:
+        keyed = keyed_seed.key_seed_of(entry.op, entry.seed, entry.rowwise_seed)
+        if keyed is None:
             continue
-        op_kind = op.get("op")
-        data = op.get("data")
-        if op_kind == "DataOp" and isinstance(op.get("id"), str):
-            if isinstance(data, list):
-                literal[op["id"]] = data
-        if op_kind not in ("LLMChatOp", "LambdaOp"):
-            continue
-        field = "seed" if op_kind == "LambdaOp" else "rowwise_seed"
-        op_id = str(op.get("id"))
-        entry = op.get(field)
-        if not isinstance(entry, dict) or "key" not in entry:
-            continue
-        seed = keyed_seed.read_key_seed(op_id, op_kind, field, entry)
-        declared.append((op_id, op_kind, seed.key, seed.pairing))
-    for op_id, op_kind, key, pairing in declared:
-        values = inputs.get(key.node, literal.get(key.node))
+        _field, seed = keyed
+        values = inputs.get(seed.key.node, literal.get(seed.key.node))
         if values is None:
             continue
         keyed_seed.check_unique(
-            op_id,
-            op_kind,
-            keyed_seed.key_cells(values, keyed_seed.key_parts(key.path)),
-            pairing,
+            entry.id,
+            entry.op,
+            keyed_seed.key_cells(values, keyed_seed.key_parts(seed.key.path)),
+            seed.pairing,
         )
 
 
@@ -328,7 +260,7 @@ def _compile_workflow(
     cleared_ids: Collection[str] = (),
     round_number: int | None = None,
     template_ids: dict[str, str] | None = None,
-) -> _YamlGraphSpec:
+) -> ParsedGraphSpec:
     inputs_block = spec.get("inputs", {}) or {}
     ops_block = spec.get("ops", []) or []
     outputs_block = spec.get("outputs", []) or []
@@ -360,7 +292,7 @@ def _compile_workflow(
     for input_name in inputs:
         if input_name in user_id_to_internal:
             raise ValueError(f"duplicate id '{input_name}' (input collides with op)")
-        op_id = _make_id(scope, "input", input_name)
+        op_id = make_id(scope, "input", input_name)
         graph_ops[op_id] = {
             "_id": op_id,
             "_op": "InputOp",
@@ -380,9 +312,7 @@ def _compile_workflow(
                 f"unsupported op type '{entry.op}' for id '{entry.id}'. "
                 f"Supported: {sorted(SUPPORTED_OPS)}"
             )
-        user_id_to_internal[entry.id] = _make_id(
-            scope, op_id_prefix(entry.op), entry.id
-        )
+        user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
 
     # Topological order: emit ops whose dependencies are already resolved.
     pending = {entry.id: entry for entry in op_entries}
@@ -422,7 +352,7 @@ def _compile_workflow(
         refs = unroll(user_id_to_internal, where, where)
         if out.ref not in refs:
             raise ValueError(f"output '{out.name}' references unknown id '{out.ref}'")
-        op_id = _make_id(scope, "output", out.name)
+        op_id = make_id(scope, "output", out.name)
         if op_id in graph_ops:
             raise ValueError(f"duplicate output id derived for '{out.name}'")
         out_dict: dict[str, Any] = {
@@ -436,7 +366,7 @@ def _compile_workflow(
             out_dict["path"] = out.path
         graph_ops[op_id] = out_dict
 
-    return _YamlGraphSpec(graph=graph_ops, inputs=inputs)
+    return ParsedGraphSpec(graph=graph_ops, inputs=inputs)
 
 
 def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:
@@ -457,17 +387,10 @@ def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:
 def _parse_op_entry(entry: Any, idx: int, functions: WorkflowFunctions) -> OpEntry:
     if not isinstance(entry, dict):
         raise ValueError(f"op entry at index {idx} must be a mapping")
-    spec = validate_fields(_OpEntrySpec, entry, _entry_where(entry, idx))
-    fields = spec.op_fields()
+    spec = validate_fields(OpEntry, entry, _entry_where(entry, idx))
     if spec.uses:
-        fields["code"] = functions.include(spec.uses, spec.id, spec.code)
-    return OpEntry(
-        id=spec.id,
-        op=spec.op,
-        inputs=spec.inputs,
-        fields=fields,
-        max_iter=spec.max_iter,
-    )
+        spec.code = functions.include(spec.uses, spec.id, spec.code)
+    return spec
 
 
 def _entry_where(entry: dict[str, Any], idx: int) -> str:

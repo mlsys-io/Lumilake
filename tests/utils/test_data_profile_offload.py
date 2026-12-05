@@ -6,7 +6,12 @@ from lumilake_hook import (
     DataProfileCostEstimate,
     DataProfileResultRow,
 )
-from lumilake_server.data_specs import ListData, RetrievalParam, SqlProfileData
+from lumilake_server.data_specs import (
+    DataType,
+    ListData,
+    RetrievalParam,
+    SqlProfileData,
+)
 from lumilake_server.graphs.graph import CompiledGraph
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -103,7 +108,7 @@ def test_build_request_data_profile_tasks_builds_one_node_from_merged_slices(
                     backend="data_profiling",
                     model="data_profiling",
                     data_spec=SqlProfileData(
-                        type="sql",
+                        type=DataType.SQL,
                         template="select * from t where q = '{q}'",
                     ),
                     model_spec={},
@@ -131,11 +136,8 @@ def test_build_request_data_profile_tasks_builds_one_node_from_merged_slices(
     assert merged_inputs_seen == [{"q": ["A", "B"], "k": ["fixed"]}]
     assert build_calls == [(expected_key, ["A", "B"])]
     expected_node_id = f"{expected_key}__db_node"
-    assert task.payload.node_order == [expected_node_id]
-    assert (
-        task.payload.nodes[expected_node_id].raw_node_id
-        == f"{expected_key}__raw_db_node"
-    )
+    assert task.node_order == [expected_node_id]
+    assert task.nodes[expected_node_id].raw_node_id == f"{expected_key}__raw_db_node"
 
 
 def test_project_data_profile_results_to_runtime_graph_maps_raw_node_ids() -> None:
@@ -146,7 +148,7 @@ def test_project_data_profile_results_to_runtime_graph_maps_raw_node_ids() -> No
                 task_type="data_profiling",
                 backend="data_profiling",
                 model="data_profiling",
-                data_spec=SqlProfileData(type="sql", template="select 1"),
+                data_spec=SqlProfileData(type=DataType.SQL, template="select 1"),
                 model_spec={},
                 inference_spec={},
             ),
@@ -250,7 +252,7 @@ def test_run_data_profile_task_raises_when_no_valid_estimates(
                 node_id="g__slice_1__db_node",
                 raw_node_id="g__slice_1__raw_db_node",
                 data_spec=SqlProfileData(
-                    type="sql",
+                    type=DataType.SQL,
                     template="select * from t where symbol='{symbol}'",
                     params=[
                         RetrievalParam(label="symbol", data=ListData(items=["NVDA"]))
@@ -304,7 +306,7 @@ def test_run_data_profile_task_passes_num_test_queries_per_sql_node(
                 node_id="sql_1",
                 raw_node_id="raw_sql_1",
                 data_spec=SqlProfileData(
-                    type="sql",
+                    type=DataType.SQL,
                     template="select 1 from public.t",
                     table="public.t",
                     num_test_queries=3,
@@ -314,7 +316,7 @@ def test_run_data_profile_task_passes_num_test_queries_per_sql_node(
                 node_id="sql_2",
                 raw_node_id="raw_sql_2",
                 data_spec=SqlProfileData(
-                    type="sql",
+                    type=DataType.SQL,
                     template="select 2 from public.t",
                     table="public.t",
                     num_test_queries=5,

@@ -5,11 +5,11 @@ from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnTable,
     NodeColumn,
+    NodeRead,
     build_column_table,
 )
 from lumilake_server.ops.data_ops import DataOp, MessageOp, OpMessage
 from lumilake_server.ops.ops import Op, RowShape
-from lumilake_server.ops.seed_spec import ColumnSeed
 from lumilake_server.ops.spec_validation import validate_fields
 
 
@@ -32,22 +32,6 @@ class RowwiseMessages:
         if self.path is not None:
             payload["path"] = self.path
         return payload
-
-
-@dataclass(frozen=True)
-class RowwiseSeed:
-    """Locates one sampling seed per row at ``path`` under the seed producer's
-    output; an empty path reads a literal input's value itself."""
-
-    node: str
-    path: str = ""
-
-    def __post_init__(self) -> None:
-        if not self.node.strip():
-            raise ValueError("RowwiseSeed node must be a non-empty string")
-
-    def to_dict(self) -> dict[str, str]:
-        return {"node": self.node, "path": self.path}
 
 
 def _refuse_fields_beside_rowwise_messages(
@@ -128,7 +112,7 @@ class LLMChatOp(LLMOp):
     rowwise_template: str | None
     rowwise_columns: ColumnTable | None
     rowwise_messages: RowwiseMessages | None
-    rowwise_seed: RowwiseSeed | None
+    rowwise_seed: NodeRead | None
     system_messages: list[str] | None
     condition: dict[str, str] | None
 
@@ -150,7 +134,7 @@ class LLMChatOp(LLMOp):
         system_messages: list[str] | None = None,
         cacheable: bool = False,
         condition: dict[str, str] | None = None,
-        rowwise_seed: RowwiseSeed | None = None,
+        rowwise_seed: NodeRead | None = None,
         rowwise_seed_op: Op | None = None,
     ) -> None:
         messages = messages if isinstance(messages, Op) else MessageOp(messages)
@@ -244,7 +228,7 @@ class LLMChatOp(LLMOp):
                 self.inputs[1].id
             )
         if self.rowwise_seed is not None:
-            payload["rowwise_seed"] = self.rowwise_seed.to_dict()
+            payload["rowwise_seed"] = self.rowwise_seed.model_dump()
         if self.system_messages is not None:
             payload["system_messages"] = self.system_messages
         if self.condition is not None:
@@ -274,18 +258,29 @@ class LLMChatOp(LLMOp):
         system_messages = data.get("system_messages")
         condition = data.get("condition")
         seed_data = data.get("rowwise_seed")
-        seed: RowwiseSeed | None = None
+        seed: NodeRead | None = None
         seed_op: Op | None = None
         if seed_data is not None:
-            column_seed = validate_fields(
-                ColumnSeed, seed_data, f"LLMChatOp '{data['_id']}' rowwise_seed"
+            seed = validate_fields(
+                NodeRead,
+                {
+                    key: seed_data[key]
+                    for key in ("node", "path")
+                    if seed_data.get(key) is not None
+                },
+                f"LLMChatOp '{data['_id']}' rowwise_seed",
             )
-            seed = RowwiseSeed(column_seed.node, column_seed.path)
+            if not seed.node.strip():
+                raise ValueError(
+                    f"LLMChatOp '{data['_id']}' rowwise_seed node must be a"
+                    " non-empty string"
+                )
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(
-                    f"LLMChatOp rowwise_seed references '{seed.node}', which is"
-                    " not built before it; list it in the op's inputs"
+                    f"LLMChatOp '{data['_id']}' rowwise_seed references"
+                    f" '{seed.node}', which is not built before it; list it in the"
+                    " op's inputs"
                 )
         op = cls(
             message,
@@ -323,7 +318,7 @@ class LLMChatOp(LLMOp):
 
 
 def check_rowwise_seed(
-    rowwise_seed: RowwiseSeed | None,
+    rowwise_seed: NodeRead | None,
     rowwise_template: str | None,
     config: GenerationConfig,
     op_id: str,
@@ -331,22 +326,21 @@ def check_rowwise_seed(
     """Refuse a per-row seed column ref that does not fit this chat op."""
     if rowwise_seed is None:
         return
-    named = f"LLMChatOp '{op_id}' "
     if rowwise_template is None:
         raise ValueError(
-            f"{named}rowwise_seed needs a rowwise_template; only a rowwise LLMChatOp"
-            " seeds each row separately"
+            f"LLMChatOp '{op_id}' rowwise_seed needs a rowwise_template; only a"
+            " rowwise LLMChatOp seeds each row separately"
         )
     num_beams = config.num_beams
     if num_beams is not None and num_beams > 1:
         raise ValueError(
-            f"{named}rowwise_seed is not supported with num_beams > 1: the beam path"
-            " takes no per-row seed"
+            f"LLMChatOp '{op_id}' rowwise_seed is not supported with num_beams > 1:"
+            " the beam path takes no per-row seed"
         )
     if config.api is not None:
         raise ValueError(
-            f"{named}rowwise_seed is available only for local vLLM generation, not API"
-            " mode, which takes no per-row seed"
+            f"LLMChatOp '{op_id}' rowwise_seed is available only for local vLLM"
+            " generation, not API mode, which takes no per-row seed"
         )
 
 

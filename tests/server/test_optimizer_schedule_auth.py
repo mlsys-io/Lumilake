@@ -243,23 +243,46 @@ def test_unknown_optimizer_type_returns_422(
     assert "not-a-real-optimizer" in resp.json()["detail"]
 
 
-def test_malformed_graph_returns_422(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``RuntimeGraph.from_schema`` can raise ``ValueError`` on semantically
-    invalid graphs (e.g. ``node_order`` referencing a missing node). The
-    endpoint must surface that as 422, not 500."""
-
-    def _raise(*_: Any, **__: Any) -> Any:
-        raise ValueError("node_order references missing node 'phantom'")
-
-    monkeypatch.setattr(optimizer_routes.RuntimeGraph, "from_schema", _raise)
-
+def test_malformed_graph_returns_422(app: FastAPI) -> None:
+    """A graph whose ``node_order`` names a missing node is refused when the
+    request body is validated, so the endpoint answers 422, not 500."""
+    body = _schedule_body()
+    body["graph"]["node_order"] = ["phantom"]
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.post(
         "/optimizer/schedule",
-        json=_schedule_body(),
+        json=body,
         headers={"Authorization": "Bearer token-alice"},
     )
     assert resp.status_code == 422
-    assert "phantom" in resp.json()["detail"]
+    assert "phantom" in resp.text
+
+
+def test_a_node_order_that_is_not_a_list_returns_422(app: FastAPI) -> None:
+    """A ``node_order`` of the wrong type reaches field validation, so the
+    endpoint answers 422 rather than raising while preparing the body."""
+    body = _schedule_body()
+    body["graph"]["node_order"] = None
+    client = TestClient(app, raise_server_exceptions=True)
+    resp = client.post(
+        "/optimizer/schedule",
+        json=body,
+        headers={"Authorization": "Bearer token-alice"},
+    )
+    assert resp.status_code == 422
+
+
+def test_a_node_without_its_task_type_returns_422(app: FastAPI) -> None:
+    """A node missing the field its spec is parsed from reaches field validation,
+    so the endpoint answers 422 rather than raising while preparing the body."""
+    body = _schedule_body()
+    node = body["graph"]["nodes"][next(iter(body["graph"]["nodes"]))]
+    del node["task_type"]
+    client = TestClient(app, raise_server_exceptions=True)
+    resp = client.post(
+        "/optimizer/schedule",
+        json=body,
+        headers={"Authorization": "Bearer token-alice"},
+    )
+    assert resp.status_code == 422
+    assert "task_type" in resp.text

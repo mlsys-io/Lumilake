@@ -8,7 +8,8 @@ FlowMesh on demand.
 import asyncio
 import datetime as dt
 from collections import defaultdict
-from typing import Any, Literal
+from enum import StrEnum
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from flowmesh.models.traces import ProfileSummary
@@ -22,6 +23,7 @@ from lumilake_server.hooks.security import (
     resolve_accessible_ids,
 )
 from lumilake_server.runtime.flowmesh_client import flowmesh_for
+from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.job_storage import (
     InMemoryJobStorage,
     JobStorage,
@@ -30,7 +32,12 @@ from lumilake_server.utils.job_storage import (
 
 router = APIRouter(prefix="/trace", tags=["Trace"])
 
-TraceStatus = Literal["ok", "error"]
+
+class TraceStatus(StrEnum):
+    """Whether a trace's source jobs all succeeded."""
+
+    OK = "ok"
+    ERROR = "error"
 
 
 class TraceListItem(BaseModel):
@@ -52,11 +59,6 @@ class TraceListPayload(BaseModel):
     count: int
 
 
-class TraceListResponse(BaseModel):
-    ok: bool
-    data: TraceListPayload
-
-
 class TracePayload(BaseModel):
     trace_id: str = Field(description="FlowMesh workflow id.")
     status: TraceStatus = Field(
@@ -70,11 +72,6 @@ class TracePayload(BaseModel):
         description="FlowMesh trace analysis payload, forwarded as-is.",
     )
     error: str | None = Field(default=None, description="Trace error, if any.")
-
-
-class TraceResponse(BaseModel):
-    ok: bool = Field(description="Whether the request succeeded.")
-    data: TracePayload = Field(description="Trace payload wrapper.")
 
 
 def _iter_job_records(
@@ -168,7 +165,7 @@ async def _fetch_profile(
         "from ``JobStorage``; FlowMesh is not contacted here — use "
         "``GET /trace/{trace_id}`` to fetch a payload."
     ),
-    response_model=TraceListResponse,
+    response_model=OkResponse[TraceListPayload],
     status_code=status.HTTP_200_OK,
 )
 async def list_execution_traces(
@@ -218,7 +215,7 @@ async def list_execution_traces(
     items: list[TraceListItem] = []
     for trace_id, trace_records in grouped.items():
         ok_records = [r for r in trace_records if r.get("status") == "completed"]
-        normalized_status: TraceStatus = "ok" if ok_records else "error"
+        normalized_status = TraceStatus.OK if ok_records else TraceStatus.ERROR
         head = ok_records[0] if ok_records else trace_records[0]
         source_jobs = sorted(
             {
@@ -265,7 +262,7 @@ async def list_execution_traces(
     ),
     response_description="FlowMesh trace analysis payload.",
     status_code=status.HTTP_200_OK,
-    response_model=TraceResponse,
+    response_model=OkResponse[TracePayload],
     openapi_extra={
         "responses": {
             "404": {"description": "Trace id not found"},
@@ -276,7 +273,7 @@ async def get_execution_trace(
     request: Request,
     trace_id: str,
     principal: PrincipalContext = Depends(authenticate_request),
-) -> TraceResponse:
+) -> OkResponse[TracePayload]:
     hook_logger = request.app.state.logger
     await require_permission(
         principal,
@@ -314,9 +311,11 @@ async def get_execution_trace(
     # as they happen, so a partially-failed run still has a fetchable trace —
     # which is exactly when an operator needs it for debugging.
     payload, err = await _fetch_profile(request, trace_id)
-    trace_status: TraceStatus = "ok" if payload is not None and err is None else "error"
-    return TraceResponse(
-        ok=trace_status == "ok",
+    trace_status = (
+        TraceStatus.OK if payload is not None and err is None else TraceStatus.ERROR
+    )
+    return OkResponse[TracePayload](
+        ok=trace_status is TraceStatus.OK,
         data=TracePayload(
             trace_id=trace_id,
             status=trace_status,

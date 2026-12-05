@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PythonData
+from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PlanKind, PythonData
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import join_step, python_step
@@ -142,7 +142,7 @@ outputs:
         node for node in runtime.nodes.values() if "Summary_" in node.node_id
     )
     (entry,) = summary.data_spec.plan
-    assert entry == ColumnPlanEntry(kind="stage", node=merge.node_id)
+    assert entry == ColumnPlanEntry(kind=PlanKind.STAGE, node=merge.node_id)
     assert summary.dependencies == (merge.node_id,)
     assert runtime.output_node_map == {merge.node_id: "merged"}
     assert runtime.output_paths[merge.node_id] == "items.output"

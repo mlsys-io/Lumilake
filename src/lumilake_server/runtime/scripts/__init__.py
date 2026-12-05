@@ -1,6 +1,7 @@
 """Generated-source programs for standalone python tasks.
 
-Each program is a real module the server never imports; ``join_step`` reads its
-text back and :func:`render` fills its quoted ``__NAME__`` slots, so lint and
-type checks cover the code a worker runs.
+Each program is a real module with quoted ``__NAME__`` slots. The server never
+imports one: :func:`~lumilake_server.runtime.scripts.render.program` reads its
+text and splices in the shared runtime-mount preamble, and ``render`` fills the
+slots so the emitted task source is one standalone script.
 """

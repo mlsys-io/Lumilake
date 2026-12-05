@@ -10,10 +10,10 @@ from lumilake_server.ops import (
     ClassificationConfig,
     ClassificationOp,
     HttpFetchOp,
-    LambdaMode,
     LambdaOp,
     LLMChatOp,
     OpMessage,
+    PythonMode,
     as_output,
     input_placeholder,
 )
@@ -126,9 +126,9 @@ def test_mixed_derived_chain_builds_in_dependency_order() -> None:
         config=ClassificationConfig(model="org/reranker"),
     )
     head = LambdaOp(
-        [LambdaOp([classification], titles, mode=LambdaMode.LIST)],
+        [LambdaOp([classification], titles, mode=PythonMode.LIST)],
         titles,
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     compiled = Graph.from_ops([as_output("out", head)]).compile(Query=["a", "b"])
     runtime_graph: RuntimeGraph = RuntimeGraphBuilder().build(compiled)

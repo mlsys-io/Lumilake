@@ -2,7 +2,38 @@
 
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_core import ErrorDetails
+
+
+def _format(errors: list[ErrorDetails], names: dict[str, str] | None) -> str:
+    """Errors as one message, each naming its field."""
+    parts: list[str] = []
+    for error in errors:
+        message = error["msg"].removeprefix("Value error, ")
+        field = ".".join(str(loc) for loc in error["loc"])
+        field = names[field] if names is not None and field in names else field
+        parts.append(f"{field}: {message}" if field else message)
+    return "; ".join(parts)
+
+
+def _best_branch(errors: list[ErrorDetails]) -> list[ErrorDetails]:
+    """The one union branch that fits best, as errors rooted at the user's field.
+
+    A ``TypeAdapter`` union puts the branch class in ``loc[0]``; the branch with
+    the fewest errors is the one the input meant, so only its errors are kept,
+    with the class dropped so each names the field the user wrote. Errors
+    without a branch tag stay as they are.
+    """
+    grouped: dict[str, list[ErrorDetails]] = {}
+    for error in errors:
+        if not error["loc"]:
+            return errors
+        grouped.setdefault(str(error["loc"][0]), []).append(error)
+    if len(grouped) <= 1:
+        return errors
+    best = min(grouped.values(), key=len)
+    return [{**error, "loc": error["loc"][1:]} for error in best]
 
 
 def validate_fields[SpecT: BaseModel](
@@ -11,14 +42,25 @@ def validate_fields[SpecT: BaseModel](
     where: str,
     names: dict[str, str] | None = None,
 ) -> SpecT:
-    """Validate one op entry, naming the op and field in the parser's error."""
+    """Validate one op entry, naming the op and field in the error."""
     try:
         return model.model_validate(fields)
     except ValidationError as exc:
-        parts: list[str] = []
-        for error in exc.errors():
-            message = error["msg"].removeprefix("Value error, ")
-            field = ".".join(str(loc) for loc in error["loc"])
-            field = names[field] if names is not None and field in names else field
-            parts.append(f"{field}: {message}" if field else message)
-        raise ValueError(f"{where}: {'; '.join(parts)}") from exc
+        raise ValueError(f"{where}: {_format(exc.errors(), names)}") from exc
+
+
+def validate_union[SpecT](
+    adapter: TypeAdapter[SpecT],
+    fields: Any,
+    where: str,
+    names: dict[str, str] | None = None,
+) -> SpecT:
+    """Validate one op entry against a union of models, naming the op and field."""
+    if not isinstance(fields, dict):
+        raise ValueError(f"{where}: Input should be a valid dictionary")
+    try:
+        return adapter.validate_python(fields)
+    except ValidationError as exc:
+        raise ValueError(
+            f"{where}: {_format(_best_branch(exc.errors()), names)}"
+        ) from exc
