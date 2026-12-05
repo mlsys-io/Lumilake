@@ -29,11 +29,14 @@ JOB_STATUS_DESCRIPTION = (
 )
 
 
-class JobListItem(BaseModel):
-    """The job fields a listing row, a stored summary and a status answer share."""
-
+class JobRefPayload(BaseModel):
     job_id: str = Field(description="Job identifier.")
     status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
+
+
+class JobListItem(JobRefPayload):
+    """The job fields a listing row, a stored summary and a status answer share."""
+
     submitted_at: dt.datetime = Field(description="Submission timestamp.")
     started_at: dt.datetime | None = Field(default=None, description="Start timestamp.")
     finished_at: dt.datetime | None = Field(

@@ -111,10 +111,10 @@ from lumilake_server.ops.util_ops import CLEARS_KEY
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
-    JOB_STATUS_DESCRIPTION,
     TERMINAL_JOB_STATUSES,
     JobListItem,
     JobRecord,
+    JobRefPayload,
     JobStatus,
 )
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
@@ -615,11 +615,6 @@ def _dispatch_workflow_to_graph_specs(
         "graph": graph_payload,
         "inputs": batch_inputs,
     }
-
-
-class JobRefPayload(BaseModel):
-    job_id: str = Field(description="Job identifier.")
-    status: JobStatus = Field(description=JOB_STATUS_DESCRIPTION)
 
 
 class JobStatusPayload(JobListItem):
