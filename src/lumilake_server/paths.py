@@ -25,6 +25,9 @@ ITEMS_PREFIX = "items."
 VALUE_PREFIX = "value."
 """The dotted root of the value envelope a python step returns."""
 
+VALUE_ITEMS = "value.items"
+"""The item list inside a python step's value envelope."""
+
 VALUE_ITEMS_PREFIX = "value.items."
 """The dotted root of the item list inside a python step's value envelope."""
 
