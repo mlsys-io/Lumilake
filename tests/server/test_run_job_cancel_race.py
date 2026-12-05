@@ -400,7 +400,9 @@ async def test_run_job_keeps_workflow_dispatches(
         optimizer_type="halo",
     )
 
-    assert record.status == ("failed" if error is not None else "completed")
+    assert record.status == (
+        JobStatus.FAILED if error is not None else JobStatus.COMPLETED
+    )
     assert len(record.workflow_dispatches) == 1
     assert record.workflow_dispatches[0].workflow_id == "wf-1"
     assert record.workflow_dispatches[0].flowmesh_workflow_id == "fm-1"

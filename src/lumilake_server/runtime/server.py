@@ -767,8 +767,7 @@ class LumilakeServer:
     def workflow_dispatches_for_request(
         self, request_id: str
     ) -> list[WorkflowDispatch]:
-        """Snapshot the request's dispatch rows, each holding its FlowMesh id
-        if known."""
+        """Snapshot the request's dispatch rows, each with its FlowMesh id if known."""
         state = self._requests.get(request_id)
         if state is None:
             return []
