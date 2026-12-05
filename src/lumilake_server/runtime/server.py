@@ -67,6 +67,7 @@ from lumilake_server.runtime.protocol import (
     Priority,
     RequestCancelledError,
 )
+from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import (
     RequestHandler,
     RequestInfo,
@@ -3363,10 +3364,10 @@ class LumilakeServer:
                 if len(group_slices) != 1:
                     raise ValueError(
                         f"Whole-run output cannot be split across slices: {output_name}"
-                        f" covers {len(group_slices)} slice(s) in group {group_key}. A"
-                        " list-mode Lambda, an inner or full join, and a step below"
-                        " either each produce one value per run and cannot be"
-                        " partitioned per slice."
+                        f" covers {len(group_slices)} slice(s) in group {group_key},"
+                        f" produced by {WHOLE_RESULT_LAMBDA_WORDS}, an"
+                        " inner or full join, or a step below either; each yields one"
+                        " value per run and cannot be partitioned per slice."
                     )
                 (single_workflow,) = group_slices
                 direct_outputs.setdefault(single_workflow.workflow_id, {})[
@@ -3404,9 +3405,10 @@ class LumilakeServer:
                     raise ValueError(
                         f"Whole-run history cannot be split across slices:"
                         f" {output_name} covers {len(group_slices)} slice(s) in group"
-                        f" {group_key}. A list-mode Lambda, an inner or full join, and"
-                        " a step below either each produce one value per run and"
-                        " cannot be partitioned per slice."
+                        f" {group_key}, produced by"
+                        f" {WHOLE_RESULT_LAMBDA_WORDS}, an inner or full"
+                        " join, or a step below either; each yields one value per run"
+                        " and cannot be partitioned per slice."
                     )
                 (single_workflow,) = group_slices
                 direct_histories[single_workflow.workflow_id][output_name] = history

@@ -131,6 +131,7 @@ from lumilake_server.runtime.protocol import (
     Priority,
     RequestCancelledError,
 )
+from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
@@ -1020,15 +1021,18 @@ def _validate_row_count_slice_span(
         for node_id, output_name in graph.output_node_map.items():
             if node_id in list_lambda_dependent:
                 produced = (
-                    "by a list-mode Lambda, which runs once over the whole input "
-                    "lists of one run"
+                    f"by {WHOLE_RESULT_LAMBDA_WORDS}, which yields one"
+                    " whole-list result per run"
                 )
             elif node_id in join_row_count:
                 produced = (
                     "by or below an inner or full join, whose own keys set its rows"
                 )
             elif node_id in own_row_count:
-                produced = "below a list-mode Lambda whose fan-out sets its row count"
+                produced = (
+                    f"below {WHOLE_RESULT_LAMBDA_WORDS} whose fan-out"
+                    " sets its row count"
+                )
             else:
                 continue
             raise HTTPException(
