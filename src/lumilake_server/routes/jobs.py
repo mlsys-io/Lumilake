@@ -179,9 +179,7 @@ def _chunk_inputs(
     for vals in inputs.values():
         if len(vals) not in {1, max_len}:
             raise ValueError(
-                "workflow inputs list lengths must match or be a single value, or"
-                f" set input_batch_size to at least {max_len} so the job runs in"
-                " one slice"
+                "workflow inputs list lengths must match or be a single value"
             )
     batches: list[dict[str, list[str]]] = []
     for start in range(0, max_len, input_batch_size):
@@ -200,6 +198,15 @@ def _input_shape(inputs: dict[str, list[str]]) -> tuple[int, tuple[str, ...]]:
     max_len = max(lengths) if lengths else 0
     varying = tuple(sorted(key for key, vals in inputs.items() if len(vals) > 1))
     return max_len, varying
+
+
+def _chunk_inputs_detail(message: str, total_length: int) -> str:
+    """The slice refusal, plus the remedy for a static submission whose inputs
+    differ in length but fit in one slice."""
+    return (
+        f"{message}, or set input_batch_size to at least {total_length} so the job"
+        " runs in one slice"
+    )
 
 
 def _redact_api_credentials(value: Any) -> Any:
@@ -992,8 +999,8 @@ def _now() -> str:
 def _validate_runtime_graphs(
     server: LumilakeServer, graphs: dict[str, CompiledGraph]
 ) -> dict[str, RuntimeGraph]:
-    """Reject compiled graphs that cannot be transformed into runtime graphs,
-    and return the runtime graphs it builds."""
+    """Build each graph's runtime graph, refusing any that cannot be built, and
+    return them."""
     builder = server._runtime_builder
     runtime_graphs: dict[str, RuntimeGraph] = {}
     for name, compiled in graphs.items():
@@ -3160,7 +3167,7 @@ async def preview_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
+                detail=_chunk_inputs_detail(str(exc), total_length),
             ) from exc
 
         first_batch = input_batches[0]
@@ -3197,11 +3204,8 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Graph compilation failed: {exc}",
         ) from exc
-    _validate_output_row_counts(
-        graphs,
-        workflow_slices,
-        _validate_runtime_graphs(server, graphs),
-    )
+    runtime_graphs = _validate_runtime_graphs(server, graphs)
+    _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
     if (
         preview_hardware is not None
         and preview_hardware.gpu == 0
@@ -3520,7 +3524,7 @@ async def submit_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
+                detail=_chunk_inputs_detail(str(exc), total_length),
             ) from exc
 
         resolved_inputs[name] = inputs
