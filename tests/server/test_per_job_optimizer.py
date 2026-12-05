@@ -11,7 +11,6 @@ import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -29,6 +28,7 @@ from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS
 from lumilake_server.runtime.protocol import HardwareRequirements, LumilakeRequestConfig
 from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_graphs import StubCompiledServer
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -131,17 +131,13 @@ class _PreviewCapture:
     config: LumilakeRequestConfig | None = None
 
 
-class _FakePreviewServer:
+class _FakePreviewServer(StubCompiledServer):
     """Minimal fake server for preview-path normalization tests."""
 
     is_started = True
 
     def __init__(self, capture: _PreviewCapture) -> None:
         self._capture = capture
-        self._runtime_builder = Mock()
-
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
 
     async def preview_schedule(
         self,

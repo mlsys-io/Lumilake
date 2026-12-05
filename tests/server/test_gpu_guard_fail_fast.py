@@ -17,7 +17,7 @@ from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server import hooks
-from lumilake_server.graphs import Graph
+from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
@@ -25,6 +25,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_graphs import StubCompiledServer
 
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",
@@ -78,14 +79,8 @@ class _PreviewResult:
         self.optimization_seconds = 0.0
 
 
-class _FakeRuntimeServer:
+class _FakeRuntimeServer(StubCompiledServer):
     is_started = True
-
-    def __init__(self) -> None:
-        self._runtime_builder = Mock()
-
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
 
     async def execute(
         self,
@@ -130,9 +125,13 @@ class _GraphServer(_FakeRuntimeServer):
     """The submit stubs, with the production graph compiler and builder."""
 
     def __init__(self) -> None:
+        # The drained _run_job calls into the runtime manager to set the dispatch token.
+        self.runtime_manager = Mock()
         self._runtime_builder: Any = RuntimeGraphBuilder()
 
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    def parse_query(
+        self, graph_specs: dict[str, dict[str, Any]]
+    ) -> dict[str, CompiledGraph]:
         return {
             name: Graph.from_json(spec["graph"]).compile(**spec["inputs"])
             for name, spec in graph_specs.items()
@@ -312,6 +311,67 @@ ops:
   - {id: Merge, op: JoinOp, inputs: [A, A], by: case_id, how: HOW}
 outputs: [{name: merged, ref: Merge}]
 """
+_WIDE = """
+name: w
+inputs: [unit, settings]
+ops:
+  - {id: Out, op: LambdaOp, mode: list, inputs: [unit, settings], fn_name: f,
+     code: "def f(row):\\n    return row"}
+outputs: [{name: rows, ref: Out}]
+"""
+_SHORT = """
+name: w
+inputs: [unit, settings]
+ops:
+  - {id: Out, op: LambdaOp, inputs: [settings], fn_name: f,
+     code: "def f(row):\\n    return row"}
+outputs: [{name: rows, ref: Out}]
+"""
+_CHAT_WORKFLOW = """
+name: w
+inputs: [unit, settings]
+ops:
+  - {id: Out, op: LLMChatOp, inputs: [unit, settings],
+     messages: [{role: user, content: ""}], rowwise_template: "{u} {s}",
+     rowwise_columns: [{label: u, node: unit}, {label: s, node: settings}],
+     config: {model: m}}
+outputs: [{name: rows, ref: Out}]
+"""
+_INPUTS = {"unit": ["a", "b", "c"], "settings": ["0", "1"]}
+
+
+async def _submit(
+    app: FastAPI, workflow: str, inputs: dict[str, list[str]], batch: int | None
+) -> httpx.Response:
+    entry: dict[str, Any] = {
+        "name": "w",
+        "workflow": workflow,
+        "inputs": inputs,
+        "output_location": {"type": "s3", "prefix": "out/"},
+    }
+    if batch is not None:
+        entry["input_batch_size"] = batch
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.post(
+            "/jobs",
+            json={"data": [entry]},
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    for task in list(app.state.background_tasks):
+        await task
+    return resp
+
+
+def _use_graph_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        job_routes_module.LumilakeServer,
+        "get_started_instance",
+        classmethod(lambda cls: _GraphServer()),
+    )
+    monkeypatch.setattr(
+        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
+    )
 
 
 @pytest.mark.anyio
@@ -323,40 +383,39 @@ async def test_a_sliced_join_output_follows_its_own_row_count(
 ) -> None:
     """An ``inner`` or ``full`` join sets its own row count, so submit refuses a
     sliced output of it; a ``left`` join keeps one row per first-input row."""
-    monkeypatch.setattr(
-        job_routes_module.LumilakeServer,
-        "get_started_instance",
-        classmethod(lambda cls: _GraphServer()),
+    _use_graph_server(monkeypatch)
+    resp = await _submit(
+        app, _JOIN_WORKFLOW.replace("HOW", how), {"Cases": ["a", "b", "c"]}, 1
     )
-    monkeypatch.setattr(
-        job_routes_module, "_any_graph_requires_gpu", lambda server, graphs: False
-    )
-
-    async def _fake_run_job(*_a: Any, **_kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(job_routes_module, "_run_job", _fake_run_job)
-    body = {
-        "data": [
-            {
-                "name": "w",
-                "workflow": _JOIN_WORKFLOW.replace("HOW", how),
-                "inputs": {"Cases": ["a", "b", "c"]},
-                "input_batch_size": 1,
-                "output_location": {"type": "s3", "prefix": "out/"},
-            }
-        ]
-    }
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/jobs",
-            json=body,
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
     assert resp.status_code == status
     if status == 422:
         assert "Workflow 'w' output 'merged'" in resp.json()["detail"]
         assert "inner or full join" in resp.json()["detail"]
-    for task in list(app.state.background_tasks):
-        await task
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("workflow", "batch", "status", "detail"),
+    [
+        (_WIDE, 3, 200, ""),
+        (_CHAT_WORKFLOW, 3, 422, "rowwise_columns of different row"),
+        (_SHORT, 3, 422, "but the slice has 3 rows"),
+        (_SHORT, None, 422, "set input_batch_size to"),
+    ],
+)
+async def test_a_column_of_its_own_length_is_decided_at_submit(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow: str,
+    batch: int | None,
+    status: int,
+    detail: str,
+) -> None:
+    """A column of its own length is accepted in one slice when every op reads it
+    whole; a zip, a short output, or a sliced job refuses it at submit, through
+    the production compiler and builder."""
+    _use_graph_server(monkeypatch)
+    resp = await _submit(app, workflow, _INPUTS, batch)
+    assert resp.status_code == status, resp.text
+    if detail:
+        assert detail in resp.json()["detail"]

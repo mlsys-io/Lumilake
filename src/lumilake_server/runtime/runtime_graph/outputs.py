@@ -256,6 +256,22 @@ def output_row_count(
     return None
 
 
+def column_row_count(
+    column: LiteralColumn | NodeColumn,
+    inputs_dict: dict[str, list[str]],
+    graph_dict: dict[str, Op],
+) -> int | None:
+    """Static row count of one column, or ``None`` when not knowable at build time."""
+    if isinstance(column, LiteralColumn):
+        data = column.data
+        items = data.items if isinstance(data, ListData) else None
+        return len(items) if isinstance(items, list) else None
+    upstream = graph_dict.get(column.node)
+    if upstream is None:
+        return None
+    return output_row_count(upstream, inputs_dict, graph_dict)
+
+
 def _llm_row_count(
     op: LLMChatOp,
     inputs_dict: dict[str, list[str]],
@@ -264,19 +280,12 @@ def _llm_row_count(
     """A rowwise LLM counts its ``rowwise_columns``; any other takes the widest
     row count of the ops its message chain binds."""
     if op.rowwise_columns:
-        counts: list[int | None] = []
-        for column in op.rowwise_columns:
-            if isinstance(column, LiteralColumn):
-                data = column.data
-                items = data.items if isinstance(data, ListData) else None
-                if isinstance(items, list):
-                    counts.append(len(items))
-                continue
-            assert isinstance(column, NodeColumn)
-            upstream = graph_dict.get(column.node)
-            if upstream is not None:
-                counts.append(output_row_count(upstream, inputs_dict, graph_dict))
-        return _max_known(counts)
+        return _max_known(
+            [
+                column_row_count(column, inputs_dict, graph_dict)
+                for column in op.rowwise_columns
+            ]
+        )
     messages = op.messages.messages if isinstance(op.messages, MessageOp) else []
     return _max_known(
         [
