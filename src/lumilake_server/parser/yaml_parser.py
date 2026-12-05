@@ -212,15 +212,15 @@ def _coerce_to_dict(payload: dict | str) -> dict[str, Any]:
 class _WorkflowSpec(BaseModel):
     """The top-level YAML workflow fields this parser reads itself.
 
-    A null or missing field takes the empty value of its type, so a workflow
-    that leaves ``inputs`` or ``outputs`` out still parses.
+    ``ops`` is required; ``inputs`` and ``outputs`` may be left out or null,
+    and take the empty value of their type then.
     """
 
     model_config = ConfigDict(extra="ignore")
 
     name: StrictStr | None = None
-    ops: list[Any] = Field(default_factory=list)
-    inputs: dict[str, Any] = Field(default_factory=dict)
+    ops: list[Any]
+    inputs: dict[str, list[StrictStr]] = Field(default_factory=dict)
     outputs: list[Any] = Field(default_factory=list)
     functions: Any = None
 
@@ -231,12 +231,12 @@ class _WorkflowSpec(BaseModel):
             raise ValueError("must be a non-empty string")
         return value.strip() if value is not None else None
 
-    @field_validator("ops", "inputs", "outputs", mode="before")
+    @field_validator("inputs", "outputs", mode="before")
     @classmethod
     def _none_as_empty(cls, value: Any, info: ValidationInfo) -> Any:
         if value is not None:
             return value
-        return [] if info.field_name in ("ops", "outputs") else {}
+        return [] if info.field_name == "outputs" else {}
 
 
 def _read_workflow(spec: dict[str, Any]) -> _WorkflowSpec:
@@ -303,20 +303,16 @@ def _compile_workflow(
     round_number: int | None = None,
     template_ids: dict[str, str] | None = None,
 ) -> ParsedGraphSpec:
-    inputs_block = workflow.inputs
-    outputs_block = workflow.outputs
-    ops_block = workflow.ops
-
-    inputs = _validate_inputs(inputs_block)
+    inputs = _validate_inputs(workflow.inputs)
     functions = parse_functions(workflow.functions)
-    unrolled = unroll_repeats(ops_block, set(inputs))
+    unrolled = unroll_repeats(workflow.ops, set(inputs))
     expanded, cleared = expand_routers(unrolled.ops, unrolled.copied_routers)
     cleared = cleared | frozenset(cleared_ids)
     op_entries = [
         _parse_op_entry(entry, idx, functions) for idx, entry in enumerate(expanded)
     ]
     output_entries = [
-        _parse_output_entry(entry, idx) for idx, entry in enumerate(outputs_block)
+        _parse_output_entry(entry, idx) for idx, entry in enumerate(workflow.outputs)
     ]
 
     # Build the registry of user-facing ids -> internal op ids.
@@ -405,19 +401,11 @@ def _compile_workflow(
     return ParsedGraphSpec(graph=graph_ops, inputs=inputs)
 
 
-def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:
-    if not isinstance(inputs_block, dict):
-        raise ValueError("'inputs' must be a mapping of name -> list[str]")
-    inputs: dict[str, list[str]] = {}
-    for name, value in inputs_block.items():
-        if not isinstance(name, str) or not name.strip():
+def _validate_inputs(inputs_block: dict[str, list[str]]) -> dict[str, list[str]]:
+    for name in inputs_block:
+        if not name.strip():
             raise ValueError("input names must be non-empty strings")
-        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-            raise ValueError(
-                f"input '{name}' must be a list of strings, got {type(value).__name__}"
-            )
-        inputs[name] = list(value)
-    return inputs
+    return inputs_block
 
 
 def _parse_op_entry(entry: Any, idx: int, functions: WorkflowFunctions) -> OpEntry:
