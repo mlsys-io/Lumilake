@@ -893,9 +893,7 @@ outputs: [{{name: out, ref: Group}}]
         parse_yaml_payload(payload)
 
 
-def test_wrapper_requires_a_function(
-    task_runtime_path: Path,
-) -> None:
+def test_wrapper_requires_a_function(task_runtime_path: Path) -> None:
     with pytest.raises(ValueError, match="no top-level function named 'a'"):
         _run_wrapper(task_runtime_path, "X = 1\n", [], {}, fn_name="a")
 
@@ -933,9 +931,7 @@ def test_wrapper_runs_stdlib_imports_and_a_preamble(
     assert out["items"][0]["value"] == (float(output) if output == "4.0" else output)
 
 
-def test_wrapper_keeps_the_restricted_namespace(
-    task_runtime_path: Path,
-) -> None:
+def test_wrapper_keeps_the_restricted_namespace(task_runtime_path: Path) -> None:
     out = _run_wrapper(
         task_runtime_path,
         "def f(inputs):\n    return json.dumps([math.floor(2.5), len(inputs)])",
