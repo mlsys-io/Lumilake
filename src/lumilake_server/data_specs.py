@@ -170,10 +170,10 @@ class RefTableEntry(NodeRead):
     path: str
 
 
-class ColumnEntry(BaseModel):
-    """A column-table entry that holds its own values or a literal label."""
-
-    model_config = ConfigDict(extra="allow")
+_ColumnEntry = Annotated[
+    RefTableEntry | dict[str, Any],
+    Field(union_mode="left_to_right"),
+]
 
 
 class DataSpecRefs(BaseModel):
@@ -181,23 +181,23 @@ class DataSpecRefs(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    params: list[RefTableEntry | ColumnEntry] = []
+    params: list[_ColumnEntry] = []
 
 
 class SubgraphOpRefs(BaseModel):
     """The ref-bearing fields of one op entry, read once.
 
     A table entry or seed that names both ``node`` and ``path`` is a reference;
-    Pydantic's smart union picks it over a plain entry. A seed without a ``path``
+    the left-to-right union picks it over a plain dict. A seed without a ``path``
     reads a whole upstream list, so it stays a plain entry. Every other op key
     rides along through ``extra="allow"`` and is dumped back unchanged.
     """
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
-    aggregate_table: list[RefTableEntry | ColumnEntry] | None = None
-    rowwise_columns: list[RefTableEntry | ColumnEntry] | None = None
-    rowwise_seed: RefTableEntry | ColumnEntry | None = None
+    aggregate_table: list[_ColumnEntry] | None = None
+    rowwise_columns: list[_ColumnEntry] | None = None
+    rowwise_seed: _ColumnEntry | None = None
     data_spec: DataSpecRefs | None = None
 
     def ref_entries(self) -> list[RefTableEntry]:
