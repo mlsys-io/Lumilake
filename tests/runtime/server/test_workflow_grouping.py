@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from support.runtime_server import make_workflow, make_workflow_slices_from_inputs
+from support.workflows import compile_n8n
 
 from lumilake import envs
 from lumilake_server.data_specs import (
@@ -15,7 +16,6 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import DataRetrievalOp, LLMChatOp
-from lumilake_server.parser.n8n import parse_n8n_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.job_manager.base import WorkflowItem
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -52,9 +52,7 @@ def _build_image_generation_slices(
                 }
             ]
         }
-        parsed = parse_n8n_payload(payload)
-        spec = parsed[graph_name]
-        compiled_graph = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+        compiled_graph = compile_n8n(payload, graph_name)
         workflow = make_workflow(
             workflow_id=f"wf-{idx}",
             request_id="req-image",
@@ -94,9 +92,7 @@ def _build_etl_slices(
                 }
             ]
         }
-        parsed = parse_n8n_payload(payload)
-        spec = parsed[graph_name]
-        compiled_graph = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+        compiled_graph = compile_n8n(payload, graph_name)
         workflow = make_workflow(
             workflow_id=f"etl-{idx}",
             request_id="req-etl",
@@ -357,9 +353,7 @@ def _rowwise_slices(
                 }
             ]
         }
-        parsed = parse_n8n_payload(payload)
-        spec = parsed[graph_name]
-        compiled_graph = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+        compiled_graph = compile_n8n(payload, graph_name)
         workflow = make_workflow(
             workflow_id=f"relwork-{idx}",
             request_id=request_id,
@@ -415,19 +409,18 @@ def test_merge_group_compiled_graph_coalesces_projected_input_columns() -> None:
         workflows = _rowwise_slices(prompt_text=prompt_text, rows=rows)
         merged = LumilakeServer._merge_group_compiled_graph(workflows)
 
-        direct = Graph.from_json(
-            parse_n8n_payload(
-                {
-                    "graphs": [
-                        {
-                            "name": "g",
-                            "workflow": _rowwise_prompt_workflow(prompt_text),
-                            "inputs": {"Paper": rows},
-                        }
-                    ]
-                }
-            )["g"]["graph"]
-        ).compile(Paper=rows)
+        direct = compile_n8n(
+            {
+                "graphs": [
+                    {
+                        "name": "g",
+                        "workflow": _rowwise_prompt_workflow(prompt_text),
+                        "inputs": {"Paper": rows},
+                    }
+                ]
+            },
+            "g",
+        )
 
         assert _runtime_columns(merged.graph, merged.inputs) == _runtime_columns(
             direct.graph, direct.inputs
@@ -504,9 +497,7 @@ def test_merge_group_compiled_graph_non_varying_input_ref_not_rewritten() -> Non
                 }
             ]
         }
-        parsed = parse_n8n_payload(payload)
-        spec = parsed[graph_name]
-        compiled_graph = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+        compiled_graph = compile_n8n(payload, graph_name)
         wf = make_workflow(
             workflow_id=f"relwork-{idx}",
             request_id="req-relwork",

@@ -6,6 +6,12 @@ import pytest
 from support.lumid_envs import LUMID_TOKEN, LUMID_URL
 from support.retrieval import retrieval_op
 from support.runtime_server import explode_fn
+from support.workflows import (
+    build_runtime_graph,
+    build_runtime_graph_from_yaml,
+    compile_n8n,
+    compile_yaml,
+)
 
 from lumilake import envs
 from lumilake_server.common import GenerationConfig
@@ -29,8 +35,6 @@ from lumilake_server.ops import (
     input_placeholder,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
-from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.n8n import parse_n8n_payload
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
@@ -668,10 +672,7 @@ def test_runtime_graph_builder_omits_unused_upstream_context_column() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     upstream_id = next(nid for nid in runtime_graph.nodes if "Upstream" in nid)
     downstream_id = next(nid for nid in runtime_graph.nodes if "Downstream" in nid)
@@ -746,10 +747,7 @@ def test_plain_prompt_field_ref_binds_column_with_path() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     code_id = next(nid for nid in runtime_graph.nodes if "Protocol" in nid)
@@ -828,10 +826,7 @@ def test_plain_prompt_field_ref_emits_no_inline_function_step() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     code_id = next(nid for nid in runtime_graph.nodes if "Protocol" in nid)
@@ -894,10 +889,7 @@ def test_plain_prompt_field_ref_from_input_projects_literal() -> None:
             }
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     columns = runtime_graph.nodes[chain_id].data_spec.model_dump(exclude_none=True)[
@@ -959,10 +951,7 @@ def test_plain_prompt_field_ref_to_input_field_named_output() -> None:
             }
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     columns = runtime_graph.nodes[chain_id].data_spec.model_dump(exclude_none=True)[
@@ -1047,10 +1036,7 @@ def test_plain_prompt_field_ref_from_llm_structured_output_binds_column() -> Non
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     parser_id = next(nid for nid in runtime_graph.nodes if "Criteria" in nid)
@@ -1139,10 +1125,7 @@ def test_plain_prompt_item_output_field_ref_binds_single_output_segment() -> Non
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     parser_id = next(nid for nid in runtime_graph.nodes if "Criteria" in nid)
@@ -1235,10 +1218,7 @@ def test_plain_prompt_mixed_field_and_whole_item_ref_same_node() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     parser_id = next(nid for nid in runtime_graph.nodes if "Criteria" in nid)
@@ -1712,10 +1692,8 @@ def test_aggregate_prompt_bound_only_by_df_needs_no_format_kwargs() -> None:
           - name: result
             ref: Select
         """)
-    specs = parse_yaml_payload(workflow)
-    spec = specs["df_only"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    compiled = compile_yaml(workflow)
+    runtime_graph = build_runtime_graph(compiled)
 
     llm = next(
         op for op in compiled.graph.as_dict().values() if isinstance(op, LLMChatOp)
@@ -1795,10 +1773,7 @@ _DATAOP_COLUMN_PATH_FORMS = {
 def test_chat_column_referencing_dataop_binds_literal_list(form: str) -> None:
     """A chat column that reads a DataOp carries its values, like an InputOp column."""
     yaml_text = _DATAOP_COLUMN_WORKFLOW.replace("COLUMN", _DATAOP_COLUMN_FORMS[form])
-    spec = next(iter(parse_yaml_payload(yaml_text).values()))
-    runtime_graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     (node,) = runtime_graph.nodes.values()
     data_spec = node.data_spec.model_dump(exclude_none=True)
@@ -1821,8 +1796,7 @@ def test_chat_column_referencing_dataop_rejects_drill_path(form: str) -> None:
     yaml_text = _DATAOP_COLUMN_WORKFLOW.replace(
         "COLUMN", _DATAOP_COLUMN_PATH_FORMS[form]
     )
-    spec = next(iter(parse_yaml_payload(yaml_text).values()))
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+    compiled = compile_yaml(yaml_text)
     with pytest.raises(
         ValueError,
         match=r"Column 'topic' of consumer .* references DataOp .* with drill path"
@@ -2362,10 +2336,7 @@ def test_rowwise_input_field_ref_groups_one_value_per_input_row() -> None:
         "Paper": ['{"title": "t0", "year": 2020}', '{"title": "t1", "year": 2021}']
     }
     payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": inputs}]}
-    spec = parse_n8n_payload(payload)["g"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "g"))
 
     (llm_id,) = [
         nid
@@ -2442,10 +2413,7 @@ def _rowwise_chat_columns(prompt_text: str, inputs: dict[str, list[str]]) -> lis
         },
     }
     payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": inputs}]}
-    spec = parse_n8n_payload(payload)["g"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "g"))
     (llm_id,) = [
         nid
         for nid, node in runtime_graph.nodes.items()

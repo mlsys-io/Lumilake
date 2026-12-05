@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 import pytest
+from support.workflows import build_runtime_graph, compile_yaml
 
 from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
@@ -337,9 +338,7 @@ outputs:
 
 
 def _build(payload: str) -> Any:
-    spec = parse_yaml_payload(payload)["chain"]
-    graph = Graph.from_json(spec["graph"])
-    return RuntimeGraphBuilder().build(graph.compile(**spec["inputs"]))
+    return build_runtime_graph(compile_yaml(payload))
 
 
 def test_yaml_limits_reach_the_op() -> None:

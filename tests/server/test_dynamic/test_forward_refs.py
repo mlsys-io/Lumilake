@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.data_specs import (
     ExpandOnEmpty,
@@ -23,7 +24,6 @@ from lumilake_server.dynamic.driver import (
     validate_emitted_subgraph,
     walk_archived_items,
 )
-from lumilake_server.graphs import Graph
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
@@ -32,7 +32,6 @@ from lumilake_server.routes.jobs import (
     _dispatch_workflow_to_graph_specs,
 )
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
 
 def _internal_id(scope: str, op_type: str, user_id: str) -> str:
@@ -607,10 +606,7 @@ def test_forward_grouped_list_materializer_parses_through_yaml_parser(
         }
     ]
     ops, inputs = forward_refs(subgraph, results, {sql_id: _sql_config(sql_id)}, rows=2)
-    spec = parse_yaml_payload({"name": "r1", "inputs": inputs, "ops": ops})["r1"]
-    graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    graph = build_runtime_graph_from_yaml({"name": "r1", "inputs": inputs, "ops": ops})
     (node,) = [n for n in graph.nodes.values() if n.task_type == "python"]
     d = node.data_spec
     assert isinstance(d, PythonData)
@@ -878,10 +874,7 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
     ops, inputs = forward_refs(subgraph, results, configs, rows=2)
     assert ops[0]["rowwise_seed"] == {"node": f"{seed_id} | items.output", "path": ""}
     payload = {"inputs": inputs, "ops": ops, "outputs": [{"name": "o", "ref": "q7"}]}
-    spec = next(iter(parse_yaml_payload(payload).values()))
-    graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    graph = build_runtime_graph_from_yaml(payload)
     node = next(n for n in graph.nodes.values() if "q7" in n.node_id)
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == [7, 9]
 
@@ -913,8 +906,6 @@ def test_forward_aligned_materializers_are_row_cardinality():
     # multi-row group: the materializer runtime nodes are aligned (not list),
     # so neither they nor News Report are whole-list-per-run, and News Report's
     # columns still read the materializers at value.items.output.
-    from lumilake_server.graphs import Graph
-    from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
     sql_id = "s1"
     sql_id2 = "s2"
@@ -953,10 +944,7 @@ def test_forward_aligned_materializers_are_row_cardinality():
         "ops": ops,
         "outputs": [{"name": "o", "ref": "q4"}],
     }
-    spec = next(iter(parse_yaml_payload(workflow).values()))
-    graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    graph = build_runtime_graph_from_yaml(workflow)
     # The two materializers compile to aligned python steps.
     aligned = [
         node

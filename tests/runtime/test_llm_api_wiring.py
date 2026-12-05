@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from support.lumid_envs import LUMID_TOKEN, LUMID_URL
 from support.retrieval import retrieval_op
+from support.workflows import build_runtime_graph, compile_spec
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -1147,14 +1148,12 @@ _YAML_SINGLE_HOP_TWO_ROWS = textwrap.dedent("""
 def _build_yaml_two_row_graph() -> tuple[RuntimeGraph, str]:
     specs = parse_yaml_payload(_YAML_SINGLE_HOP_TWO_ROWS)
     spec = specs["yaml-api-two-rows"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
     llm_id = next(
         op_id
         for op_id, op_dict in spec["graph"].items()
         if op_dict.get("_op") == "LLMChatOp"
     )
-    return RuntimeGraphBuilder().build(compiled), llm_id
+    return build_runtime_graph(compile_spec(spec)), llm_id
 
 
 def test_yaml_wrapped_bare_reference_emits_single_task() -> None:
@@ -1238,10 +1237,8 @@ def test_api_node_feeding_local_node_builds() -> None:
     API upstream is a single node and the local consumer reads its item path."""
     specs = parse_yaml_payload(_YAML_API_NODE_FEEDS_LOCAL_NODE)
     spec = specs["api-node-feeds-local-node"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
 
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_spec(spec))
     local_node = next(
         node for node in runtime_graph.nodes.values() if node.task_type == "inference"
     )
@@ -1294,11 +1291,9 @@ def test_api_node_feeding_local_multi_row_upstream_fails_closed() -> None:
     instead."""
     specs = parse_yaml_payload(_YAML_LOCAL_NODE_FEEDS_API_NODE)
     spec = specs["local-node-feeds-api-node"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
 
     with pytest.raises(ValueError, match="produces multiple rows"):
-        RuntimeGraphBuilder().build(compiled)
+        build_runtime_graph(compile_spec(spec))
 
 
 def test_api_node_feeding_single_row_local_upstream_builds() -> None:
@@ -1306,10 +1301,10 @@ def test_api_node_feeding_single_row_local_upstream_builds() -> None:
     build, reading the local ``items.output`` path."""
     specs = parse_yaml_payload(_YAML_LOCAL_NODE_FEEDS_API_NODE)
     spec = specs["local-node-feeds-api-node"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(Topic=["a database index"])
 
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(
+        Graph.from_json(spec["graph"]).compile(Topic=["a database index"])
+    )
     api_node = next(
         node for node in runtime_graph.nodes.values() if node.task_type == "api"
     )
