@@ -98,17 +98,13 @@ class RetrievalRows(StrEnum):
     TABLE = "table"
 
 
-class _StrictModel(BaseModel):
-    """Base model that refuses unknown keys."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class GpuRequest(_StrictModel):
+class GpuRequest(BaseModel):
     """GPUs a standalone python step asks FlowMesh for.
 
     ``type`` and ``memory`` narrow which device FlowMesh may pick.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     count: int = Field(default=1, ge=1, le=8)
     type: str | None = Field(default=None, max_length=128)
@@ -134,8 +130,10 @@ class GpuRequest(_StrictModel):
         return memory_total_bytes >= floor
 
 
-class DataSpecModel(_StrictModel):
+class DataSpecModel(BaseModel):
     """Base model of every runtime task's data spec."""
+
+    model_config = ConfigDict(extra="forbid")
 
     _discriminator: ClassVar[DataType | None] = None
     """The one ``type`` member this model carries, so a union tells its members
