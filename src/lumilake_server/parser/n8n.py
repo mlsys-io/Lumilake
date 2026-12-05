@@ -6,9 +6,9 @@ ordering and output wiring. What each node type turns into lives in
 :mod:`lumilake_server.parser.n8n_nodes.tables`.
 """
 
-from dataclasses import dataclass
 from typing import Any
 
+from .common import ParsedGraphSpec
 from .common import make_id as _make_id
 from .n8n_nodes import shared
 from .n8n_nodes.constants import N8N_CHAT_TRIGGER, N8N_MODEL_SPEC
@@ -20,12 +20,6 @@ from .n8n_nodes.tables import (
     OUTPUT_TYPES,
     WORK_TYPES,
 )
-
-
-@dataclass
-class N8NGraphSpec:
-    graph: dict[str, Any]
-    inputs: dict[str, list[str]]
 
 
 def extract_chat_trigger_inputs(workflow: dict[str, Any]) -> dict[str, list[str]]:
@@ -90,7 +84,7 @@ def parse_n8n_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def _parse_n8n_workflow(
     workflow: dict[str, Any], inputs: dict[str, list[str]], scope: str
-) -> N8NGraphSpec:
+) -> ParsedGraphSpec:
     nodes, connections = _parse_and_validate_nodes(workflow)
     if not nodes:
         raise ValueError("n8n workflow has no nodes")
@@ -183,7 +177,7 @@ def _parse_n8n_workflow(
         add_op(output_op)
 
     graph = {op["_id"]: op for op in ordered_ops}
-    return N8NGraphSpec(graph=graph, inputs=inputs)
+    return ParsedGraphSpec(graph=graph, inputs=inputs)
 
 
 def make_output_op(scope: str, name: str, upstream_id: str) -> dict[str, Any]:

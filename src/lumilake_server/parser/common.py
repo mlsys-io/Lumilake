@@ -12,6 +12,16 @@ Anything that is specific to the n8n wire format lives in
 
 import hashlib
 import re
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass
+class ParsedGraphSpec:
+    """One graph a parser produced: its serialized op dict and its inputs."""
+
+    graph: dict[str, dict[str, Any]]
+    inputs: dict[str, list[str]]
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:

@@ -9,11 +9,11 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaMode,
     LambdaOp,
     LLMChatOp,
     LLMVisionOp,
     OpMessage,
+    PythonMode,
     as_output,
     data,
     input_placeholder,
@@ -336,7 +336,7 @@ def test_list_lambda_over_rowwise_llm_flattens_grouped_item() -> None:
     tally = LambdaOp(
         [reply],
         fn=lambda items: [{"n": len(items[0])}],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     output = as_output("out", tally)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL", "MSFT"])
@@ -391,7 +391,7 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
     tally = LambdaOp(
         [vision],
         fn=lambda items: [{"n": len(items[0])}],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     output = as_output("out", tally)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
@@ -405,7 +405,7 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
 
 def test_list_lambda_data_op_input_compiles() -> None:
     constant = data(["NVDA", "AAPL"])
-    explode = LambdaOp([constant], _explode_fn, mode=LambdaMode.LIST)
+    explode = LambdaOp([constant], _explode_fn, mode=PythonMode.LIST)
     output = as_output("out", explode)
     compiled = Graph.from_ops([output]).compile()
 
@@ -446,7 +446,7 @@ def test_list_lambda_accepts_retrieval_input_feeding_llm() -> None:
     combine = LambdaOp(
         [judge, retrieval],
         fn=lambda items: [{"n": len(items[0])}],
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     llm = LLMChatOp(
         [OpMessage(role="user", content="Summarize {c}")],
@@ -498,7 +498,7 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
     """An API-backed rowwise LLMChatOp reading a list-mode Lambda must bind the
     column to the python stage at ``value.items.output``."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _explode_fn, mode=LambdaMode.LIST)
+    explode = LambdaOp([stock], _explode_fn, mode=PythonMode.LIST)
     llm = LLMChatOp(
         [OpMessage(role="user", content="Summarize the rows.")],
         config=GenerationConfig(
@@ -527,3 +527,23 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
         "node": explode_node.node_id,
         "path": "value.items.output.value",
     }
+
+
+@pytest.mark.parametrize("mode", ["nope", "flatten"])
+def test_an_unknown_lambda_mode_lists_only_the_lambda_modes(mode: str) -> None:
+    """A python step's own modes are not Lambda modes, so the error must not
+    offer them."""
+    yaml_text = textwrap.dedent(f"""
+        name: bad_mode
+        inputs: {{Stock: [NVDA]}}
+        ops:
+        - {{id: Pick, op: LambdaOp, inputs: [Stock], fn_name: pick, mode: {mode},
+           code: "def pick(c):\\n    return c[0][0]\\n"}}
+        outputs:
+        - {{name: out, ref: Pick}}
+    """)
+    with pytest.raises(ValueError) as exc_info:
+        parse_yaml_payload(yaml_text)
+    message = str(exc_info.value)
+    assert "must be one of ['aligned', 'expand', 'list', 'reduce', 'row']" in message
+    assert "flatten_step" not in message

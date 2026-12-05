@@ -254,11 +254,13 @@ def _queue_inline_message_op(
     """Queue the implicit MessageOp an inline-messages LLM depends on."""
     entry = ctx.entry
     user_id_to_internal = ctx.user_id_to_internal
-    msg_entry = OpEntry(
-        id=entry.id,
-        op="MessageOp",
-        inputs=[],
-        fields={"messages": prepared_messages},
+    msg_entry = OpEntry.model_validate(
+        {
+            "id": entry.id,
+            "op": "MessageOp",
+            "inputs": [],
+            "messages": prepared_messages,
+        }
     )
     msg_internal_id = make_id(ctx.scope, "message", entry.id)
     # `_inputs` on a MessageOp mirrors n8n: only ops whose ids appear in

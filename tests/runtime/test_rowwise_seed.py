@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from lumilake_server.graphs import Graph
+from lumilake_server.ops import LLMChatOp
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
@@ -22,6 +23,18 @@ ops:
    rowwise_seed: {node: Seeds, path: items.output}}
 outputs: [{name: answer, ref: Answer}]
 """)
+
+
+def _load_native(seed: dict[str, Any]) -> Graph:
+    """The graph a native payload builds with the chat op's seed replaced."""
+    payload = yaml.safe_load(yaml.safe_dump(_WORKFLOW))
+    spec = next(iter(parse_yaml_payload(payload).values()))
+    native = spec["graph"]
+    chat_id = next(
+        op_id for op_id, op in native.items() if op.get("_op") == "LLMChatOp"
+    )
+    native[chat_id]["rowwise_seed"] = seed
+    return Graph.from_json(native)
 
 
 def _build(mutate: Callable[[dict[str, Any]], None]) -> Any:
@@ -88,3 +101,18 @@ def test_rowwise_seed_refused(
 ) -> None:
     with pytest.raises(ValueError, match=match):
         _build(mutate)
+
+
+def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
+    spec = next(iter(parse_yaml_payload(_WORKFLOW).values()))["graph"]
+    chat_id = next(op_id for op_id, op in spec.items() if op.get("_op") == "LLMChatOp")
+    producer = spec[chat_id]["rowwise_seed"]["node"]
+    graph = _load_native({"node": producer, "path": None, "extra": 1})
+    op = next(op for op in graph.iter_ops(LLMChatOp) if "Answer" in op.id)
+    assert op.rowwise_seed is not None
+    assert op.rowwise_seed.model_dump() == {"node": producer, "path": ""}
+
+
+def test_native_seed_refuses_a_blank_node() -> None:
+    with pytest.raises(ValueError, match="must be a non-empty string"):
+        _load_native({"node": " ", "path": ""})

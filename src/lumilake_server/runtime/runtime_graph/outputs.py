@@ -2,13 +2,17 @@ from dataclasses import dataclass
 from enum import Enum
 
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import ListData, LiteralColumn, NodeColumn
+from lumilake_server.data_specs import (
+    ListData,
+    LiteralColumn,
+    NodeColumn,
+    PythonMode,
+)
 from lumilake_server.ops import (
     DataOp,
     DataRetrievalOp,
     FormatOp,
     InputOp,
-    LambdaMode,
     LambdaOp,
     LLMOp,
     MessageOp,
@@ -174,7 +178,7 @@ def op_output(
     elif isinstance(op, LambdaOp):
         kind = (
             OutputKind.LIST_LAMBDA
-            if op.mode is not LambdaMode.ROW
+            if op.mode is not PythonMode.ROW
             else OutputKind.ROW_LAMBDA
         )
     elif isinstance(op, JoinOp):
@@ -228,7 +232,7 @@ def output_row_count(
     if row_source is not None:
         return output_row_count(row_source, inputs_dict, graph_dict)
     if isinstance(op, FormatOp) or (
-        isinstance(op, LambdaOp) and op.mode in (LambdaMode.ROW, LambdaMode.ALIGNED)
+        isinstance(op, LambdaOp) and op.mode in (PythonMode.ROW, PythonMode.ALIGNED)
     ):
         return _max_known(
             [output_row_count(inp, inputs_dict, graph_dict) for inp in op.inputs]

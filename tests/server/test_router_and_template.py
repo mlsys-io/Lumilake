@@ -250,6 +250,22 @@ def test_template_and_api_are_mutually_exclusive() -> None:
         DynamicSpec.model_validate(body)
 
 
+def test_dynamic_api_accepts_no_concurrency() -> None:
+    body = _spec([_state("Live_r{{round}}", ["Symbols"])], []).model_dump()
+    del body["driver"]["template"]
+    body["driver"]["api"] = {"url": "http://planner.test", "concurrency": 4}
+    with pytest.raises(ValidationError, match="does not take 'concurrency'"):
+        DynamicSpec.model_validate(body)
+
+
+def test_dynamic_api_requires_a_url() -> None:
+    body = _spec([_state("Live_r{{round}}", ["Symbols"])], []).model_dump()
+    del body["driver"]["template"]
+    body["driver"]["api"] = {}
+    with pytest.raises(ValidationError, match="requires a 'url'"):
+        DynamicSpec.model_validate(body)
+
+
 @pytest.mark.parametrize(
     ("first", "next_ops", "message"),
     [

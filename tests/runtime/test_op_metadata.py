@@ -8,10 +8,10 @@ from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaMode,
     LambdaOp,
     LLMChatOp,
     OpMessage,
+    PythonMode,
     RowShape,
     as_output,
     input_placeholder,
@@ -63,7 +63,7 @@ def test_chat_shape_decides_how_its_consumer_reads_it(
             )
         ),
     )
-    consumer = LambdaOp([chat], _whole_list, mode=LambdaMode.LIST)
+    consumer = LambdaOp([chat], _whole_list, mode=PythonMode.LIST)
 
     assert chat.row_shape is shape
     stage = (

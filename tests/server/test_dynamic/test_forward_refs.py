@@ -155,6 +155,23 @@ def test_forward_aggregate_table_column_reference():
     assert inputs[input_id] == [json.dumps({"0": 107.5})]
 
 
+def test_forward_renders_an_entry_without_path_unchanged():
+    # A table entry that names no ``path`` is a plain column, not a reference,
+    # and rides through the round's rewrite byte for byte.
+    subgraph = [
+        {
+            "id": "q5",
+            "op": "LLMChatOp",
+            "inputs": [],
+            "prompt": {"template": "x", "format_kwargs": {}},
+            "aggregate_table": [{"label": "close", "node": "s1"}],
+        }
+    ]
+    ops, inputs = forward_refs(subgraph, {}, {})
+    assert ops[0]["aggregate_table"] == [{"label": "close", "node": "s1"}]
+    assert inputs == {}
+
+
 def test_forward_leaves_unknown_references_untouched():
     # A reference to an op not in ``results`` (e.g. another op in the same
     # round) is left as-is; only earlier-round references are forwarded.

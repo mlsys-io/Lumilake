@@ -1,6 +1,5 @@
 import re
 from collections.abc import Callable, Sequence
-from enum import StrEnum
 from typing import Any, Self
 
 import dill
@@ -16,9 +15,14 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import ExpandOnEmpty, GpuRequest, ReduceOnFail
+from lumilake_server.data_specs import (
+    ExpandOnEmpty,
+    GpuRequest,
+    PythonMode,
+    ReduceOnFail,
+)
 from lumilake_server.ops.data_ops import DataOp
-from lumilake_server.ops.ops import FunctionalOp, Op, SingleDtype
+from lumilake_server.ops.ops import Op, SingleDtype
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.utils.lambda_runtime import validate_source
 
@@ -30,14 +34,16 @@ MIN_MEMORY_MB = 128
 MAX_MEMORY_MB = 8192
 
 
-class LambdaMode(StrEnum):
-    """The modes a LambdaOp accepts: the row and whole-result python modes."""
-
-    ROW = "row"
-    LIST = "list"
-    ALIGNED = "aligned"
-    EXPAND = "expand"
-    REDUCE = "reduce"
+LAMBDA_MODES = frozenset(
+    {
+        PythonMode.ROW,
+        PythonMode.LIST,
+        PythonMode.ALIGNED,
+        PythonMode.EXPAND,
+        PythonMode.REDUCE,
+    }
+)
+_LAMBDA_MODE_WORDS = frozenset(mode.value for mode in LAMBDA_MODES)
 
 
 RowLambdaFn = Callable[[tuple[SingleDtype, ...]], str]
@@ -60,7 +66,7 @@ class LambdaEntry(BaseModel):
 
     fn_name: StrictStr
     code: StrictStr = Field(alias="_code")
-    mode: LambdaMode = LambdaMode.ROW
+    mode: PythonMode = PythonMode.ROW
     by: StrictStr | None = None
     timeout_s: StrictFloat | None = Field(default=None, gt=0)
     memory_mb: StrictInt | None = Field(
@@ -73,6 +79,15 @@ class LambdaEntry(BaseModel):
     on_fail: ReduceOnFail | None = None
     on_empty: ExpandOnEmpty | None = None
 
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _lambda_mode(cls, value: object) -> object:
+        """Refuse a word no Lambda mode names before the enum lists every
+        python mode it holds."""
+        if isinstance(value, str) and value not in _LAMBDA_MODE_WORDS:
+            raise ValueError(f"must be one of {sorted(_LAMBDA_MODE_WORDS)}")
+        return value
+
     @field_validator("image")
     @classmethod
     def _image_not_blank(cls, value: str | None) -> str | None:
@@ -82,7 +97,7 @@ class LambdaEntry(BaseModel):
 
     @model_validator(mode="after")
     def _by_needs_reduce(self) -> Self:
-        if self.mode is not LambdaMode.REDUCE:
+        if self.mode is not PythonMode.REDUCE:
             if self.by is not None:
                 raise ValueError(
                     f"'by' is only valid in reduce mode (got mode {self.mode.value!r})"
@@ -98,11 +113,11 @@ class LambdaEntry(BaseModel):
 
     @model_validator(mode="after")
     def _policy_needs_its_mode(self) -> Self:
-        if self.on_fail is not None and self.mode is not LambdaMode.REDUCE:
+        if self.on_fail is not None and self.mode is not PythonMode.REDUCE:
             raise ValueError(
                 f"'on_fail' is only valid in reduce mode (got mode {self.mode.value!r})"
             )
-        if self.on_empty is not None and self.mode is not LambdaMode.EXPAND:
+        if self.on_empty is not None and self.mode is not PythonMode.EXPAND:
             raise ValueError(
                 "'on_empty' is only valid in expand mode "
                 f"(got mode {self.mode.value!r})"
@@ -198,7 +213,7 @@ class SubmittedFunction:
 
 
 @Op.registry.register("FormatOp")
-class FormatOp(FunctionalOp):
+class FormatOp(Op):
     template: str
     format_paths: dict[str, str]
 
@@ -278,7 +293,7 @@ class LambdaOp(Op):
         inputs: Sequence[list[str] | Op],
         fn: Callable[..., Any],
         code: str | None = None,
-        mode: LambdaMode = LambdaMode.ROW,
+        mode: PythonMode = PythonMode.ROW,
         timeout_s: float | None = None,
         memory_mb: int | None = None,
         image: str | None = None,
@@ -318,7 +333,7 @@ class LambdaOp(Op):
         )
 
     @property
-    def mode(self) -> LambdaMode:
+    def mode(self) -> PythonMode:
         return self.spec.mode
 
     @property
@@ -368,7 +383,7 @@ class LambdaOp(Op):
     @property
     def takes_whole_columns(self) -> bool:
         """List and aligned Lambdas receive whole columns and return a list."""
-        return self.mode in (LambdaMode.LIST, LambdaMode.ALIGNED)
+        return self.mode in (PythonMode.LIST, PythonMode.ALIGNED)
 
     def _serialize(self) -> dict[str, Any]:
         data = self.spec.model_dump(by_alias=True, exclude_none=True)

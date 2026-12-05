@@ -22,8 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from lumilake_server.data_specs import PythonMode
 from lumilake_server.ops.spec_validation import validate_fields
-from lumilake_server.ops.util_ops import LambdaMode
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
 
 
@@ -234,7 +234,7 @@ def expand_routers(
                     "id": f"{router.id}.{branch}",
                     "op": "LambdaOp",
                     "inputs": router.inputs.copy(),
-                    "mode": LambdaMode.LIST,
+                    "mode": PythonMode.LIST,
                     "fn_name": f"route_{branch}",
                     "code": branch_lambda_code(router, branch),
                 }

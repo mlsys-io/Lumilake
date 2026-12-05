@@ -1,7 +1,7 @@
 """Schedule helpers used by the HALO optimizer."""
 
 from .halo_dp import DPSolver, QuerySignature, WorkerState
-from .models import DBQuery, Edge, GraphSpec, Node, QueryPlanChoice, Worker
+from .models import DBQuery, QueryPlanChoice, ScheduleNode, Worker
 from .topo_utils import topological_order
 
 __all__ = [
@@ -9,10 +9,8 @@ __all__ = [
     "QuerySignature",
     "WorkerState",
     "DBQuery",
-    "Edge",
-    "GraphSpec",
-    "Node",
     "QueryPlanChoice",
+    "ScheduleNode",
     "Worker",
     "topological_order",
 ]

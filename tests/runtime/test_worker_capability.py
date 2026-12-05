@@ -5,7 +5,7 @@ from typing import Any
 from support.worker_profiles import worker_profile
 
 from lumilake_hook import GpuDevice, WorkerProfile
-from lumilake_server.data_specs import EmptyData, GpuRequest, PythonData
+from lumilake_server.data_specs import DataSpecModel, GpuRequest, PythonData
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.worker_capability import (
     CAPABILITY_GATED_TASK_TYPES,
@@ -22,10 +22,10 @@ def test_only_python_is_gated_today() -> None:
 
 
 def test_requires_cpu_worker_for_cpu_only_task_types() -> None:
-    nodes = [("inference", EmptyData()), ("api", EmptyData())]
+    nodes = [("inference", DataSpecModel()), ("api", DataSpecModel())]
     assert requires_cpu_worker(nodes)
-    assert requires_cpu_worker([(" Data_Retrieval ", EmptyData())])
-    assert not requires_cpu_worker([("embedding", EmptyData())])
+    assert requires_cpu_worker([(" Data_Retrieval ", DataSpecModel())])
+    assert not requires_cpu_worker([("embedding", DataSpecModel())])
     assert not requires_cpu_worker([])
 
 
@@ -233,12 +233,12 @@ def test_python_step_session_lane_splits_the_cpu_and_gpu_groups() -> None:
         ("python", PythonData()),
         (" Python ", PythonData(memory_mb=4096)),
         ("python", PythonData(memory_mb=8192, gpu=GpuRequest())),
-        ("inference", EmptyData()),
+        ("inference", DataSpecModel()),
     ]
     assert python_step_session_lane(nodes) == SessionLane(
         cpu_memory_mb=frozenset({None, 4096}), gpu_memory_mb=frozenset({8192})
     )
-    assert python_step_session_lane([("inference", EmptyData())]) == SessionLane()
+    assert python_step_session_lane([("inference", DataSpecModel())]) == SessionLane()
 
 
 def _capped(cpu_cap: float | None, memory_cap: int | None) -> WorkerProfile:

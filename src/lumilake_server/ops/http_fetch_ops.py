@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Any, Self
 
 from lumilake_server.ops.data_ops import DataOp
-from lumilake_server.ops.ops import FunctionalOp, Op
+from lumilake_server.ops.ops import Op
 
 MAX_RETRIES = 10
 
@@ -56,7 +56,7 @@ class HttpFetchConfig:
 
 
 @Op.registry.register("HttpFetchOp")
-class HttpFetchOp(FunctionalOp):
+class HttpFetchOp(Op):
     """Fetch JSON over HTTP once per input row.
 
     ``url``, optional ``params``, and optional ``body`` are templates in which

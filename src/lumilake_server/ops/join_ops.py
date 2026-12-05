@@ -4,43 +4,27 @@ import re
 from typing import Any, Self
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
-    StrictBool,
     StrictStr,
     field_validator,
 )
 
-from lumilake_server.data_specs import JoinHow, OnMissing
+from lumilake_server.data_specs import JoinFields, JoinHow, OnMissing
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 JOIN_OP = "JoinOp"
 
 _FIELD_RE = re.compile(r"^\w+$")
-_PATH_RE = re.compile(r"^\w+(\.\w+)*$")
 
 
-class JoinSpec(BaseModel):
+class JoinSpec(JoinFields):
     """The YAML `JoinOp` entry fields, built by every source of the op."""
 
     model_config = ConfigDict(extra="ignore")
 
-    by: list[StrictStr]
-    how: JoinHow = JoinHow.LEFT
-    require_match: StrictBool = False
     attach: dict[StrictStr, StrictStr] = Field(default_factory=dict)
-    on_missing: OnMissing = OnMissing.NULL_FILL
-
-    @field_validator("by", mode="before")
-    @classmethod
-    def _dotted_path(cls, value: Any) -> Any:
-        """Take the key path as parts, from one dotted name or a list of them."""
-        parts = value.split(".") if isinstance(value, str) else value
-        if not isinstance(parts, list) or not _PATH_RE.match(".".join(parts)):
-            raise ValueError("must be a dotted field name")
-        return parts
 
     @field_validator("attach")
     @classmethod

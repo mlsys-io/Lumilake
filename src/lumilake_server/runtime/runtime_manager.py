@@ -52,6 +52,7 @@ from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     DataFrame,
     ListData,
+    NodeRead,
     PythonData,
     RetrievalData,
 )
@@ -2750,7 +2751,9 @@ class FlowmeshRuntimeManager:
             start, end = partitions[shard_idx]
             if end <= start:
                 continue
-            merge_items.append({"node": shard_name, "path": "items.output"})
+            merge_items.append(
+                NodeRead(node=shard_name, path="items.output").model_dump()
+            )
 
         merge_spec: dict[str, Any] = {
             "taskType": "echo",
@@ -3039,10 +3042,10 @@ class FlowmeshRuntimeManager:
             for source_idx in range(start, end):
                 resolved_idx = 0 if dep_total == 1 else source_idx
                 items.append(
-                    {
-                        "node": dep_id,
-                        "path": f"{prefix}items[{resolved_idx}]{suffix}",
-                    }
+                    NodeRead(
+                        node=dep_id,
+                        path=f"{prefix}items[{resolved_idx}]{suffix}",
+                    ).model_dump()
                 )
             column.pop("node", None)
             column.pop("path", None)

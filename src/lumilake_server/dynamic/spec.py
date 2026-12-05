@@ -22,23 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from lumilake_server.common import ApiConfig
 from lumilake_server.dynamic.template import DriverTemplate
-
-
-class DriverApi(BaseModel):
-    """External OpenAI-compatible planner endpoint for a dynamic run.
-
-    When set, the server calls the planner endpoint directly between rounds
-    instead of embedding a proposer op in the round graph.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    url: StrictStr
-    model: StrictStr | None = None
-    authorization: StrictStr | None = None
-    timeout_sec: StrictFloat | None = Field(default=None, gt=0)
-    retries: StrictInt | None = Field(default=None, ge=0)
 
 
 class DriverSettings(BaseModel):
@@ -61,7 +46,7 @@ class DriverSettings(BaseModel):
     gpu_memory_utilization: StrictFloat | None = Field(default=None, gt=0, le=1)
     dtype: StrictStr | None = None
     extra_engine_kwargs: dict[StrictStr, Any] | None = None
-    api: DriverApi | None = None
+    api: ApiConfig | None = None
     template: DriverTemplate | None = None
 
     @model_validator(mode="after")
@@ -69,6 +54,19 @@ class DriverSettings(BaseModel):
         if self.api is not None and self.template is not None:
             raise ValueError("driver.api and driver.template are mutually exclusive")
         return self
+
+    @field_validator("api")
+    @classmethod
+    def _api_names_url_without_concurrency(
+        cls, api: ApiConfig | None
+    ) -> ApiConfig | None:
+        if api is None:
+            return None
+        if api.concurrency is not None:
+            raise ValueError("driver.api does not take 'concurrency'")
+        if api.url is None:
+            raise ValueError("driver.api requires a 'url'")
+        return api
 
     @field_validator("dtype")
     @classmethod

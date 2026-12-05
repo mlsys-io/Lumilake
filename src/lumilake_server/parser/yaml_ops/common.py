@@ -2,25 +2,75 @@
 fields and may queue implicit upstream ops."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields
-from typing import Any
+from dataclasses import dataclass, fields
+from typing import Any, Self
 
-from pydantic import BaseModel
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
-from lumilake_server.common import GenerationConfig
+from lumilake_server.common import ApiConfig, GenerationConfig
+from lumilake_server.ops.spec_validation import validate_fields
 
 _GENERATION_CONFIG_FIELDS: frozenset[str] = frozenset(
     f.name for f in fields(GenerationConfig)
 )
 
 
-@dataclass
-class OpEntry:
-    id: str
-    op: str
-    inputs: list[str] = field(default_factory=list)
-    fields: dict[str, Any] = field(default_factory=dict)
-    max_iter: int | None = None
+class OpEntry(BaseModel):
+    """One YAML op entry: its id, op, inputs, iteration cap and used functions,
+    with the op's own fields held as validated extras."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: StrictStr
+    op: StrictStr
+    inputs: list[StrictStr] = Field(default_factory=list)
+    max_iter: StrictInt | None = None
+    uses: list[StrictStr] = Field(default_factory=list)
+    code: str | None = None
+
+    @field_validator("id", "op")
+    @classmethod
+    def _named(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value.strip()
+
+    @field_validator("inputs", "uses", mode="before")
+    @classmethod
+    def _none_as_empty(cls, value: Any) -> Any:
+        return [] if value is None else value
+
+    @model_validator(mode="after")
+    def _uses_on_a_lambda(self) -> Self:
+        if not self.uses:
+            return self
+        if self.op != "LambdaOp":
+            raise ValueError("declares 'uses', which only a LambdaOp accepts")
+        if self.code is not None and self.code.strip().startswith("lambda"):
+            raise ValueError(
+                "cannot combine 'uses' with lambda-expression code; write the function "
+                "as a 'def'"
+            )
+        for name in self.uses:
+            if self.uses.count(name) > 1:
+                raise ValueError(f"names the function {name!r} more than once")
+        return self
+
+    @property
+    def fields(self) -> dict[str, Any]:
+        """Every key the user wrote beyond the entry's own, ``code`` included."""
+        entry_fields = (self.model_extra or {}).copy()
+        if self.code is not None:
+            entry_fields["code"] = self.code
+        return entry_fields
 
 
 @dataclass
@@ -71,4 +121,7 @@ def build_generation_config(
             f"{op_kind} '{entry_id}' config has unknown fields: {sorted(unknown)}. "
             "Use 'extra_sampling_params' for keys not on GenerationConfig."
         )
+    api = config.get("api")
+    if api is not None:
+        validate_fields(ApiConfig, api, f"{op_kind} '{entry_id}' config.api")
     return dict(config)

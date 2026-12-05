@@ -6,6 +6,7 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
+from lumilake_server.schemas.response import OkResponse
 from lumilake_server.schemas.worker import WorkerInfo, WorkerStatus
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "DBLocation",
     "IOLocation",
     "JobProgress",
+    "OkResponse",
     "ProgressDetails",
     "ProgressStep",
     "RuntimeStatus",

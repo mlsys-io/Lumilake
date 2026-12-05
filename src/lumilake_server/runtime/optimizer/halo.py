@@ -43,7 +43,7 @@ from lumilake_server.runtime.worker_capability import (
 from .multimodal_cost import MultimodalCostCoefficients, compute_gpu_exec_cost
 from .schedule.halo_dp import DPSolver, QuerySignature, WorkerState
 from .schedule.model_size import MODEL_SIZE
-from .schedule.models import DBQuery, Edge, GraphSpec, Node, QueryPlanChoice, Worker
+from .schedule.models import DBQuery, QueryPlanChoice, ScheduleNode, Worker
 
 _HF_SAFETENSORS_FILE = "model.safetensors"
 _HF_SAFETENSORS_INDEX_FILE = "model.safetensors.index.json"
@@ -198,24 +198,13 @@ class HaloOptimizer(BaseOptimizer):
 
         try:
             dependencies: dict[str, tuple[str, ...]] = {}
-            halo_nodes: dict[str, Node] = {}
-            halo_edges: list[Edge] = []
+            halo_nodes: dict[str, ScheduleNode] = {}
             for node_id in graph.node_order:
                 op = graph.nodes[node_id]
-                deps = tuple(op.dependencies)
-                dependencies[node_id] = deps
-                halo_nodes[node_id] = self._build_node(node_id, op)
-                for dep in deps:
-                    halo_edges.append(Edge(source=dep, target=node_id, mapping={}))
+                dependencies[node_id] = tuple(op.dependencies)
+                halo_nodes[node_id] = self._build_node(op)
 
-            halo_graph = GraphSpec(
-                name="lumilake_runtime",
-                description="Runtime graph for Halo DP optimizer",
-                nodes=halo_nodes,
-                edges=tuple(halo_edges),
-            )
-
-            workers = self._build_workers(workers_input, worker_profiles, halo_graph)
+            workers = self._build_workers(workers_input, worker_profiles, halo_nodes)
             worker_ids = tuple(workers.keys())
             self.logger.info(
                 "Halo worker pool: total=%d gpu=%d cpu=%d",
@@ -224,7 +213,7 @@ class HaloOptimizer(BaseOptimizer):
                 sum(1 for worker in workers.values() if worker.kind != "gpu"),
             )
             node_worker_options = self._build_node_worker_options(
-                halo_graph, workers, worker_profiles
+                halo_nodes, workers, worker_profiles
             )
             gpu_worker_ids = tuple(
                 wid for wid, worker in workers.items() if worker.kind == "gpu"
@@ -269,7 +258,7 @@ class HaloOptimizer(BaseOptimizer):
                 len(data_profile_plan_choices),
             )
             resolved_tuning = self._resolve_and_apply_tuning(
-                halo_graph=halo_graph,
+                halo_nodes=halo_nodes,
                 workers=workers,
                 plan_choices=data_profile_plan_choices,
             )
@@ -300,7 +289,7 @@ class HaloOptimizer(BaseOptimizer):
             )
 
             solver = DPSolver(
-                graph=halo_graph,
+                graph=halo_nodes,
                 dependencies=dependencies,
                 workers=workers,
                 worker_ids=worker_ids,
@@ -360,11 +349,10 @@ class HaloOptimizer(BaseOptimizer):
         except Exception as exc:
             raise RuntimeError("Halo optimizer failed to generate schedule") from exc
 
-    def _build_node(self, node_id: str, op: RuntimeOp) -> Node:
-        """The schedule view of one runtime op, shared with an optimizer that
-        subclasses this one to place nodes differently."""
+    def _build_node(self, op: RuntimeOp) -> ScheduleNode:
+        """The schedule view of one runtime op: the op itself plus the facts the
+        DP solver derives from it."""
         engine = self._map_engine(op.backend, op.task_type)
-        deps = tuple(op.dependencies)
         db_queries: tuple[DBQuery, ...] = ()
         if engine == "db":
             sql_template = ""
@@ -372,35 +360,27 @@ class HaloOptimizer(BaseOptimizer):
                 sql_template = op.data_spec.template or ""
             db_queries = (
                 DBQuery(
-                    name=f"{node_id}_query",
+                    name=f"{op.node_id}_query",
                     sql=sql_template,
                     parameters={},
                 ),
             )
-        return Node(
-            id=node_id,
-            type=op.task_type,
+        return ScheduleNode(
+            op=op,
             engine=engine,
-            model=op.model,
-            inputs=deps,
-            outputs=tuple(),
             db_queries=db_queries,
-            gpu_memory_utilization=op.gpu_memory_utilization,
-            gpu_request=op.data_spec.gpu_request,
-            data_spec=op.data_spec,
-            inference_spec=op.inference_spec,
-            parent=deps[0] if deps else None,
+            parent=op.dependencies[0] if op.dependencies else None,
         )
 
     def _build_workers(
         self,
         worker_names: Sequence[str],
         worker_profiles: Mapping[str, WorkerProfile],
-        graph: GraphSpec,
+        graph: Mapping[str, ScheduleNode],
     ) -> dict[str, Worker]:
         requires_gpu = any(
-            node.engine == "vllm" or node.gpu_request is not None
-            for node in graph.nodes.values()
+            node.engine == "vllm" or node.op.data_spec.gpu_request is not None
+            for node in graph.values()
         )
 
         workers: dict[str, Worker] = {}
@@ -426,7 +406,7 @@ class HaloOptimizer(BaseOptimizer):
 
     def _build_node_worker_options(
         self,
-        graph: GraphSpec,
+        graph: Mapping[str, ScheduleNode],
         workers: Mapping[str, Worker],
         worker_profiles: Mapping[str, WorkerProfile],
     ) -> dict[str, tuple[str, ...]]:
@@ -438,42 +418,43 @@ class HaloOptimizer(BaseOptimizer):
         )
 
         options: dict[str, tuple[str, ...]] = {}
-        for node_id, node in graph.nodes.items():
+        for node_id, node in graph.items():
+            op = node.op
+            task_type = op.task_type
+            gpu_request = op.data_spec.gpu_request
             # Candidate worker tiers, tried in order; the first tier that still
             # has a worker after the task-type filter is the eligible set.
             tiers: tuple[tuple[str, ...], ...]
             if node.engine == "vllm":
                 tiers = (gpu_workers,)
-            elif node.engine == "db" and node.type == "data_retrieval":
+            elif node.engine == "db" and task_type == "data_retrieval":
                 tiers = (cpu_workers,)
             elif node.engine == "http":
                 tiers = (cpu_workers,)
             elif node.engine == "python":
-                tiers = (
-                    (gpu_workers,) if node.gpu_request is not None else (cpu_workers,)
-                )
+                tiers = (gpu_workers,) if gpu_request is not None else (cpu_workers,)
             else:
                 raise ValueError(
                     "Unsupported node for Halo worker assignment: "
-                    f"node='{node_id}' engine={node.engine!r} type={node.type!r}"
+                    f"node='{node_id}' engine={node.engine!r} type={task_type!r}"
                 )
-            if node.type in CAPABILITY_GATED_TASK_TYPES:
+            if task_type in CAPABILITY_GATED_TASK_TYPES:
                 tiers = tuple(
-                    tuple(w for w in tier if node.type in workers[w].task_types)
+                    tuple(w for w in tier if task_type in workers[w].task_types)
                     for tier in tiers
                 )
-            if node.gpu_request is not None:
+            if gpu_request is not None:
                 tiers = tuple(
                     tuple(
                         w
                         for w in tier
                         if profile_fits_gpu_request(
-                            worker_profiles.get(w, _NO_PROFILE), node.gpu_request
+                            worker_profiles.get(w, _NO_PROFILE), gpu_request
                         )
                     )
                     for tier in tiers
                 )
-            utilization = node.gpu_memory_utilization
+            utilization = op.gpu_memory_utilization
             if utilization is not None:
                 tiers = tuple(
                     tuple(
@@ -488,21 +469,21 @@ class HaloOptimizer(BaseOptimizer):
                 )
             eligible = next((tier for tier in tiers if tier), ())
             if not eligible:
-                if node.gpu_request is not None:
+                if gpu_request is not None:
                     raise ValueError(
                         f"No GPU worker carries the GPUs node '{node_id}' requests"
-                        f" (gpu={node.gpu_request.model_dump(exclude_none=True)})."
+                        f" (gpu={gpu_request.model_dump(exclude_none=True)})."
                     )
                 if utilization is not None:
                     raise ValueError(
                         f"No GPU worker has the memory fraction for node '{node_id}',"
                         f" which requests gpu_memory_utilization={utilization:g}"
-                        f" (engine={node.engine}, type={node.type})."
+                        f" (engine={node.engine}, type={task_type})."
                         f" {_describe_gpu_fractions(workers)}"
                     )
                 raise ValueError(
                     f"No compatible workers for node '{node_id}' (engine={node.engine},"
-                    f" type={node.type})"
+                    f" type={task_type})"
                 )
             options[node_id] = tuple(sorted(eligible))
         return options
@@ -649,12 +630,12 @@ class HaloOptimizer(BaseOptimizer):
     def _resolve_and_apply_tuning(
         self,
         *,
-        halo_graph: GraphSpec,
+        halo_nodes: Mapping[str, ScheduleNode],
         workers: Mapping[str, Worker],
         plan_choices: Mapping[tuple[str, str], Sequence[QueryPlanChoice]],
     ) -> HaloResolvedTuning:
         resolved = self._resolve_halo_tuning(
-            halo_graph=halo_graph,
+            halo_nodes=halo_nodes,
             workers=workers,
             plan_choices=plan_choices,
         )
@@ -691,12 +672,12 @@ class HaloOptimizer(BaseOptimizer):
     def _resolve_halo_tuning(
         self,
         *,
-        halo_graph: GraphSpec,
+        halo_nodes: Mapping[str, ScheduleNode],
         workers: Mapping[str, Worker],
         plan_choices: Mapping[tuple[str, str], Sequence[QueryPlanChoice]],
     ) -> HaloResolvedTuning:
         context = self._build_tuning_context(
-            halo_graph=halo_graph,
+            halo_nodes=halo_nodes,
             workers=workers,
             plan_choices=plan_choices,
         )
@@ -707,22 +688,22 @@ class HaloOptimizer(BaseOptimizer):
     def _build_tuning_context(
         self,
         *,
-        halo_graph: GraphSpec,
+        halo_nodes: Mapping[str, ScheduleNode],
         workers: Mapping[str, Worker],
         plan_choices: Mapping[tuple[str, str], Sequence[QueryPlanChoice]],
     ) -> HaloTuningContext:
-        nodes = tuple(halo_graph.nodes.values())
+        nodes = tuple(halo_nodes.values())
         gpu_nodes = tuple(node for node in nodes if node.engine == "vllm")
         db_nodes = tuple(node for node in nodes if node.engine != "vllm")
         gpu_workers = sum(1 for worker in workers.values() if worker.kind == "gpu")
         cpu_workers = max(
             1, sum(1 for worker in workers.values() if worker.kind != "gpu")
         )
-        model_names = {str(node.model).strip() for node in gpu_nodes if node.model}
+        model_names = {node.op.model.strip() for node in gpu_nodes if node.op.model}
         unique_models = len(model_names)
         switch_pressure_den = max(1, min(len(gpu_nodes), gpu_workers))
         switch_pressure = unique_models / switch_pressure_den
-        model_sizes = [self._model_size_b(node) for node in gpu_nodes]
+        model_sizes = [self._model_size_b(node.op) for node in gpu_nodes]
         dominant_model_size_b = (
             sum(model_sizes) / len(model_sizes)
             if model_sizes
@@ -1072,9 +1053,9 @@ class HaloOptimizer(BaseOptimizer):
             f"Got backend={backend!r} task_type={normalized_task_type!r}"
         )
 
-    def _exec_cost(self, node: Node, _worker: Worker) -> float:
+    def _exec_cost(self, node: ScheduleNode, _worker: Worker) -> float:
         if node.engine == "vllm":
-            size_b = self._model_size_b(node)
+            size_b = self._model_size_b(node.op)
             coeffs = MultimodalCostCoefficients(
                 alpha_text=self._llm_base_sec_per_b,
                 beta_text=self._llm_input_sec,
@@ -1086,7 +1067,7 @@ class HaloOptimizer(BaseOptimizer):
                 beta_diff=self._diff_prompt_input_sec,
             )
             return compute_gpu_exec_cost(
-                node=node,
+                node=node.op,
                 model_size_b=size_b,
                 input_query_count=self._input_query_count,
                 coeffs=coeffs,
@@ -1094,10 +1075,10 @@ class HaloOptimizer(BaseOptimizer):
         if node.engine == "http":
             return 0.0
         if node.engine == "python":
-            return self._python_exec_cost(node)
+            return self._python_exec_cost(node.op)
         return self._db_input_sec * self._input_query_count
 
-    def _python_exec_cost(self, node: Node) -> float:
+    def _python_exec_cost(self, node: RuntimeOp) -> float:
         """A python step's run time is unknown before it runs; cost it at a
         small fraction of its timeout so it neither dominates the plan nor
         looks free next to an LLM call. When the op declares an
@@ -1147,17 +1128,17 @@ class HaloOptimizer(BaseOptimizer):
             return 1.0
         return max(0.5, 1.0 - 0.01 * overlap)
 
-    def _model_init_cost(self, node: Node, last_model: str | None) -> float:
+    def _model_init_cost(self, node: ScheduleNode, last_model: str | None) -> float:
         if node.engine != "vllm":
             return 0.0
-        node_model = node.model or ""
+        node_model = node.op.model or ""
         if last_model == node_model:
             return 0.0
-        return self._model_init_sec_per_b * self._model_size_b(node)
+        return self._model_init_sec_per_b * self._model_size_b(node.op)
 
     @staticmethod
     def _llm_cache_bonus(
-        _node: Node,
+        _node: ScheduleNode,
         last_node: str | None,
         parents: Sequence[str],
     ) -> float:
@@ -1264,18 +1245,18 @@ class HaloOptimizer(BaseOptimizer):
             f"{model_name!r}: {'; '.join(attempts)}"
         )
 
-    def _model_size_b(self, node: Node) -> float:
+    def _model_size_b(self, node: RuntimeOp) -> float:
         model_name = node.model
         if not model_name:
             raise ValueError(
                 "Halo model size resolution requires a non-empty model name. "
-                f"node_id={node.id!r}"
+                f"node_id={node.node_id!r}"
             )
         normalized = model_name.strip()
         if not normalized:
             raise ValueError(
                 "Halo model size resolution requires a non-empty model name. "
-                f"node_id={node.id!r}"
+                f"node_id={node.node_id!r}"
             )
 
         cached_size = self._model_size_cache.get(normalized)
@@ -1305,7 +1286,7 @@ class HaloOptimizer(BaseOptimizer):
             raise ValueError(
                 "Halo model size is unknown after trying the MODEL_SIZE catalog, "
                 "the name suffix, and safetensors metadata. "
-                f"node_id={node.id!r} model={normalized!r}. {exc}"
+                f"node_id={node.node_id!r} model={normalized!r}. {exc}"
             ) from exc
         safetensors_size = parameter_count / 1_000_000_000.0
         self._model_size_cache[normalized] = safetensors_size
