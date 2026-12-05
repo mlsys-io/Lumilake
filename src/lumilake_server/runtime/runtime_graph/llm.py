@@ -14,6 +14,7 @@ from lumilake_server.data_specs import (
     FormatStep,
     GraphTemplate,
     GraphTemplateData,
+    JoinHow,
     ListData,
     LiteralColumn,
     Message,
@@ -26,6 +27,7 @@ from lumilake_server.ops import (
     DataOp,
     FormatOp,
     InputOp,
+    JoinOp,
     LambdaOp,
     LLMOp,
     MessageOp,
@@ -62,6 +64,7 @@ from lumilake_server.runtime.runtime_graph.lowering import (
 )
 from lumilake_server.runtime.runtime_graph.outputs import (
     OutputKind,
+    column_row_count,
     emits_one_item_per_row,
     is_api_task,
     output_row_count,
@@ -103,6 +106,19 @@ def _literal_seed(value: Any, llm_op_id: str) -> int | None:
 
 
 class _LLMBuilder(_EmbeddingBuilder):
+    @staticmethod
+    def _pairing_row_count(
+        column: LiteralColumn | NodeColumn,
+        upstream: Op | None,
+        inputs_dict: dict[str, list[str]],
+        graph_dict: dict[str, Op],
+    ) -> int | None:
+        """The rows a column pairs by position, or ``None`` when its upstream is
+        an inner or full join, which sets its own row count from its keys."""
+        if isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT:
+            return None
+        return column_row_count(column, inputs_dict, graph_dict)
+
     def _row_condition(
         self,
         condition: dict[str, str] | None,
@@ -609,11 +625,19 @@ class _LLMBuilder(_EmbeddingBuilder):
             raise ValueError(f"LLMChatOp {llm_op_id} has no rowwise_template")
         columns: list[Column] = []
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
+        row_counts: dict[str, int] = {}
         for column in llm_op.rowwise_columns or []:
+            upstream = (
+                None
+                if isinstance(column, LiteralColumn)
+                else graph_dict.get(column.node)
+            )
+            count = self._pairing_row_count(column, upstream, inputs_dict, graph_dict)
+            if count is not None and count > 1:
+                row_counts[column.label] = count
             if isinstance(column, LiteralColumn):
                 columns.append(Column(label=column.label, data=column.data))
                 continue
-            upstream = graph_dict.get(column.node)
             if column.path is None and not isinstance(upstream, (InputOp, DataOp)):
                 raise ValueError(
                     f"Column '{column.label}' of consumer '{llm_op_id}' references node"
@@ -640,6 +664,12 @@ class _LLMBuilder(_EmbeddingBuilder):
                 dependencies.append(column.node)
         if not columns:
             raise ValueError(f"LLMChatOp {llm_op_id} has empty rowwise_columns")
+        if len(set(row_counts.values())) > 1:
+            raise ValueError(
+                f"LLMChatOp '{llm_op_id}' binds rowwise_columns of different row counts"
+                f" ({row_counts}); every multi-row column must carry the same number of"
+                " rows."
+            )
         messages = [
             Message(role="system", content=system_msg)
             for system_msg in llm_op.system_messages or []
@@ -1128,24 +1158,30 @@ class _LLMBuilder(_EmbeddingBuilder):
                                     " for that input."
                                 )
                             label = f"ref_{op.id}_{k}"
-                            columns[label] = Column(
-                                label=label,
-                                data=ListData(
-                                    items=self._project_input_field(
-                                        values, field_path, upstream.name
-                                    )
-                                ),
+                            projected = self._project_input_field(
+                                values, field_path, upstream.name
                             )
+                            columns[label] = Column(
+                                label=label, data=ListData(items=projected)
+                            )
+                            if len(projected) > 1:
+                                ancestor_row_counts[label] = len(projected)
                         else:
                             label = f"ref_{op.id}_{k}"
+                            node_column = NodeColumn(
+                                label=label, node=v.id, path=field_path
+                            )
                             columns[label] = self._node_ref_column(
                                 consumer_id=llm_op_id,
-                                column=NodeColumn(
-                                    label=label, node=v.id, path=field_path
-                                ),
+                                column=node_column,
                                 upstream=upstream,
                                 inputs_dict=inputs_dict,
                             )
+                            node_rows = self._pairing_row_count(
+                                node_column, upstream, inputs_dict, graph_dict
+                            )
+                            if node_rows is not None and node_rows > 1:
+                                ancestor_row_counts[label] = node_rows
                         format_kwargs.append({"label": k, "value": label})
                     else:
                         format_kwargs.append(
