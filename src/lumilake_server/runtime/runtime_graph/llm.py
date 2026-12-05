@@ -106,6 +106,20 @@ def _literal_seed(value: Any, llm_op_id: str) -> int | None:
 
 
 class _LLMBuilder(_EmbeddingBuilder):
+    @staticmethod
+    def _pairing_row_count(
+        column: LiteralColumn | NodeColumn,
+        upstream: Op | None,
+        inputs_dict: dict[str, list[str]],
+        graph_dict: dict[str, Op],
+    ) -> int | None:
+        """The rows a column pairs by position, or ``None`` when it pairs
+        nothing: an inner or full join sets its rows from its keys, not its
+        input, so a column over one is left out of a pairing comparison."""
+        if isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT:
+            return None
+        return column_row_count(column, inputs_dict, graph_dict)
+
     def _row_condition(
         self,
         condition: dict[str, str] | None,
@@ -614,13 +628,17 @@ class _LLMBuilder(_EmbeddingBuilder):
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
         row_counts: dict[str, int] = {}
         for column in llm_op.rowwise_columns or []:
+            upstream = (
+                None
+                if isinstance(column, LiteralColumn)
+                else graph_dict.get(column.node)
+            )
+            count = self._pairing_row_count(column, upstream, inputs_dict, graph_dict)
+            if count is not None and count > 1:
+                row_counts[column.label] = count
             if isinstance(column, LiteralColumn):
-                count = column_row_count(column, inputs_dict, graph_dict)
-                if count is not None and count > 1:
-                    row_counts[column.label] = count
                 columns.append(Column(label=column.label, data=column.data))
                 continue
-            upstream = graph_dict.get(column.node)
             if column.path is None and not isinstance(upstream, (InputOp, DataOp)):
                 raise ValueError(
                     f"Column '{column.label}' of consumer '{llm_op_id}' references node"
@@ -632,11 +650,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 label=column.label,
                 upstream=upstream,
             )
-            # An inner or full join sets its rows from its keys, not its input.
-            if not (isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT):
-                count = column_row_count(column, inputs_dict, graph_dict)
-                if count is not None and count > 1:
-                    row_counts[column.label] = count
             columns.append(
                 self._node_ref_column(
                     consumer_id=llm_op_id,
@@ -1165,8 +1178,8 @@ class _LLMBuilder(_EmbeddingBuilder):
                                 upstream=upstream,
                                 inputs_dict=inputs_dict,
                             )
-                            node_rows = column_row_count(
-                                node_column, inputs_dict, graph_dict
+                            node_rows = self._pairing_row_count(
+                                node_column, upstream, inputs_dict, graph_dict
                             )
                             if node_rows is not None and node_rows > 1:
                                 ancestor_row_counts[label] = node_rows
