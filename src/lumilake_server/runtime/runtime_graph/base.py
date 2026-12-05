@@ -361,16 +361,15 @@ class _RuntimeGraphBuilderBase:
     ) -> list[str]:
         """Project a field path out of literal input values (JSON object
         strings) server-side, so an InputOp field ref binds a literal list."""
-        if path != paths.WHOLE_OUTPUT and not path.startswith(
-            paths.WHOLE_OUTPUT_PREFIX
-        ):
+        dotted = paths.DotPath(path)
+        if not dotted.is_relative_to(paths.WHOLE_OUTPUT):
             raise ValueError(
                 f"InputOp '{input_name}' field path must start with"
                 f" 'items.output', got '{path}'"
             )
-        if path == paths.WHOLE_OUTPUT:
+        if dotted == paths.WHOLE_OUTPUT:
             return list(values)
-        keys = path[len(paths.WHOLE_OUTPUT_PREFIX) :].split(".")
+        keys = list(dotted.relative_to(paths.WHOLE_OUTPUT).parts)
         projected = project_input_keys(values, keys, path, input_name)
         return [
             value if isinstance(value, str) else json.dumps(value)

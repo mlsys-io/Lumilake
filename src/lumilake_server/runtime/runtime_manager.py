@@ -1259,7 +1259,9 @@ class FlowmeshRuntimeManager:
             if not path:
                 raise RuntimeError(f"item missing {ref_key}.path: {it}")
             if path in error_by_path:
-                archived.append({paths.OUTPUT_FIELD: "", "error": error_by_path[path]})
+                archived.append(
+                    {paths.OUTPUT_FIELD.name: "", "error": error_by_path[path]}
+                )
                 continue
             if path not in uri_by_path:
                 raw_name = ref.get("filename") or Path(path).name
@@ -1298,9 +1300,11 @@ class FlowmeshRuntimeManager:
                         f"Failed to archive artifact for {output_op_id}: {sanitized}"
                     )
                     error_by_path[path] = str(sanitized)
-                    archived.append({paths.OUTPUT_FIELD: "", "error": str(sanitized)})
+                    archived.append(
+                        {paths.OUTPUT_FIELD.name: "", "error": str(sanitized)}
+                    )
                     continue
-            entry: dict[str, Any] = {paths.OUTPUT_FIELD: uri_by_path[path]}
+            entry: dict[str, Any] = {paths.OUTPUT_FIELD.name: uri_by_path[path]}
             for field_name in extra_fields:
                 entry[field_name] = it.get(field_name)
             archived.append(entry)
@@ -1321,7 +1325,9 @@ class FlowmeshRuntimeManager:
             # A python step returns {"items": [...]} as its value
             # (runtime/python_step.py); PythonResult carries it under "value".
             value = result.value
-            value_items = value.get(paths.ITEMS) if isinstance(value, dict) else None
+            value_items = (
+                value.get(paths.ITEMS.name) if isinstance(value, dict) else None
+            )
             if isinstance(value_items, list):
                 return value_items
             raise RuntimeError(f"python step {output_op_id} returned no items")
@@ -1408,7 +1414,7 @@ class FlowmeshRuntimeManager:
                 artifact_label="image",
             )
             # Archived image items expose only the artifact ``output`` uri.
-            output_field_parts: tuple[str, ...] = (paths.OUTPUT_FIELD,)
+            output_field_parts: tuple[str, ...] = (paths.OUTPUT_FIELD.name,)
         elif any(isinstance(it.get("embedding_file"), dict) for it in items):
             # One artifact covers a whole slice of embedded rows; fan out
             # to one row-indexed item per row before archiving.
@@ -1424,26 +1430,25 @@ class FlowmeshRuntimeManager:
             )
             output_field_parts = ()
         else:
-            output_field_parts = (paths.OUTPUT_FIELD,)
+            output_field_parts = (paths.OUTPUT_FIELD.name,)
             if output_path is not None:
-                if (
-                    not isinstance(output_path, str)
-                    or output_path == paths.ITEMS_PREFIX
-                ):
+                if not isinstance(output_path, str):
                     raise RuntimeError(
                         f"OutputOp {output_op_id!r} has malformed path "
                         f"{output_path!r}"
                     )
-                if output_path == paths.ITEMS:
+                dotted = paths.DotPath(output_path)
+                if not dotted.is_relative_to(paths.ITEMS) or any(
+                    not part for part in output_path.split(".")
+                ):
+                    raise RuntimeError(
+                        f"OutputOp {output_op_id!r} has malformed path {output_path!r}"
+                    )
+                if dotted == paths.ITEMS:
                     # Select the whole result item.
                     output_field_parts = ()
                 else:
-                    if not output_path.startswith(paths.ITEMS_PREFIX):
-                        raise RuntimeError(
-                            f"OutputOp {output_op_id!r} has malformed path "
-                            f"{output_path!r}"
-                        )
-                    parts = paths.items_parts(output_path)
+                    parts = dotted.relative_to(paths.ITEMS).parts
                     if not parts or any(
                         not part or part.startswith("[") for part in parts
                     ):
@@ -1462,7 +1467,8 @@ class FlowmeshRuntimeManager:
                 )
             ]
         if (
-            output_path is not None and output_path.startswith(f"{paths.ITEMS}.rows")
+            output_path is not None
+            and paths.DotPath(output_path).is_relative_to(paths.ITEMS.rows)
         ) or (rowwise_llm):
             # One group per input table: an API rowwise task's ``items.rows``
             # path, or a local rowwise LLM whose ``dataframe`` data_spec makes
@@ -2756,7 +2762,7 @@ class FlowmeshRuntimeManager:
             if end <= start:
                 continue
             merge_items.append(
-                NodeRead(node=shard_name, path=paths.WHOLE_OUTPUT).model_dump()
+                NodeRead(node=shard_name, path=str(paths.WHOLE_OUTPUT)).model_dump()
             )
 
         merge_spec: dict[str, Any] = {
@@ -2979,7 +2985,7 @@ class FlowmeshRuntimeManager:
         lengths: list[int] = []
         if isinstance(value, Mapping):
             value_type = value.get("type")
-            items = value.get(paths.ITEMS)
+            items = value.get(paths.ITEMS.name)
             if value_type == "list" and isinstance(items, list):
                 lengths.append(len(items))
             for item in value.values():
@@ -3042,8 +3048,8 @@ class FlowmeshRuntimeManager:
                 )
             suffix = self._extract_unindexed_items_suffix(path)
             prefix = (
-                paths.VALUE_PREFIX
-                if path.strip().startswith(paths.VALUE_PREFIX)
+                str(paths.VALUE_FIELD) + "."
+                if paths.DotPath(path.strip()).is_relative_to(paths.VALUE_FIELD)
                 else ""
             )
             items: list[dict[str, str]] = []
@@ -3091,26 +3097,26 @@ class FlowmeshRuntimeManager:
 
     @staticmethod
     def _extract_unindexed_items_suffix(path: str) -> str:
-        normalized = path.strip()
-        prefix = (
+        dotted = paths.DotPath(path.strip())
+        root = (
             paths.VALUE_ITEMS
-            if normalized.startswith(paths.VALUE_ITEMS)
+            if dotted.is_relative_to(paths.VALUE_ITEMS)
             else paths.ITEMS
         )
-        if not normalized.startswith(prefix):
+        if not dotted.is_relative_to(root):
             raise ValueError(
-                "Invalid shard boundary rewrite path: "
-                f"expected '{prefix}*', got '{path}'"
+                f"Invalid shard boundary rewrite path: expected '{root}*', got '{path}'"
             )
-        return normalized[len(prefix) :]
+        tail = dotted.relative_to(root)
+        return f".{tail}" if tail.parts else ""
 
     @staticmethod
     def _is_unindexed_items_path(path: str) -> bool:
-        normalized = path.strip()
-        if normalized.startswith(paths.VALUE_ITEMS):
-            normalized = normalized[len(paths.VALUE_PREFIX) :]
-        return normalized.startswith(paths.ITEMS) and not normalized.startswith(
-            paths.ITEMS + "["
+        dotted = paths.DotPath(path.strip())
+        if dotted.is_relative_to(paths.VALUE_ITEMS):
+            dotted = dotted.relative_to(paths.VALUE_FIELD)
+        return dotted.is_relative_to(paths.ITEMS) and not str(dotted).startswith(
+            str(paths.ITEMS) + "["
         )
 
     @staticmethod
@@ -3140,11 +3146,11 @@ class FlowmeshRuntimeManager:
         if isinstance(value, dict):
             cloned = copy.deepcopy(value)
             if cloned.get("type") == "list" and isinstance(
-                cloned.get(paths.ITEMS), list
+                cloned.get(paths.ITEMS.name), list
             ):
-                items = list(cloned.get(paths.ITEMS, []))
+                items = list(cloned.get(paths.ITEMS.name, []))
                 if len(items) == total:
-                    cloned[paths.ITEMS] = items[start:end]
+                    cloned[paths.ITEMS.name] = items[start:end]
                 elif len(items) != 1:
                     raise ValueError(
                         f"Unsupported shard boundary for raw node '{raw_node_id}':"
@@ -3152,7 +3158,7 @@ class FlowmeshRuntimeManager:
                         f" total {total}"
                     )
             for key, item in list(cloned.items()):
-                if key == paths.ITEMS and isinstance(cloned.get("type"), str):
+                if key == paths.ITEMS.name and isinstance(cloned.get("type"), str):
                     continue
                 cloned[key] = self._slice_static_lists(
                     value=item,

@@ -324,9 +324,11 @@ def _default_forward_path(op_type: str, op: dict[str, Any]) -> str:
             else None
         )
         return (
-            retrieval_items_path(mode) if isinstance(mode, str) else paths.WHOLE_OUTPUT
+            retrieval_items_path(mode)
+            if isinstance(mode, str)
+            else str(paths.WHOLE_OUTPUT)
         )
-    return paths.WHOLE_OUTPUT
+    return str(paths.WHOLE_OUTPUT)
 
 
 def _forward_values(
@@ -433,7 +435,7 @@ def walk_archived_items(
         config = configs.get(node_id, {})
         op_type = config.get("op", "")
         default_path = _default_forward_path(op_type, config)
-        parts = paths.items_parts(default_path)
+        parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         items: list[dict[str, Any]] = []
         for value in values:
             try:
@@ -492,7 +494,7 @@ def forward_refs(
             return None
         op_type = configs[ref].get("op", "")
         default_path = _default_forward_path(op_type, configs[ref])
-        parts = paths.items_parts(default_path)
+        parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         if rows > 1:
             walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
             if any(isinstance(v, list) for v in walked):
@@ -522,9 +524,9 @@ def forward_refs(
         """
         input_id = f"{ref} | {path}"
         if input_id in materialized:
-            return f"{input_id} | rows", paths.WHOLE_OUTPUT
+            return f"{input_id} | rows", str(paths.WHOLE_OUTPUT)
         if input_id not in inputs:
-            parts = paths.items_parts(path)
+            parts = paths.DotPath(path).relative_to(paths.ITEMS).parts
             if rows > 1:
                 walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
                 if any(isinstance(v, list) for v in walked):
@@ -535,7 +537,7 @@ def forward_refs(
                             f"{'.'.join(parts)!r}, which cannot be forwarded"
                         )
                     materializer = add_materializer(ref, path, walked)
-                    return materializer, paths.WHOLE_OUTPUT
+                    return materializer, str(paths.WHOLE_OUTPUT)
                 bind_input(input_id, walked)
             else:
                 walked = _forward_values_flattened(results[ref], parts, ref)

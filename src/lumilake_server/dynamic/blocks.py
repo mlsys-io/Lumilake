@@ -85,14 +85,16 @@ def fused_round_graph(
     for leaf_id in leaf_ids:
         leaf_ref = DataOp(data=[])
         leaf_ref.id = leaf_id
-        output = OutputOp(name=f"leaf_{leaf_id}", output=leaf_ref, path=paths.ITEMS)
+        output = OutputOp(
+            name=f"leaf_{leaf_id}", output=leaf_ref, path=str(paths.ITEMS)
+        )
         output.id = f"output_{leaf_id}"
         leaf_outputs[output.id] = output.serialize()
     for export_id in export_ids:
         export_ref = DataOp(data=[])
         export_ref.id = export_id
         output = OutputOp(
-            name=f"export_{export_id}", output=export_ref, path=paths.ITEMS
+            name=f"export_{export_id}", output=export_ref, path=str(paths.ITEMS)
         )
         output.id = f"output_export_{export_id}"
         leaf_outputs[output.id] = output.serialize()
@@ -152,7 +154,7 @@ def fused_round_graph(
     proposer.id = PROPOSER_NODE_ID
     ordered[PROPOSER_NODE_ID] = proposer.serialize()
 
-    output = OutputOp(name="plan", output=proposer, path=paths.WHOLE_OUTPUT)
+    output = OutputOp(name="plan", output=proposer, path=str(paths.WHOLE_OUTPUT))
     output.id = OUTPUT_NODE_ID
     ordered[OUTPUT_NODE_ID] = output.serialize()
     return ordered

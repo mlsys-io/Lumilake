@@ -26,18 +26,18 @@ def project_input_values(
     rowwise column, or keep the whole item when no field is read. The whole-item
     forms are ``item``, ``item.output`` and the documented ``item.json``; any
     other path walks the nested JSON keys in order."""
-    normalized = (path or "").strip()
-    if normalized in paths.WHOLE_ITEM_FORMS:
+    dotted = paths.DotPath((path or "").strip())
+    if dotted in paths.WHOLE_ITEM_FORMS:
         return list(values)
-    if normalized.startswith(paths.ITEM_JSON_PREFIX):
-        keys = normalized[len(paths.ITEM_JSON_PREFIX) :].split(".")
-    elif normalized.startswith(paths.ITEM_OUTPUT_PREFIX):
-        keys = normalized[len(paths.ITEM_OUTPUT_PREFIX) :].split(".")
-    elif normalized.startswith(paths.ITEM_PREFIX):
-        keys = normalized[len(paths.ITEM_PREFIX) :].split(".")
+    if dotted.is_relative_to(paths.ITEM_JSON):
+        keys = list(dotted.relative_to(paths.ITEM_JSON).parts)
+    elif dotted.is_relative_to(paths.ITEM_OUTPUT):
+        keys = list(dotted.relative_to(paths.ITEM_OUTPUT).parts)
+    elif dotted.is_relative_to(paths.ITEM):
+        keys = list(dotted.relative_to(paths.ITEM).parts)
     else:
-        keys = normalized.split(".")
-    if not keys or keys == [""]:
+        keys = list(dotted.parts)
+    if not keys:
         return list(values)
     return project_input_keys(values, keys, path, node_name)
 
@@ -75,9 +75,9 @@ def retrieval_items_path(mode: str) -> str:
     emits.
     """
     if mode in ("sql", "agent"):
-        return paths.TABLE_PATH
+        return str(paths.TABLE_PATH)
     if mode == "s3":
-        return paths.CONTENT_PATH
+        return str(paths.CONTENT_PATH)
     raise ValueError(
         f"Unsupported retrieval mode {mode!r}; expected one of "
         f"{', '.join(RETRIEVAL_MODES)}"

@@ -35,16 +35,17 @@ from lumilake_server.utils.retrieval_spec import ROWS_TABLE
 def item_relative_path(path: str) -> str:
     """Strip the result-envelope prefix from an upstream output path, so a
     python step reads it inside the item list it already unwrapped."""
-    for prefix in (paths.VALUE_ITEMS + ".", paths.ITEMS_PREFIX):
-        if path.startswith(prefix):
-            return path[len(prefix) :]
+    dotted = paths.DotPath(path)
+    for root in (paths.VALUE_ITEMS, paths.ITEMS):
+        if dotted.is_relative_to(root) and dotted != root:
+            return str(dotted.relative_to(root))
     return path
 
 
-API_ROW_PATH = f"{paths.ITEMS}.rows.json.choices[0].message.content"
+API_ROW_PATH = str(paths.ITEMS.rows + "json.choices[0].message.content")
 """The content path of an API rowwise task's grouped result."""
 
-API_ITEM_PATH = f"{paths.JSON_PATH}.choices[0].message.content"
+API_ITEM_PATH = str(paths.JSON_PATH + "choices[0].message.content")
 """The content path of a non-rows API task's result object."""
 
 
@@ -105,16 +106,17 @@ class OpOutput:
         self.refuse_position(declared, consumer)
         if self.kind is OutputKind.DECLARED:
             return declared
-        if declared == paths.WHOLE_OUTPUT:
+        dotted = paths.DotPath(declared)
+        if dotted == paths.WHOLE_OUTPUT:
             return self.path
-        if declared.startswith(paths.WHOLE_OUTPUT) and self.kind not in (
+        if dotted.is_relative_to(paths.WHOLE_OUTPUT) and self.kind not in (
             OutputKind.API_ROW,
             OutputKind.API_ITEM,
         ):
             if self.kind is OutputKind.ROW_LAMBDA:
-                suffix = declared[len(paths.WHOLE_OUTPUT) + 1 :]
-                return f"{paths.VALUE_ITEMS}.{paths.VALUE_FIELD}.{suffix}"
-            return paths.VALUE_PREFIX + declared
+                suffix = dotted.relative_to(paths.WHOLE_OUTPUT)
+                return str(paths.VALUE_ITEMS + paths.VALUE_FIELD + suffix)
+            return str(paths.VALUE_FIELD + dotted)
         raise ValueError(self._unreadable_message(declared, consumer))
 
     def _unreadable_message(self, declared: str, consumer: str) -> str:
@@ -202,12 +204,12 @@ def op_output(
         path = default_path = API_ITEM_PATH
     else:
         path = (
-            paths.WHOLE_OUTPUT
+            str(paths.WHOLE_OUTPUT)
             if kind is OutputKind.DECLARED
-            else paths.VALUE_WHOLE_OUTPUT
+            else str(paths.VALUE_WHOLE_OUTPUT)
         )
         default_path = (
-            paths.WHOLE_OUTPUT
+            str(paths.WHOLE_OUTPUT)
             if kind in (OutputKind.LIST_LAMBDA, OutputKind.JOIN)
             else None
         )

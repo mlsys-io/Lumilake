@@ -91,32 +91,28 @@ def to_runtime_output_path(path: str | None) -> str | None:
     normalized = path.strip()
     if not normalized:
         return None
-    if normalized in {paths.ITEM, paths.ITEM_OUTPUT}:
-        return paths.WHOLE_OUTPUT
-    for prefix in (
-        paths.ITEM_OUTPUT_PREFIX,
-        paths.ITEM_JSON_PREFIX,
-        paths.ITEM_PREFIX,
-    ):
-        if normalized.startswith(prefix):
-            suffix = normalized[len(prefix) :]
-            return paths.WHOLE_OUTPUT_PREFIX + suffix if suffix else paths.WHOLE_OUTPUT
-    return paths.WHOLE_OUTPUT_PREFIX + normalized
+    dotted = paths.DotPath(normalized)
+    if dotted in {paths.ITEM, paths.ITEM_OUTPUT}:
+        return str(paths.WHOLE_OUTPUT)
+    for root in (paths.ITEM_OUTPUT, paths.ITEM_JSON, paths.ITEM):
+        if dotted.is_relative_to(root) and dotted != root:
+            return str(paths.WHOLE_OUTPUT + dotted.relative_to(root))
+    return str(paths.WHOLE_OUTPUT + dotted)
 
 
 def path_to_label(path: str | None) -> str | None:
     if not path:
         return None
-    normalized = path.strip()
-    if normalized in paths.WHOLE_ITEM_FORMS:
-        return paths.OUTPUT_FIELD
-    if normalized.startswith(paths.ITEM_JSON_PREFIX):
-        normalized = normalized[len(paths.ITEM_JSON_PREFIX) :]
-    elif normalized.startswith(paths.ITEM_PREFIX):
-        normalized = normalized[len(paths.ITEM_PREFIX) :]
-    if not normalized:
+    dotted = paths.DotPath(path.strip())
+    if dotted in paths.WHOLE_ITEM_FORMS:
+        return paths.OUTPUT_FIELD.name
+    if dotted.is_relative_to(paths.ITEM_JSON):
+        dotted = dotted.relative_to(paths.ITEM_JSON)
+    elif dotted.is_relative_to(paths.ITEM):
+        dotted = dotted.relative_to(paths.ITEM)
+    if not dotted.parts:
         return None
-    return normalized.split(".")[-1]
+    return dotted.name
 
 
 NODE_REFERENCES: dict[str, NodeReference] = {
@@ -152,7 +148,7 @@ def _generic_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
         **_read(
-            ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT
+            ref, to_runtime_output_path(ref.path) or str(paths.WHOLE_OUTPUT)
         ).model_dump(),
     }
 
@@ -165,7 +161,7 @@ def items_path(node_type: str | None, ref_path: str | None) -> str:
         if resolved is not None:
             return resolved
     runtime_path = to_runtime_output_path(ref_path)
-    return runtime_path or paths.WHOLE_OUTPUT
+    return runtime_path or str(paths.WHOLE_OUTPUT)
 
 
 def column(

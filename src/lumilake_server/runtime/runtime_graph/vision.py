@@ -212,7 +212,8 @@ class _VisionBuilder(_RetrievalBuilder):
         image_node = embedding_data_spec.node
         image_path = embedding_data_spec.path
         assert image_node is not None and image_path is not None
-        if not image_path.startswith(paths.ITEMS_PREFIX):
+        image_dotted = paths.DotPath(image_path)
+        if not image_dotted.is_relative_to(paths.ITEMS):
             raise ValueError(
                 f"Per-row VLM '{llm_op_id}' image path '{image_path}' must"
                 " start with 'items.'"
@@ -220,7 +221,7 @@ class _VisionBuilder(_RetrievalBuilder):
         image_entry = ColumnPlanEntry(
             kind=PlanKind.STAGE,
             node=image_node,
-            path=image_path[len(paths.ITEMS_PREFIX) :],
+            path=str(image_dotted.relative_to(paths.ITEMS)),
             label=batch_column.label,
             grouped=True,
         )
@@ -258,7 +259,12 @@ class _VisionBuilder(_RetrievalBuilder):
                     f" list-mode Lambda '{c.node}'; a flattened per-row VLM"
                     " cannot read a whole-column Lambda."
                 )
-            if c.path is None or not c.path.startswith(paths.ITEMS_PREFIX):
+            column_path = None if c.path is None else paths.DotPath(c.path)
+            if (
+                column_path is None
+                or not column_path.is_relative_to(paths.ITEMS)
+                or column_path == paths.ITEMS
+            ):
                 raise ValueError(
                     f"Column '{c.label}' of consumer '{llm_op_id}' reads"
                     f" '{c.path}' from '{c.node}'; only 'items.*' paths"
@@ -268,7 +274,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 ColumnPlanEntry(
                     kind=PlanKind.STAGE,
                     node=c.node,
-                    path=c.path[len(paths.ITEMS_PREFIX) :],
+                    path=str(column_path.relative_to(paths.ITEMS)),
                     label=c.label,
                     grouped=isinstance(up, DataRetrievalOp),
                 )
@@ -300,11 +306,15 @@ class _VisionBuilder(_RetrievalBuilder):
         infer_template = GraphTemplate(
             name="format",
             columns=[
-                Column(label="prompt", node=flatten_id, path=paths.VALUE_WHOLE_OUTPUT),
+                Column(
+                    label="prompt",
+                    node=flatten_id,
+                    path=str(paths.VALUE_WHOLE_OUTPUT),
+                ),
                 Column(
                     label=batch_column.label,
                     node=flatten_id,
-                    path=paths.VALUE_WHOLE_OUTPUT,
+                    path=str(paths.VALUE_WHOLE_OUTPUT),
                 ),
             ],
             options=TemplateOptions(format=FormatConfig(messages=infer_messages)),

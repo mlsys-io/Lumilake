@@ -97,7 +97,7 @@ def archived_element_count(items: list[Any]) -> int:
     """Count the rows an archived export holds, 0 when it returned none."""
     total = 0
     for item in items:
-        held = item.get(paths.OUTPUT_FIELD) if isinstance(item, dict) else item
+        held = item.get(paths.OUTPUT_FIELD.name) if isinstance(item, dict) else item
         total += len(held) if isinstance(held, list) else 1
     return total
 

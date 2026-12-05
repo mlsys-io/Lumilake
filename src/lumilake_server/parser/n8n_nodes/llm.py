@@ -383,7 +383,7 @@ def _build_prompt_content(
             detail_matches = shared.extract_ref_details(full)
             ref_path = detail_matches[0][1] if detail_matches else None
             runtime_path = references.to_runtime_output_path(ref_path)
-            if runtime_path and runtime_path != paths.WHOLE_OUTPUT:
+            if runtime_path and paths.DotPath(runtime_path) != paths.WHOLE_OUTPUT:
                 format_paths[key] = runtime_path
         fmt_op = _build_format_op(
             scope, node_name, template, format_kwargs, format_paths
