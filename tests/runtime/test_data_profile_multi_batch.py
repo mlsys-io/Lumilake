@@ -116,7 +116,7 @@ def test_later_batch_projects_the_submit_time_profile() -> None:
     (task,) = data_profile_offload.build_request_data_profile_tasks(
         request_id="req-mb", graphs=graphs, workflow_slices=slices
     )
-    result = data_profile_offload.run_data_profile_task(task.payload)
+    result = data_profile_offload.run_data_profile_task(task)
     data_profile_offload.data_profile_registry[task.task_key] = result
 
     batch_2 = ("g0__slice_3", "g0__slice_4")

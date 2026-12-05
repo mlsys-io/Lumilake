@@ -2685,7 +2685,7 @@ async def _run_job(
                 workflow_slices=workflow_slices,
             )
             for task in data_profile_tasks:
-                result = await asyncio.to_thread(run_data_profile_task, task.payload)
+                result = await asyncio.to_thread(run_data_profile_task, task)
                 data_profile_registry[task.task_key] = result
             if data_profile_tasks:
                 logger.info(
@@ -3188,13 +3188,11 @@ async def preview_job(
                     workflow_slices=workflow_slices,
                 )
                 for task in data_profile_tasks:
-                    result = await asyncio.to_thread(
-                        run_data_profile_task, task.payload
-                    )
+                    result = await asyncio.to_thread(run_data_profile_task, task)
                     data_profile_registry[task.task_key] = result
                     preview_task_keys.append(task.task_key)
                     preview_data_profile_sources.setdefault(
-                        task.payload.public_graph_name, []
+                        task.public_graph_name, []
                     ).append(
                         DataProfileSource(task_key=task.task_key, org_id="default")
                     )

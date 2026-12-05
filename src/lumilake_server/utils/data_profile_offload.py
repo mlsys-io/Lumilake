@@ -65,13 +65,6 @@ class DataProfileTaskPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class DataProfileTaskSpec(BaseModel):
-    task_key: str
-    payload: DataProfileTaskPayload
-
-    model_config = ConfigDict(extra="forbid")
-
-
 class DataProfileTaskResult(BaseModel):
     data_profile_results: dict[str, list[DataProfileResultRow]] = Field(
         default_factory=dict
@@ -89,7 +82,7 @@ def build_request_data_profile_tasks(
     request_id: str,
     graphs: dict[str, CompiledGraph],
     workflow_slices: dict[str, WorkflowSliceMeta],
-) -> list[DataProfileTaskSpec]:
+) -> list[DataProfileTaskPayload]:
     grouped: dict[str, list[tuple[str, WorkflowSliceMeta, CompiledGraph]]] = {}
     for graph_name, compiled in graphs.items():
         slice_meta = workflow_slices.get(graph_name)
@@ -111,7 +104,7 @@ def build_request_data_profile_tasks(
     from lumilake_server.runtime.server import LumilakeServer
 
     runtime_builder = RuntimeGraphBuilder()
-    tasks: list[DataProfileTaskSpec] = []
+    tasks: list[DataProfileTaskPayload] = []
     for task_key, entries in sorted(grouped.items(), key=lambda item: item[0]):
         ordered = sorted(
             entries,
@@ -165,7 +158,7 @@ def build_request_data_profile_tasks(
             node_order=node_order,
             nodes=nodes,
         )
-        tasks.append(DataProfileTaskSpec(task_key=task_key, payload=payload))
+        tasks.append(payload)
     return tasks
 
 
