@@ -22,8 +22,8 @@ def _best_branch(errors: list[ErrorDetails]) -> list[ErrorDetails]:
 
     A ``TypeAdapter`` union puts the branch class in ``loc[0]``; the branch with
     the fewest errors is the one the input meant, so only its errors are kept,
-    with the class dropped so each names the field the user wrote. When an error
-    has no location, as a model-level validator raises, all errors stay as they are.
+    with the class dropped so each names the field the user wrote. Errors
+    without a branch tag stay as they are.
     """
     grouped: dict[str, list[ErrorDetails]] = {}
     for error in errors:
