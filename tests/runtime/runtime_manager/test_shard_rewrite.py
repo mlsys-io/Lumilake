@@ -1,84 +1,20 @@
 import pytest
 
-from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
-from lumilake_server.runtime.runtime_ops import RuntimeOp
-from tests.support.data_specs import runtime_op
-
-
-def _op(
-    *,
-    node_id: str,
-    data_spec: dict[str, object],
-    deps: tuple[str, ...] = (),
-) -> RuntimeOp:
-    return runtime_op(
-        node_id=node_id,
-        task_type="inference",
-        backend="vllm",
-        model="meta-llama/Llama-3.1-8B-Instruct",
-        data_spec=data_spec,
-        model_spec={},
-        inference_spec={"max_tokens": 32},
-        dependencies=deps,
-    )
-
-
-def _runtime_graph(nodes: dict[str, RuntimeOp], order: list[str]) -> RuntimeGraph:
-    return RuntimeGraph(
-        nodes=nodes,
-        node_order=order,
-        output_node_map={},
-        dsl_to_runtime={},
-    )
-
-
-def _two_node_graph(path: str, items: list[str] | None = None) -> RuntimeGraph:
-    values = ["a", "b", "c", "d"] if items is None else items
-    return _runtime_graph(
-        nodes={
-            "n0": _op(node_id="n0", data_spec={"type": "list", "items": values}),
-            "n1": _op(
-                node_id="n1",
-                data_spec={
-                    "type": "graph_template",
-                    "template": {
-                        "name": "format",
-                        "columns": [
-                            {
-                                "label": "x",
-                                "node": "n0",
-                                "path": path,
-                            }
-                        ],
-                        "options": {"format": {"messages": [{"content": "{x}"}]}},
-                    },
-                },
-                deps=("n0",),
-            ),
-        },
-        order=["n0", "n1"],
-    )
-
-
-def _rewrite(
-    manager: FlowmeshRuntimeManager,
-    graph: RuntimeGraph,
-    worker_assignment: dict[str, list[str]],
-):
-    nodes = graph.to_flowmesh_nodes()
-    return manager._rewrite_nodes_for_shard_intent(
-        nodes=nodes,
-        worker_assignment=worker_assignment,
-    )
+from tests.support.shard_rewrite import (
+    rewrite_shard_intent,
+    shard_graph,
+    shard_op,
+    two_node_graph,
+)
 
 
 def test_shard_rewrite_caps_shards_when_items_less_than_workers(
     flowmesh_manager: FlowmeshRuntimeManager,
 ) -> None:
-    rewritten = _rewrite(
+    rewritten = rewrite_shard_intent(
         flowmesh_manager,
-        _two_node_graph("items[0].output", ["a", "b"]),
+        two_node_graph("items[0].output", ["a", "b"]),
         {
             "gpu-0": ["n0", "n1"],
             "gpu-1": ["n0", "n1"],
@@ -98,9 +34,9 @@ def test_shard_rewrite_caps_shards_when_items_less_than_workers(
 def test_shard_rewrite_fails_fast_without_rewritable_partition_source(
     flowmesh_manager: FlowmeshRuntimeManager,
 ) -> None:
-    graph = _runtime_graph(
+    graph = shard_graph(
         nodes={
-            "n0": _op(
+            "n0": shard_op(
                 node_id="n0",
                 data_spec={
                     "type": "graph_template",
@@ -113,7 +49,7 @@ def test_shard_rewrite_fails_fast_without_rewritable_partition_source(
                     },
                 },
             ),
-            "n1": _op(
+            "n1": shard_op(
                 node_id="n1",
                 data_spec={
                     "type": "graph_template",
@@ -131,7 +67,7 @@ def test_shard_rewrite_fails_fast_without_rewritable_partition_source(
         order=["n0", "n1"],
     )
     with pytest.raises(ValueError, match="reason: unresolved sharded deps"):
-        _rewrite(
+        rewrite_shard_intent(
             flowmesh_manager,
             graph,
             {
@@ -145,10 +81,10 @@ def test_shard_rewrite_fails_fast_without_rewritable_partition_source(
 def test_shard_rewrite_keeps_non_contracted_dependency_pinned(
     flowmesh_manager: FlowmeshRuntimeManager,
 ) -> None:
-    graph = _runtime_graph(
+    graph = shard_graph(
         nodes={
-            "n0": _op(node_id="n0", data_spec={"type": "list", "items": ["a"]}),
-            "n1": _op(
+            "n0": shard_op(node_id="n0", data_spec={"type": "list", "items": ["a"]}),
+            "n1": shard_op(
                 node_id="n1",
                 data_spec={
                     "type": "graph_template",
@@ -169,7 +105,7 @@ def test_shard_rewrite_keeps_non_contracted_dependency_pinned(
         },
         order=["n0", "n1"],
     )
-    rewritten = _rewrite(
+    rewritten = rewrite_shard_intent(
         flowmesh_manager,
         graph,
         {
@@ -209,9 +145,9 @@ def test_shard_rewrite_keeps_non_contracted_dependency_pinned(
 def test_shard_rewrite_expands_flowmesh_nodes_for_duplicate_assignment(
     flowmesh_manager: FlowmeshRuntimeManager,
 ) -> None:
-    rewritten = _rewrite(
+    rewritten = rewrite_shard_intent(
         flowmesh_manager,
-        _two_node_graph("items[0].output"),
+        two_node_graph("items[0].output"),
         {
             "gpu-0": ["n0", "n1"],
             "gpu-1": ["n0"],
@@ -236,9 +172,9 @@ def test_shard_rewrite_expands_flowmesh_nodes_for_duplicate_assignment(
 def test_shard_rewrite_uses_merge_node_for_non_indexed_boundary(
     flowmesh_manager: FlowmeshRuntimeManager,
 ) -> None:
-    rewritten = _rewrite(
+    rewritten = rewrite_shard_intent(
         flowmesh_manager,
-        _two_node_graph("items.output"),
+        two_node_graph("items.output"),
         {
             "gpu-0": ["n0", "n1"],
             "gpu-1": ["n0"],
@@ -254,9 +190,9 @@ def test_shard_rewrite_uses_merge_node_for_non_indexed_boundary(
 def test_inlines_sliced_dep_refs_when_non_contracted_dep_stays_pinned(
     flowmesh_manager: FlowmeshRuntimeManager,
 ) -> None:
-    rewritten = _rewrite(
+    rewritten = rewrite_shard_intent(
         flowmesh_manager,
-        _two_node_graph("items.output", ["a", "b"]),
+        two_node_graph("items.output", ["a", "b"]),
         {
             "gpu-0": ["n1"],
             "gpu-1": ["n1"],
@@ -287,9 +223,9 @@ def test_shard_rewrite_slices_value_items_output_for_unsharded_dep(
 ) -> None:
     """A sharded consumer reading ``value.items.output`` from an unsharded
     node gets one ``value.items[i].output`` ref per shard, like ``items``."""
-    rewritten = _rewrite(
+    rewritten = rewrite_shard_intent(
         flowmesh_manager,
-        _two_node_graph("value.items.output", ["a", "b"]),
+        two_node_graph("value.items.output", ["a", "b"]),
         {
             "gpu-0": ["n1"],
             "gpu-1": ["n1"],
@@ -318,9 +254,9 @@ def test_shard_rewrite_slices_value_items_output_for_unsharded_dep(
 def test_shard_rewrite_inlines_unsharded_list_dependency_without_boundary_nodes(
     flowmesh_manager: FlowmeshRuntimeManager,
 ) -> None:
-    graph = _runtime_graph(
+    graph = shard_graph(
         nodes={
-            "n0": _op(
+            "n0": shard_op(
                 node_id="n0",
                 data_spec={
                     "type": "graph_template",
@@ -336,7 +272,7 @@ def test_shard_rewrite_inlines_unsharded_list_dependency_without_boundary_nodes(
                     },
                 },
             ),
-            "n1": _op(
+            "n1": shard_op(
                 node_id="n1",
                 data_spec={
                     "type": "graph_template",
@@ -359,7 +295,7 @@ def test_shard_rewrite_inlines_unsharded_list_dependency_without_boundary_nodes(
         },
         order=["n0", "n1"],
     )
-    rewritten = _rewrite(
+    rewritten = rewrite_shard_intent(
         flowmesh_manager,
         graph,
         {
