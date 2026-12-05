@@ -182,9 +182,7 @@ class RuntimeGraph(BaseModel):
         list_lambda_nodes = {
             node_id
             for node_id, node in self.nodes.items()
-            if node.task_type == PYTHON_TASK_TYPE
-            and isinstance(node.data_spec, PythonData)
-            and node.data_spec.mode in python_step.WHOLE_RESULT_MODES
+            if self._whole_result_lambda_seed(node)
         }
         list_lambda_dependent: set[str] = set()
         for node_id in self.node_order:
@@ -193,8 +191,7 @@ class RuntimeGraph(BaseModel):
                 list_lambda_dependent.add(node_id)
                 continue
             if node.task_type == PYTHON_TASK_TYPE and not (
-                isinstance(node.data_spec, PythonData)
-                and node.data_spec.mode in python_step.WHOLE_RESULT_MODES
+                self._whole_result_lambda_seed(node)
             ):
                 continue
             if any(dep in list_lambda_dependent for dep in node.dependencies):
@@ -286,9 +283,7 @@ class RuntimeGraph(BaseModel):
             for node_id, node_ref in reads.items()
             if node_ref is not None
             and (upstream := self.nodes.get(node_ref)) is not None
-            and upstream.task_type == PYTHON_TASK_TYPE
-            and isinstance(upstream.data_spec, PythonData)
-            and upstream.data_spec.mode in python_step.WHOLE_RESULT_MODES
+            and self._whole_result_lambda_seed(upstream)
         }
 
     def with_node_prefix(self, prefix: str, separator: str = "__") -> Self:
