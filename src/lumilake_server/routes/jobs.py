@@ -136,6 +136,7 @@ from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     RuntimeGraph,
 )
+from lumilake_server.runtime.runtime_graph.outputs import output_row_count
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -163,6 +164,11 @@ from lumilake_server.utils.lumid_data_client import (
 from lumilake_server.utils.parsing import split_bucket_prefix
 from lumilake_server.utils.utils import unique_id
 
+_SLICE_REMEDY = (
+    "{message}, or set input_batch_size to at least {total_length} so the job runs in"
+    " one slice"
+)
+
 
 def _chunk_inputs(
     inputs: dict[str, list[str]],
@@ -170,13 +176,14 @@ def _chunk_inputs(
 ) -> list[dict[str, list[str]]]:
     lengths = [len(v) for v in inputs.values()]
     max_len = max(lengths) if lengths else 0
+    if max_len <= input_batch_size:
+        # One slice, so each column keeps its own length.
+        return [inputs]
     for vals in inputs.values():
         if len(vals) not in {1, max_len}:
             raise ValueError(
                 "workflow inputs list lengths must match or be a single value"
             )
-    if max_len <= input_batch_size:
-        return [inputs]
     batches: list[dict[str, list[str]]] = []
     for start in range(0, max_len, input_batch_size):
         batch_inputs: dict[str, list[str]] = {}
@@ -192,11 +199,6 @@ def _chunk_inputs(
 def _input_shape(inputs: dict[str, list[str]]) -> tuple[int, tuple[str, ...]]:
     lengths = [len(v) for v in inputs.values()]
     max_len = max(lengths) if lengths else 0
-    for vals in inputs.values():
-        if len(vals) not in {1, max_len}:
-            raise ValueError(
-                "workflow inputs list lengths must match or be a single value"
-            )
     varying = tuple(sorted(key for key, vals in inputs.items() if len(vals) > 1))
     return max_len, varying
 
@@ -988,19 +990,24 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat()
 
 
-def _validate_runtime_graphs(
-    server: LumilakeServer, graphs: dict[str, CompiledGraph]
-) -> None:
-    """Reject compiled graphs that cannot be transformed into runtime graphs."""
+def _build_runtime_graphs(
+    server: LumilakeServer,
+    graphs: dict[str, CompiledGraph],
+    workflow_slices: dict[str, WorkflowSliceMeta],
+) -> dict[str, RuntimeGraph]:
+    """Build each graph's runtime graph, refusing one unbuildable or short of rows."""
     builder = server._runtime_builder
+    runtime_graphs: dict[str, RuntimeGraph] = {}
     for name, compiled in graphs.items():
         try:
-            builder.build(compiled, node_prefix=name)
+            runtime_graphs[name] = builder.build(compiled, node_prefix=name)
         except (ValueError, KeyError, AssertionError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Workflow is not runnable: {exc}",
             ) from exc
+    _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
+    return runtime_graphs
 
 
 def _validate_row_count_slice_span(
@@ -1040,6 +1047,43 @@ def _validate_row_count_slice_span(
                     "larger input_batch_size so the whole input set runs in one slice."
                 ),
             )
+
+
+def _validate_output_row_counts(
+    compiled_graphs: dict[str, CompiledGraph],
+    workflow_slices: dict[str, WorkflowSliceMeta],
+    runtime_graphs: dict[str, RuntimeGraph],
+) -> None:
+    """Reject at submit a declared output whose row count follows a column
+    shorter than its slice's, which the output remap would refuse after the run."""
+    for graph_name, compiled in compiled_graphs.items():
+        slice_meta = workflow_slices[graph_name]
+        runtime_graph = runtime_graphs[graph_name]
+        whole_run = (
+            runtime_graph.list_lambda_cardinality_nodes()
+            | runtime_graph.own_row_count_nodes()
+        )
+        whole_outputs = {
+            output_name
+            for node_id, output_name in runtime_graph.output_node_map.items()
+            if node_id in whole_run
+        }
+        graph_dict = compiled.graph.as_dict()
+        for name, output in compiled.graph.output_ops.items():
+            if name in whole_outputs:
+                continue
+            row_count = output_row_count(output.op, compiled.inputs, graph_dict)
+            if row_count is not None and row_count < slice_meta.slice_length:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"Workflow '{slice_meta.public_graph_name}' output '{name}'"
+                        f" carries {row_count} row(s) but the slice has"
+                        f" {slice_meta.slice_length} rows; an output shorter than the"
+                        " widest input must be returned whole (a `list` Lambda or an"
+                        " `inner`/`full` join) or read a full-length column."
+                    ),
+                )
 
 
 _GPU_ZERO_CONFLICT = (
@@ -3101,13 +3145,7 @@ async def preview_job(
                 hook_logger=hook_logger,
             )
 
-        try:
-            total_length, varying_input_keys = _input_shape(inputs)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
+        total_length, varying_input_keys = _input_shape(inputs)
 
         if is_dynamic:
             _validate_dynamic_submission({name: inputs})
@@ -3126,7 +3164,7 @@ async def preview_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
+                detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
         first_batch = input_batches[0]
@@ -3163,7 +3201,7 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Graph compilation failed: {exc}",
         ) from exc
-    _validate_runtime_graphs(server, graphs)
+    _build_runtime_graphs(server, graphs, workflow_slices)
     if (
         preview_hardware is not None
         and preview_hardware.gpu == 0
@@ -3468,13 +3506,7 @@ async def submit_job(
                 principal=principal,
                 hook_logger=hook_logger,
             )
-        try:
-            total_length, varying_input_keys = _input_shape(inputs)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
+        total_length, varying_input_keys = _input_shape(inputs)
 
         input_batch_size = entry.input_batch_size
         if input_batch_size is not None and input_batch_size <= 0:
@@ -3488,7 +3520,7 @@ async def submit_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
+                detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
         resolved_inputs[name] = inputs
@@ -3551,7 +3583,7 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Graph compilation failed: {exc}",
             ) from exc
-        _validate_runtime_graphs(server, graphs)
+        runtime_graphs = _build_runtime_graphs(server, graphs, workflow_slices)
         if (
             hardware is not None
             and hardware.gpu == 0
@@ -3562,10 +3594,7 @@ async def submit_job(
                 detail=_GPU_ZERO_CONFLICT,
             )
         _validate_row_count_slice_span(
-            {
-                name: server._runtime_builder.build(compiled, node_prefix=name)
-                for name, compiled in graphs.items()
-            },
+            runtime_graphs,
             {
                 name: [
                     meta

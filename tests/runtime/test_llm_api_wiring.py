@@ -14,6 +14,7 @@ from lumilake_server.data_specs import (
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
+    JoinHow,
     Message,
     TemplateOptions,
     build_column_table,
@@ -31,6 +32,7 @@ from lumilake_server.ops import (
     as_output,
     input_placeholder,
 )
+from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import (
@@ -1778,6 +1780,33 @@ def test_local_llm_message_columns_with_mismatched_rows_fail_closed() -> None:
 
     with pytest.raises(ValueError, match="different row counts"):
         RuntimeGraphBuilder().build(compiled)
+
+
+def _row_key(row: Any) -> Any:
+    return {"k": row}
+
+
+def test_field_ref_over_a_join_pairs_nothing() -> None:
+    """An inner join sets its rows from its keys, so a template field ref over
+    it is left out of the pairing check; two 2-row columns build."""
+    left = input_placeholder("left")
+    right = input_placeholder("right")
+    two = input_placeholder("two")
+
+    def keyed(inp: Any) -> LambdaOp:
+        return LambdaOp(
+            [inp], _row_key, code='def _row_key(row):\n    return {"k": row}'
+        )
+
+    join = JoinOp([keyed(left), keyed(right)], JoinSpec(by=["k"], how=JoinHow.INNER))
+    template = FormatOp("{a} {b}", a=join, b=keyed(two))
+    template.format_paths = {"a": "items.output.k"}
+    chat = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", template)
+    compiled = Graph.from_ops([as_output("result", chat)]).compile(
+        left=["1", "2", "3"], right=["1", "2"], two=["1", "2"]
+    )
+
+    RuntimeGraphBuilder().build(compiled)
 
 
 def test_retrieval_param_feeding_multi_row_upstream_fails_closed() -> None:
