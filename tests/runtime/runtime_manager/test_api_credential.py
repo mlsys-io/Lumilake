@@ -28,6 +28,7 @@ from lumilake_server.runtime.runtime_manager import (
     FlowmeshRuntimeManager,
 )
 from tests.runtime.runtime_manager.conftest import API_URL, api_result, serve
+from tests.support.lumid_envs import set_runtime_token
 
 _TRUSTED_URL = "https://lum.id/llm/v1/chat/completions"
 _UNTRUSTED_URL = "https://api.example.com/v1/chat/completions"
@@ -93,7 +94,7 @@ async def test_dispatched_request_carries_resolved_caller_credential(
     credential is stored under the job id (req-*), while dispatch runs under a
     distinct synthetic exec-* id, so the two must be reconciled via
     member_request_ids."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
 
     request_info, row_id = _build_api_request(_UNTRUSTED_URL)

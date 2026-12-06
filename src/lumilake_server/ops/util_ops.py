@@ -26,6 +26,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op, SingleDtype
 from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.paths import DotPath
 from lumilake_server.utils.lambda_runtime import validate_source
 
 MAX_TIMEOUT_S = 600.0
@@ -113,8 +114,10 @@ class LambdaEntry(BaseModel):
                     f"'by' is only valid in reduce mode (got mode {self.mode.value!r})"
                 )
             return self
-        parts = self.by.split(".") if self.by is not None else []
-        if not parts or any(not part or part != part.strip() for part in parts):
+        parts = list(DotPath(self.by).parts) if self.by is not None else []
+        if not parts or any(
+            not isinstance(part, str) or part != part.strip() for part in parts
+        ):
             raise ValueError(
                 "reduce mode requires 'by' to be a dotted path of non-empty segments"
                 f" (got {self.by!r})"

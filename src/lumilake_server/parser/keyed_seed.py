@@ -14,6 +14,7 @@ from pydantic import (
     ValidationError,
 )
 
+from lumilake_server import paths
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode
 from lumilake_server.ops.llm_ops import check_rowwise_seed
@@ -28,7 +29,6 @@ SEED_FN_NAME = "seed_for_row"
 SAMPLE_SUFFIX = "__sample"
 SAMPLE_FN_NAME = "samples_for_row"
 SAMPLE_SEED_LABEL = "__seed"
-_OUTPUT = "output"
 SEED_MODULUS = 2**31
 
 LAMBDA_OP = "LambdaOp"
@@ -105,10 +105,11 @@ def key_parts(path: str) -> list[str]:
     """The field names a key path drills below ``items``."""
     if not path:
         return []
-    if not path.startswith("items."):
+    dotted = paths.DotPath(path)
+    if not dotted.is_relative_to(paths.ITEMS):
         raise ValueError(f"key path must start with 'items.', got '{path}'")
-    parts = [part for part in path[len("items.") :].split(".") if part]
-    if parts[:1] == [_OUTPUT]:
+    parts = [str(part) for part in dotted.relative_to(paths.ITEMS).parts]
+    if parts[:1] == [paths.WHOLE_OUTPUT.name]:
         parts = parts[1:]
     return parts
 
@@ -206,7 +207,7 @@ def seed_source(
 ) -> str:
     """The source of a keyed-seed row function, which returns one row's seed."""
     named = f"{op_kind} '{template_id}'"
-    columns = ".".join(parts) or "<the value itself>"
+    columns = paths.DotPath(*parts).as_dotted() or "<the value itself>"
     return render(
         program("seed_task"),
         {
@@ -427,7 +428,10 @@ def rewire_sample_fan_out(
     fan_out = seed_dict["_id"]
     op["rowwise_columns"] = [
         column.model_copy(
-            update={"path": f"items.output.{column.label}", "node": fan_out}
+            update={
+                "path": (paths.WHOLE_OUTPUT + column.label).as_dotted(),
+                "node": fan_out,
+            }
         ).model_dump(exclude_none=True)
         for column in columns
     ]
@@ -436,7 +440,8 @@ def rewire_sample_fan_out(
     config.pop("n", None)
     op["config"] = config
     op["_inputs"] = [node for node in bound.inputs if node not in fan_out_inputs]
-    op[field] = {"node": fan_out, "path": f"items.output.{SAMPLE_SEED_LABEL}"}
+    label_path = (paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted()
+    op[field] = {"node": fan_out, "path": label_path}
     if fan_out not in op["_inputs"]:
         op["_inputs"].append(fan_out)
     return seed_dict
@@ -446,12 +451,13 @@ def _column_parts(path: str | None) -> list[str]:
     """The fields a rowwise column's declared read path drills into its value."""
     if not path:
         return []
-    parts = [part for part in path.split(".") if part]
-    if parts[:1] == ["items"]:
-        parts = parts[1:]
-    if parts[:1] == [_OUTPUT]:
-        parts = parts[1:]
-    return parts
+    dotted = paths.DotPath(path)
+    if dotted.is_relative_to(paths.ITEMS):
+        dotted = dotted.relative_to(paths.ITEMS)
+    field = paths.WHOLE_OUTPUT.relative_to(paths.ITEMS)
+    if dotted.is_relative_to(field):
+        dotted = dotted.relative_to(field)
+    return [str(part) for part in dotted.parts]
 
 
 def _fan_out_inputs(columns: list[NodeColumn]) -> list[str]:
@@ -536,9 +542,9 @@ def rewrite_native_keys(
         )
         if target.node not in native.inputs:
             raise ValueError(
-                f"{native.op} '{op_id}' seed reads '{target.node}', which is not listed"
-                " in the op's inputs; add it there so the seed's producer is built"
-                " before it"
+                f"{native.op} '{op_id}' seed reads '{target.node}', which is not"
+                " listed in the op's inputs; add it there so the seed's producer is"
+                " built before it"
             )
         if target.samples > 1:
             bound = {**op}
@@ -570,7 +576,10 @@ def rewrite_native_keys(
             )
             bound = {
                 **op,
-                field: {"node": generated["_id"], "path": "items.output"},
+                field: {
+                    "node": generated["_id"],
+                    "path": paths.WHOLE_OUTPUT.as_dotted(),
+                },
                 "_inputs": [*native.inputs, generated["_id"]],
             }
         if generated["_id"] in graph:

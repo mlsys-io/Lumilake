@@ -3,7 +3,6 @@ import json
 import logging
 from collections.abc import Iterator
 from typing import Any, cast
-from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -23,6 +22,9 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.data_specs import runtime_op
+from tests.support.runtime_graphs import StubCompiledServer
+
+pytestmark = pytest.mark.usefixtures("clear_hook_state")
 
 _DEFAULT_TOKENS = {
     token: principal.model_copy(deep=True)
@@ -52,17 +54,13 @@ class _RecordingRuntimeManager:
         return None
 
 
-class _FakeRuntimeServer:
+class _FakeRuntimeServer(StubCompiledServer):
     is_started = True
 
     def __init__(self) -> None:
         self.cancel_calls: list[str] = []
         self.fail_execute = False
         self.runtime_manager = _RecordingRuntimeManager()
-        self._runtime_builder = Mock()
-
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
 
     async def execute(
         self,
@@ -93,6 +91,9 @@ class _FakeRuntimeServer:
     ) -> list[WorkflowDispatch]:
         return []
 
+    def task_ids_for_request(self, request_id: str) -> dict[str, list[str]]:
+        return {}
+
     def release_request_workflows(self, job_id: str) -> None:
         self.runtime_manager.clear_dispatch_token(job_id)
 
@@ -114,21 +115,6 @@ class _FakeUsageWorkflows:
 
 class _FakeUsageWorkflow:
     completed_tasks: list[str] = []
-
-
-@pytest.fixture(autouse=True)
-def _reset_hook_state() -> Iterator[None]:
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-    yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
 
 
 @pytest.fixture

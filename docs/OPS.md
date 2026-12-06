@@ -332,10 +332,10 @@ outputs:
 `list`, `expand` and `reduce` produce a whole-list result per run, read at `value.items.output`:
 
 - Another op reads it through a node column (`rowwise_columns` / `aggregate_table`); an LLM message chain cannot read it.
-- It cannot be split across input slices. Submit refuses an `input_batch_size` that would split such an output, or a row-mode step below one (which keeps one value per element), and names the output and the fix: one input value per job, or an `input_batch_size` that keeps the whole input set in one slice. `aligned` output is one value per row, so it splits like `row` output.
+- It cannot be split across input slices. Submit refuses an `input_batch_size` that would split such an output, or a row-mode step below one (which keeps one value per element or group), and names the output and the fix: one input value per job, or an `input_batch_size` that keeps the whole input set in one slice. `aligned` output is one value per row, so it splits like `row` output.
 - Only these modes can be a driver template's `stop_when_empty` export, since only their output reads as an empty list.
 - An `LLMCompletionOp` prompt, `EmbeddingOp` content or `ImageGenerationOp` content whose list column binds one directly runs once per element and yields one whole-list value; an `aggregate_table` chat answers once per run as usual. A per-element node two or more hops below is not folded, and its several values fail the slice merge.
-- A list-mode function that reads a local row-wise `LLMChatOp` receives one value per input row.
+- A `list`, `expand` or `reduce` function that reads a local row-wise `LLMChatOp` receives one value per input row.
 
 #### Failed records in expand and reduce
 

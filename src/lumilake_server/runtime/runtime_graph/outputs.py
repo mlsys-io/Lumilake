@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from enum import Enum
 
+from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import (
     ListData,
@@ -34,26 +35,34 @@ from lumilake_server.utils.retrieval_spec import ROWS_TABLE
 def item_relative_path(path: str) -> str:
     """Strip the result-envelope prefix from an upstream output path, so a
     python step reads it inside the item list it already unwrapped."""
-    for prefix in ("value.items.", "items."):
-        if path.startswith(prefix):
-            return path[len(prefix) :]
+    dotted = paths.DotPath(path)
+    for root in (paths.VALUE_ITEMS, paths.ITEMS):
+        if dotted.is_relative_to(root) and dotted != root:
+            return dotted.relative_to(root).as_dotted()
     return path
 
 
-_WHOLE = "items.output"
-_VALUE_ROOT = "value.items.output"
-_OUTPUT = "output"
-_API_ROW_PATH = "items.rows.json.choices[0].message.content"
-_API_ITEM_PATH = "items.json.choices[0].message.content"
+API_ROW_PATH = paths.ITEMS.rows.json.choices[0].message.content.as_dotted()
+"""The content path of an API rowwise task's grouped result."""
+
+API_ITEM_PATH = paths.JSON_PATH.choices[0].message.content.as_dotted()
+"""The content path of a non-rows API task's result object."""
 
 
 def _drills_index(declared: str, root: str) -> bool:
     """Whether a declared path reads a numeric position below the whole-result field."""
-    field = root.rsplit(".", 1)[-1]
-    segments = declared.replace("[", ".").replace("]", ".").split(".")
-    if field not in segments:
+    try:
+        path = paths.DotPath(declared)
+    except ValueError:
         return False
-    return any(part.isdigit() for part in segments[segments.index(field) + 1 :])
+    field = paths.DotPath(root).name
+    field_position = next(
+        (position for position, part in enumerate(path.parts) if part == field), None
+    )
+    if field_position is None:
+        return False
+    below = path.parts[field_position + 1 :]
+    return any(isinstance(later, int) or str(later).isdigit() for later in below)
 
 
 class OutputKind(Enum):
@@ -104,29 +113,32 @@ class OpOutput:
         self.refuse_position(declared, consumer)
         if self.kind is OutputKind.DECLARED:
             return declared
-        if declared == _WHOLE:
+        dotted = paths.DotPath(declared)
+        if dotted == paths.WHOLE_OUTPUT:
             return self.path
-        if declared.startswith(_WHOLE) and self.kind not in (
+        if dotted.is_relative_to(paths.WHOLE_OUTPUT) and self.kind not in (
             OutputKind.API_ROW,
             OutputKind.API_ITEM,
         ):
             if self.kind is OutputKind.ROW_LAMBDA:
-                return "value.items.value." + declared[len(_WHOLE) + 1 :]
-            return "value." + declared
+                suffix = dotted.relative_to(paths.WHOLE_OUTPUT)
+                return (paths.VALUE_ITEMS + paths.VALUE_FIELD + suffix).as_dotted()
+            return (paths.VALUE_FIELD + dotted).as_dotted()
         raise ValueError(self._unreadable_message(declared, consumer))
 
     def read_value(self, declared: str, consumer: str) -> str:
         """``read`` for a consumer that needs the value unchanged."""
         full = self.read(declared, consumer)
         if self.kind is OutputKind.ROW_LAMBDA and full == self.path:
-            return self.path[: -len(_OUTPUT)] + "value"
+            return (paths.DotPath(self.path).parent + paths.VALUE_FIELD).as_dotted()
         return full
 
     def _unreadable_message(self, declared: str, consumer: str) -> str:
         head = f"{consumer} reads '{declared}' from"
         if self.kind is OutputKind.FLATTENED:
             return (
-                f"{head} per-row VLM '{self.node}'; only 'items.output' is supported."
+                f"{head} per-row VLM '{self.node}'; only '{paths.WHOLE_OUTPUT}' is "
+                "supported."
             )
         noun = (
             "join"
@@ -134,8 +146,8 @@ class OpOutput:
             else "Lambda" if self.kind in _LAMBDA_KINDS else "API upstream"
         )
         return (
-            f"{head} {noun} '{self.node}';"
-            " only 'items.output' (the whole output) is supported."
+            f"{head} {noun} '{self.node}'; only '{paths.WHOLE_OUTPUT}' (the whole "
+            "output) is supported."
         )
 
 
@@ -198,17 +210,23 @@ def op_output(
         kind = OutputKind.DECLARED
     default_path: str | None
     if isinstance(op, DataRetrievalOp):
-        path = default_path = retrieval_items_path(op.data_spec.mode)
+        path = default_path = retrieval_items_path(op.data_spec.mode).as_dotted()
     elif op.result_path is not None:
         path = default_path = op.result_path
     elif kind is OutputKind.API_ROW:
-        path = default_path = _API_ROW_PATH
+        path = default_path = API_ROW_PATH
     elif kind is OutputKind.API_ITEM:
-        path = default_path = _API_ITEM_PATH
+        path = default_path = API_ITEM_PATH
     else:
-        path = _WHOLE if kind is OutputKind.DECLARED else _VALUE_ROOT
+        path = (
+            paths.WHOLE_OUTPUT.as_dotted()
+            if kind is OutputKind.DECLARED
+            else paths.VALUE_WHOLE_OUTPUT.as_dotted()
+        )
         default_path = (
-            _WHOLE if kind in (OutputKind.LIST_LAMBDA, OutputKind.JOIN) else None
+            paths.WHOLE_OUTPUT.as_dotted()
+            if kind in (OutputKind.LIST_LAMBDA, OutputKind.JOIN)
+            else None
         )
     return OpOutput(
         node=op.id,
@@ -253,6 +271,22 @@ def output_row_count(
     return None
 
 
+def column_row_count(
+    column: LiteralColumn | NodeColumn,
+    inputs_dict: dict[str, list[str]],
+    graph_dict: dict[str, Op],
+) -> int | None:
+    """Static row count of one column, or ``None`` when not knowable at build time."""
+    if isinstance(column, LiteralColumn):
+        data = column.data
+        items = data.items if isinstance(data, ListData) else None
+        return len(items) if isinstance(items, list) else None
+    upstream = graph_dict.get(column.node)
+    if upstream is None:
+        return None
+    return output_row_count(upstream, inputs_dict, graph_dict)
+
+
 def _llm_row_count(
     op: LLMChatOp,
     inputs_dict: dict[str, list[str]],
@@ -261,19 +295,12 @@ def _llm_row_count(
     """A rowwise LLM counts its ``rowwise_columns``; any other takes the widest
     row count of the ops its message chain binds."""
     if op.rowwise_columns:
-        counts: list[int | None] = []
-        for column in op.rowwise_columns:
-            if isinstance(column, LiteralColumn):
-                data = column.data
-                items = data.items if isinstance(data, ListData) else None
-                if isinstance(items, list):
-                    counts.append(len(items))
-                continue
-            assert isinstance(column, NodeColumn)
-            upstream = graph_dict.get(column.node)
-            if upstream is not None:
-                counts.append(output_row_count(upstream, inputs_dict, graph_dict))
-        return _max_known(counts)
+        return _max_known(
+            [
+                column_row_count(column, inputs_dict, graph_dict)
+                for column in op.rowwise_columns
+            ]
+        )
     messages = op.messages.messages if isinstance(op.messages, MessageOp) else []
     return _max_known(
         [

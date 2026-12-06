@@ -4,6 +4,8 @@ from typing import Any, ClassVar, Self, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
+from lumilake_server import paths
+
 RETRIEVAL_MODES = ("sql", "s3", "agent")
 
 # FlowMesh's cap on in-flight API requests; the SDK does not export it.
@@ -24,18 +26,18 @@ def project_input_values(
     rowwise column, or keep the whole item when no field is read. The whole-item
     forms are ``item``, ``item.output`` and the documented ``item.json``; any
     other path walks the nested JSON keys in order."""
-    normalized = (path or "").strip()
-    if normalized in {"item", "item.output", "item.json"}:
+    dotted = paths.DotPath((path or "").strip())
+    if dotted in paths.WHOLE_ITEM_FORMS:
         return list(values)
-    if normalized.startswith("item.json."):
-        keys = normalized[len("item.json.") :].split(".")
-    elif normalized.startswith("item.output."):
-        keys = normalized[len("item.output.") :].split(".")
-    elif normalized.startswith("item."):
-        keys = normalized[len("item.") :].split(".")
+    if dotted.is_relative_to(paths.ITEM_JSON):
+        keys = [str(part) for part in dotted.relative_to(paths.ITEM_JSON).parts]
+    elif dotted.is_relative_to(paths.ITEM_OUTPUT):
+        keys = [str(part) for part in dotted.relative_to(paths.ITEM_OUTPUT).parts]
+    elif dotted.is_relative_to(paths.ITEM):
+        keys = [str(part) for part in dotted.relative_to(paths.ITEM).parts]
     else:
-        keys = normalized.split(".")
-    if not keys or keys == [""]:
+        keys = [str(part) for part in dotted.parts]
+    if not keys:
         return list(values)
     return project_input_keys(values, keys, path, node_name)
 
@@ -64,7 +66,7 @@ def project_input_keys(
     return projected
 
 
-def retrieval_items_path(mode: str) -> str:
+def retrieval_items_path(mode: str) -> paths.DotPath:
     """Return the items path that carries a retrieval's rows for ``mode``.
 
     An agent-mode retrieval replays a SQL plan, so its executor emits rows
@@ -72,12 +74,10 @@ def retrieval_items_path(mode: str) -> str:
     rejected loudly rather than silently bound to a field the executor never
     emits.
     """
-    if mode == "sql":
-        return "items.table"
+    if mode in ("sql", "agent"):
+        return paths.TABLE_PATH
     if mode == "s3":
-        return "items.content"
-    if mode == "agent":
-        return "items.table"
+        return paths.CONTENT_PATH
     raise ValueError(
         f"Unsupported retrieval mode {mode!r}; expected one of "
         f"{', '.join(RETRIEVAL_MODES)}"

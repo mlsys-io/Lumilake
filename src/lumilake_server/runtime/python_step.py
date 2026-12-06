@@ -39,6 +39,7 @@ _SEEDED_MODES = frozenset(PythonMode(mode.value) for mode in SEED_MODES)
 """The python steps a seed may ride on, read from the one seeded-mode rule."""
 
 WHOLE_RESULT_MODES = frozenset({PythonMode.LIST, PythonMode.EXPAND, PythonMode.REDUCE})
+WHOLE_RESULT_LAMBDA_WORDS = "a list, expand or reduce Lambda"
 BACKEND = "python"
 DEFAULT_TIMEOUT_SECONDS = 600
 MAX_BLOBS_PER_TASK = 16

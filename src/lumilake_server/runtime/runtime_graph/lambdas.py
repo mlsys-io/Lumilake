@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
@@ -122,8 +123,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             return plan
         if not isinstance(seed, NodeRead):
             raise ValueError(
-                f"LambdaOp '{op.id}' seed is still a key form; it reaches a step"
-                " only as the column the parser lowered it to"
+                f"LambdaOp '{op.id}' seed is still a key form; it reaches a step only"
+                " as the column the parser lowered it to"
             )
         seed_node = seed.node
         if seed_node not in ctx.graph_dict:
@@ -142,7 +143,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             if entry.node != seed_node:
                 continue
             seeded = entry.model_copy(update={"role": PlanRole.SEED})
-            if path and path != "items.output":
+            if path and paths.DotPath(path) != paths.WHOLE_OUTPUT:
                 seeded.path = item_relative_path(path)
             break
         else:
