@@ -22,8 +22,9 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.data_specs import runtime_op
-from tests.support.hooks import clear_hooks
 from tests.support.runtime_graphs import StubCompiledServer
+
+pytestmark = pytest.mark.usefixtures("clear_hook_state")
 
 _DEFAULT_TOKENS = {
     token: principal.model_copy(deep=True)
@@ -111,13 +112,6 @@ class _FakeUsageWorkflows:
 
 class _FakeUsageWorkflow:
     completed_tasks: list[str] = []
-
-
-@pytest.fixture(autouse=True)
-def _reset_hook_state() -> Iterator[None]:
-    clear_hooks()
-    yield
-    clear_hooks()
 
 
 @pytest.fixture

@@ -21,7 +21,8 @@ from lumilake_server.routes import optimizer as optimizer_routes
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from tests.support.data_specs import runtime_op
-from tests.support.hooks import clear_hooks
+
+pytestmark = pytest.mark.usefixtures("clear_hook_state")
 
 # ---------------------------------------------------------------------------
 # Stub identity provider
@@ -134,13 +135,6 @@ def _schedule_body() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _reset_hooks():
-    clear_hooks()
-    yield
-    clear_hooks()
 
 
 @pytest.fixture()

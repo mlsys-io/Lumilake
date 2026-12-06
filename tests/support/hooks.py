@@ -64,3 +64,11 @@ def reset_hooks() -> Iterator[None]:
     hooks.PERMISSION_CHECKERS.append(AllowAllPermissions())
     yield
     clear_hooks()
+
+
+@pytest.fixture(autouse=True)
+def clear_hook_state() -> Iterator[None]:
+    """Start and end every test with no hook provider registered."""
+    clear_hooks()
+    yield
+    clear_hooks()

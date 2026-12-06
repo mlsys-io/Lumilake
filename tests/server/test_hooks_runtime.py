@@ -7,7 +7,8 @@ from lumid_hooks import BaseBindings, PrincipalContext, ResourceRef
 from lumilake_hook import ResourceAction, ResourceKind, UsageRow
 from lumilake_server import hooks
 from lumilake_server.hooks.security import emit_usage, resolve_accessible_ids
-from tests.support.hooks import clear_hooks
+
+pytestmark = pytest.mark.usefixtures("clear_hook_state")
 
 
 class _Checker:
@@ -50,13 +51,6 @@ class _RecordingSink:
 
     async def emit(self, rows: Sequence[UsageRow], logger: logging.Logger) -> None:
         self.rows.extend(rows)
-
-
-@pytest.fixture(autouse=True)
-def _clear_hooks():
-    clear_hooks()
-    yield
-    clear_hooks()
 
 
 def _principal() -> PrincipalContext:
