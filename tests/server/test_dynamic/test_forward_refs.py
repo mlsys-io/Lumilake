@@ -32,16 +32,10 @@ from lumilake_server.routes.jobs import (
     _dispatch_workflow_to_graph_specs,
 )
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
-from tests.support.data_specs import llm_config, sql_config
+from tests.support.data_specs import llm_config, sql_config, wired_spec
 from tests.support.seeds import documented_seed
 from tests.support.workflows import build_runtime_graph_from_yaml
-
-
-def _wire(node: RuntimeOp) -> dict[str, Any]:
-    """The data spec as the dict a worker receives."""
-    return node.data_spec.model_dump(exclude_none=True)
 
 
 def _internal_id(scope: str, op_type: str, user_id: str) -> str:
@@ -882,15 +876,16 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
     payload = {"inputs": inputs, "ops": ops, "outputs": [{"name": "o", "ref": "d1"}]}
     graph = build_runtime_graph_from_yaml(payload)
     seed_fn = next(
-        n for n in graph.nodes.values() if _wire(n).get("fn_name") == SEED_FN_NAME
+        n for n in graph.nodes.values() if wired_spec(n).get("fn_name") == SEED_FN_NAME
     )
-    fn = lambda_runtime.materialize(_wire(seed_fn)["code"], SEED_FN_NAME)
+    fn = lambda_runtime.materialize(wired_spec(seed_fn)["code"], SEED_FN_NAME)
     keys = inputs[f"{seed_id} | items.output"]
     assert [fn((v,)) for v in keys] == documented_seed(["7", "9"], seed=0, op_id="d1")
     draw_node = next(
-        n for n in graph.nodes.values() if _wire(n).get("fn_name") == "draw"
+        n for n in graph.nodes.values() if wired_spec(n).get("fn_name") == "draw"
     )
-    seeded = [e["node"] for e in _wire(draw_node)["plan"] if e.get("role") == "seed"]
+    plan = wired_spec(draw_node)["plan"]
+    seeded = [e["node"] for e in plan if e.get("role") == "seed"]
     assert seeded == [seed_fn.node_id]
 
 

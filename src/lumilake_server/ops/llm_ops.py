@@ -272,15 +272,14 @@ class LLMChatOp(LLMOp):
             )
             if not seed.node.strip():
                 raise ValueError(
-                    f"LLMChatOp '{data['_id']}' rowwise_seed node must be a"
-                    " non-empty string"
+                    f"LLMChatOp '{data['_id']}' rowwise_seed node must be a non-empty"
+                    " string"
                 )
             seed_op = other_ops.get(seed.node)
             if seed_op is None:
                 raise ValueError(
-                    f"LLMChatOp '{data['_id']}' rowwise_seed references"
-                    f" '{seed.node}', which is not built before it; list it in the"
-                    " op's inputs"
+                    f"LLMChatOp '{data['_id']}' rowwise_seed references '{seed.node}',"
+                    f" which is not built before it; list it in the op's inputs"
                 )
         op = cls(
             message,
@@ -328,14 +327,14 @@ def check_rowwise_seed(
         return
     if rowwise_template is None:
         raise ValueError(
-            f"LLMChatOp '{op_id}' rowwise_seed needs a rowwise_template; only a"
-            " rowwise LLMChatOp seeds each row separately"
+            f"LLMChatOp '{op_id}' rowwise_seed needs a rowwise_template; only a rowwise"
+            " LLMChatOp seeds each row separately"
         )
     num_beams = config.num_beams
     if num_beams is not None and num_beams > 1:
         raise ValueError(
-            f"LLMChatOp '{op_id}' rowwise_seed is not supported with num_beams > 1:"
-            " the beam path takes no per-row seed"
+            f"LLMChatOp '{op_id}' rowwise_seed is not supported with num_beams > 1: the"
+            " beam path takes no per-row seed"
         )
     if config.api is not None:
         raise ValueError(

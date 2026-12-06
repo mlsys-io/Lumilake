@@ -636,8 +636,8 @@ def _dispatch_workflow_to_graph_specs(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
                     f"native op '{op_id}' of the graph at index {idx} declares"
-                    f" '{SEED_STEP_KEY}', which a key form's lowering sets and is not"
-                    " a workflow field"
+                    f"'{SEED_STEP_KEY}', which a key form's lowering sets and is not a"
+                    " workflow field"
                 ),
             )
         if CLEARS_KEY not in op:

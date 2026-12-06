@@ -29,6 +29,7 @@ from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_graphs import StubCompiledServer
 
 pytestmark = [
     pytest.mark.usefixtures("reset_hooks"),
@@ -36,16 +37,12 @@ pytestmark = [
 ]
 
 
-class _FakeRuntimeServer:
+class _FakeRuntimeServer(StubCompiledServer):
     is_started = True
 
     def __init__(self) -> None:
         self.cancel_calls: list[str] = []
-        self._runtime_builder = Mock()
         self.runtime_manager = Mock()
-
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
 
     async def execute(
         self,

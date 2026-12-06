@@ -15,6 +15,7 @@ from pydantic import (
     TypeAdapter,
 )
 
+from lumilake_server import paths
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode
 from lumilake_server.ops.llm_ops import check_rowwise_seed
@@ -25,7 +26,6 @@ from lumilake_server.parser.common import make_id
 
 SEED_SUFFIX = "__seed"
 SEED_FN_NAME = "seed_for_row"
-_OUTPUT = "output"
 SEED_MODULUS = 2**31
 
 LAMBDA_OP = "LambdaOp"
@@ -55,10 +55,11 @@ def key_parts(path: str) -> list[str]:
     """The field names a key path drills below ``items``."""
     if not path:
         return []
-    if not path.startswith("items."):
+    dotted = paths.DotPath(path)
+    if not dotted.is_relative_to(paths.ITEMS):
         raise ValueError(f"key path must start with 'items.', got '{path}'")
-    parts = [part for part in path[len("items.") :].split(".") if part]
-    if parts[:1] == [_OUTPUT]:
+    parts = [str(part) for part in dotted.relative_to(paths.ITEMS).parts]
+    if parts[:1] == [paths.WHOLE_OUTPUT.name]:
         parts = parts[1:]
     return parts
 
@@ -359,9 +360,9 @@ def rewrite_native_keys(
         )
         if node_ref not in native.inputs:
             raise ValueError(
-                f"{native.op} '{op_id}' seed reads '{node_ref}', which is not listed"
-                " in the op's inputs; add it there so the seed's producer is built"
-                " before it"
+                f"{native.op} '{op_id}' seed reads '{node_ref}', which is not listed in"
+                " the op's inputs; add it there so the seed's producer is built before"
+                " it"
             )
         generated = seed_op(
             op_id,
@@ -381,7 +382,7 @@ def rewrite_native_keys(
         rewritten[generated["_id"]] = generated
         rewritten[op_id] = {
             **op,
-            field: {"node": generated["_id"], "path": "items.output"},
+            field: {"node": generated["_id"], "path": paths.WHOLE_OUTPUT.as_dotted()},
             "_inputs": [*native.inputs, generated["_id"]],
         }
     return rewritten

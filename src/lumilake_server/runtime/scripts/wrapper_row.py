@@ -47,8 +47,8 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         ]
         if len(seeds) != n:
             raise ValueError(
-                f"{_NODE}: seed column has {len(seeds)} rows; expected one per row,"
-                f" so {n}"
+                f"{_NODE}: seed column has {len(seeds)} rows; expected one per row, so"
+                f" {n}"
             )
     items = []
     for i, row in enumerate(rows):
