@@ -621,6 +621,48 @@ def test_row_lambda_message_step_keeps_multi_message_arguments() -> None:
     assert [message["role"] for message in argument] == ["user", "assistant"]
 
 
+def test_message_text_equal_to_an_op_id_stays_literal() -> None:
+    """A code-built message reading like an op's id reaches the lowerer as text."""
+    other: Op = DataOp(DataSpec(data=["x"]))
+    other.id = "hello"
+    chat = llm_chat(
+        [OpMessage(role="user", content="hello")],
+        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
+    )
+    consumer = llm_chat(
+        [OpMessage(role="user", content=other)],
+        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
+    )
+    compiled = Graph.from_ops(
+        [as_output("result", chat), as_output("other", consumer)]
+    ).compile()
+    runtime_graph = RuntimeGraphBuilder().build(compiled)
+
+    (chat_id,) = runtime_graph.dsl_to_runtime[chat.id]
+    format_config = runtime_graph.nodes[chat_id].data_spec.model_dump(
+        exclude_none=True
+    )["template"]["options"]["format"]
+    assert [message["content"] for message in format_config["messages"]] == ["hello"]
+
+
+def test_message_op_lists_a_shared_input_once() -> None:
+    """An input op used by two messages is one input and one serialized id."""
+    stock = input_placeholder("Stock")
+    chat = message_data(
+        [
+            OpMessage(role="system", content=stock),
+            OpMessage(role="user", content=stock),
+        ]
+    )
+    serialized = chat.serialize()
+    assert serialized["_inputs"] == [stock.id]
+    assert [entry["content"] for entry in serialized["messages"]] == [
+        stock.id,
+        stock.id,
+    ]
+    assert [message.content for message in chat.resolved()] == [stock, stock]
+
+
 def test_runtime_graph_builder_omits_unused_upstream_context_column() -> None:
     workflow = {
         "nodes": [

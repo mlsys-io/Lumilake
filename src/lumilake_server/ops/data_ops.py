@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Any, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 from lumilake_server.data_specs import Message
 from lumilake_server.ops.ops import Op
@@ -20,12 +20,36 @@ class DataSpec(BaseModel):
 
 
 class MessageEntry(BaseModel):
-    """One message's role and content, literal text or an input op id."""
+    """One message: a role with literal text or the index of its input op."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: StrictStr
+    text: StrictStr | None = None
+    input: int | None = None
+
+    @model_validator(mode="after")
+    def _one_content_source(self) -> Self:
+        if (self.text is None) == (self.input is None):
+            raise ValueError("needs exactly one of text or input")
+        return self
+
+
+class MessagePayload(BaseModel):
+    """One serialized message: its role and its literal text or input op id."""
 
     model_config = ConfigDict(extra="forbid")
 
     role: StrictStr
     content: StrictStr
+
+
+class MessagePayloadList(BaseModel):
+    """A MessageOp payload's serialized message list."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    messages: list[MessagePayload]
 
 
 class MessageSpec(BaseModel):
@@ -117,24 +141,48 @@ class MessageOp(Op):
         super().__init__(inputs or [])
         self.spec = spec
 
-    def resolved(self, other_ops: dict[str, Op]) -> list[OpMessage]:
-        """The messages as values, each content that names an input op resolved
-        to the op itself."""
-        return [
-            OpMessage(
-                role=entry.role, content=other_ops.get(entry.content, entry.content)
+    def resolved(self) -> list[OpMessage]:
+        """The messages as values, each input index resolved to its input op."""
+        messages: list[OpMessage] = []
+        for entry in self.spec.messages:
+            if entry.text is not None:
+                messages.append(OpMessage(role=entry.role, content=entry.text))
+                continue
+            assert entry.input is not None
+            messages.append(
+                OpMessage(role=entry.role, content=self.inputs[entry.input])
             )
-            for entry in self.spec.messages
-        ]
+        return messages
 
     def _serialize(self) -> dict[str, Any]:
-        return {"messages": [entry.model_dump() for entry in self.spec.messages]}
+        return {
+            "messages": [
+                {
+                    "role": message.role,
+                    "content": message.content_or_id(),
+                }
+                for message in self.resolved()
+            ]
+        }
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = validate_fields(MessageSpec, data, f"MessageOp '{data['_id']}'")
-        inputs = [other_ops[node] for node in data.get("_inputs", [])]
-        return cls(spec, inputs)
+        where = f"MessageOp '{data['_id']}'"
+        payload = validate_fields(MessagePayloadList, data, where)
+        entries: list[MessageEntry] = []
+        inputs: list[Op] = []
+        for message in payload.messages:
+            source = other_ops.get(message.content)
+            if source is None:
+                entries.append(MessageEntry(role=message.role, text=message.content))
+                continue
+            try:
+                index = inputs.index(source)
+            except ValueError:
+                index = len(inputs)
+                inputs.append(source)
+            entries.append(MessageEntry(role=message.role, input=index))
+        return cls(MessageSpec(messages=entries), inputs)
 
 
 def message_data(data: Sequence[Message | OpMessage]) -> MessageOp:
@@ -144,10 +192,14 @@ def message_data(data: Sequence[Message | OpMessage]) -> MessageOp:
         role = msg.role if isinstance(msg, OpMessage) else "user"
         content = msg.content
         if isinstance(content, Op):
-            entries.append(MessageEntry(role=role, content=content.id))
-            inputs.append(content)
+            try:
+                index = inputs.index(content)
+            except ValueError:
+                index = len(inputs)
+                inputs.append(content)
+            entries.append(MessageEntry(role=role, input=index))
         else:
-            entries.append(MessageEntry(role=role, content=content))
+            entries.append(MessageEntry(role=role, text=content))
     return MessageOp(MessageSpec(messages=entries), inputs)
 
 

@@ -157,7 +157,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         self,
         op: LLMChatOp,
         inputs_dict: dict[str, list[str]],
-        graph_dict: dict[str, Op],
     ) -> list[str] | None:
         """Resolve an API-backed op's user message to a literal prior prompt
         (an API result carries no ``metadata.prompt``, so inline the message
@@ -165,11 +164,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         when the prompt is runtime-derived; the caller fails closed in that
         case, because API mode cannot reconstruct the history at dispatch
         time."""
-        messages = (
-            op.messages.resolved(graph_dict)
-            if isinstance(op.messages, MessageOp)
-            else []
-        )
+        messages = op.messages.resolved() if isinstance(op.messages, MessageOp) else []
         if len(messages) != 1 or messages[0].role != "user":
             raise ValueError(
                 f"LLMChatOp '{op.id}' return_history prior prompt must be a"
@@ -1050,7 +1045,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                             ancestor_row_counts[op.id] = row_count
                     if isinstance(op, LLMChatOp) and op.spec.return_history:
                         if is_api_ancestor:
-                            prior = self._api_prior_prompt(op, inputs_dict, graph_dict)
+                            prior = self._api_prior_prompt(op, inputs_dict)
                             if prior is None:
                                 raise ValueError(
                                     f"LLMChatOp '{llm_op_id}' consumes '{op.id}',"
@@ -1099,7 +1094,7 @@ class _LLMBuilder(_EmbeddingBuilder):
 
             elif isinstance(op, MessageOp):
                 ancestor_buffer[op.id] = []
-                for message in op.resolved(graph_dict):
+                for message in op.resolved():
                     if isinstance(message.content, str):
                         ancestor_buffer[op.id].append(
                             (Roles(message.role), message.content)
