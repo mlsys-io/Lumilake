@@ -23,11 +23,10 @@ def _graph(
 ) -> Graph:
     template = template.replace("\n", "\\n")
     doc = (
-        f"name: order\ninputs:\n  Stock: [NVDA]\nops:\n{ops}"
-        f'  - id: "Retrieve"\n    op: DataRetrievalOp\n    inputs: {inputs}\n'
-        f"    data_spec:\n      type: lumid\n      mode: sql\n{extra}"
-        f'      template: "{template}"\n      params:\n        - label: symbol\n'
-        f"          {param}\n"
+        f'name: order\ninputs:\n  Stock: [NVDA]\nops:\n{ops}  - id: "Retrieve"\n    op:'
+        f" DataRetrievalOp\n    inputs: {inputs}\n    data_spec:\n      type: lumid\n"
+        f'      mode: sql\n{extra}      template: "{template}"\n      params:\n'
+        f"        - label: symbol\n          {param}\n"
     )
     return Graph.from_json(parse_yaml_payload(doc)["order"]["graph"])
 
