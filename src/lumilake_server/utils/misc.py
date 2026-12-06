@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from lumilake_server.paths import DotPath
+
 _MISSING = object()
 
 
@@ -18,7 +20,7 @@ def _query_items(queries: Mapping) -> list[tuple[str, str]]:
 
 def _get_nested_value(data: Any, key: str) -> Any:
     current: Any = data
-    for part in key.split("."):
+    for part in DotPath(key).parts:
         if isinstance(current, Mapping) and part in current:
             current = current[part]
         else:

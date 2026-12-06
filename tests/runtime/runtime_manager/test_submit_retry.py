@@ -14,9 +14,9 @@ from flowmesh.models.workflows import (
     WorkflowSubmitTaskEntry,
 )
 
-import lumilake_server.runtime.runtime_manager as fm_mod
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.runtime.runtime_manager.conftest import task_info
+from tests.support.retry import record_sleep
 
 
 def _api_error(status_code: int) -> APIError:
@@ -94,16 +94,6 @@ def _install_fake(
     )
 
 
-def _record_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    delays: list[float] = []
-
-    async def _noop_sleep(delay: float) -> None:
-        delays.append(delay)
-
-    monkeypatch.setattr(fm_mod.asyncio, "sleep", _noop_sleep)
-    return delays
-
-
 @pytest.mark.asyncio
 async def test_submit_502_then_success_no_adoption(
     flowmesh_manager: FlowmeshRuntimeManager,
@@ -117,7 +107,7 @@ async def test_submit_502_then_success_no_adoption(
     )
     tasks = _FakeTasks({})
     _install_fake(monkeypatch, workflows, tasks)
-    delays = _record_sleep(monkeypatch)
+    delays = record_sleep(monkeypatch)
 
     result = await flowmesh_manager._submit_workflow("yaml", "sid-123")
     assert result == ("wf-2", ["t2"])
@@ -154,7 +144,7 @@ async def test_submit_502_adopts_earlier_workflow(
         }
     )
     _install_fake(monkeypatch, workflows, tasks)
-    delays = _record_sleep(monkeypatch)
+    delays = record_sleep(monkeypatch)
 
     result = await flowmesh_manager._submit_workflow("yaml", "sid-123")
     assert result == ("wf-mine", ["t-mine"])
@@ -172,7 +162,7 @@ async def test_submit_400_raises_immediately(
     workflows = _FakeWorkflows([_api_error(400)], [])
     tasks = _FakeTasks({})
     _install_fake(monkeypatch, workflows, tasks)
-    delays = _record_sleep(monkeypatch)
+    delays = record_sleep(monkeypatch)
 
     with pytest.raises(APIError) as excinfo:
         await flowmesh_manager._submit_workflow("yaml", "sid-123")

@@ -1,12 +1,12 @@
 from types import SimpleNamespace
 
 import pytest
-from support.runtime_server import make_runtime_op
-from support.worker_profiles import worker_profile
 
 from lumilake_hook import GpuDevice
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from tests.support.runtime_server import make_runtime_op
+from tests.support.worker_profiles import worker_profile
 
 _OP = make_runtime_op("n").model_copy(
     update={"model_spec": {"vllm": {"gpu_memory_utilization": 0.8}}}

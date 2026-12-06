@@ -5,6 +5,7 @@ position. Consumers in an earlier phase read the join by its op id, which is its
 node id, so only the join phase builds the step.
 """
 
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
@@ -180,7 +181,7 @@ def _planned(
         entry.flatten = True
     elif output.kind is OutputKind.ROW_LAMBDA:
         # A row step writes the typed value under ``value``.
-        entry.path = "value"
+        entry.path = paths.VALUE_FIELD.name
     else:
         entry.path = item_relative_path(output.path)
     plan.append(entry)

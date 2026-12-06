@@ -7,26 +7,17 @@ import pytest
 from lumilake.config import LumilakeConfig
 from lumilake_cli.core import http
 
-
-def _clear_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LUMILAKE_BASE_URL", raising=False)
-    monkeypatch.delenv("LUMILAKE_API_KEY", raising=False)
+pytestmark = pytest.mark.usefixtures("cleared_client_env")
 
 
-def test_resolve_falls_back_to_local_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_env_vars(monkeypatch)
+def test_resolve_falls_back_to_local_default(tmp_path: Path) -> None:
     missing = tmp_path / "missing.toml"
     base, source = http.resolve_base_url(missing)
     assert base == http.DEFAULT_LOCAL_BASE_URL
     assert source == "default"
 
 
-def test_resolve_reads_saved_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_env_vars(monkeypatch)
+def test_resolve_reads_saved_config(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     LumilakeConfig(base_url="http://stored:9000").save(path)
     base, source = http.resolve_base_url(path)
@@ -45,10 +36,7 @@ def test_resolve_prefers_env_over_config(
     assert source == "env"
 
 
-def test_resolve_recovers_from_corrupt_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_env_vars(monkeypatch)
+def test_resolve_recovers_from_corrupt_config(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text("not = valid toml = at all\n")
     base, source = http.resolve_base_url(path)

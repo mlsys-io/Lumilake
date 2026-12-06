@@ -11,6 +11,7 @@ external). It is an internal implementation detail, not a public extension point
 from collections.abc import Sequence
 from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops import (
     DataOp,
@@ -84,13 +85,17 @@ def fused_round_graph(
     for leaf_id in leaf_ids:
         leaf_ref = DataOp(data=[])
         leaf_ref.id = leaf_id
-        output = OutputOp(name=f"leaf_{leaf_id}", output=leaf_ref, path="items")
+        output = OutputOp(
+            name=f"leaf_{leaf_id}", output=leaf_ref, path=paths.ITEMS.as_dotted()
+        )
         output.id = f"output_{leaf_id}"
         leaf_outputs[output.id] = output.serialize()
     for export_id in export_ids:
         export_ref = DataOp(data=[])
         export_ref.id = export_id
-        output = OutputOp(name=f"export_{export_id}", output=export_ref, path="items")
+        output = OutputOp(
+            name=f"export_{export_id}", output=export_ref, path=paths.ITEMS.as_dotted()
+        )
         output.id = f"output_export_{export_id}"
         leaf_outputs[output.id] = output.serialize()
     for node_id, node in leaf_outputs.items():
@@ -149,7 +154,7 @@ def fused_round_graph(
     proposer.id = PROPOSER_NODE_ID
     ordered[PROPOSER_NODE_ID] = proposer.serialize()
 
-    output = OutputOp(name="plan", output=proposer, path="items.output")
+    output = OutputOp(name="plan", output=proposer, path=paths.WHOLE_OUTPUT.as_dotted())
     output.id = OUTPUT_NODE_ID
     ordered[OUTPUT_NODE_ID] = output.serialize()
     return ordered

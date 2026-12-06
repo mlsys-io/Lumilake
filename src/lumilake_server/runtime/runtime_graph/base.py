@@ -4,6 +4,7 @@ from typing import Any
 
 from lumilake import envs
 from lumilake.log import Logger, LogLevel, init_child_logger
+from lumilake_server import paths
 from lumilake_server.common import project_input_keys
 from lumilake_server.data_specs import (
     Column,
@@ -360,14 +361,15 @@ class _RuntimeGraphBuilderBase:
     ) -> list[str]:
         """Project a field path out of literal input values (JSON object
         strings) server-side, so an InputOp field ref binds a literal list."""
-        if path != "items.output" and not path.startswith("items.output."):
+        dotted = paths.DotPath(path)
+        if not dotted.is_relative_to(paths.WHOLE_OUTPUT):
             raise ValueError(
                 f"InputOp '{input_name}' field path must start with"
-                f" 'items.output', got '{path}'"
+                f" '{paths.WHOLE_OUTPUT}', got '{path}'"
             )
-        if path == "items.output":
+        if dotted == paths.WHOLE_OUTPUT:
             return list(values)
-        keys = path[len("items.output.") :].split(".")
+        keys = [str(part) for part in dotted.relative_to(paths.WHOLE_OUTPUT).parts]
         projected = project_input_keys(values, keys, path, input_name)
         return [
             value if isinstance(value, str) else json.dumps(value)

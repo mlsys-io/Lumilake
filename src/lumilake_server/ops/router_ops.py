@@ -24,6 +24,7 @@ from pydantic import (
 
 from lumilake_server.data_specs import PythonMode
 from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
 
 
@@ -125,7 +126,7 @@ class RouterSpec(BaseModel):
             return []
         if not isinstance(value, str) or not _PATH_RE.match(value):
             raise ValueError(f"must be a dotted field name, got {value!r}")
-        return value.split(".")
+        return list(DotPath(value).parts)
 
     @model_validator(mode="after")
     def _branches(self) -> Self:
