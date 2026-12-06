@@ -10,6 +10,7 @@ from pydantic import (
     field_validator,
 )
 
+from lumilake_server import paths
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
@@ -121,7 +122,7 @@ class HttpFetchOp(Op):
     def query(self) -> Op:
         return self.inputs[0]
 
-    result_path = "items.json"
+    result_path = paths.JSON_PATH.as_dotted()
 
     @property
     def row_source(self) -> Op:

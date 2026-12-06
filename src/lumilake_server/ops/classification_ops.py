@@ -3,6 +3,7 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
+from lumilake_server import paths
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
@@ -128,7 +129,7 @@ class ClassificationOp(Op):
     def candidates(self) -> Op:
         return self.inputs[1]
 
-    result_path = "items"
+    result_path = paths.ITEMS.as_dotted()
 
     @property
     def row_source(self) -> Op:

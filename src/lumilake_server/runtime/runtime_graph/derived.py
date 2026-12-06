@@ -2,6 +2,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
@@ -134,7 +135,7 @@ class _DerivedBuilder(_VisionBuilder):
             # step can expand it to one value per row.
             step = self._flatten_step(op_id, values)
             return (
-                ListData(items=f"${{{step.node_id}.value.items}}"),
+                ListData(items=f"${{{step.node_id}.{paths.VALUE_ITEMS}}}"),
                 [step.node_id],
                 [step],
             )
@@ -235,7 +236,7 @@ class _DerivedBuilder(_VisionBuilder):
                     dependencies=pairs_dependencies or None,
                 )
             )
-            data_spec = ListData(items=f"${{{pairs_node_id}.value.items}}")
+            data_spec = ListData(items=f"${{{pairs_node_id}.{paths.VALUE_ITEMS}}}")
             dependencies = [pairs_node_id]
 
         backend = op.spec.config.backend

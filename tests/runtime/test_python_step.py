@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from lumilake_server.ops import (
     serialize_fn,
 )
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.lambda_task_helpers import ExpandOnEmpty, ReduceOnFail
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
@@ -1529,7 +1531,7 @@ def test_regroup_rejects_output_count_mismatch(tmp_path: Path) -> None:
         )
 
 
-def _walk(value: Any, parts: list[str]) -> Any:
+def _walk(value: Any, parts: Sequence[str | int]) -> Any:
     for idx, part in enumerate(parts):
         if isinstance(value, dict) and part in value:
             value = value[part]
@@ -1574,14 +1576,14 @@ def test_retrieval_param_paths_resolve_against_python_result() -> None:
     # The whole-item read maps to the python step's textified output.
     assert whole["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA", "value": {"field": "x"}}]}}
-    assert _walk(result, whole["path"].split(".")) == ["NVDA"]
+    assert _walk(result, DotPath(whole["path"]).parts) == ["NVDA"]
 
 
 def _flowmesh_walk(value: Any, expr: str) -> Any:
     """Resolve ``expr`` against a result with FlowMesh's graph-template walker
     semantics: attribute access maps over lists of dicts and never JSON-decodes
     strings (a JSON string is opaque, so a field path into it fails)."""
-    parts = expr.split(".")
+    parts = DotPath(expr).parts
     for token in parts[1:]:
         if isinstance(value, dict) and token in value:
             value = value[token]

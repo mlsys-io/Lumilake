@@ -4,6 +4,7 @@ column."""
 import json
 from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.data_specs import ListData
 from lumilake_server.ops import DataOp, DataRetrievalOp, InputOp, LambdaOp, Op
 from lumilake_server.ops.join_ops import JoinOp
@@ -15,7 +16,6 @@ from lumilake_server.runtime.runtime_graph.lowering import (
     Phase,
     register,
 )
-from lumilake_server.runtime.runtime_graph.outputs import _WHOLE
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
@@ -85,7 +85,7 @@ class _MessagesBuilder(_DerivedBuilder):
             raise ValueError(
                 f"{consumer} reads '{node}', which compiles to no runtime node"
             )
-        path = output.read(column.path or _WHOLE, consumer)
+        path = output.read(column.path or paths.WHOLE_OUTPUT.as_dotted(), consumer)
         return (
             ListData(node=runtime_ids[-1], path=path),
             [runtime_ids[-1]],

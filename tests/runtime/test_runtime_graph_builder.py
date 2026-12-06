@@ -1,5 +1,6 @@
 import json
 import textwrap
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -36,6 +37,7 @@ from lumilake_server.ops import (
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.n8n import parse_n8n_payload
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
@@ -1630,9 +1632,8 @@ def test_embedding_op_consuming_list_lambda_uses_value_items_output(
     assert node.data_spec.model_dump(exclude_none=True)["node"] == explode.id
     assert node.data_spec.model_dump(exclude_none=True)["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA"}, {"output": "AAPL"}]}}
-    assert _walk(
-        result, node.data_spec.model_dump(exclude_none=True)["path"].split(".")
-    ) == [
+    emitted = node.data_spec.model_dump(exclude_none=True)["path"]
+    assert _walk(result, DotPath(emitted).parts) == [
         "NVDA",
         "AAPL",
     ]
@@ -2206,7 +2207,7 @@ def test_inlined_row_lambda_as_embedding_content_materializes() -> None:
     assert runtime_graph.nodes[shout.id].task_type == "python"
 
 
-def _walk(value: Any, parts: list[str]) -> Any:
+def _walk(value: Any, parts: Sequence[str | int]) -> Any:
     for idx, part in enumerate(parts):
         if isinstance(value, dict) and part in value:
             value = value[part]
@@ -2288,7 +2289,7 @@ def test_retrieval_param_reading_row_lambda_field_maps_to_value() -> None:
 
     # The emitted path must resolve against the python step's row wrapper.
     result = {"value": {"items": [{"output": "text", "value": {"field": "x"}}]}}
-    assert _walk(result, param["path"].split(".")) == ["x"]
+    assert _walk(result, DotPath(param["path"]).parts) == ["x"]
 
 
 def _grouped_column_values(

@@ -1,3 +1,4 @@
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     Column,
@@ -213,15 +214,16 @@ class _VisionBuilder(_RetrievalBuilder):
         image_node = embedding_data_spec.node
         image_path = embedding_data_spec.path
         assert image_node is not None and image_path is not None
-        if not image_path.startswith("items."):
+        image_dotted = paths.DotPath(image_path)
+        if not image_dotted.is_relative_to(paths.ITEMS):
             raise ValueError(
-                f"Per-row VLM '{llm_op_id}' image path '{image_path}' must"
-                " start with 'items.'"
+                f"Per-row VLM '{llm_op_id}' image path '{image_path}' must start with "
+                f"'{paths.ITEMS}.'"
             )
         image_entry = ColumnPlanEntry(
             kind=PlanKind.STAGE,
             node=image_node,
-            path=image_path[len("items.") :],
+            path=str(image_dotted.relative_to(paths.ITEMS)),
             label=batch_column.label,
             grouped=True,
         )
@@ -259,17 +261,22 @@ class _VisionBuilder(_RetrievalBuilder):
                     f" list-mode Lambda '{c.node}'; a flattened per-row VLM"
                     " cannot read a whole-column Lambda."
                 )
-            if c.path is None or not c.path.startswith("items."):
+            column_path = None if c.path is None else paths.DotPath(c.path)
+            if (
+                column_path is None
+                or not column_path.is_relative_to(paths.ITEMS)
+                or column_path == paths.ITEMS
+            ):
                 raise ValueError(
-                    f"Column '{c.label}' of consumer '{llm_op_id}' reads"
-                    f" '{c.path}' from '{c.node}'; only 'items.*' paths"
-                    " are supported in a flattened per-row VLM."
+                    f"Column '{c.label}' of consumer '{llm_op_id}' reads the value "
+                    f"'{c.path}' from '{c.node}', and a flattened per-row VLM reads "
+                    f"only '{paths.ITEMS}.*' paths."
                 )
             plan.append(
                 ColumnPlanEntry(
                     kind=PlanKind.STAGE,
                     node=c.node,
-                    path=c.path[len("items.") :],
+                    path=str(column_path.relative_to(paths.ITEMS)),
                     label=c.label,
                     grouped=isinstance(up, DataRetrievalOp),
                 )
@@ -301,11 +308,15 @@ class _VisionBuilder(_RetrievalBuilder):
         infer_template = GraphTemplate(
             name="format",
             columns=[
-                Column(label="prompt", node=flatten_id, path="value.items.output"),
+                Column(
+                    label="prompt",
+                    node=flatten_id,
+                    path=paths.VALUE_WHOLE_OUTPUT.as_dotted(),
+                ),
                 Column(
                     label=batch_column.label,
                     node=flatten_id,
-                    path="value.items.output",
+                    path=paths.VALUE_WHOLE_OUTPUT.as_dotted(),
                 ),
             ],
             options=TemplateOptions(format=FormatConfig(messages=infer_messages)),
@@ -386,7 +397,7 @@ class _VisionBuilder(_RetrievalBuilder):
 
         if isinstance(image_source_op, ImageGenerationOp):
             resolved_path = (
-                "items.image"
+                paths.ITEMS.image.as_dotted()
                 if llm_op.spec.image_path == "images"
                 else llm_op.spec.image_path
             )
