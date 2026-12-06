@@ -1,48 +1,70 @@
-from dataclasses import dataclass, field
 from typing import Any, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    ValidationError,
+    field_validator,
+)
 
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op
+from lumilake_server.ops.spec_validation import validate_fields
 
 MAX_RETRIES = 10
+MAX_CONCURRENCY = 8
 
 
-@dataclass
-class HttpFetchConfig:
+class HttpFetchConfig(BaseModel):
     """Bounded HTTP fetch settings for ``HttpFetchOp``."""
 
-    headers: dict[str, str] = field(default_factory=dict)
-    timeout_sec: float = 30.0
-    retries: int = 2
-    max_concurrency: int = 8
-    fail_open: bool = False
-    request_delay_sec: float = 0.0
+    model_config = ConfigDict(extra="forbid")
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.headers, dict) or not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in self.headers.items()
-        ):
-            raise ValueError("HttpFetchOp headers must be a string-to-string mapping")
-        if not isinstance(self.timeout_sec, int | float) or self.timeout_sec <= 0:
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeout_sec: StrictFloat | StrictInt = 30.0
+    retries: StrictInt = 2
+    max_concurrency: StrictInt = 8
+    fail_open: StrictBool = False
+    request_delay_sec: StrictFloat | StrictInt = 0.0
+
+    @field_validator("timeout_sec")
+    @classmethod
+    def _positive_timeout(
+        cls, value: StrictFloat | StrictInt
+    ) -> StrictFloat | StrictInt:
+        if value <= 0:
             raise ValueError("HttpFetchOp timeout_sec must be greater than zero")
-        if isinstance(self.retries, bool) or not isinstance(self.retries, int):
-            raise ValueError("HttpFetchOp retries must be an integer")
-        if not 0 <= self.retries <= MAX_RETRIES:
+        return value
+
+    @field_validator("retries")
+    @classmethod
+    def _retries_in_range(cls, value: int) -> int:
+        if not 0 <= value <= MAX_RETRIES:
             raise ValueError(f"HttpFetchOp retries must be between 0 and {MAX_RETRIES}")
-        if (
-            not isinstance(self.request_delay_sec, int | float)
-            or self.request_delay_sec < 0
-        ):
+        return value
+
+    @field_validator("max_concurrency")
+    @classmethod
+    def _concurrency_in_range(cls, value: int) -> int:
+        if not 1 <= value <= MAX_CONCURRENCY:
+            raise ValueError(
+                "HttpFetchOp max_concurrency must be between 1 and "
+                f"{MAX_CONCURRENCY}"
+            )
+        return value
+
+    @field_validator("request_delay_sec")
+    @classmethod
+    def _delay_non_negative(
+        cls, value: StrictFloat | StrictInt
+    ) -> StrictFloat | StrictInt:
+        if value < 0:
             raise ValueError("HttpFetchOp request_delay_sec must be non-negative")
-        if isinstance(self.max_concurrency, bool) or not isinstance(
-            self.max_concurrency, int
-        ):
-            raise ValueError("HttpFetchOp max_concurrency must be an integer")
-        if not 1 <= self.max_concurrency <= 8:
-            raise ValueError("HttpFetchOp max_concurrency must be between 1 and 8")
-        if not isinstance(self.fail_open, bool):
-            raise ValueError("HttpFetchOp fail_open must be a boolean")
+        return value
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -55,6 +77,32 @@ class HttpFetchConfig:
         }
 
 
+class HttpFetchSpec(BaseModel):
+    """One ``HttpFetchOp`` entry's declared request: its url template, method,
+    params and body, plus the fetch config."""
+
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+
+    url: str
+    method: str = "GET"
+    params: dict[str, Any] | None = None
+    body: dict[str, Any] | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+def build_http_fetch_spec(fields: dict[str, Any], where: str) -> HttpFetchSpec:
+    """Validate one `HttpFetchOp` entry, naming the op and field in the error."""
+    return validate_fields(HttpFetchSpec, fields, where)
+
+
+def _config_error(exc: ValidationError) -> str:
+    """One config field's message, without the model wrapper pydantic adds."""
+    error = exc.errors(include_url=False)[0]
+    message = error["msg"].removeprefix("Value error, ")
+    field = ".".join(str(part) for part in error["loc"])
+    return f"{field}: {message}" if field else message
+
+
 @Op.registry.register("HttpFetchOp")
 class HttpFetchOp(Op):
     """Fetch JSON over HTTP once per input row.
@@ -65,25 +113,24 @@ class HttpFetchOp(Op):
     returns one result row for each request.
     """
 
-    def __init__(
-        self,
-        url: str,
-        query: str | list[str] | Op,
-        config: HttpFetchConfig | None = None,
-        method: str = "GET",
-        params: dict[str, Any] | None = None,
-        body: dict[str, Any] | None = None,
-    ) -> None:
-        self.url = url.strip()
-        self.method = method.upper()
-        self.params = params
-        self.body = body
-        self.config = config or HttpFetchConfig()
-        validate_fetch_request(self.url, self.method, self.params, self.body)
+    spec: HttpFetchSpec
+
+    def __init__(self, query: str | list[str] | Op, spec: HttpFetchSpec) -> None:
+        try:
+            config = HttpFetchConfig(**spec.config)
+        except ValidationError as exc:
+            raise ValueError(f"HttpFetchOp config: {_config_error(exc)}") from exc
+        url = spec.url.strip()
+        method = spec.method.upper()
+        validate_fetch_request(url, method, spec.params, spec.body)
         query_op = (
             query if isinstance(query, Op) else DataOp(data=_as_query_list(query))
         )
         super().__init__([query_op])
+        self.spec = spec
+        self.config = config
+        self._url = url
+        self._method = method
 
     @property
     def query(self) -> Op:
@@ -96,28 +143,32 @@ class HttpFetchOp(Op):
         return self.query
 
     def _serialize(self) -> dict[str, Any]:
+        spec = self.spec
         payload: dict[str, Any] = {
-            "url": self.url,
-            "method": self.method,
+            "url": self._url,
+            "method": self._method,
             "query": self.query.id,
             "config": self.config.to_dict(),
         }
-        if self.params is not None:
-            payload["params"] = self.params
-        if self.body is not None:
-            payload["body"] = self.body
+        if spec.params is not None:
+            payload["params"] = spec.params
+        if spec.body is not None:
+            payload["body"] = spec.body
         return payload
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        return cls(
-            url=data["url"],
-            query=other_ops[data["query"]],
-            config=HttpFetchConfig(**data["config"]),
-            method=data["method"],
-            params=data.get("params"),
-            body=data.get("body"),
+        spec = build_http_fetch_spec(
+            {
+                "url": data["url"],
+                "method": data["method"],
+                "params": data.get("params"),
+                "body": data.get("body"),
+                "config": data["config"],
+            },
+            f"HttpFetchOp '{data['_id']}'",
         )
+        return cls(other_ops[data["query"]], spec)
 
 
 def _as_query_list(query: str | list[str]) -> list[str]:
@@ -173,4 +224,12 @@ def http_fetch(
     params: dict[str, Any] | None = None,
     body: dict[str, Any] | None = None,
 ) -> HttpFetchOp:
-    return HttpFetchOp(url, query, config, method, params, body)
+    """Fetch JSON over HTTP once per input row."""
+    spec = HttpFetchSpec(
+        url=url,
+        method=method,
+        params=params,
+        body=body,
+        config=(config or HttpFetchConfig()).to_dict(),
+    )
+    return HttpFetchOp(query, spec)

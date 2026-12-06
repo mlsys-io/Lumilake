@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     StrictInt,
     StrictStr,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -107,6 +108,10 @@ def validate_op_config(
         )
     try:
         config_cls(**config)
+    except ValidationError as exc:
+        error = exc.errors(include_url=False)[0]
+        message = error["msg"].removeprefix("Value error, ")
+        raise ValueError(f"{op_kind} '{entry_id}' {message}") from exc
     except ValueError as exc:
         detail = str(exc).removeprefix(f"{op_kind} ")
         raise ValueError(f"{op_kind} '{entry_id}' {detail}") from exc

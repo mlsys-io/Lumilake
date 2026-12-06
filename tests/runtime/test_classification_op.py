@@ -8,11 +8,11 @@ from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     ClassificationConfig,
-    ClassificationOp,
-    HttpFetchOp,
     OpMessage,
     PythonMode,
     as_output,
+    classify,
+    http_fetch,
     input_placeholder,
     lambda_op,
     llm_chat,
@@ -93,9 +93,7 @@ def test_classification_op_rejects_bad_literal_inputs(
     query: list[str], candidates: list[str], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        ClassificationOp(
-            query, candidates, config=ClassificationConfig(model="org/reranker")
-        )
+        classify(query, candidates, config=ClassificationConfig(model="org/reranker"))
 
 
 def test_classification_yaml_errors_name_the_op() -> None:
@@ -119,8 +117,8 @@ def test_mixed_derived_chain_builds_in_dependency_order() -> None:
     llm = llm_chat(
         [OpMessage(role="user", content=query)], config=GenerationConfig(model="org/m")
     )
-    fetch = HttpFetchOp("https://search.example/api?q={query}", llm)
-    classification = ClassificationOp(
+    fetch = http_fetch("https://search.example/api?q={query}", llm)
+    classification = classify(
         query,
         lambda_op([fetch], first_line),
         config=ClassificationConfig(model="org/reranker"),

@@ -15,10 +15,10 @@ from lumilake_server.data_specs import PythonData, build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     ClassificationConfig,
-    ClassificationOp,
-    HttpFetchOp,
     OpMessage,
     as_output,
+    classify,
+    http_fetch,
     input_placeholder,
     lambda_op,
     llm_chat,
@@ -126,7 +126,7 @@ def test_http_fetch_op_reads_its_upstream_result_path() -> None:
         },
         inputs=[stock],
     )
-    fetch = HttpFetchOp(url="http://fixture.test/search?q={query}", query=retrieval)
+    fetch = http_fetch(url="http://fixture.test/search?q={query}", query=retrieval)
     compiled = Graph.from_ops([as_output("candidates", fetch)]).compile(Stock=["NVDA"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     node = runtime_graph.nodes[fetch.id]
@@ -158,7 +158,7 @@ def test_fetch_flattens_a_grouped_upstream_to_one_query_per_row(
             [{"label": "prompt", "node": prompt.id, "path": ""}], "rowwise_columns"
         ),
     )
-    fetch = HttpFetchOp("http://fixture.test/search?q={query}", rowwise)
+    fetch = http_fetch("http://fixture.test/search?q={query}", rowwise)
     compiled = Graph.from_ops([as_output("candidates", fetch)]).compile(
         Prompt=["one", "two"]
     )
@@ -190,7 +190,7 @@ def test_chat_message_reads_a_fetch_column(api_mode: bool) -> None:
     """A chat whose message references a fetch binds the fetch node at its
     response path, and depends on it."""
     city = input_placeholder("City")
-    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    fetch = http_fetch("http://fixture.test/s?q={query}", city)
     chat = llm_chat(
         [OpMessage(role="user", content=fetch)],
         config=GenerationConfig(
@@ -215,7 +215,7 @@ def test_chat_message_reads_a_classification_column() -> None:
     """A chat reads a classification, another op the graph lowers, the same way."""
     prompt = input_placeholder("Prompt")
     candidates = input_placeholder("Candidates")
-    ranking = ClassificationOp(
+    ranking = classify(
         prompt, candidates, config=ClassificationConfig(model="org/reranker")
     )
     chat = llm_chat(
@@ -255,7 +255,7 @@ def test_chat_message_refuses_a_fetch_of_a_different_row_count() -> None:
     another multi-row input of a different length is refused."""
     city = input_placeholder("City")
     other = input_placeholder("Other")
-    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    fetch = http_fetch("http://fixture.test/s?q={query}", city)
     chat = llm_chat(
         [OpMessage(role="user", content=fetch), OpMessage(role="user", content=other)],
         config=GenerationConfig(model="org/llm"),
@@ -272,7 +272,7 @@ def test_chat_message_refuses_an_output_op() -> None:
     """An op with no lowering cannot be read as a message column, and the
     refusal names the op's type."""
     city = input_placeholder("City")
-    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    fetch = http_fetch("http://fixture.test/s?q={query}", city)
     geo = as_output("geo", fetch)
     chat = llm_chat(
         [OpMessage(role="user", content=geo)],

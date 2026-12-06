@@ -152,8 +152,8 @@ class _DerivedBuilder(_VisionBuilder):
         op_id = op.id
         data_spec, dependencies, extra_ops = self._fetch_data_spec(op_id, op.query, ctx)
         api_spec: dict[str, Any] = {
-            "method": op.method,
-            "url": op.url.replace("{query}", "{{prompt}}"),
+            "method": op.spec.method.upper(),
+            "url": op.spec.url.strip().replace("{query}", "{{prompt}}"),
             "headers": op.config.headers,
             "timeout_sec": op.config.timeout_sec,
             "retries": op.config.retries,
@@ -166,10 +166,10 @@ class _DerivedBuilder(_VisionBuilder):
                 "fail_open": op.config.fail_open,
             },
         }
-        if op.params is not None:
-            api_spec["params"] = _replace_query_placeholder(op.params)
-        if op.body is not None:
-            api_spec["json"] = _replace_query_placeholder(op.body)
+        if op.spec.params is not None:
+            api_spec["params"] = _replace_query_placeholder(op.spec.params)
+        if op.spec.body is not None:
+            api_spec["json"] = _replace_query_placeholder(op.spec.body)
         node = self._create_runtime_op(
             name=op_id,
             task_type="api",
@@ -238,13 +238,13 @@ class _DerivedBuilder(_VisionBuilder):
             data_spec = ListData(items=f"${{{pairs_node_id}.value.items}}")
             dependencies = [pairs_node_id]
 
-        backend = op.config.backend
+        backend = op.spec.config.backend
         backend_config = (
-            {"convert": "classify", **op.config.vllm}
+            {"convert": "classify", **op.spec.config.vllm}
             if backend == "vllm"
             else {"device_map": "auto"}
         )
-        model_config = GenerationConfig(model=op.config.model, api=None)
+        model_config = GenerationConfig(model=op.spec.config.model, api=None)
         node = self._create_runtime_op(
             name=op_id,
             task_type="classification",
@@ -252,7 +252,7 @@ class _DerivedBuilder(_VisionBuilder):
             model_spec=self._build_model_spec(model_config, backend, backend_config),
             inference_spec={},
             backend=backend,
-            model=op.config.model,
+            model=op.spec.config.model,
             dependencies=dependencies or None,
             source_op=op,
         )
