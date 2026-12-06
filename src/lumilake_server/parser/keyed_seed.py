@@ -1,6 +1,7 @@
 """Deriving a per-row seed from a row key, through a generated row LambdaOp."""
 
 import ast
+import hashlib
 import inspect
 import json
 from functools import cache
@@ -37,6 +38,19 @@ INPUT_OP = "InputOp"
 
 _SEED_FORM: TypeAdapter[NodeRead | KeySeed] = TypeAdapter(NodeRead | KeySeed)
 """A seed in either form: a column read, or a key that derives it per row."""
+
+
+def keyed_seed(
+    job_seed: int, template_id: str, round_number: int | None, key: Any
+) -> int:
+    """The seed the generated row function draws for one ``(op, round, key)``."""
+    payload = json.dumps(
+        [job_seed, template_id, round_number, key],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % SEED_MODULUS
 
 
 def read_key_seed(op_id: str, op_kind: str, field: str, entry: Any) -> KeySeed:

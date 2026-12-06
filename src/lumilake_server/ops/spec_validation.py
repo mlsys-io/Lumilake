@@ -2,8 +2,24 @@
 
 from typing import Any
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, StrictStr, TypeAdapter, ValidationError
 from pydantic_core import ErrorDetails
+
+
+class OpEntryHead(BaseModel):
+    """The fields every user op entry shares, read before its op's own model."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: StrictStr | None = None
+    op: StrictStr | None = None
+
+
+def read_entry_head(entry: Any, where: str = "op entry") -> OpEntryHead | None:
+    """One op entry's shared fields, or None when the entry is not a mapping."""
+    if not isinstance(entry, dict):
+        return None
+    return validate_fields(OpEntryHead, entry, where)
 
 
 def _format(errors: list[ErrorDetails], names: dict[str, str] | None) -> str:

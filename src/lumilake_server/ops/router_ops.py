@@ -23,7 +23,7 @@ from pydantic import (
 )
 
 from lumilake_server.data_specs import PythonMode
-from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.ops.spec_validation import read_entry_head, validate_fields
 from lumilake_server.paths import DotPath
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
 
@@ -111,7 +111,7 @@ class RouterSpec(BaseModel):
     rules: list[RouterRuleSpec]
     error_branch: StrictBool = False
 
-    @field_validator("id", "default_branch")
+    @field_validator("default_branch")
     @classmethod
     def _name(cls, value: str) -> str:
         if not _NAME_RE.match(value):
@@ -217,18 +217,22 @@ def branch_lambda_code(router: RouterSpec, branch: str) -> str:
 
 
 def expand_routers(
-    ops: list[dict[str, Any]],
+    ops: list[dict[str, Any]], copied: frozenset[str] = frozenset()
 ) -> tuple[list[dict[str, Any]], frozenset[str]]:
-    """Expand each router into per-branch lambdas; return the ops and cleared ids."""
+    """Expand each router into per-branch lambdas; ``copied`` ids may be dotted."""
     expanded: list[dict[str, Any]] = []
     cleared: set[str] = set()
     for entry in ops:
-        if not isinstance(entry, dict) or entry.get("op") != ROUTER_OP:
+        head = read_entry_head(entry)
+        if head is None or head.op != ROUTER_OP:
             expanded.append(entry)
             continue
-        router = validate_fields(
-            RouterSpec, entry, f"RouterOp '{entry.get('id', '?')}'"
-        )
+        router = validate_fields(RouterSpec, entry, f"RouterOp '{head.id or '?'}'")
+        if router.id not in copied and not _NAME_RE.match(router.id):
+            raise ValueError(
+                f"RouterOp '{router.id}' id: must be letters, digits or underscores,"
+                f" got {router.id!r}"
+            )
         for branch in router.branches:
             expanded.append(
                 {
