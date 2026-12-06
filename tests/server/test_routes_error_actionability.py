@@ -9,6 +9,7 @@ Exercises:
 """
 
 import datetime as dt
+import json
 import logging
 from typing import Any
 from unittest.mock import Mock
@@ -21,12 +22,14 @@ import lumilake_server.utils.job_storage as job_storage_module
 from lumilake.log import trace_id_var
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.parser import YamlParseError, parse_yaml_payload
+from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER, N8N_CODE_NODE
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_graphs import StubCompiledServer
 
 pytestmark = [
     pytest.mark.usefixtures("reset_hooks"),
@@ -34,15 +37,12 @@ pytestmark = [
 ]
 
 
-class _FakeRuntimeServer:
+class _FakeRuntimeServer(StubCompiledServer):
     is_started = True
 
     def __init__(self) -> None:
         self.cancel_calls: list[str] = []
-        self._runtime_builder = Mock()
-
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
+        self.runtime_manager = Mock()
 
     async def execute(
         self,
@@ -99,6 +99,15 @@ def app(job_routes: Any) -> FastAPI:
     app.add_middleware(TraceIdMiddleware)
     app.include_router(job_routes.router)
     return app
+
+
+def _n8n_code_workflow() -> dict[str, Any]:
+    """The smallest n8n workflow: a chat trigger feeding a code node."""
+    code = {"parameters": {"pythonCode": "return 'hi'"}, "type": N8N_CODE_NODE}
+    nodes = [{"parameters": {}, "type": N8N_CHAT_TRIGGER}, {**code, "name": "Code"}]
+    nodes[0]["name"] = "Input"
+    edges = {"Input": {"main": [[{"node": "Code", "type": "main", "index": 0}]]}}
+    return {"nodes": nodes, "connections": edges}
 
 
 def _submit_body(**overrides: Any) -> dict[str, Any]:
@@ -200,6 +209,163 @@ async def test_unsupported_workflow_format_returns_422(app: FastAPI) -> None:
             },
         )
     assert resp.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_submitted_n8n_workflow_records_the_default_seed(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """An n8n submission names no seed, so the job records the default one."""
+    body = _submit_body()
+    body["data"][0]["workflow"] = json.dumps(_n8n_code_workflow())
+    body["data"][0]["inputs"] = {"Input": ["hello"]}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={
+                "Authorization": "Bearer token",
+                "Workflow-Format": "n8n",
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    record = job_routes.jobs[resp.json()["data"]["job_id"]]
+    assert record.seed == 0
+
+
+@pytest.mark.anyio
+async def test_native_key_form_is_refused_with_422_naming_the_op(
+    app: FastAPI,
+) -> None:
+    """A native key form that does not fit its chat op, or a malformed seed, is
+    refused naming the op."""
+    cases = {"_op": "DataOp", "_inputs": [], "_max_iter": None, "data": ["{}"]}
+    chat = {
+        "_op": "LLMChatOp",
+        "_inputs": ["cases"],
+        "_max_iter": None,
+        "config": {"model": "m"},
+        "messages": "msg",
+        "rowwise_seed": {"key": {"node": "cases", "path": "items.output.k"}},
+    }
+    body = _submit_body()
+    body["data"][0]["inputs"] = {"q": ["x"]}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for graph, match in [
+            ({"graph": {"chat": chat, "cases": cases}}, "LLMChatOp 'chat'"),
+            (
+                {"graph": {"cases": cases}, "seed": "7"},
+                "seed: Input should be a valid integer",
+            ),
+        ]:
+            body["data"][0]["workflow"] = json.dumps(graph)
+            resp = await client.post(
+                "/jobs", json=body, headers={"Authorization": "Bearer token"}
+            )
+            assert resp.status_code == 422
+            assert match in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_submit_refuses_a_repeated_key_over_the_whole_input(
+    app: FastAPI,
+) -> None:
+    """A key column that repeats a key across two inputs is refused at submit,
+    naming both rows, before slicing would hide the repeat in one slice."""
+    workflow = {
+        "seed": 7,
+        "ops": [
+            {
+                "id": "Answer",
+                "op": "LLMChatOp",
+                "inputs": ["Cases"],
+                "config": {"model": "m"},
+                "messages": [{"role": "user", "content": "placeholder"}],
+                "rowwise_template": "{question}",
+                "rowwise_columns": [{"label": "question", "node": "Cases"}],
+                "rowwise_seed": {
+                    "key": {"node": "Cases", "path": "items.output.case_id"}
+                },
+            }
+        ],
+    }
+    body = _submit_body()
+    body["data"][0]["workflow"] = json.dumps(workflow)
+    body["data"][0]["input_batch_size"] = 1
+    body["data"][0]["inputs"] = {
+        "Cases": [
+            json.dumps({"case_id": "c1", "question": "q1"}),
+            json.dumps({"case_id": "c2", "question": "q2"}),
+            json.dumps({"case_id": "c1", "question": "q3"}),
+        ]
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={
+                "Authorization": "Bearer token",
+                "Workflow-Format": "yaml",
+            },
+        )
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert "rows 0 and 2" in detail and "LLMChatOp 'Answer'" in detail
+
+
+@pytest.mark.anyio
+async def test_native_submit_refuses_a_repeated_key_over_the_whole_input(
+    app: FastAPI,
+) -> None:
+    """A native graph's key column that repeats a key across rows is refused at
+    submit, before slicing would hide the repeat in one slice."""
+    graph = {
+        "graph": {
+            "cases": {
+                "_id": "cases",
+                "_op": "InputOp",
+                "_max_iter": None,
+                "_inputs": [],
+                "name": "Cases",
+            },
+            "Answer": {
+                "_id": "Answer",
+                "_op": "LLMChatOp",
+                "_max_iter": None,
+                "_inputs": ["cases"],
+                "config": {"model": "m"},
+                "messages": [{"role": "user", "content": "placeholder"}],
+                "rowwise_template": "{question}",
+                "rowwise_columns": [{"label": "question", "node": "cases"}],
+                "rowwise_seed": {
+                    "key": {"node": "cases", "path": "items.output.case_id"}
+                },
+            },
+        }
+    }
+    body = _submit_body()
+    body["data"][0]["workflow"] = json.dumps(graph)
+    body["data"][0]["input_batch_size"] = 1
+    body["data"][0]["inputs"] = {
+        "Cases": [
+            json.dumps({"case_id": "c1", "question": "q1"}),
+            json.dumps({"case_id": "c2", "question": "q2"}),
+            json.dumps({"case_id": "c1", "question": "q3"}),
+        ]
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "native"},
+        )
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert "rows 0 and 2" in detail and "LLMChatOp 'Answer'" in detail
 
 
 @pytest.mark.anyio

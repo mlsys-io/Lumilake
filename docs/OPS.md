@@ -215,7 +215,7 @@ This guarantee holds per FlowMesh workflow request, not per job. A job's input r
 
 A local `LLMChatOp` with a `rowwise_template` runs one generation per input row. When it is the workflow output, its per-row results are returned as one output value per input row (FlowMesh groups them back into one item per table internally; the runtime flattens that back to per-row values at aggregation).
 
-An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{node, path}` shape as a rowwise column and must resolve to one integer (or null) per row; the runtime passes the column to FlowMesh as `spec.data.seeds`, so each row's generation carries its own seed on a vLLM worker. A null entry keeps the op's own `seed` for that row. `rowwise_seed` requires `rowwise_template`, is rejected with `num_beams > 1` and in API mode, and its producer must emit one integer per row: a `LambdaOp`, a local per-row `LLMChatOp` with `structural_outputs` that holds an integer field, or a literal input. A retrieval, an API LLM, or any op that groups rows emits one list per group instead, a completion op emits text, and a chat op without `structural_outputs` emits text, so all of them are refused at build time. The seed's producer must be listed in the op's `inputs:`; a literal input's values are inlined as the seed list and take no `path`.
+An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{node, path}` shape as a rowwise column and must resolve to one integer (or null) per row; the runtime passes the column to FlowMesh as `spec.data.seeds`, so each row's generation carries its own seed on a vLLM worker. A per-row seed needs a FlowMesh vLLM worker from v0.1.15-rc.1 on; an older worker ignores `spec.data.seeds`, and every row keeps the op's own `seed`. A null entry keeps the op's own `seed` for that row. `rowwise_seed` requires `rowwise_template`, is rejected with `num_beams > 1` and in API mode, and its producer must emit one integer per row: a `LambdaOp`, a local per-row `LLMChatOp` with `structural_outputs` that holds an integer field, or a literal input. A retrieval, an API LLM, or any op that groups rows emits one list per group instead, a completion op emits text, and a chat op without `structural_outputs` emits text, so all of them are refused at build time. The seed's producer must be listed in the op's `inputs:`; a literal input's values are inlined as the seed list and take no `path`.
 
 ```yaml
 - id: Answer
@@ -226,6 +226,24 @@ An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{no
   rowwise_columns:
     - {label: prompt, node: Prompts, path: items.output.prompt}
   rowwise_seed: {node: Seeds, path: items.output.seed}
+```
+
+`rowwise_seed` also takes a key form, `{key: {node, path}}`, which derives each row's seed from its key: the first 8 bytes of SHA-256 over `[seed, op id, round, key]` as canonical JSON, reduced mod 2^31. The job's top-level `seed` (default 0), the op id as written and the dynamic round number are the other inputs, so two rows with the same key draw the same seed. The path names dict fields only, and a key read under it keeps its JSON type, so `"123"` and `123` differ; a key that is the whole cell is read as its text, so an object or array cell is parsed back and a null one is the text `null`, which draws like any other string. The parser generates a row-mode `LambdaOp` whose id a user op cannot hold. The key form needs `rowwise_template`, takes no other `rowwise_seed` field beside `key` and the optional `pairing`, and fails the job naming the op and row on a missing key.
+
+Two rows of one op that carry the same key draw the same seed, so the key form refuses a repeat, naming the op and both row indices; add `pairing: shared` to the key form to allow it. At submit the check covers a key column the submission can see in full, over the whole input set before the job is split into slices. A dynamic round checks its own key columns the same way when it is built, over the run input and the values it forwards. The generated seed step repeats the check over the rows one task sees, so a column an upstream op produces still fails when that task holds the repeating rows.
+
+The round is the round a subgraph runs in, counted from one; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing. An op that draws `n > 1` samples in its one seeded request draws all n from that request, so the set is reproducible while the individual samples are not separately addressable.
+
+```yaml
+- id: Answer
+  op: LLMChatOp
+  inputs:
+    - Cases
+  rowwise_template: "{question}"
+  rowwise_seed:
+    key:
+      node: Cases
+      path: items.output.case_id
 ```
 
 When every upstream column a per-row chat reads is empty, FlowMesh completes the task with an empty result without dispatching a worker.
@@ -329,6 +347,27 @@ ops:
           return sorted(rows, key=lambda r: -r[0]["score"])[:3]
 ```
 
+#### Keyed seed
+
+A `row` or `expand` `LambdaOp` takes an optional keyed `seed`, shaped and checked like a chat op's `rowwise_seed` key form. The seed reaches the function as a second argument, so it can draw from `random.Random(seed)`; a function without `seed` keeps its one-argument signature, and a seeded one must accept exactly two. The key's node must be listed in `inputs:`. `list`, `aligned` and `reduce` modes take no `seed`.
+
+```yaml
+ops:
+  - id: Sample
+    op: LambdaOp
+    inputs:
+      - Cases
+    fn_name: sample
+    code: |
+      def sample(row, seed):
+          rng = random.Random(seed)
+          return rng.choice(["positive", "negative"])
+    seed:
+      key:
+        node: Cases
+        path: items.output.case_id
+```
+
 #### Where the function runs
 
 - **Standalone `python` task**: every Lambda except the inlined case below, and always a Lambda with an `image` or `gpu`. The code runs in its own container, without network access, as an unprivileged user, on a CPU worker that advertises the `python` task type (a Docker-backed worker on a FlowMesh version that supports it), or, when the op sets `gpu`, on a GPU worker that advertises it. While every such worker is busy the batch waits; with none in the cluster the schedule fails before dispatch. The code may import any module the image provides (the default image has the standard library, numpy and pandas); relative imports are refused at submit. A raised exception fails the job naming the step, for example `Output task <id> failed (node <op>): python task failed: ValueError: ...`.
@@ -422,7 +461,7 @@ ops:
 A record that fails becomes a marker instead of an error, so one bad row costs neither its siblings nor the job. A failed record's value is the object `{"_fail": {"op": "<op id>", "reason": "<text>"}}` and nothing else; an ok record has no `_fail` key. A failed record keeps its position, so parallel columns stay aligned.
 
 - `ParseOp` emits the marker for a row it cannot parse; the reason names what went wrong, such as `no JSON object`, `missing key 'eligibility'` or `pattern did not match`.
-- A row `LambdaOp` does not call the function for a row with a marked cell; it emits the first such marker for that row. An aligned `LambdaOp` calls the function on the live columns and merges the marked rows back by position. A list `LambdaOp` receives markers as ordinary values, so a whole-list function sees every row and passes them on.
+- A row `LambdaOp` does not call the function for a row with a marked cell; it emits the first such marker for that row. An aligned `LambdaOp` calls the function on the live columns and merges the marked rows back by position. A list `LambdaOp` receives markers as ordinary values, so a whole-list function sees every row and passes them on. A seeded row or expand `LambdaOp` draws no seed for a marked row, so a seed step that passes the marker on in that row's seed cell leaves the row marked instead of failing the task.
 - An expand `LambdaOp` emits one tombstone item carrying the marker for a marked parent, and a parent that expands to no children emits its own marker under `on_empty: fail`.
 - A reduce `LambdaOp` reads each row's key first: a marked row whose key reads joins its group, and `on_fail` decides that group. A row whose key cannot be read is its own group and emits its marker. See [`LambdaOp`](#lambdaop).
 - A `JoinOp` keeps one output row per first-input row, in order: a marked first-input row is that row's marker, and a marked further input or attach row turns its key's output into the marker. No other row is affected. Its `on_missing: fail_row` marks the rows an attach source lacks, and under `how: left` or `full` the rows a further input lacks, and an attach length mismatch fails the job under either policy. See [`JoinOp`](#joinop).

@@ -126,6 +126,13 @@ class OpOutput:
             return (paths.VALUE_FIELD + dotted).as_dotted()
         raise ValueError(self._unreadable_message(declared, consumer))
 
+    def read_value(self, declared: str, consumer: str) -> str:
+        """``read`` for a consumer that needs the value unchanged."""
+        full = self.read(declared, consumer)
+        if self.kind is OutputKind.ROW_LAMBDA and full == self.path:
+            return (paths.DotPath(self.path).parent + paths.VALUE_FIELD).as_dotted()
+        return full
+
     def _unreadable_message(self, declared: str, consumer: str) -> str:
         head = f"{consumer} reads '{declared}' from"
         if self.kind is OutputKind.FLATTENED:

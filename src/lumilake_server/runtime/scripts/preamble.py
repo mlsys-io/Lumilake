@@ -16,6 +16,7 @@ _decoded_rows = _RUNTIME._decoded_rows
 failure_of = _RUNTIME.failure_of
 carried_marker = _RUNTIME.carried_marker
 reject_reserved_key = _RUNTIME.reject_reserved_key
+_raw_seed = _RUNTIME._raw_seed
 materialize = _RUNTIME.materialize
 parse_row = _RUNTIME.parse_row
 fail_marker = _RUNTIME.fail_marker
