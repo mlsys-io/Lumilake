@@ -20,7 +20,8 @@ from lumilake_server.routes.jobs import _run_job
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
-from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
+
+pytestmark = pytest.mark.usefixtures("anyio_backend")
 
 
 def _make_record(job_id: str) -> JobRecord:

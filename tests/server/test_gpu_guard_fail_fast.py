@@ -22,11 +22,13 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
-from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
 from tests.support.runtime_graphs import StubCompiledServer
 from tests.support.workflows import compile_all
 
-pytestmark = pytest.mark.usefixtures("reset_hooks")
+pytestmark = [
+    pytest.mark.usefixtures("reset_hooks"),
+    pytest.mark.usefixtures("anyio_backend"),
+]
 
 
 class _PreviewResult:

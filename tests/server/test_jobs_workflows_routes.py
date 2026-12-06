@@ -24,9 +24,11 @@ from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.schemas.progress import ProgressStep, RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
-from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
 
-pytestmark = pytest.mark.usefixtures("reset_hooks")
+pytestmark = [
+    pytest.mark.usefixtures("reset_hooks"),
+    pytest.mark.usefixtures("anyio_backend"),
+]
 
 
 class _FakeWorkflow:

@@ -576,8 +576,12 @@ def test_yaml_inlined_step_runs_the_op_wrapped(
 
 
 def test_an_sdk_callable_is_validated_before_wrapping() -> None:
-    sdk = lambda inputs: str(inputs[0]).lower()  # noqa: E731
-    assert lambda_runtime.callable_source(sdk, "f(lambda a: a)") == "lambda a: a"
+    assert (
+        lambda_runtime.callable_source(
+            lambda inputs: str(inputs[0]).lower(), "f(lambda a: a)"
+        )
+        == "lambda a: a"
+    )
     code = lambda_runtime.callable_source(_sdk_imports, inspect.getsource(_sdk_imports))
     with pytest.raises(ValueError, match="imports 'math'"):
         lambda_runtime.validate_inline_source(code, _sdk_imports.__name__)

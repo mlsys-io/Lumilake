@@ -14,8 +14,8 @@ def test_closure_with_mixed_quotes_does_not_break_repr_substitution() -> None:
     payload = {"k": '"SoundOfTexture\' on a Prayer" is a song title'}
     op = LambdaOp(inputs=[["x"]], fn=_make_fn(payload))
     assert "SoundOfTexture" in op.code
-    ns: dict = {}
-    exec(textwrap.dedent(op.code), ns)  # noqa: S102
+    ns: dict[str, object] = {}
+    exec(textwrap.dedent(op.code), ns)
     assert "fn" in ns
 
 
