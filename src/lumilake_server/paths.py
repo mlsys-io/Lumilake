@@ -27,8 +27,7 @@ def _parse(text: str) -> tuple[str | int, ...]:
         name, index = match.groups()
         if not name:
             raise ValueError(f"malformed path segment {segment!r} in {text!r}")
-        if name:
-            parts.append(name)
+        parts.append(name)
         if index is not None:
             parts.append(int(index))
     return tuple(parts)
@@ -62,13 +61,6 @@ class DotPath:
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(f"{type(self).__name__} is immutable")
-
-    def __int__(self) -> int:
-        """The one index a single-part path holds."""
-        (part,) = self.parts
-        if not isinstance(part, int):
-            raise TypeError(f"{self!r} holds no single index")
-        return part
 
     def as_dotted(self) -> str:
         """The wire spelling: components joined by ``.``, an index in brackets."""
