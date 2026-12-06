@@ -100,6 +100,16 @@ class LLMChatSpec(RowwiseChatSpec):
     rowwise_seed: NodeRead | None = None
     condition: dict[str, str] | None = None
 
+    @field_validator("rowwise_seed", mode="before")
+    @classmethod
+    def _seed_reads_the_whole_output(cls, value: Any) -> Any:
+        """A null seed path reads the producer's whole output."""
+        if isinstance(value, dict):
+            return {
+                key: item for key, item in value.items() if key in ("node", "path")
+            } | {"path": value.get("path") or ""}
+        return value
+
     @model_validator(mode="after")
     def _seed_fits_a_rowwise_chat(self) -> Self:
         """A per-row seed column ref only fits a rowwise chat op on a backend

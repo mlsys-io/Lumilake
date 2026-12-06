@@ -154,22 +154,10 @@ class DataSpecModel(BaseModel):
 
 
 class NodeRead(DataSpecModel):
-    """An upstream node read at a path.
-
-    A serialized seed also carries keys this model does not use, and a null
-    path reads the producer's whole output, so a payload normalizes into the
-    two fields the op reads.
-    """
-
-    model_config = ConfigDict(extra="ignore")
+    """An upstream node read at a path."""
 
     node: str
     path: str = ""
-
-    @field_validator("path", mode="before")
-    @classmethod
-    def _null_path_reads_the_whole_output(cls, value: Any) -> Any:
-        return "" if value is None else value
 
 
 class RefTableEntry(NodeRead):
