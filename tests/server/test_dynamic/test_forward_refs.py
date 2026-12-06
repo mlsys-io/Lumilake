@@ -8,12 +8,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from lumilake_server.data_specs import (
-    ExpandOnEmpty,
-    PythonData,
-    PythonMode,
-    ReduceOnFail,
-)
+from lumilake_server.data_specs import PythonData, PythonMode
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
     SubgraphPlan,
@@ -601,8 +596,8 @@ def test_forward_grouped_list_materializer_parses_through_yaml_parser(
         d.fn_name,
         d.code,
         d.plan,
-        d.on_fail or ReduceOnFail.FAIL_GROUP,
-        d.on_empty or ExpandOnEmpty.DROP,
+        d.on_fail,
+        d.on_empty,
         d.mode,
     )
     namespace: dict[str, Any] = {}

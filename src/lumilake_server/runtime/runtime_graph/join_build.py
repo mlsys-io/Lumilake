@@ -18,7 +18,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops import DataOp, InputOp, LambdaOp, Op
 from lumilake_server.ops.embedding_ops import EmbeddingOp
 from lumilake_server.ops.join_ops import JoinOp
-from lumilake_server.ops.llm_ops import LLMChatOp, LLMCompletionOp, LLMVisionOp
+from lumilake_server.ops.llm_ops import LLMCompletionOp, RowwiseChatOp
 from lumilake_server.ops.util_ops import FormatOp
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
@@ -35,7 +35,7 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
     """The inputs ``op`` emits one output row per, one candidate where one is named."""
     graph = ctx.graph_dict
     if isinstance(op, LambdaOp):
-        if op.mode not in (PythonMode.ROW, PythonMode.ALIGNED):
+        if op.spec.mode not in (PythonMode.ROW, PythonMode.ALIGNED):
             # A whole-result mode may filter, reorder or expand rows.
             return []
         return _drop_broadcasts(_non_literal(op), ctx)
@@ -43,13 +43,13 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
         return _drop_broadcasts(_non_literal(op), ctx)
     if isinstance(op, (LLMCompletionOp, EmbeddingOp)):
         return _drop_broadcasts([op.inputs[0]], ctx)
-    if isinstance(op, (LLMChatOp, LLMVisionOp)):
-        if op.rowwise_messages is not None:
+    if isinstance(op, RowwiseChatOp):
+        if op.spec.reads_whole_conversations:
             return op.inputs[1:2]
-        if op.rowwise_columns:
+        if op.spec.rowwise_columns:
             nodes = {
                 column.node
-                for column in op.rowwise_columns
+                for column in op.spec.rowwise_columns
                 if isinstance(column, NodeColumn)
             }
             if len(nodes) > 1:
@@ -140,12 +140,12 @@ def build_join_step(
             plan=plan,
             join=JoinDescription(
                 node=op.id,
-                by=op.by,
+                by=op.spec.by,
                 inputs=columns,
                 attach=attach,
-                how=op.how,
-                require_match=op.require_match,
-                on_missing=op.on_missing,
+                how=op.spec.how,
+                require_match=op.spec.require_match,
+                on_missing=op.spec.on_missing,
             ),
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
         ),

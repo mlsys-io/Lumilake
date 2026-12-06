@@ -32,7 +32,11 @@ from lumilake_server.ops import (
     Op,
     ParseOp,
 )
-from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY, failure_of
+from lumilake_server.runtime.lambda_task_helpers import (
+    FAIL_KEY,
+    ParseOnFail,
+    failure_of,
+)
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
@@ -60,21 +64,21 @@ def _carries_markers(
 ) -> bool:
     """Whether an op's output can hold a failed-record marker."""
     if op.id not in cache:
-        if isinstance(op, ParseOp) and op.emits_markers:
+        if isinstance(op, ParseOp) and op.spec.on_fail is ParseOnFail.MARKER:
             cache[op.id] = True
         elif (
             isinstance(op, LambdaOp)
-            and op.mode is PythonMode.EXPAND
-            and op.on_empty is ExpandOnEmpty.FAIL
+            and op.spec.mode is PythonMode.EXPAND
+            and op.spec.on_empty is ExpandOnEmpty.FAIL
         ):
             # An expand that fails an empty parent is a marker source whatever it reads;
             # a drop-mode expand falls through and passes its parent's markers on.
             cache[op.id] = True
         elif isinstance(op, InputOp):
             cache[op.id] = any(
-                _holds_marker(value) for value in inputs_dict.get(op.name, [])
+                _holds_marker(value) for value in inputs_dict.get(op.spec.name, [])
             )
-        elif isinstance(op, LambdaOp) and op.clears_markers:
+        elif isinstance(op, LambdaOp) and op.spec.clears_markers:
             cache[op.id] = False
         else:
             cache[op.id] = any(
@@ -310,7 +314,7 @@ class _RuntimeGraphBuilderBase:
         node_ref = column.node
         path = column.path or ""
         if isinstance(upstream, InputOp):
-            values = inputs_dict.get(upstream.name)
+            values = inputs_dict.get(upstream.spec.name)
             if values is None:
                 raise ValueError(
                     f"Column '{label}' of consumer '{consumer_id}' references"
@@ -339,7 +343,7 @@ class _RuntimeGraphBuilderBase:
                     f" '{node_ref}' with drill path {column.path!r}; a DataOp-derived"
                     " column carries the op's values whole, so it takes no path."
                 )
-            return Column(label=label, data=ListData(items=upstream.data.copy()))
+            return Column(label=label, data=ListData(items=upstream.spec.data.copy()))
         if upstream is not None:
             path = self._op_output(upstream).read(
                 path, f"Column '{label}' of consumer '{consumer_id}'"

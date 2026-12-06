@@ -24,9 +24,9 @@ from lumilake_server.ops.embedding_ops import EmbeddingOp
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import (
     ImageGenerationOp,
-    LLMChatOp,
     LLMCompletionOp,
     LLMVisionOp,
+    RowwiseChatOp,
 )
 from lumilake_server.ops.ops import RowShape
 from lumilake_server.utils.retrieval_spec import ROWS_TABLE
@@ -149,7 +149,7 @@ def is_api_task(op: Op) -> bool:
     return (
         isinstance(op, LLMOp)
         and not isinstance(op, LLMVisionOp)
-        and op.config.api is not None
+        and op.spec.config.api is not None
     )
 
 
@@ -159,8 +159,8 @@ def emits_one_item_per_row(op: Op) -> bool:
     if isinstance(op, LLMCompletionOp):
         return True
     return (
-        isinstance(op, LLMChatOp)
-        and op.rowwise_template is None
+        isinstance(op, RowwiseChatOp)
+        and op.spec.rowwise_template is None
         and not is_api_task(op)
     )
 
@@ -169,7 +169,7 @@ def needs_flatten(op: Op) -> bool:
     """Whether a python step must flatten the op's grouped output to one value
     per row. A per-row VLM's regroup step already emits one list per group."""
     return (
-        isinstance(op, LLMChatOp)
+        isinstance(op, RowwiseChatOp)
         and not isinstance(op, LLMVisionOp)
         and op.row_shape is RowShape.GROUPED
     )
@@ -186,12 +186,12 @@ def op_output(
     if op.id in flattened_vlm_ids:
         kind = OutputKind.FLATTENED
     elif is_api_task(op):
-        rowwise = isinstance(op, LLMChatOp) and op.rowwise_template is not None
+        rowwise = isinstance(op, RowwiseChatOp) and op.spec.rowwise_template is not None
         kind = OutputKind.API_ROW if rowwise else OutputKind.API_ITEM
     elif isinstance(op, LambdaOp):
         kind = (
             OutputKind.LIST_LAMBDA
-            if op.mode is not PythonMode.ROW
+            if op.spec.mode is not PythonMode.ROW
             else OutputKind.ROW_LAMBDA
         )
     elif isinstance(op, JoinOp):
@@ -203,7 +203,7 @@ def op_output(
         kind = OutputKind.DECLARED
     default_path: str | None
     if isinstance(op, DataRetrievalOp):
-        path = default_path = retrieval_items_path(op.data_spec.mode).as_dotted()
+        path = default_path = retrieval_items_path(op.spec.mode).as_dotted()
     elif op.result_path is not None:
         path = default_path = op.result_path
     elif kind is OutputKind.API_ROW:
@@ -229,9 +229,7 @@ def op_output(
         kind=kind,
         one_item_per_row=emits_one_item_per_row(op),
         needs_flatten=needs_flatten(op),
-        whole_result=(
-            isinstance(op, DataRetrievalOp) and op.data_spec.rows == ROWS_TABLE
-        ),
+        whole_result=(isinstance(op, DataRetrievalOp) and op.spec.rows == ROWS_TABLE),
     )
 
 
@@ -243,15 +241,16 @@ def output_row_count(
     """Static row count of an op's output, or ``None`` when not knowable at
     build time. A rowwise op's count comes from its ``rowwise_columns``."""
     if isinstance(op, InputOp):
-        values = inputs_dict.get(op.name)
+        values = inputs_dict.get(op.spec.name)
         return len(values) if values is not None else None
     if isinstance(op, DataOp):
-        return len(op.data)
+        return len(op.spec.data)
     row_source = op.row_source
     if row_source is not None:
         return output_row_count(row_source, inputs_dict, graph_dict)
     if isinstance(op, FormatOp) or (
-        isinstance(op, LambdaOp) and op.mode in (PythonMode.ROW, PythonMode.ALIGNED)
+        isinstance(op, LambdaOp)
+        and op.spec.mode in (PythonMode.ROW, PythonMode.ALIGNED)
     ):
         return _max_known(
             [output_row_count(inp, inputs_dict, graph_dict) for inp in op.inputs]
@@ -259,7 +258,7 @@ def output_row_count(
     if isinstance(op, (LLMCompletionOp, EmbeddingOp, ImageGenerationOp)):
         content = op.prompt if isinstance(op, LLMCompletionOp) else op.content
         return output_row_count(content, inputs_dict, graph_dict)
-    if isinstance(op, LLMChatOp):
+    if isinstance(op, RowwiseChatOp):
         return _llm_row_count(op, inputs_dict, graph_dict)
     return None
 
@@ -281,20 +280,20 @@ def column_row_count(
 
 
 def _llm_row_count(
-    op: LLMChatOp,
+    op: RowwiseChatOp,
     inputs_dict: dict[str, list[str]],
     graph_dict: dict[str, Op],
 ) -> int | None:
     """A rowwise LLM counts its ``rowwise_columns``; any other takes the widest
     row count of the ops its message chain binds."""
-    if op.rowwise_columns:
+    if op.spec.rowwise_columns:
         return _max_known(
             [
                 column_row_count(column, inputs_dict, graph_dict)
-                for column in op.rowwise_columns
+                for column in op.spec.rowwise_columns
             ]
         )
-    messages = op.messages.messages if isinstance(op.messages, MessageOp) else []
+    messages = op.messages.resolved() if isinstance(op.messages, MessageOp) else []
     return _max_known(
         [
             output_row_count(message.content, inputs_dict, graph_dict)
