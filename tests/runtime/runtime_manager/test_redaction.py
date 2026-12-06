@@ -20,7 +20,12 @@ from flowmesh.models.result.catalog import APIResult as CatalogAPIResult
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
+from lumilake_server.ops import (
+    OpMessage,
+    as_output,
+    input_placeholder,
+    llm_chat,
+)
 from lumilake_server.runtime import runtime_manager as flowmesh_module
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
@@ -204,7 +209,7 @@ async def test_archive_task_response_sanitizes_api_error_before_reraising(
 
 def _build_single_row_api_request() -> tuple[RequestInfo, str]:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()

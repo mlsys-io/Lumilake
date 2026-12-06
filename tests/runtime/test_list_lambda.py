@@ -9,14 +9,14 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LLMChatOp,
-    LLMVisionOp,
     OpMessage,
     PythonMode,
     as_output,
     data,
     input_placeholder,
     lambda_op,
+    llm_chat,
+    llm_vision,
 )
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
@@ -323,7 +323,7 @@ def test_list_lambda_over_rowwise_llm_flattens_grouped_item() -> None:
     per row (instead of handing the list-mode Lambda a single grouped element)."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
-    reply = LLMChatOp(
+    reply = llm_chat(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -373,7 +373,7 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
         },
         inputs=[stock],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=news_s3.id,
         image_source_op=news_s3,
@@ -429,7 +429,7 @@ def test_list_lambda_accepts_retrieval_input_feeding_llm() -> None:
         },
         inputs=[stock],
     )
-    judge = LLMChatOp(
+    judge = llm_chat(
         [OpMessage(role="user", content="Judge {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Judge {r}",
@@ -442,7 +442,7 @@ def test_list_lambda_accepts_retrieval_input_feeding_llm() -> None:
     combine = lambda_op(
         [judge, retrieval], lambda items: [{"n": len(items[0])}], mode=PythonMode.LIST
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Summarize {c}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {c}",
@@ -493,7 +493,7 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
     column to the python stage at ``value.items.output``."""
     stock = input_placeholder("Stock")
     explode = lambda_op([stock], _explode_fn, mode=PythonMode.LIST)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Summarize the rows.")],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",

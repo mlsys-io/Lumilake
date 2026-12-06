@@ -8,13 +8,13 @@ from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LLMChatOp,
     OpMessage,
     PythonMode,
     RowShape,
     as_output,
     input_placeholder,
     lambda_op,
+    llm_chat,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
@@ -48,7 +48,7 @@ def test_chat_shape_decides_how_its_consumer_reads_it(
 ) -> None:
     """A row template groups a table into one dataframe item, so a consumer
     flattens it; a plain chat emits one value per row, so it does not."""
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=input_placeholder("Stock"))],
         config=GenerationConfig(model=_MODEL),
         rowwise_template=rowwise_template,

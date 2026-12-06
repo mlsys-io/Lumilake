@@ -14,11 +14,11 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
     LambdaOp,
-    LLMChatOp,
     OpMessage,
     as_output,
     input_placeholder,
     lambda_op,
+    llm_chat,
 )
 from lumilake_server.runtime import runtime_graph as rg
 from lumilake_server.runtime.runtime_graph import _default_sql_sampler
@@ -37,7 +37,7 @@ def _build_profile_node(compiled: Any, op_id: str) -> Any:
 class TestStructuralOutputTypeDefault:
     def test_string_field_without_constraints_synthesizes_empty_string(self) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[{"name": "code", "type": "string"}],
@@ -60,7 +60,7 @@ class TestStructuralOutputTypeDefault:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -77,7 +77,7 @@ class TestStructuralOutputTypeDefault:
 
     def test_int_field_defaults_to_zero(self) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[{"name": "n", "type": "int"}],
@@ -97,7 +97,7 @@ class TestStructuralOutputTypeDefault:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -114,7 +114,7 @@ class TestStructuralOutputTypeDefault:
 
     def test_candidates_take_precedence(self) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[
@@ -140,7 +140,7 @@ class TestStructuralOutputTypeDefault:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -180,7 +180,7 @@ class TestSampleValueShortCircuit:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -218,7 +218,7 @@ class TestSampleValueShortCircuit:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -271,7 +271,7 @@ class TestLiveSqlSampler:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -322,7 +322,7 @@ class TestLiveSqlSampler:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -367,7 +367,7 @@ class TestDefaultDenyLiveSampling:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", False)
 
         stock, upstream, downstream = self._make_upstream_downstream()
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -394,7 +394,7 @@ class TestDefaultDenyLiveSampling:
         monkeypatch.setattr(rg._RuntimeProfileSamplers, "sql", fake_sampler)
 
         stock, upstream, downstream = self._make_upstream_downstream()
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -438,7 +438,7 @@ class TestDefaultDenyLiveSampling:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -485,7 +485,7 @@ class TestRecursiveResolverAndCycleGuard:
             },
             inputs=[hop2],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -555,7 +555,7 @@ class TestUnsupportedUpstreamRejection:
             },
             inputs=[fmt],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -585,7 +585,7 @@ class TestLambdaOpUpstreamSampleValue:
             },
             inputs=[lambda_op],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -744,7 +744,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
         self,
     ) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
         )
@@ -763,7 +763,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -779,7 +779,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
         self,
     ) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[{"name": "foo", "type": "string"}],
@@ -799,7 +799,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -868,7 +868,7 @@ class TestSqlSamplerTimeouts:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )

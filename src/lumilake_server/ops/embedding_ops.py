@@ -3,8 +3,18 @@ from typing import Any, Self
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops.data_ops import DataOp
-from lumilake_server.ops.llm_ops import LLMOp
+from lumilake_server.ops.llm_ops import LLMOp, LLMSpec
 from lumilake_server.ops.ops import Op
+from lumilake_server.ops.spec_validation import validate_fields
+
+
+class EmbeddingSpec(LLMSpec):
+    """An embedding op's declared settings."""
+
+
+def build_embedding_spec(fields: dict[str, Any], where: str) -> EmbeddingSpec:
+    """Validate one embedding entry, naming the op and field in the error."""
+    return validate_fields(EmbeddingSpec, fields, where)
 
 
 @dataclass(frozen=True)
@@ -44,16 +54,13 @@ class EmbeddingOp(LLMOp):
     ``tensor_parallel_size``).
     """
 
-    def __init__(
-        self,
-        content: str | list[str] | Op,
-        config: GenerationConfig | None = None,
-        cacheable: bool = False,
-    ) -> None:
+    spec: EmbeddingSpec
+
+    def __init__(self, content: str | list[str] | Op, spec: EmbeddingSpec) -> None:
         content_op = (
             content if isinstance(content, Op) else DataOp(data=_as_text_list(content))
         )
-        super().__init__([content_op], config, cacheable)
+        super().__init__([content_op], spec)
 
     @property
     def content(self) -> Op:
@@ -62,14 +69,20 @@ class EmbeddingOp(LLMOp):
     def _serialize(self) -> dict[str, Any]:
         return dict(
             content=self.content.id,
-            config=self.config.to_dict(),
-            cacheable=self.cacheable,
+            config=self.spec.config.to_dict(),
+            cacheable=self.spec.cacheable,
         )
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        config = GenerationConfig(**data["config"])
-        return cls(other_ops[data["content"]], config, data["cacheable"])
+        spec = build_embedding_spec(
+            {
+                "config": GenerationConfig(**data["config"]),
+                "cacheable": data["cacheable"],
+            },
+            f"EmbeddingOp '{data['_id']}'",
+        )
+        return cls(other_ops[data["content"]], spec)
 
     @staticmethod
     def parse_response(result: dict[str, Any]) -> EmbeddingArtifact:
@@ -107,4 +120,8 @@ def embedding(
     config: GenerationConfig | None = None,
     cacheable: bool = False,
 ) -> EmbeddingOp:
-    return EmbeddingOp(content, config, cacheable)
+    """Embed text through a FlowMesh embedding model."""
+    spec = EmbeddingSpec(
+        config=config or GenerationConfig.from_env(), cacheable=cacheable
+    )
+    return EmbeddingOp(content, spec)

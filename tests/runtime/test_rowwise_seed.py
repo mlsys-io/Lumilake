@@ -109,8 +109,8 @@ def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
     producer = spec[chat_id]["rowwise_seed"]["node"]
     graph = _load_native({"node": producer, "path": None, "extra": 1})
     op = next(op for op in graph.iter_ops(LLMChatOp) if "Answer" in op.id)
-    assert op.rowwise_seed is not None
-    assert op.rowwise_seed.model_dump() == {"node": producer, "path": ""}
+    assert op.spec.rowwise_seed is not None
+    assert op.spec.rowwise_seed.model_dump() == {"node": producer, "path": ""}
 
 
 def test_native_seed_refuses_a_blank_node() -> None:

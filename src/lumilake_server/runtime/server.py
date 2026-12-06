@@ -1804,7 +1804,7 @@ class LumilakeServer:
                         _param_list_writer(param, data),
                     )
             if isinstance(op, LLMChatOp):
-                for column in op.rowwise_columns or []:
+                for column in op.spec.rowwise_columns or []:
                     if not isinstance(column, LiteralColumn):
                         continue
                     column_data = column.data

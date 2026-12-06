@@ -20,7 +20,12 @@ from lumilake import envs
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
+from lumilake_server.ops import (
+    OpMessage,
+    as_output,
+    input_placeholder,
+    llm_chat,
+)
 from lumilake_server.runtime.job_manager.base import WorkflowItem
 from lumilake_server.runtime.job_manager.priority_queue import PriorityJobManager
 from lumilake_server.runtime.optimizer.base import Schedule
@@ -83,7 +88,7 @@ async def test_real_path_same_credential_one_partition():
 
 def _tiny_preview_graphs():
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -170,7 +175,7 @@ def test_releasing_one_member_keeps_the_other_members_workflows_and_tasks() -> N
 
 def _compiled():
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )

@@ -335,7 +335,7 @@ class _RetrievalBuilder(_LLMBuilder):
                 path=param.path,
                 upstream_id=node_id,
                 upstream_op_kind=type(upstream).__name__,
-                structural_outputs=upstream.structural_outputs,
+                structural_outputs=upstream.spec.structural_outputs,
             )
             return RetrievalParam(
                 label=label, data=ListData(type=DataType.LIST, items=[sample])
@@ -855,7 +855,7 @@ class _RetrievalBuilder(_LLMBuilder):
             op = graph_dict.get(node_id)
             if not isinstance(op, LLMChatOp):
                 continue
-            structural_outputs = op.structural_outputs
+            structural_outputs = op.spec.structural_outputs
             if not isinstance(structural_outputs, list):
                 continue
 

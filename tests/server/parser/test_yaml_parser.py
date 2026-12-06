@@ -505,11 +505,11 @@ def test_api_chat_api_template_names_a_model_on_every_llm_op() -> None:
     llm_ops = list(graph.iter_ops(LLMChatOp))
     assert len(llm_ops) == 3
     for op in llm_ops:
-        assert op.config.model, f"{op.id} must name a config.model"
-    api_ops = [op for op in llm_ops if op.config.api is not None]
+        assert op.spec.config.model, f"{op.id} must name a config.model"
+    api_ops = [op for op in llm_ops if op.spec.config.api is not None]
     assert len(api_ops) == 2
     for op in api_ops:
-        api = op.config.api
+        api = op.spec.config.api
         assert api is not None
         assert api.timeout_sec == 300.0
 
@@ -539,8 +539,8 @@ def test_api_concurrency_yaml_round_trip() -> None:
     spec = parse_yaml_payload(yaml_text)["api_concurrency"]
     graph = Graph.from_json(spec["graph"])
     (llm,) = list(graph.iter_ops(LLMChatOp))
-    assert llm.config.api is not None
-    assert llm.config.api.concurrency == 8
+    assert llm.spec.config.api is not None
+    assert llm.spec.config.api.concurrency == 8
     compiled = graph.compile(**spec["inputs"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     node = runtime_graph.nodes[llm.id]
@@ -664,7 +664,7 @@ def test_messages_column_parses_into_a_list_fed_chat_op() -> None:
     (turn,) = graph.iter_ops(LLMChatOp)
     (prompts,) = graph.iter_ops(LambdaOp)
     assert turn.rowwise_messages_op is prompts
-    assert turn.rowwise_messages == RowwiseMessages("items.output")
+    assert turn.spec.rowwise_messages == RowwiseMessages(path="items.output")
 
 
 @pytest.mark.parametrize(

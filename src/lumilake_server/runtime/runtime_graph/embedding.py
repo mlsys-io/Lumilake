@@ -66,7 +66,9 @@ class _EmbeddingBuilder(_LambdaBuilder):
 
         # ``model.vllm`` presence routes to the vLLM embedding executor; the
         # executor sets ``runner`` internally, so it is intentionally omitted.
-        model_spec = self._build_model_spec(llm_op.config, "vllm", {"convert": "embed"})
+        model_spec = self._build_model_spec(
+            llm_op.spec.config, "vllm", {"convert": "embed"}
+        )
         return self._create_runtime_op(
             name=llm_op_id,
             task_type="embedding",
@@ -74,7 +76,7 @@ class _EmbeddingBuilder(_LambdaBuilder):
             model_spec=model_spec,
             inference_spec={},
             backend="vllm",
-            model=llm_op.config.model,
+            model=llm_op.spec.config.model,
             dependencies=dependencies or None,
             # Vectors are returned as a safetensors artifact, not inline; the
             # tensor is row-aligned to the input texts.

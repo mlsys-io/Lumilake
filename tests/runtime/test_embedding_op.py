@@ -19,6 +19,7 @@ from lumilake_server.ops import (
     EmbeddingArtifact,
     EmbeddingOp,
     as_output,
+    embedding,
     input_placeholder,
 )
 from lumilake_server.parser import parse_yaml_payload
@@ -36,7 +37,7 @@ def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _build_literal_graph(**config_kwargs):
     cfg = GenerationConfig(model=_MODEL, **config_kwargs)
-    emb = EmbeddingOp(content=["hello world", "second doc"], config=cfg)
+    emb = embedding(content=["hello world", "second doc"], config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile()
     return RuntimeGraphBuilder().build(compiled), emb.id
@@ -94,7 +95,7 @@ def test_embedding_op_passes_vllm_engine_kwargs() -> None:
 
 def test_embedding_op_from_input_placeholder() -> None:
     cfg = GenerationConfig(model=_MODEL)
-    emb = EmbeddingOp(content=input_placeholder("Docs"), config=cfg)
+    emb = embedding(content=input_placeholder("Docs"), config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile(Docs=["a", "b", "c"])
     node = RuntimeGraphBuilder().build(compiled).nodes[emb.id]
@@ -107,17 +108,17 @@ def test_embedding_op_from_input_placeholder() -> None:
 
 def test_embedding_op_rejects_empty_input() -> None:
     with pytest.raises(ValueError):
-        EmbeddingOp(content=[], config=GenerationConfig(model=_MODEL))
+        embedding(content=[], config=GenerationConfig(model=_MODEL))
     with pytest.raises(ValueError):
-        EmbeddingOp(content="", config=GenerationConfig(model=_MODEL))
+        embedding(content="", config=GenerationConfig(model=_MODEL))
     with pytest.raises(ValueError):
-        EmbeddingOp(content=["ok", "  "], config=GenerationConfig(model=_MODEL))
+        embedding(content=["ok", "  "], config=GenerationConfig(model=_MODEL))
 
 
 @pytest.mark.parametrize("docs", [[""], ["ok", ""], ["  "]])
 def test_embedding_op_rejects_blank_input_values_at_build(docs: list[str]) -> None:
     cfg = GenerationConfig(model=_MODEL)
-    emb = EmbeddingOp(content=input_placeholder("Docs"), config=cfg)
+    emb = embedding(content=input_placeholder("Docs"), config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile(Docs=docs)
     with pytest.raises(ValueError, match="must be a non-empty string"):
@@ -126,7 +127,7 @@ def test_embedding_op_rejects_blank_input_values_at_build(docs: list[str]) -> No
 
 def test_embedding_op_builds_from_valid_input_values() -> None:
     cfg = GenerationConfig(model=_MODEL)
-    emb = EmbeddingOp(content=input_placeholder("Docs"), config=cfg)
+    emb = embedding(content=input_placeholder("Docs"), config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile(Docs=["ok", "second"])
     node = RuntimeGraphBuilder().build(compiled).nodes[emb.id]

@@ -6,16 +6,16 @@ from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LLMChatOp,
     OpMessage,
     as_output,
     input_placeholder,
+    llm_chat,
 )
 
 
 def _tiny_preview_graphs() -> dict:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )

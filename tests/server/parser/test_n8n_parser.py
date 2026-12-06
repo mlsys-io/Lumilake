@@ -5,7 +5,7 @@ import pytest
 
 from lumilake import envs
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LambdaOp, OutputOp
+from lumilake_server.ops import LambdaOp, LLMChatOp, OutputOp
 from lumilake_server.parser import parse_n8n_payload
 from lumilake_server.parser.n8n_nodes.constants import (
     N8N_AGENT_NODE,
@@ -164,8 +164,8 @@ def test_rowwise_trigger_column_keeps_its_input_ref_through_the_graph() -> None:
     }
     spec = parse_n8n_payload(payload)["trigger_column"]
     graph = Graph.from_json(spec["graph"])
-    (llm_op,) = (op for op in graph.iter_ops() if hasattr(op, "rowwise_columns"))
-    (column,) = llm_op.rowwise_columns or []
+    (llm_op,) = (op for op in graph.iter_ops(LLMChatOp) if op.spec.rowwise_columns)
+    (column,) = llm_op.spec.rowwise_columns or []
     assert column.label == "Topic"
     assert column.input_ref == {"key": "Topic", "path": None}
 

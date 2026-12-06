@@ -16,7 +16,12 @@ import yaml
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
+from lumilake_server.ops import (
+    OpMessage,
+    as_output,
+    input_placeholder,
+    llm_chat,
+)
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import (
@@ -35,7 +40,7 @@ _UNTRUSTED_URL = "https://api.example.com/v1/chat/completions"
 
 def _build_api_request(url: str) -> tuple[RequestInfo, str]:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",

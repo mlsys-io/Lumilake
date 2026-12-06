@@ -28,7 +28,7 @@ class _MessagesBuilder(_DerivedBuilder):
         """The list-fed task reading each row's whole conversation from its
         ``rowwise_messages`` column, or the rendered-prompt lowering for a
         chat op without one."""
-        column = op.rowwise_messages
+        column = op.spec.rowwise_messages
         if column is None:
             return self._lower_llm(op, ctx)
         # The column, not the empty message op, is what the model reads; that
@@ -100,11 +100,11 @@ class _MessagesBuilder(_DerivedBuilder):
     ) -> RuntimeOp:
         """The local inference task, or the API task when the op targets an
         external endpoint."""
-        if llm_op.config.api is not None:
+        if llm_op.spec.config.api is not None:
             return self._build_api_task(
                 llm_op_id=llm_op.id,
                 llm_op=llm_op,
-                api_config=llm_op.config.api,
+                api_config=llm_op.spec.config.api,
                 data_spec=data_spec,
                 dependencies=dependencies or None,
                 output_spec=None,
@@ -114,19 +114,19 @@ class _MessagesBuilder(_DerivedBuilder):
                 dsl_to_runtime=ctx.dsl_to_runtime,
                 skip_when_all_inputs_empty=bool(dependencies),
             )[0]
-        inference_spec = llm_op.config.inference_spec()
-        if llm_op.structural_outputs:
-            inference_spec["templates"] = llm_op.structural_outputs
+        inference_spec = llm_op.spec.config.inference_spec()
+        if llm_op.spec.structural_outputs:
+            inference_spec["templates"] = llm_op.spec.structural_outputs
         return self._create_runtime_op(
             name=llm_op.id,
             task_type="inference",
             data_spec=data_spec,
-            model_spec=self._build_model_spec(llm_op.config),
+            model_spec=self._build_model_spec(llm_op.spec.config),
             inference_spec=inference_spec,
             backend="vllm",
-            model=llm_op.config.model,
+            model=llm_op.spec.config.model,
             dependencies=dependencies or None,
-            output_enforcement=llm_op.config.output_enforcement_spec(),
+            output_enforcement=llm_op.spec.config.output_enforcement_spec(),
             skip_when_all_inputs_empty=bool(dependencies),
             source_op=llm_op,
         )

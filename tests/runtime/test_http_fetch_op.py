@@ -17,11 +17,11 @@ from lumilake_server.ops import (
     ClassificationConfig,
     ClassificationOp,
     HttpFetchOp,
-    LLMChatOp,
     OpMessage,
     as_output,
     input_placeholder,
     lambda_op,
+    llm_chat,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
@@ -148,7 +148,7 @@ def test_fetch_flattens_a_grouped_upstream_to_one_query_per_row(
     """A rowwise chat groups one item per table; the fetch reads a python
     step's per-row strings, so it issues one request per row."""
     prompt = input_placeholder("Prompt")
-    rowwise = LLMChatOp(
+    rowwise = llm_chat(
         [OpMessage(role="user", content=prompt)],
         config=GenerationConfig(
             model="org/llm", api=ApiConfig() if upstream == "api" else None
@@ -191,7 +191,7 @@ def test_chat_message_reads_a_fetch_column(api_mode: bool) -> None:
     response path, and depends on it."""
     city = input_placeholder("City")
     fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=fetch)],
         config=GenerationConfig(
             model="org/llm",
@@ -218,7 +218,7 @@ def test_chat_message_reads_a_classification_column() -> None:
     ranking = ClassificationOp(
         prompt, candidates, config=ClassificationConfig(model="org/reranker")
     )
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=ranking)],
         config=GenerationConfig(model="org/llm"),
     )
@@ -238,7 +238,7 @@ def test_chat_message_refuses_a_join() -> None:
     stock = input_placeholder("Stock")
     keyed = lambda_op([stock], lambda columns: [{"id": "".join(columns[0])}])
     join = JoinOp([keyed], JoinSpec(by=["id"]))
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=join)],
         config=GenerationConfig(model="org/llm"),
     )
@@ -256,7 +256,7 @@ def test_chat_message_refuses_a_fetch_of_a_different_row_count() -> None:
     city = input_placeholder("City")
     other = input_placeholder("Other")
     fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=fetch), OpMessage(role="user", content=other)],
         config=GenerationConfig(model="org/llm"),
     )
@@ -274,7 +274,7 @@ def test_chat_message_refuses_an_output_op() -> None:
     city = input_placeholder("City")
     fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
     geo = as_output("geo", fetch)
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=geo)],
         config=GenerationConfig(model="org/llm"),
     )

@@ -136,7 +136,7 @@ def is_api_task(op: Op) -> bool:
     return (
         isinstance(op, LLMOp)
         and not isinstance(op, LLMVisionOp)
-        and op.config.api is not None
+        and op.spec.config.api is not None
     )
 
 
@@ -147,7 +147,7 @@ def emits_one_item_per_row(op: Op) -> bool:
         return True
     return (
         isinstance(op, LLMChatOp)
-        and op.rowwise_template is None
+        and op.spec.rowwise_template is None
         and not is_api_task(op)
     )
 
@@ -173,7 +173,7 @@ def op_output(
     if op.id in flattened_vlm_ids:
         kind = OutputKind.FLATTENED
     elif is_api_task(op):
-        rowwise = isinstance(op, LLMChatOp) and op.rowwise_template is not None
+        rowwise = isinstance(op, LLMChatOp) and op.spec.rowwise_template is not None
         kind = OutputKind.API_ROW if rowwise else OutputKind.API_ITEM
     elif isinstance(op, LambdaOp):
         kind = (
@@ -269,11 +269,11 @@ def _llm_row_count(
 ) -> int | None:
     """A rowwise LLM counts its ``rowwise_columns``; any other takes the widest
     row count of the ops its message chain binds."""
-    if op.rowwise_columns:
+    if op.spec.rowwise_columns:
         return _max_known(
             [
                 column_row_count(column, inputs_dict, graph_dict)
-                for column in op.rowwise_columns
+                for column in op.spec.rowwise_columns
             ]
         )
     messages = op.messages.messages if isinstance(op.messages, MessageOp) else []

@@ -11,22 +11,24 @@ from lumilake_server.data_specs import PythonData, PythonMode, build_column_tabl
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     DataOp,
-    EmbeddingOp,
     FormatOp,
-    ImageGenerationOp,
     InputOp,
     LambdaOp,
     LambdaSpec,
     LLMChatOp,
-    LLMCompletionOp,
     LLMVisionOp,
     MessageOp,
     Op,
     OpMessage,
     RowwiseMessages,
     as_output,
+    embedding,
+    image_generation,
     input_placeholder,
     lambda_op,
+    llm_chat,
+    llm_completion,
+    llm_vision,
     serialize_fn,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
@@ -77,7 +79,7 @@ def test_runtime_graph_builder_accepts_input_used_only_by_retrieval() -> None:
         ),
         inputs=[stock],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=retrieval)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -108,7 +110,7 @@ def test_agent_retrieval_structural_column_uses_table_path() -> None:
         },
         inputs=[stock],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=retrieval)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -126,7 +128,7 @@ def test_agent_retrieval_structural_column_uses_table_path() -> None:
 
 def test_runtime_graph_builder_emits_topological_runtime_node_order() -> None:
     stock = input_placeholder("Stock")
-    planner = LLMChatOp(
+    planner = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -137,7 +139,7 @@ def test_runtime_graph_builder_emits_topological_runtime_node_order() -> None:
         ),
         inputs=[planner],
     )
-    report = LLMChatOp(
+    report = llm_chat(
         [OpMessage(role="user", content=retrieval)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -161,7 +163,7 @@ def test_runtime_graph_builder_supports_s3_retrieval_as_vlm_image_source() -> No
         ),
         inputs=[stock],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="Describe the image briefly.")],
         image_source=retrieval.id,
         image_source_op=retrieval,
@@ -197,7 +199,7 @@ def test_runtime_graph_builder_supports_rowwise_vlm_template() -> None:
         ),
         inputs=[stock, news_sql],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=news_s3.id,
         image_source_op=news_s3,
@@ -316,7 +318,7 @@ def test_rowwise_vlm_inputop_ref_without_path_is_bound() -> None:
         ),
         inputs=[stock, news_sql],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=news_s3.id,
         image_source_op=news_s3,
@@ -376,7 +378,7 @@ def test_rowwise_vlm_column_node_outside_graph_raises() -> None:
         ),
         inputs=[stock],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=news_s3.id,
         image_source_op=news_s3,
@@ -412,7 +414,7 @@ def test_rowwise_vlm_image_source_is_group_boundary() -> None:
         ),
         inputs=[stock],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=news_s3.id,
         image_source_op=news_s3,
@@ -482,7 +484,7 @@ def test_rowwise_column_without_data_or_node_path_raises() -> None:
         ),
         inputs=[stock],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=news_s3.id,
         image_source_op=news_s3,
@@ -508,7 +510,7 @@ def test_local_rowwise_op_emits_condition() -> None:
     matching the API rowwise builder; a condition must not become effective
     only when the backend is switched to API."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {Stock}.",
@@ -532,7 +534,7 @@ def test_local_rowwise_op_emits_condition() -> None:
 def test_local_rowwise_inputop_ref_without_path_is_bound() -> None:
     """A rowwise LLMChatOp column with no path on an InputOp ref binds as a literal."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {Stock}.",
@@ -560,11 +562,11 @@ def test_local_aggregate_op_emits_condition() -> None:
     """A local aggregate LLMChatOp must emit ``condition`` on its runtime node,
     matching the API aggregate builder."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         aggregate_table=build_column_table(
@@ -588,7 +590,7 @@ def test_row_lambda_message_step_keeps_multi_message_arguments() -> None:
     """A row Lambda fed by a multi-message op becomes an inline function step
     whose argument is the whole message list, not a single string."""
     stock = input_placeholder("Stock")
-    returner = LLMChatOp(
+    returner = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         return_history=True,
@@ -599,7 +601,7 @@ def test_row_lambda_message_step_keeps_multi_message_arguments() -> None:
         return "|".join(message["content"] for message in messages)
 
     step = lambda_op([chat], join_contents)
-    consumer = LLMChatOp(
+    consumer = llm_chat(
         [OpMessage(role="user", content=step)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -1266,7 +1268,7 @@ def test_plain_prompt_mixed_field_and_whole_item_ref_same_node() -> None:
 
 def test_attach_lumid_cfg_injected_for_s3_image_inputs() -> None:
     images = input_placeholder("Images")
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="Describe the image.")],
         image_source=images.id,
         image_source_op=images,
@@ -1292,7 +1294,7 @@ def test_attach_lumid_cfg_injected_for_s3_image_inputs() -> None:
 
 def test_attach_lumid_cfg_not_injected_for_non_s3_list_inputs() -> None:
     texts = input_placeholder("Texts")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=texts)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -1309,7 +1311,7 @@ def test_attach_lumid_cfg_not_injected_for_non_s3_list_inputs() -> None:
 
 def test_runtime_graph_propagates_extended_sampler_fields() -> None:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1354,7 +1356,7 @@ def test_runtime_graph_propagates_extended_sampler_fields() -> None:
 def _build_llm_graph(**config_kwargs):
     stock = input_placeholder("Stock")
     cfg = GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct", **config_kwargs)
-    llm = LLMChatOp([OpMessage(role="user", content=stock)], config=cfg)
+    llm = llm_chat([OpMessage(role="user", content=stock)], config=cfg)
     output = as_output("result", llm)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
     return RuntimeGraphBuilder().build(compiled), llm.id
@@ -1443,7 +1445,7 @@ def test_vllm_max_model_len_env_overridden_by_config(
 
 def test_extra_sampling_params_conflict_rejected() -> None:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1459,7 +1461,7 @@ def test_extra_sampling_params_conflict_rejected() -> None:
 
 def test_extra_engine_kwargs_conflict_rejected() -> None:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1527,7 +1529,7 @@ def test_diffusers_backend_rejects_vllm_only_engine_fields() -> None:
 def _build_image_gen_graph(**config_kwargs):
     prompt = input_placeholder("Prompt")
     cfg = GenerationConfig(model="stabilityai/sdxl", **config_kwargs)
-    img = ImageGenerationOp(content=prompt, config=cfg)
+    img = image_generation(content=prompt, config=cfg)
     output = as_output("result", img)
     compiled = Graph.from_ops([output]).compile(Prompt=["a cat"])
     return RuntimeGraphBuilder().build(compiled), img.id
@@ -1570,7 +1572,7 @@ def test_embedding_op_consuming_agent_retrieval_uses_table_path() -> None:
         },
         inputs=[stock],
     )
-    emb = EmbeddingOp(content=retrieval, config=GenerationConfig(model="bge-small"))
+    emb = embedding(content=retrieval, config=GenerationConfig(model="bge-small"))
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
 
@@ -1591,7 +1593,7 @@ def test_image_gen_op_consuming_agent_retrieval_uses_table_path() -> None:
         },
         inputs=[stock],
     )
-    img = ImageGenerationOp(
+    img = image_generation(
         content=retrieval, config=GenerationConfig(model="stabilityai/sdxl")
     )
     output = as_output("result", img)
@@ -1616,7 +1618,7 @@ def test_embedding_op_consuming_list_lambda_uses_value_items_output(
     the field of the python step's result holding the emitted column."""
     stock = input_placeholder("Stock")
     explode = lambda_op([stock], _emit_column, mode=mode)
-    emb = EmbeddingOp(content=explode, config=GenerationConfig(model="bge-small"))
+    emb = embedding(content=explode, config=GenerationConfig(model="bge-small"))
     compiled = Graph.from_ops([as_output("vectors", emb)]).compile(
         Stock=["NVDA", "AAPL"]
     )
@@ -1662,7 +1664,7 @@ def test_agent_retrieval_as_vlm_image_source_uses_table_path() -> None:
         },
         inputs=[stock],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="Describe the image briefly.")],
         image_source=retrieval.id,
         image_source_op=retrieval,
@@ -1750,7 +1752,7 @@ def test_aggregate_prompt_bound_only_by_df_needs_no_format_kwargs() -> None:
 def test_aggregate_column_referencing_input_binds_literal_list() -> None:
     """An aggregate_table column referencing an InputOp compiles to a literal list."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         aggregate_table=build_column_table(
@@ -1847,7 +1849,7 @@ def test_chat_column_referencing_dataop_rejects_drill_path(form: str) -> None:
 def test_aggregate_column_referencing_input_rejects_drill_path() -> None:
     """A non-empty ``path`` on an InputOp aggregate column is rejected."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         aggregate_table=build_column_table(
@@ -1919,7 +1921,7 @@ def test_rowwise_llm_reads_standalone_row_lambda_via_value_path() -> None:
     ``items.output``."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -1954,7 +1956,7 @@ def test_aggregate_llm_reads_standalone_row_lambda_via_value_path() -> None:
     table column to ``value.items.output``."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Summarize {df}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         aggregate_table=build_column_table(
@@ -1988,7 +1990,7 @@ def test_inlined_row_lambda_referenced_by_column_materializes() -> None:
     column reads the step's output instead of a node that does not exist."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -2013,7 +2015,7 @@ def test_inlined_row_lambda_materialized_as_python_dependency_builds() -> None:
     must build without the inlined-reference error."""
     stock = input_placeholder("Stock")
     inner = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=inner)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -2038,7 +2040,7 @@ def test_inlined_row_lambda_read_by_a_join_materializes() -> None:
     stock = input_placeholder("Stock")
     state = lambda_op([stock], lambda columns: [{"id": "".join(columns[0])}])
     inner = lambda_op([state], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=inner)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -2059,7 +2061,7 @@ def test_inlined_row_lambda_referenced_by_condition_materializes() -> None:
     condition reads the step's output."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -2085,7 +2087,7 @@ def test_inlined_row_lambda_literal_items_not_treated_as_ref() -> None:
     not be rejected."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -2117,7 +2119,7 @@ def test_inlined_row_lambda_literal_item_with_expr_not_treated_as_ref() -> None:
     LambdaOp in that payload must not be rejected."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -2148,7 +2150,7 @@ def test_inlined_row_lambda_literal_item_with_path_materializes() -> None:
     so an inlined LambdaOp in that payload is materialized as a python task."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -2181,7 +2183,7 @@ def test_inlined_row_lambda_as_embedding_content_materializes() -> None:
     reads its output."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], _row_lambda_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -2191,7 +2193,7 @@ def test_inlined_row_lambda_as_embedding_content_materializes() -> None:
         ),
     )
     llm.inputs.append(shout)
-    emb = EmbeddingOp(content=shout, config=GenerationConfig(model="bge-small"))
+    emb = embedding(content=shout, config=GenerationConfig(model="bge-small"))
     output = as_output("vectors", emb)
     llm_output = as_output("result", llm)
     compiled = Graph.from_ops([output, llm_output]).compile(Stock=["NVDA"])
@@ -2227,7 +2229,7 @@ def test_retrieval_param_reading_row_lambda_whole_output_maps_to_value() -> None
         ),
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),
@@ -2263,7 +2265,7 @@ def test_retrieval_param_reading_row_lambda_field_maps_to_value() -> None:
         ),
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),
@@ -2585,7 +2587,7 @@ _READ_RULES_MODEL = GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct")
 
 def _aggregate_chat(upstream: Op) -> LLMChatOp:
     """A non-API aggregate chat: one row over its whole table."""
-    return LLMChatOp(
+    return llm_chat(
         [OpMessage(role="user", content=upstream)],
         config=_READ_RULES_MODEL,
         aggregate_table=build_column_table(
@@ -2597,7 +2599,7 @@ def _aggregate_chat(upstream: Op) -> LLMChatOp:
 def _rowwise_vlm(upstream: Op, image_source: Op) -> LLMVisionOp:
     """A rowwise VLM whose image source is not a retrieval, so it is not
     flattened into the regroup shape."""
-    return LLMVisionOp(
+    return llm_vision(
         [OpMessage(role="user", content=upstream)],
         image_source=image_source.id,
         image_source_op=image_source,
@@ -2627,23 +2629,23 @@ def _build_read_rule_case(case: str, rows: Op, stock: Op) -> tuple[Op, Op, bool]
     accepted: bool
     if case == "aggregate_as_completion_prompt":
         upstream = _aggregate_chat(rows)
-        consumer = LLMCompletionOp(upstream, config=_READ_RULES_MODEL)
+        consumer = llm_completion(upstream, config=_READ_RULES_MODEL)
         accepted = True
     elif case == "embedding_as_completion_prompt":
-        upstream = EmbeddingOp(
+        upstream = embedding(
             stock, config=GenerationConfig(model="BAAI/bge-base-en-v1.5")
         )
-        consumer = LLMCompletionOp(upstream, config=_READ_RULES_MODEL)
+        consumer = llm_completion(upstream, config=_READ_RULES_MODEL)
         accepted = False
     elif case == "image_generation_as_completion_prompt":
-        upstream = ImageGenerationOp(
+        upstream = image_generation(
             stock, config=GenerationConfig(model="stabilityai/sdxl-turbo")
         )
-        consumer = LLMCompletionOp(upstream, config=_READ_RULES_MODEL)
+        consumer = llm_completion(upstream, config=_READ_RULES_MODEL)
         accepted = False
     elif case == "format_as_completion_prompt":
         upstream = FormatOp("{0}", stock)
-        consumer = LLMCompletionOp(upstream, config=_READ_RULES_MODEL)
+        consumer = llm_completion(upstream, config=_READ_RULES_MODEL)
         accepted = False
     elif case == "rowwise_vlm_into_list_lambda":
         upstream = _rowwise_vlm(rows, stock)
@@ -2710,10 +2712,10 @@ def test_messages_column_lowers_to_a_list_fed_task() -> None:
     binds its values decoded, one row each."""
     rows = input_placeholder("rows")
     prompts = lambda_op([rows], _explode_fn, mode=PythonMode.LIST)
-    turn = LLMChatOp(
+    turn = llm_chat(
         [],
         config=GenerationConfig(model="m"),
-        rowwise_messages=RowwiseMessages("items.output"),
+        rowwise_messages=RowwiseMessages(path="items.output"),
         rowwise_messages_op=prompts,
     )
     compiled = Graph.from_ops(
@@ -2737,7 +2739,7 @@ def test_messages_column_lowers_to_a_list_fed_task() -> None:
         '[{"role": "user", "content": "hi"}, '
         '{"role": "assistant", "content": "hello"}]'
     )
-    literal = LLMChatOp(
+    literal = llm_chat(
         [],
         config=GenerationConfig(model="m"),
         rowwise_messages=RowwiseMessages(),
@@ -2755,10 +2757,10 @@ def test_messages_column_refuses_a_path_on_a_literal_producer() -> None:
     """A literal producer binds its values whole, so a drill path is refused
     rather than silently ignored."""
     rows = input_placeholder("rows")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [],
         config=GenerationConfig(model="m"),
-        rowwise_messages=RowwiseMessages("items"),
+        rowwise_messages=RowwiseMessages(path="items"),
         rowwise_messages_op=rows,
     )
     compiled = Graph.from_ops([as_output("result", llm)]).compile(rows=["[]"])
@@ -2771,10 +2773,10 @@ def test_messages_column_refuses_a_row_mode_lambda_producer() -> None:
     is refused by kind, naming the kinds the column reads."""
     rows = input_placeholder("rows")
     prompts = lambda_op([rows], _explode_fn)
-    llm = LLMChatOp(
+    llm = llm_chat(
         [],
         config=GenerationConfig(model="m"),
-        rowwise_messages=RowwiseMessages("items.output"),
+        rowwise_messages=RowwiseMessages(path="items.output"),
         rowwise_messages_op=prompts,
     )
     compiled = Graph.from_ops([as_output("result", llm)]).compile(rows=["[]"])

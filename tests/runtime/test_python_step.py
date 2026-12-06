@@ -25,12 +25,12 @@ from lumilake_server.ops import (
     FormatOp,
     LambdaOp,
     LambdaSpec,
-    LLMChatOp,
     OpMessage,
     PythonMode,
     as_output,
     input_placeholder,
     lambda_op,
+    llm_chat,
     serialize_fn,
 )
 from lumilake_server.parser import parse_yaml_payload
@@ -102,7 +102,7 @@ def test_lambda_over_input_is_a_standalone_python_task() -> None:
 
 def test_lambda_over_llm_reads_the_llm_stage() -> None:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model=_MODEL),
     )
@@ -123,7 +123,7 @@ def test_standalone_lambda_over_rowwise_llm_flattens_plan_entry() -> None:
     value per row."""
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
-    reply = LLMChatOp(
+    reply = llm_chat(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model=_MODEL),
         rowwise_template="Reply {r}",
@@ -150,7 +150,7 @@ def test_lambda_built_by_recursion_keeps_its_own_mapping() -> None:
     runtime id, as it does when it lowers on its own."""
     stock = input_placeholder("Stock")
     inlined = lambda_op([stock], lambda inputs: str(inputs[0]).lower())
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=inlined)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -185,7 +185,7 @@ def test_lambda_read_by_llm_stays_inlined() -> None:
     stock = input_placeholder("Stock")
     greeting = FormatOp("Hello, {name}!", name=stock)
     shout = lambda_op([greeting], lambda inputs: str(inputs[0]).upper())
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model=_MODEL),
     )
@@ -208,7 +208,7 @@ def test_lambda_fed_to_llm_and_retrieval_runs_as_python_step() -> None:
         },
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),
@@ -237,7 +237,7 @@ def test_lambda_named_only_by_retrieval_dependency_materializes() -> None:
         },
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),
@@ -339,7 +339,7 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
     """An expand or reduce LambdaOp compiles to its own python task with its mode."""
     stock = input_placeholder("Stock")
     source = lambda_op([stock], lambda row: [row[0], row[0]])
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model=_MODEL),
         rowwise_template="Say {v}",
@@ -946,7 +946,7 @@ def test_wrapper_imports_numpy_and_pandas_only_when_named() -> None:
 
 def _llm_then_lambda(**spec_fields: Any) -> Any:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model=_MODEL),
     )
@@ -1056,7 +1056,7 @@ def test_lambda_needing_its_own_worker_read_by_an_llm_message_chain_is_rejected(
         _shout,
         spec=LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), **fields),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model=_MODEL),
     )
@@ -1074,7 +1074,7 @@ def test_image_lambda_read_by_llm_via_node_column_compiles() -> None:
             fn_name="_shout", code=serialize_fn(_shout), image="ghcr.io/me/sim:latest"
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Result: {r}")],
         config=GenerationConfig(model=_MODEL),
         rowwise_template="Result: {r}",
@@ -1557,7 +1557,7 @@ def test_retrieval_param_paths_resolve_against_python_result() -> None:
         },
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),

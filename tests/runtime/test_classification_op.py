@@ -10,12 +10,12 @@ from lumilake_server.ops import (
     ClassificationConfig,
     ClassificationOp,
     HttpFetchOp,
-    LLMChatOp,
     OpMessage,
     PythonMode,
     as_output,
     input_placeholder,
     lambda_op,
+    llm_chat,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
@@ -116,7 +116,7 @@ def test_mixed_derived_chain_builds_in_dependency_order() -> None:
         return [str(doc) for doc in docs]
 
     query = input_placeholder("Query")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=query)], config=GenerationConfig(model="org/m")
     )
     fetch = HttpFetchOp("https://search.example/api?q={query}", llm)

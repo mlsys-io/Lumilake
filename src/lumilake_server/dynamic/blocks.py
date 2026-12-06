@@ -17,10 +17,10 @@ from lumilake_server.ops import (
     FormatOp,
     LambdaOp,
     LambdaSpec,
-    LLMChatOp,
     MessageOp,
     OpMessage,
     OutputOp,
+    llm_chat,
     serialize_fn,
 )
 
@@ -139,7 +139,7 @@ def fused_round_graph(
     message_op.id = MESSAGE_NODE_ID
     ordered[MESSAGE_NODE_ID] = message_op.serialize()
 
-    proposer = LLMChatOp(
+    proposer = llm_chat(
         message_op,
         config=GenerationConfig(
             model=model,

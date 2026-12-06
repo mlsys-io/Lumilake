@@ -85,7 +85,7 @@ def _emits_one_seed_per_row(op: Op) -> bool:
         return True
     return (
         isinstance(op, LLMChatOp)
-        and op.structural_outputs is not None
+        and op.spec.structural_outputs is not None
         and not isinstance(op, LLMVisionOp)
         and emits_one_item_per_row(op)
     )
@@ -212,7 +212,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 "guidance_scale": 1.0,
                 "height": 1024,
                 "width": 1024,
-                **llm_op.config.inference_spec(),
+                **llm_op.spec.config.inference_spec(),
             }
             content_op = llm_op.content
             if (
@@ -245,10 +245,10 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type="omni_text2image",
                 data_spec=content_data_spec,
-                model_spec=self._build_model_spec(llm_op.config, "omni"),
+                model_spec=self._build_model_spec(llm_op.spec.config, "omni"),
                 inference_spec=inference_spec,
                 backend="omni",
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=content_dependencies or None,
                 output_spec=self._build_output_spec(
                     _default_output_destination(),
@@ -278,12 +278,12 @@ class _LLMBuilder(_EmbeddingBuilder):
             task_type = task_type_override or "inference"
             backend = "vllm"
 
-        inference_spec = llm_op.config.inference_spec()
+        inference_spec = llm_op.spec.config.inference_spec()
         output_spec = None
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.structural_outputs:
-            inference_spec["templates"] = llm_op.structural_outputs
-        output_enforcement = llm_op.config.output_enforcement_spec()
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs:
+            inference_spec["templates"] = llm_op.spec.structural_outputs
+        output_enforcement = llm_op.spec.config.output_enforcement_spec()
 
         if isinstance(llm_op, LLMCompletionOp):
             prompt_op = llm_op.prompt
@@ -317,11 +317,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=data_spec,
-                model_spec=self._build_model_spec(llm_op.config, backend),
+                model_spec=self._build_model_spec(llm_op.spec.config, backend),
                 inference_spec={**inference_spec, "apply_chat_template": False},
                 output_enforcement=output_enforcement,
                 backend=backend,
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
                 condition=None,
@@ -329,7 +329,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 source_op=llm_op,
             )
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.rowwise_template:
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.rowwise_template:
             rowwise_spec, row_dependencies = self._rowwise_data_spec(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -351,15 +351,15 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=rowwise_spec,
-                model_spec=self._build_model_spec(llm_op.config, backend),
+                model_spec=self._build_model_spec(llm_op.spec.config, backend),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
                 backend=backend,
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
                 condition=self._row_condition(
-                    llm_op.condition,
+                    llm_op.spec.condition,
                     output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                     graph_dict,
                     inputs_dict,
@@ -369,7 +369,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 source_op=llm_op,
             )
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.aggregate_table:
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.aggregate_table:
             aggregate_spec, aggregate_dependencies = self._aggregate_data_spec(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -383,15 +383,15 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=aggregate_spec,
-                model_spec=self._build_model_spec(llm_op.config, backend),
+                model_spec=self._build_model_spec(llm_op.spec.config, backend),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
                 backend=backend,
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=aggregate_dependencies if aggregate_dependencies else None,
                 output_spec=output_spec,
                 condition=self._row_condition(
-                    llm_op.condition,
+                    llm_op.spec.condition,
                     output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                     graph_dict,
                     inputs_dict,
@@ -419,15 +419,15 @@ class _LLMBuilder(_EmbeddingBuilder):
             data_spec=GraphTemplateData(
                 type=DataType.GRAPH_TEMPLATE, template=template_spec
             ),
-            model_spec=self._build_model_spec(llm_op.config, backend),
+            model_spec=self._build_model_spec(llm_op.spec.config, backend),
             inference_spec=inference_spec,
             output_enforcement=output_enforcement,
             backend=backend,
-            model=llm_op.config.model,
+            model=llm_op.spec.config.model,
             dependencies=default_dependencies,
             output_spec=output_spec,
             condition=self._row_condition(
-                llm_op.condition if isinstance(llm_op, LLMChatOp) else None,
+                llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
                 output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                 graph_dict,
                 inputs_dict,
@@ -473,7 +473,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         dsl_to_runtime: dict[str, list[str]] | None = None,
     ) -> list[RuntimeOp]:
         """Dispatch an API LLM op to its row-wise, aggregate or plain builder."""
-        if isinstance(llm_op, LLMChatOp) and llm_op.rowwise_template:
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.rowwise_template:
             return self._build_api_rowwise_op(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -485,7 +485,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
             )
-        if isinstance(llm_op, LLMChatOp) and llm_op.aggregate_table:
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.aggregate_table:
             return self._build_api_aggregate_op(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -541,32 +541,32 @@ class _LLMBuilder(_EmbeddingBuilder):
         """Build the single FlowMesh ``api`` task for an externally-hosted LLM:
         the data_spec matches the local path, and the executor substitutes each
         row's rendered messages into the ``{{prompt}}`` body placeholder."""
-        model = llm_op.config.resolved_model()
+        model = llm_op.spec.config.resolved_model()
         url = api_config.url or envs.LUMILAKE_API_DEFAULT_URL
-        if llm_op.config.num_beams is not None:
+        if llm_op.spec.config.num_beams is not None:
             raise ValueError(
                 f"LLMChatOp '{llm_op_id}' num_beams is available only for local "
                 "vLLM generation, not API mode."
             )
         headers = self._api_request_headers(llm_op_id, api_config, url)
         body: dict[str, Any] = {"model": model, "messages": "{{prompt}}"}
-        body.update(llm_op.config.inference_spec())
-        if isinstance(llm_op, LLMChatOp) and llm_op.structural_outputs is not None:
-            if isinstance(llm_op.structural_outputs, dict):
+        body.update(llm_op.spec.config.inference_spec())
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs is not None:
+            if isinstance(llm_op.spec.structural_outputs, dict):
                 body["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
                         "name": "structural_outputs",
-                        "schema": llm_op.structural_outputs,
+                        "schema": llm_op.spec.structural_outputs,
                         "strict": True,
                     },
                 }
             else:
                 raise ValueError(
                     "api mode takes structural_outputs as a JSON-schema object; "
-                    f"got {type(llm_op.structural_outputs).__name__}"
+                    f"got {type(llm_op.spec.structural_outputs).__name__}"
                 )
-        api_output_enforcement = llm_op.config.output_enforcement_spec()
+        api_output_enforcement = llm_op.spec.config.output_enforcement_spec()
         api_spec: dict[str, Any] = {
             "method": "POST",
             "url": url,
@@ -621,12 +621,12 @@ class _LLMBuilder(_EmbeddingBuilder):
     ) -> tuple[DataFrame, list[str]]:
         """Build the dataframe data_spec for a rowwise LLMChatOp, shared by the
         local and API paths."""
-        if llm_op.rowwise_template is None:
+        if llm_op.spec.rowwise_template is None:
             raise ValueError(f"LLMChatOp {llm_op_id} has no rowwise_template")
         columns: list[Column] = []
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
         row_counts: dict[str, int] = {}
-        for column in llm_op.rowwise_columns or []:
+        for column in llm_op.spec.rowwise_columns or []:
             upstream = (
                 None
                 if isinstance(column, LiteralColumn)
@@ -672,9 +672,9 @@ class _LLMBuilder(_EmbeddingBuilder):
             )
         messages = [
             Message(role="system", content=system_msg)
-            for system_msg in llm_op.system_messages or []
+            for system_msg in llm_op.spec.system_messages or []
         ]
-        messages.append(Message(role="user", content=llm_op.rowwise_template))
+        messages.append(Message(role="user", content=llm_op.spec.rowwise_template))
         return (
             DataFrame(type=DataType.DATAFRAME, columns=columns, messages=messages),
             dependencies,
@@ -692,10 +692,10 @@ class _LLMBuilder(_EmbeddingBuilder):
         visited_node_ids: set[str],
     ) -> None:
         """Bind a rowwise op's per-row seed column as the task's ``seeds``."""
-        if llm_op.rowwise_seed is None:
+        if llm_op.spec.rowwise_seed is None:
             return
-        node_ref = llm_op.rowwise_seed.node
-        path = llm_op.rowwise_seed.path
+        node_ref = llm_op.spec.rowwise_seed.node
+        path = llm_op.spec.rowwise_seed.path
         upstream = graph_dict.get(node_ref)
         if upstream is None:
             raise ValueError(
@@ -779,7 +779,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         base_steps = template_spec.options.format.steps or []
         table_columns: list[Column] = []
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
-        for column in llm_op.aggregate_table or []:
+        for column in llm_op.spec.aggregate_table or []:
             if not isinstance(column, NodeColumn):
                 continue
             upstream = graph_dict.get(column.node)
@@ -939,9 +939,13 @@ class _LLMBuilder(_EmbeddingBuilder):
         """Lower an LLM op, through the API task when it targets an external
         endpoint and through the local inference task otherwise."""
         if isinstance(op, LLMChatOp):
-            self._mark_literal_column_producers_visited(op.rowwise_columns, ctx.visited)
-            self._mark_literal_column_producers_visited(op.aggregate_table, ctx.visited)
-        if op.config.api is not None:
+            self._mark_literal_column_producers_visited(
+                op.spec.rowwise_columns, ctx.visited
+            )
+            self._mark_literal_column_producers_visited(
+                op.spec.aggregate_table, ctx.visited
+            )
+        if op.spec.config.api is not None:
             upstream_llm_ids, template_spec = self._infer_structural_messages(
                 op.id,
                 ctx.graph_dict,
@@ -954,11 +958,11 @@ class _LLMBuilder(_EmbeddingBuilder):
             runtime_ops = self._build_api_llm_op(
                 llm_op_id=op.id,
                 llm_op=op,
-                api_config=op.config.api,
+                api_config=op.spec.config.api,
                 template_spec=template_spec,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=None,
-                condition=op.condition if isinstance(op, LLMChatOp) else None,
+                condition=op.spec.condition if isinstance(op, LLMChatOp) else None,
                 graph_dict=ctx.graph_dict,
                 inputs_dict=ctx.inputs_dict,
                 dsl_to_runtime=ctx.dsl_to_runtime,
@@ -1029,7 +1033,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                                     " would silently drop every row but the first."
                                 )
                             ancestor_row_counts[op.id] = row_count
-                    if isinstance(op, LLMChatOp) and op.return_history:
+                    if isinstance(op, LLMChatOp) and op.spec.return_history:
                         if is_api_ancestor:
                             prior = self._api_prior_prompt(op, inputs_dict)
                             if prior is None:
@@ -1051,7 +1055,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                             )
                     columns[f"{op.id}_output"] = Column(node=op.id, path=output.path)
 
-                if isinstance(op, LLMChatOp) and op.return_history:
+                if isinstance(op, LLMChatOp) and op.spec.return_history:
                     ancestor_buffer[op.id] = [
                         f"{op.id}_context",
                         (Roles.ASSISTANT, f"{op.id}_output"),
@@ -1087,7 +1091,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                         input_messages = _trace_ancestors(message.content)
                         preserve_roles = (
                             isinstance(message.content, LLMChatOp)
-                            and message.content.return_history
+                            and message.content.spec.return_history
                         )
                         for packed_msg in input_messages:
                             if isinstance(packed_msg, str):

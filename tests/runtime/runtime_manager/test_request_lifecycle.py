@@ -21,12 +21,12 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LLMChatOp,
     OpMessage,
     PythonMode,
     as_output,
     input_placeholder,
     lambda_op,
+    llm_chat,
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
@@ -48,7 +48,7 @@ def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
 
 def _build_single_row_api_request() -> tuple[RequestInfo, str]:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -168,13 +168,13 @@ async def test_api_backend_returns_chat_history_like_local_backend(
 
 def _build_two_row_request() -> tuple[RequestInfo, str, str]:
     stock = input_placeholder("Stock")
-    first = LLMChatOp(
+    first = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    second = LLMChatOp(
+    second = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -335,7 +335,7 @@ def _build_api_output_request(*, rowwise: bool = False) -> tuple[RequestInfo, st
                 "rowwise_columns",
             ),
         }
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -685,7 +685,7 @@ async def test_fail_fast_reports_every_failed_task_reason(
 
     stock = input_placeholder("Stock")
     llms = [
-        LLMChatOp(
+        llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(
                 model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -778,7 +778,7 @@ def _build_rowwise_lambda_output_request() -> tuple[RequestInfo, str, str]:
     """
     stock = input_placeholder("Stock")
     shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Result: {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Result: {r}",
