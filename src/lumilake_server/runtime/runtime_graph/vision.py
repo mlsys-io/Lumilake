@@ -309,12 +309,12 @@ class _VisionBuilder(_RetrievalBuilder):
                 Column(
                     label="prompt",
                     node=flatten_id,
-                    path=str(paths.VALUE_WHOLE_OUTPUT),
+                    path=paths.VALUE_WHOLE_OUTPUT.as_dotted(),
                 ),
                 Column(
                     label=batch_column.label,
                     node=flatten_id,
-                    path=str(paths.VALUE_WHOLE_OUTPUT),
+                    path=paths.VALUE_WHOLE_OUTPUT.as_dotted(),
                 ),
             ],
             options=TemplateOptions(format=FormatConfig(messages=infer_messages)),
@@ -393,7 +393,7 @@ class _VisionBuilder(_RetrievalBuilder):
 
         if isinstance(image_source_op, ImageGenerationOp):
             resolved_path = (
-                str(paths.ITEMS.image)
+                paths.ITEMS.image.as_dotted()
                 if llm_op.image_path == "images"
                 else llm_op.image_path
             )

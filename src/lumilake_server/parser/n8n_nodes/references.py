@@ -16,17 +16,17 @@ def _postgres_items_path(ref_path: str | None) -> str | None:
     column = path_to_label(ref_path)
     if not column:
         raise ValueError("Query parameter references a SQL node without a field path")
-    return f"{retrieval_items_path('sql')}.{column}"
+    return (retrieval_items_path("sql") + column).as_dotted()
 
 
 def _s3_items_path(ref_path: str | None) -> str | None:
     if path_to_label(ref_path) in {None, "content"}:
-        return retrieval_items_path("s3")
+        return retrieval_items_path("s3").as_dotted()
     return None
 
 
 def _agent_items_path(_: str | None) -> str:
-    return retrieval_items_path("agent")
+    return retrieval_items_path("agent").as_dotted()
 
 
 def _read(ref: ColumnRef, path: str) -> NodeRead:
@@ -40,18 +40,21 @@ def _postgres_column(ref: ColumnRef) -> NodeDict:
         raise ValueError(
             f"Rowwise reference to SQL node '{ref.node_name}' requires a field path"
         )
-    path = f"{retrieval_items_path('sql')}.{column}"
+    path = (retrieval_items_path("sql") + column).as_dotted()
     return {"label": ref.label, **_read(ref, path).model_dump()}
 
 
 def _s3_column(ref: ColumnRef) -> NodeDict:
-    return {"label": ref.label, **_read(ref, retrieval_items_path("s3")).model_dump()}
+    return {
+        "label": ref.label,
+        **_read(ref, retrieval_items_path("s3").as_dotted()).model_dump(),
+    }
 
 
 def _agent_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        **_read(ref, retrieval_items_path("agent")).model_dump(),
+        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
     }
 
 
@@ -59,14 +62,14 @@ def _postgres_table_column(ref: ColumnRef) -> NodeDict:
     suffix = path_to_label(ref.path) or ref.label
     return {
         "label": ref.label,
-        **_read(ref, f"{retrieval_items_path('sql')}.{suffix}").model_dump(),
+        **_read(ref, (retrieval_items_path("sql") + suffix).as_dotted()).model_dump(),
     }
 
 
 def _agent_table_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        **_read(ref, retrieval_items_path("agent")).model_dump(),
+        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
     }
 
 
@@ -93,11 +96,11 @@ def to_runtime_output_path(path: str | None) -> str | None:
         return None
     dotted = paths.DotPath(normalized)
     if dotted in {paths.ITEM, paths.ITEM_OUTPUT}:
-        return str(paths.WHOLE_OUTPUT)
+        return paths.WHOLE_OUTPUT.as_dotted()
     for root in (paths.ITEM_OUTPUT, paths.ITEM_JSON, paths.ITEM):
         if dotted.is_relative_to(root) and dotted != root:
-            return str(paths.WHOLE_OUTPUT + dotted.relative_to(root))
-    return str(paths.WHOLE_OUTPUT + dotted)
+            return (paths.WHOLE_OUTPUT + dotted.relative_to(root)).as_dotted()
+    return (paths.WHOLE_OUTPUT + dotted).as_dotted()
 
 
 def path_to_label(path: str | None) -> str | None:
@@ -148,7 +151,7 @@ def _generic_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
         **_read(
-            ref, to_runtime_output_path(ref.path) or str(paths.WHOLE_OUTPUT)
+            ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT.as_dotted()
         ).model_dump(),
     }
 
@@ -161,7 +164,7 @@ def items_path(node_type: str | None, ref_path: str | None) -> str:
         if resolved is not None:
             return resolved
     runtime_path = to_runtime_output_path(ref_path)
-    return runtime_path or str(paths.WHOLE_OUTPUT)
+    return runtime_path or paths.WHOLE_OUTPUT.as_dotted()
 
 
 def column(

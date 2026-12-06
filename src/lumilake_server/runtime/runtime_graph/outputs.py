@@ -38,14 +38,14 @@ def item_relative_path(path: str) -> str:
     dotted = paths.DotPath(path)
     for root in (paths.VALUE_ITEMS, paths.ITEMS):
         if dotted.is_relative_to(root) and dotted != root:
-            return str(dotted.relative_to(root))
+            return dotted.relative_to(root).as_dotted()
     return path
 
 
-API_ROW_PATH = str(paths.ITEMS.rows + "json.choices[0].message.content")
+API_ROW_PATH = paths.ITEMS.rows.json.choices[0].message.content.as_dotted()
 """The content path of an API rowwise task's grouped result."""
 
-API_ITEM_PATH = str(paths.JSON_PATH + "choices[0].message.content")
+API_ITEM_PATH = paths.JSON_PATH.choices[0].message.content.as_dotted()
 """The content path of a non-rows API task's result object."""
 
 
@@ -115,8 +115,8 @@ class OpOutput:
         ):
             if self.kind is OutputKind.ROW_LAMBDA:
                 suffix = dotted.relative_to(paths.WHOLE_OUTPUT)
-                return str(paths.VALUE_ITEMS + paths.VALUE_FIELD + suffix)
-            return str(paths.VALUE_FIELD + dotted)
+                return (paths.VALUE_ITEMS + paths.VALUE_FIELD + suffix).as_dotted()
+            return (paths.VALUE_FIELD + dotted).as_dotted()
         raise ValueError(self._unreadable_message(declared, consumer))
 
     def _unreadable_message(self, declared: str, consumer: str) -> str:
@@ -196,7 +196,7 @@ def op_output(
         kind = OutputKind.DECLARED
     default_path: str | None
     if isinstance(op, DataRetrievalOp):
-        path = default_path = retrieval_items_path(op.data_spec.mode)
+        path = default_path = retrieval_items_path(op.data_spec.mode).as_dotted()
     elif op.result_path is not None:
         path = default_path = op.result_path
     elif kind is OutputKind.API_ROW:
@@ -205,12 +205,12 @@ def op_output(
         path = default_path = API_ITEM_PATH
     else:
         path = (
-            str(paths.WHOLE_OUTPUT)
+            paths.WHOLE_OUTPUT.as_dotted()
             if kind is OutputKind.DECLARED
-            else str(paths.VALUE_WHOLE_OUTPUT)
+            else paths.VALUE_WHOLE_OUTPUT.as_dotted()
         )
         default_path = (
-            str(paths.WHOLE_OUTPUT)
+            paths.WHOLE_OUTPUT.as_dotted()
             if kind in (OutputKind.LIST_LAMBDA, OutputKind.JOIN)
             else None
         )

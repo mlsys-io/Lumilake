@@ -90,7 +90,7 @@ class HttpFetchOp(Op):
     def query(self) -> Op:
         return self.inputs[0]
 
-    result_path = str(paths.JSON_PATH)
+    result_path = paths.JSON_PATH.as_dotted()
 
     @property
     def row_source(self) -> Op:

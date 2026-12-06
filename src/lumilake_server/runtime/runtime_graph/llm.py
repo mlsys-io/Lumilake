@@ -1048,7 +1048,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                             )
                         else:
                             columns[f"{op.id}_context"] = Column(
-                                node=op.id, path=str(paths.ITEMS.metadata.prompt)
+                                node=op.id, path=paths.ITEMS.metadata.prompt.as_dotted()
                             )
                     columns[f"{op.id}_output"] = Column(node=op.id, path=output.path)
 

@@ -30,13 +30,13 @@ def project_input_values(
     if dotted in paths.WHOLE_ITEM_FORMS:
         return list(values)
     if dotted.is_relative_to(paths.ITEM_JSON):
-        keys = list(dotted.relative_to(paths.ITEM_JSON).parts)
+        keys = [str(part) for part in dotted.relative_to(paths.ITEM_JSON).parts]
     elif dotted.is_relative_to(paths.ITEM_OUTPUT):
-        keys = list(dotted.relative_to(paths.ITEM_OUTPUT).parts)
+        keys = [str(part) for part in dotted.relative_to(paths.ITEM_OUTPUT).parts]
     elif dotted.is_relative_to(paths.ITEM):
-        keys = list(dotted.relative_to(paths.ITEM).parts)
+        keys = [str(part) for part in dotted.relative_to(paths.ITEM).parts]
     else:
-        keys = list(dotted.parts)
+        keys = [str(part) for part in dotted.parts]
     if not keys:
         return list(values)
     return project_input_keys(values, keys, path, node_name)
@@ -66,7 +66,7 @@ def project_input_keys(
     return projected
 
 
-def retrieval_items_path(mode: str) -> str:
+def retrieval_items_path(mode: str) -> paths.DotPath:
     """Return the items path that carries a retrieval's rows for ``mode``.
 
     An agent-mode retrieval replays a SQL plan, so its executor emits rows
@@ -75,9 +75,9 @@ def retrieval_items_path(mode: str) -> str:
     emits.
     """
     if mode in ("sql", "agent"):
-        return str(paths.TABLE_PATH)
+        return paths.TABLE_PATH
     if mode == "s3":
-        return str(paths.CONTENT_PATH)
+        return paths.CONTENT_PATH
     raise ValueError(
         f"Unsupported retrieval mode {mode!r}; expected one of "
         f"{', '.join(RETRIEVAL_MODES)}"

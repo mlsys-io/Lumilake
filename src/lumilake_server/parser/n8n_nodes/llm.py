@@ -673,7 +673,8 @@ def _build_aggregate_prompt_content(
             if upstream_id and reference == "sql":
                 suffix = references.path_to_label(path) or column
                 read = NodeRead(
-                    node=upstream_id, path=f"{retrieval_items_path('sql')}.{suffix}"
+                    node=upstream_id,
+                    path=(retrieval_items_path("sql") + suffix).as_dotted(),
                 )
                 table_spec.append({"label": column, **read.model_dump()})
 

@@ -85,7 +85,7 @@ class _MessagesBuilder(_DerivedBuilder):
             raise ValueError(
                 f"{consumer} reads '{node}', which compiles to no runtime node"
             )
-        path = output.read(column.path or str(paths.WHOLE_OUTPUT), consumer)
+        path = output.read(column.path or paths.WHOLE_OUTPUT.as_dotted(), consumer)
         return (
             ListData(node=runtime_ids[-1], path=path),
             [runtime_ids[-1]],

@@ -114,7 +114,7 @@ class ClassificationOp(Op):
     def candidates(self) -> Op:
         return self.inputs[1]
 
-    result_path = str(paths.ITEMS)
+    result_path = paths.ITEMS.as_dotted()
 
     @property
     def row_source(self) -> Op:

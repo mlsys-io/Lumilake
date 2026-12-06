@@ -324,22 +324,27 @@ def _default_forward_path(op_type: str, op: dict[str, Any]) -> str:
             else None
         )
         return (
-            retrieval_items_path(mode)
+            retrieval_items_path(mode).as_dotted()
             if isinstance(mode, str)
-            else str(paths.WHOLE_OUTPUT)
+            else paths.WHOLE_OUTPUT.as_dotted()
         )
-    return str(paths.WHOLE_OUTPUT)
+    return paths.WHOLE_OUTPUT.as_dotted()
+
+
+def _dot(parts: Sequence[str | int]) -> paths.DotPath:
+    """The dot path under ``items`` holding every walk part in order."""
+    return paths.DotPath(*parts)
 
 
 def _forward_values(
-    items: list[dict[str, Any]], parts: tuple[str, ...], ref: str
+    items: list[dict[str, Any]], parts: Sequence[str | int], ref: str
 ) -> list[str]:
     """Walk each stored whole item with the runtime walker and coerce to strings."""
     return [_coerce_output_value(_walk_output_path(item, parts, ref)) for item in items]
 
 
 def _forward_values_flattened(
-    items: list[dict[str, Any]], parts: tuple[str, ...], ref: str
+    items: list[dict[str, Any]], parts: Sequence[str | int], ref: str
 ) -> list[str]:
     """Walk each stored whole item and flatten the result to one string per
     element (strings as-is, ``json.dumps`` otherwise)."""
@@ -355,7 +360,7 @@ def _forward_values_flattened(
 
 def _forward_values_per_row(
     items: list[dict[str, Any]],
-    parts: tuple[str, ...],
+    parts: Sequence[str | int],
     ref: str,
     consumer: str,
     rows: int,
@@ -372,7 +377,7 @@ def _forward_values_per_row(
             if len(walked) != 1:
                 raise DriverProtocolError(
                     f"op {consumer!r} references {ref!r}: item {index} holds "
-                    f"{len(walked)} values at {'.'.join(parts)!r}, but a "
+                    f"{len(walked)} values at {paths.ITEMS + _dot(parts)!r}, but a "
                     f"{rows}-row run binds exactly one value per row"
                 )
             walked = walked[0]
@@ -388,7 +393,7 @@ def _forward_values_per_row(
 
 def _walk_values_per_row(
     items: list[dict[str, Any]],
-    parts: tuple[str, ...],
+    parts: Sequence[str | int],
     ref: str,
     consumer: str,
     rows: int,
@@ -502,7 +507,7 @@ def forward_refs(
                     raise DriverProtocolError(
                         f"op {consumer!r} references {ref!r}: some rows hold a "
                         "list and some a scalar at "
-                        f"{'.'.join(parts)!r}, which cannot be forwarded"
+                        f"{paths.ITEMS + _dot(parts)!r}, which cannot be forwarded"
                     )
                 if image_source:
                     raise DriverProtocolError(
@@ -524,7 +529,7 @@ def forward_refs(
         """
         input_id = f"{ref} | {path}"
         if input_id in materialized:
-            return f"{input_id} | rows", str(paths.WHOLE_OUTPUT)
+            return f"{input_id} | rows", paths.WHOLE_OUTPUT.as_dotted()
         if input_id not in inputs:
             parts = paths.DotPath(path).relative_to(paths.ITEMS).parts
             if rows > 1:
@@ -534,10 +539,10 @@ def forward_refs(
                         raise DriverProtocolError(
                             f"op {consumer!r} references {ref!r}: some rows hold "
                             "a list and some a scalar at "
-                            f"{'.'.join(parts)!r}, which cannot be forwarded"
+                            f"{paths.ITEMS + _dot(parts)!r}, which cannot be forwarded"
                         )
                     materializer = add_materializer(ref, path, walked)
-                    return materializer, str(paths.WHOLE_OUTPUT)
+                    return materializer, paths.WHOLE_OUTPUT.as_dotted()
                 bind_input(input_id, walked)
             else:
                 walked = _forward_values_flattened(results[ref], parts, ref)

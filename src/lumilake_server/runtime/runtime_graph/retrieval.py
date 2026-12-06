@@ -498,7 +498,7 @@ class _RetrievalBuilder(_LLMBuilder):
             if dotted.is_relative_to(paths.WHOLE_OUTPUT) and dotted != (
                 paths.WHOLE_OUTPUT
             ):
-                field_name = str(dotted.relative_to(paths.WHOLE_OUTPUT))
+                field_name = dotted.relative_to(paths.WHOLE_OUTPUT).as_dotted()
 
         template_entry: dict[str, Any] | None = None
         if field_name:
@@ -622,7 +622,7 @@ class _RetrievalBuilder(_LLMBuilder):
         dotted = paths.DotPath(path)
         for root in (paths.WHOLE_OUTPUT, paths.TABLE_PATH, paths.ITEMS):
             if dotted.is_relative_to(root) and dotted != root:
-                return str(dotted.relative_to(root))
+                return dotted.relative_to(root).as_dotted()
         return path or None
 
     @staticmethod
@@ -858,7 +858,7 @@ class _RetrievalBuilder(_LLMBuilder):
             field_name: str | None = None
             dotted = paths.DotPath(path)
             if dotted != paths.WHOLE_OUTPUT:
-                field_name = str(dotted.relative_to(paths.WHOLE_OUTPUT))
+                field_name = dotted.relative_to(paths.WHOLE_OUTPUT).as_dotted()
 
             op = graph_dict.get(node_id)
             if not isinstance(op, LLMChatOp):

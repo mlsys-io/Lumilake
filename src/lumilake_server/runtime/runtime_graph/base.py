@@ -369,7 +369,7 @@ class _RuntimeGraphBuilderBase:
             )
         if dotted == paths.WHOLE_OUTPUT:
             return list(values)
-        keys = list(dotted.relative_to(paths.WHOLE_OUTPUT).parts)
+        keys = [str(part) for part in dotted.relative_to(paths.WHOLE_OUTPUT).parts]
         projected = project_input_keys(values, keys, path, input_name)
         return [
             value if isinstance(value, str) else json.dumps(value)

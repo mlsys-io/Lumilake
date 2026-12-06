@@ -1,11 +1,37 @@
 """Dotted paths shared by the parser, the dynamic driver and the runtime.
 
-A dot path is an immutable tuple of components, spelled with ``.`` as its
-separator, so a path composes, splits and compares by component instead of by
-string prefix.
+A dot path is an immutable tuple of components spelled with ``.`` and, for a
+position, ``[i]``; a path composes, splits and compares by component.
 """
 
+import re
 from typing import Self
+
+_SEGMENT = re.compile(r"^([^\[\]]*)(?:\[(\d+)\])?$")
+
+
+def _parse(text: str) -> tuple[str | int, ...]:
+    """The components of one dotted spelling, ``[n]`` after a name as its index.
+
+    A dot stands between two components, so an empty segment between two
+    separators is malformed; a caller that tolerates one strips it first."""
+    if not text:
+        return ()
+    parts: list[str | int] = []
+    for segment in text.split("."):
+        if not segment:
+            raise ValueError(f"malformed path {text!r}")
+        match = _SEGMENT.match(segment)
+        if match is None:
+            raise ValueError(f"malformed path segment {segment!r} in {text!r}")
+        name, index = match.groups()
+        if not name and index is None:
+            raise ValueError(f"malformed path segment {segment!r} in {text!r}")
+        if name:
+            parts.append(name)
+        if index is not None:
+            parts.append(int(index))
+    return tuple(parts)
 
 
 class DotPath:
@@ -13,27 +39,54 @@ class DotPath:
 
     __slots__ = ("parts",)
 
-    parts: tuple[str, ...]
+    parts: tuple[str | int, ...]
 
-    def __init__(self, *parts: str | Self) -> None:
-        words: list[str] = []
+    def __init__(self, *parts: str | int | Self) -> None:
+        words: list[str | int] = []
         for part in parts:
-            words.extend(part.parts if isinstance(part, DotPath) else part.split("."))
-        object.__setattr__(self, "parts", tuple(word for word in words if word))
+            if isinstance(part, DotPath):
+                words.extend(part.parts)
+            elif isinstance(part, int):
+                words.append(part)
+            else:
+                words.extend(_parse(part))
+        object.__setattr__(self, "parts", tuple(words))
 
     def __getattr__(self, name: str) -> Self:
         if name.startswith("_"):
             raise AttributeError(name)
-        return type(self)(*self.parts, name)
+        return type(self)(self, name)
+
+    def __getitem__(self, index: int) -> Self:
+        return type(self)(self, index)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(f"{type(self).__name__} is immutable")
 
+    def __int__(self) -> int:
+        """The one index a single-part path holds."""
+        (part,) = self.parts
+        if not isinstance(part, int):
+            raise TypeError(f"{self!r} holds no single index")
+        return part
+
+    def as_dotted(self) -> str:
+        """The wire spelling: components joined by ``.``, an index in brackets."""
+        text = ""
+        for part in self.parts:
+            if isinstance(part, int):
+                text += f"[{part}]"
+            elif text:
+                text += f".{part}"
+            else:
+                text = part
+        return text
+
     def __str__(self) -> str:
-        return ".".join(self.parts)
+        return self.as_dotted()
 
     def __repr__(self) -> str:
-        return f"DotPath({str(self)!r})"
+        return f"DotPath({self.as_dotted()!r})"
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, DotPath) and self.parts == other.parts
@@ -41,12 +94,13 @@ class DotPath:
     def __hash__(self) -> int:
         return hash(self.parts)
 
-    def __add__(self, key: str | Self) -> Self:
+    def __add__(self, key: str | int | Self) -> Self:
         return type(self)(self, key)
 
     @property
     def name(self) -> str:
-        return self.parts[-1]
+        """The last component, an index spelled as its number."""
+        return str(self.parts[-1])
 
     @property
     def parent(self) -> Self:
