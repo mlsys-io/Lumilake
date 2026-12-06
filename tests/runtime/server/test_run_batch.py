@@ -245,6 +245,7 @@ async def test_run_batch_cancels_subset_and_continues_other_requests(
 @pytest.mark.asyncio
 async def test_run_batch_dispatch_token_excludes_cancelled_requests(
     server_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = server_factory()
     runtime_manager = RecordingRuntimeManager(cancelled={"req-a"})
@@ -285,7 +286,7 @@ async def test_run_batch_dispatch_token_excludes_cancelled_requests(
             {},
         )
 
-    setattr(server, "_process_batch", _fake_process_batch)
+    monkeypatch.setattr(server, "_process_batch", _fake_process_batch)
     await server._run_batch(["worker-1"], batch)
 
     assert seen_tokens == ["tok-active"]

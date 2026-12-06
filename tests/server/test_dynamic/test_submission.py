@@ -386,7 +386,9 @@ def job_routes(monkeypatch: pytest.MonkeyPatch) -> Any:
         "flowmesh_for_token",
         lambda _token: _FakeUsageFlowMesh(),
     )
-    setattr(job_routes_module, "_fake_runtime_server", fake_server)
+    monkeypatch.setattr(
+        job_routes_module, "_fake_runtime_server", fake_server, raising=False
+    )
     return job_routes_module
 
 

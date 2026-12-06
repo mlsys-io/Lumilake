@@ -68,13 +68,13 @@ class _FakeProvider:
 _FAKE_MODULE_NAME = "tests_fake_plugin_subprocess_provider"
 
 
-def _make_fake_plugin_module() -> types.ModuleType:
+def _make_fake_plugin_module(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     mod = types.ModuleType(_FAKE_MODULE_NAME)
 
     def install() -> BaseBindings:
         return BaseBindings(optimizer_providers=(_FakeProvider(),))
 
-    setattr(mod, "install", install)
+    monkeypatch.setattr(mod, "install", install, raising=False)
     return mod
 
 
@@ -87,7 +87,7 @@ def _make_fake_plugin_module() -> types.ModuleType:
 def fake_plugin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Generator[types.ModuleType, None, None]:
-    mod = _make_fake_plugin_module()
+    mod = _make_fake_plugin_module(monkeypatch)
     sys.modules[_FAKE_MODULE_NAME] = mod
     monkeypatch.setenv("LUMILAKE_PLUGINS", _FAKE_MODULE_NAME)
     # Also patch the envs list that _install_plugins_sync reads
@@ -124,7 +124,7 @@ def test_install_plugins_sync_none_return_is_safe(
     def install() -> None:
         return None
 
-    setattr(mod, "install", install)
+    monkeypatch.setattr(mod, "install", install, raising=False)
     sys.modules["tests_fake_plugin_none_return"] = mod
     monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", ["tests_fake_plugin_none_return"])
     try:
@@ -210,7 +210,7 @@ def test_install_plugins_sync_registers_shared_only_identity_provider(
     def install() -> lumid_hooks.BaseBindings:
         return lumid_hooks.BaseBindings(identity_providers=(fake_idp,))
 
-    setattr(mod, "install", install)
+    monkeypatch.setattr(mod, "install", install, raising=False)
     sys.modules[mod_name] = mod
     monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", [mod_name])
 
