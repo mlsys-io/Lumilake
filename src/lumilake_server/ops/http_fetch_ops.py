@@ -74,8 +74,7 @@ class HttpFetchConfig(BaseModel):
 
 
 class HttpFetchSpec(BaseModel):
-    """One ``HttpFetchOp`` entry's declared request: its url template, method,
-    params and body, plus the fetch config."""
+    """A fetch op's declared request and config."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -94,11 +93,6 @@ class HttpFetchSpec(BaseModel):
     @classmethod
     def _upper_method(cls, value: str) -> str:
         return value.upper()
-
-
-def build_http_fetch_spec(fields: dict[str, Any], where: str) -> HttpFetchSpec:
-    """Validate one `HttpFetchOp` entry, naming the op and field in the error."""
-    return validate_fields(HttpFetchSpec, fields, where)
 
 
 @Op.registry.register("HttpFetchOp")
@@ -149,7 +143,7 @@ class HttpFetchOp(Op):
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_http_fetch_spec(data, f"HttpFetchOp '{data['_id']}'")
+        spec = validate_fields(HttpFetchSpec, data, f"HttpFetchOp '{data['_id']}'")
         return cls(other_ops[data["query"]], spec)
 
 

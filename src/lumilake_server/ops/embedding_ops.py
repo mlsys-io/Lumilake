@@ -12,11 +12,6 @@ class EmbeddingSpec(LLMSpec):
     """An embedding op's declared settings."""
 
 
-def build_embedding_spec(fields: dict[str, Any], where: str) -> EmbeddingSpec:
-    """Validate one embedding entry, naming the op and field in the error."""
-    return validate_fields(EmbeddingSpec, fields, where)
-
-
 @dataclass(frozen=True)
 class EmbeddingArtifact:
     """Reference to a FlowMesh embedding artifact plus its metadata.
@@ -77,7 +72,7 @@ class EmbeddingOp(LLMOp):
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_embedding_spec(data, f"EmbeddingOp '{data['_id']}'")
+        spec = validate_fields(EmbeddingSpec, data, f"EmbeddingOp '{data['_id']}'")
         return cls(other_ops[data["content"]], spec)
 
     @staticmethod

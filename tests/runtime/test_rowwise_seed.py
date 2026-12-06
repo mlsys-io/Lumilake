@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 import yaml
 
+from lumilake_server.data_specs import NodeRead
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LLMChatOp
 from lumilake_server.parser import parse_yaml_payload
@@ -110,8 +111,7 @@ def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
     graph = _load_native({"node": producer, "path": None, "extra": 1})
     op = next(op for op in graph.iter_ops(LLMChatOp) if "Answer" in op.id)
     assert op.spec.rowwise_seed is not None
-    assert op.spec.rowwise_seed.node == producer
-    assert op.spec.rowwise_seed.path == ""
+    assert op.spec.rowwise_seed == NodeRead(node=producer)
 
 
 def test_native_seed_refuses_a_blank_node() -> None:

@@ -225,19 +225,12 @@ class SubmittedFunction:
 
 
 class FormatSpec(BaseModel):
-    """A `FormatOp` entry's declared settings: its template and the result
-    paths its placeholders read. The serialized payload also names the input
-    ops its placeholders bind, which the op resolves itself."""
+    """A format op's declared settings."""
 
     model_config = ConfigDict(extra="ignore")
 
     template: str
     format_paths: dict[str, str] = Field(default_factory=dict)
-
-
-def build_format_spec(fields: dict[str, Any], where: str) -> FormatSpec:
-    """Validate one `FormatOp` entry, naming the op and field in the error."""
-    return validate_fields(FormatSpec, fields, where)
 
 
 @Op.registry.register("FormatOp")

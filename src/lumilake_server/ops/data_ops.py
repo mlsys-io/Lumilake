@@ -13,16 +13,14 @@ from lumilake_server.utils.utils import check_and_cast_list
 class DataSpec(BaseModel):
     """A literal row list an op emits as input."""
 
-    # A payload also carries the parser's wiring keys (_id, _op, _inputs, etc.), which
-    # the op resolves itself.
+    # The parser's wiring keys ride along in the payload.
     model_config = ConfigDict(extra="ignore")
 
     data: list[StrictStr]
 
 
 class MessageEntry(BaseModel):
-    """One message: its role and its content, which is literal text or the id of
-    the input op that supplies it."""
+    """One message's role and content, literal text or an input op id."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -41,8 +39,7 @@ class MessageSpec(BaseModel):
 class InputSpec(BaseModel):
     """A workflow input placeholder by name."""
 
-    # A payload also carries the parser's wiring keys (_id, _op, _inputs, etc.), which
-    # the op resolves itself.
+    # The parser's wiring keys ride along in the payload.
     model_config = ConfigDict(extra="ignore")
 
     name: StrictStr
@@ -51,32 +48,11 @@ class InputSpec(BaseModel):
 class OutputSpec(BaseModel):
     """A workflow output: its name and the result path it reads."""
 
-    # A payload also carries the parser's wiring keys (_id, _op, _inputs, etc.), which
-    # the op resolves itself.
+    # The parser's wiring keys ride along in the payload.
     model_config = ConfigDict(extra="ignore")
 
     name: StrictStr
     path: StrictStr | None = None
-
-
-def build_data_spec(fields: dict[str, Any], where: str) -> DataSpec:
-    """Validate one `DataOp` entry, naming the op and field in the error."""
-    return validate_fields(DataSpec, fields, where)
-
-
-def build_message_spec(fields: dict[str, Any], where: str) -> MessageSpec:
-    """Validate one `MessageOp` entry, naming the op and field in the error."""
-    return validate_fields(MessageSpec, fields, where)
-
-
-def build_input_spec(fields: dict[str, Any], where: str) -> InputSpec:
-    """Validate one `InputOp` entry, naming the op and field in the error."""
-    return validate_fields(InputSpec, fields, where)
-
-
-def build_output_spec(fields: dict[str, Any], where: str) -> OutputSpec:
-    """Validate one `OutputOp` entry, naming the op and field in the error."""
-    return validate_fields(OutputSpec, fields, where)
 
 
 class OpMessage:

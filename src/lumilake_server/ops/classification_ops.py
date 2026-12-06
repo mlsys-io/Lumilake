@@ -58,17 +58,11 @@ class ClassificationPair(BaseModel):
 
 
 class ClassificationSpec(BaseModel):
-    """One ``ClassificationOp`` entry's declared settings: the model and
-    backend it runs on."""
+    """A classification op's declared settings."""
 
     model_config = ConfigDict(extra="ignore")
 
     config: ClassificationConfig
-
-
-def build_classification_spec(fields: dict[str, Any], where: str) -> ClassificationSpec:
-    """Validate one `ClassificationOp` entry, naming the op and field."""
-    return validate_fields(ClassificationSpec, fields, where)
 
 
 def _as_values(value: str | list[str], name: str) -> list[str]:
@@ -81,8 +75,7 @@ def _as_values(value: str | list[str], name: str) -> list[str]:
 def literal_pairs(
     query: list[str], candidates: list[str], *, op_id: str | None = None
 ) -> list[ClassificationPair]:
-    """Validate and broadcast literal query and candidate lists. ``op_id``
-    names the op in the error once it has one; construction has no id yet."""
+    """Validate and broadcast literal query and candidate lists."""
     if len(query) == 1:
         queries = query * len(candidates)
     elif len(query) == len(candidates):
@@ -150,7 +143,9 @@ class ClassificationOp(Op):
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_classification_spec(data, f"ClassificationOp '{data['_id']}'")
+        spec = validate_fields(
+            ClassificationSpec, data, f"ClassificationOp '{data['_id']}'"
+        )
         return cls(other_ops[data["query"]], other_ops[data["candidates"]], spec)
 
 

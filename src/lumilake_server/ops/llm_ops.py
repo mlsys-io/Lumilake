@@ -1,8 +1,4 @@
-"""The LLM op family: chat, completion, vision, image generation, embedding.
-
-Each op holds its declared settings in one typed spec model; graph wiring
-(message and seed producers) stays on the op.
-"""
+"""The LLM op family: chat, completion, vision, image generation, embedding."""
 
 from typing import Any, ClassVar, Self
 
@@ -26,9 +22,7 @@ from lumilake_server.ops.spec_validation import validate_fields
 
 
 class RowwiseMessages(BaseModel):
-    """Locates one chat-message list per row at ``path`` under the chat op's
-    producing ``rowwise_messages_op`` input; an absent path reads that
-    producer's whole output."""
+    """One chat-message list per row, read at a path from the op's messages column."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -51,10 +45,7 @@ class RowwiseMessages(BaseModel):
 
 
 class LLMSpec(BaseModel):
-    """Settings every LLM op declares: its generation config and cache flag.
-
-    A serialized payload also carries the op's wiring keys (its message, prompt or
-    content node), which the spec ignores: the op resolves those itself."""
+    """The generation config and cache flag every LLM op declares."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -84,8 +75,7 @@ class LLMSpec(BaseModel):
 
 
 class RowwiseChatSpec(LLMSpec):
-    """The settings a text or vision chat shares: history, the row template and
-    its columns, and the system messages."""
+    """The chat settings a text and vision op share."""
 
     return_history: bool = False
     rowwise_template: str | None = None
@@ -94,9 +84,7 @@ class RowwiseChatSpec(LLMSpec):
 
 
 class LLMChatSpec(RowwiseChatSpec):
-    """A text chat's declared settings: the shared chat fields plus structured
-    output, the aggregate table, the messages column, the seed and a
-    condition."""
+    """A text chat's declared settings."""
 
     validates_output: ClassVar[bool] = True
 
@@ -109,8 +97,12 @@ class LLMChatSpec(RowwiseChatSpec):
     @field_validator("rowwise_seed", mode="before")
     @classmethod
     def _seed_reads_the_whole_output(cls, value: Any) -> Any:
-        """A null seed path reads the producer's whole output."""
+        """A null seed path reads the producer's whole output, and the node it
+        names holds text."""
         if isinstance(value, dict):
+            node = value.get("node")
+            if isinstance(node, str) and not node.strip():
+                raise ValueError("rowwise_seed node must be a non-empty string")
             return {
                 key: item for key, item in value.items() if key in ("node", "path")
             } | {"path": value.get("path") or ""}
@@ -172,8 +164,7 @@ class LLMCompletionSpec(LLMSpec):
 
 
 class LLMVisionSpec(RowwiseChatSpec):
-    """A vision chat's declared settings: the shared chat fields plus the image
-    it reads."""
+    """A vision chat's declared settings."""
 
     validates_output: ClassVar[bool] = False
 
@@ -194,28 +185,6 @@ class LLMVisionSpec(RowwiseChatSpec):
 
 class ImageGenerationSpec(LLMSpec):
     """An image generation op's declared settings."""
-
-
-def build_chat_spec(fields: dict[str, Any], where: str) -> LLMChatSpec:
-    """Validate one chat op entry, naming the op and field in the error."""
-    return validate_fields(LLMChatSpec, fields, where)
-
-
-def build_completion_spec(fields: dict[str, Any], where: str) -> LLMCompletionSpec:
-    """Validate one completion op entry, naming the op and field in the error."""
-    return validate_fields(LLMCompletionSpec, fields, where)
-
-
-def build_vision_spec(fields: dict[str, Any], where: str) -> LLMVisionSpec:
-    """Validate one vision chat entry, naming the op and field in the error."""
-    return validate_fields(LLMVisionSpec, fields, where)
-
-
-def build_image_generation_spec(
-    fields: dict[str, Any], where: str
-) -> ImageGenerationSpec:
-    """Validate one image generation entry, naming the op and field."""
-    return validate_fields(ImageGenerationSpec, fields, where)
 
 
 def _refuse_fields_beside_rowwise_messages(
@@ -254,8 +223,6 @@ def _decodes_by_sampling(config: GenerationConfig) -> bool:
 
 class LLMOp(Op):
     spec: LLMSpec
-    # Whether this op validates its own output; only a text LLMChatOp does.
-    validates_output: ClassVar[bool] = False
 
     def __init__(self, inputs: list[Op] | None, spec: LLMSpec) -> None:
         super().__init__(inputs)
@@ -270,10 +237,8 @@ class LLMOp(Op):
 
 
 class RowwiseChatOp(LLMOp):
-    """A chat-shaped op: a message list, optional rowwise columns and a row
-    template, shared by the text and vision chats."""
+    """A chat-shaped op shared by the text and vision chats."""
 
-    validates_output: ClassVar[bool] = True
     spec: RowwiseChatSpec
 
     @property
@@ -387,7 +352,7 @@ class LLMChatOp(RowwiseChatOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"LLMChatOp '{data['_id']}'"
-        spec = build_chat_spec(data, where)
+        spec = validate_fields(LLMChatSpec, data, where)
         message = other_ops[data["messages"]]
         rowwise_messages_op: Op | None = None
         if spec.rowwise_messages is not None:
@@ -395,10 +360,6 @@ class LLMChatOp(RowwiseChatOp):
             rowwise_messages_op = _built_before(other_ops, row_node, "rowwise_messages")
         seed_op: Op | None = None
         if spec.rowwise_seed is not None:
-            if not spec.rowwise_seed.node.strip():
-                raise ValueError(
-                    "LLMChatOp rowwise_seed node must be a non-empty string"
-                )
             seed_op = _built_before(other_ops, spec.rowwise_seed.node, "rowwise_seed")
         op = cls(message, spec, rowwise_messages_op, seed_op)
         op._add_column_producers(other_ops)
@@ -420,6 +381,7 @@ def llm_chat(
     messages: list[OpMessage] | Op,
     config: GenerationConfig | None = None,
     return_history: bool = False,
+    cacheable: bool = False,
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None,
     aggregate_table: ColumnTable | None = None,
     rowwise_template: str | None = None,
@@ -427,13 +389,11 @@ def llm_chat(
     rowwise_messages: RowwiseMessages | None = None,
     rowwise_messages_op: Op | None = None,
     system_messages: list[str] | None = None,
-    cacheable: bool = False,
     condition: dict[str, str] | None = None,
     rowwise_seed: NodeRead | None = None,
     rowwise_seed_op: Op | None = None,
 ) -> LLMChatOp:
-    """Build a chat op from its settings; the seed and column producers stay
-    wiring arguments."""
+    """Build a chat op from its settings."""
     spec = LLMChatSpec(
         config=config or GenerationConfig.from_env(),
         cacheable=cacheable,
@@ -482,7 +442,7 @@ class LLMCompletionOp(LLMOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"LLMCompletionOp '{data['_id']}'"
-        spec = build_completion_spec(data, where)
+        spec = validate_fields(LLMCompletionSpec, data, where)
         return cls(other_ops[data["prompt"]], spec)
 
 
@@ -509,7 +469,6 @@ def llm_completion(
 class LLMVisionOp(RowwiseChatOp):
     """A chat that reads an image through its embedding."""
 
-    validates_output: ClassVar[bool] = False
     spec: LLMVisionSpec
 
     def __init__(
@@ -548,7 +507,7 @@ class LLMVisionOp(RowwiseChatOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"LLMVisionOp '{data['_id']}'"
-        spec = build_vision_spec(data, where)
+        spec = validate_fields(LLMVisionSpec, data, where)
         message = other_ops[data["messages"]]
         image_source_op = other_ops.get(spec.image_source)
         op = cls(message, spec, image_source_op)
@@ -613,7 +572,7 @@ class ImageGenerationOp(LLMOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"ImageGenerationOp '{data['_id']}'"
-        spec = build_image_generation_spec(data, where)
+        spec = validate_fields(ImageGenerationSpec, data, where)
         return cls(other_ops[data["content"]], spec)
 
 
@@ -640,10 +599,6 @@ __all__ = [
     "LLMVisionOp",
     "LLMVisionSpec",
     "RowwiseMessages",
-    "build_chat_spec",
-    "build_completion_spec",
-    "build_image_generation_spec",
-    "build_vision_spec",
     "image_generation",
     "llm_chat",
     "llm_completion",

@@ -342,7 +342,7 @@ class _RuntimeGraphBuilderBase:
                     f" '{node_ref}' with drill path {column.path!r}; a DataOp-derived"
                     " column carries the op's values whole, so it takes no path."
                 )
-            return Column(label=label, data=ListData(items=list(upstream.spec.data)))
+            return Column(label=label, data=ListData(items=upstream.spec.data.copy()))
         if upstream is not None:
             path = self._op_output(upstream).read(
                 path, f"Column '{label}' of consumer '{consumer_id}'"
