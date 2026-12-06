@@ -6,7 +6,6 @@ the lookup must find the rows that ``routes/jobs.py`` profiled once at submit.
 
 import asyncio
 import copy
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -21,7 +20,8 @@ from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.utils import data_profile_offload
-from tests.support.data_profile import pin_plan_variants
+
+pytestmark = pytest.mark.usefixtures("pinned_data_profile")
 
 WORKFLOW = {
     "nodes": [
@@ -54,13 +54,6 @@ WORKFLOW = {
         "Stock": {"main": [[{"node": "Quote Query", "type": "main", "index": 0}]]}
     },
 }
-
-
-@pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    pin_plan_variants(monkeypatch)
-    yield
-    data_profile_offload.data_profile_registry.clear()
 
 
 def _parse_slices(

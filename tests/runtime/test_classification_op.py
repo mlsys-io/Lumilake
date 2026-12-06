@@ -19,13 +19,8 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
-from tests.support.lumid_envs import set_lumid_env, set_runtime_token
 
-
-@pytest.fixture(autouse=True)
-def _runtime_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_lumid_env(monkeypatch)
-    set_runtime_token(monkeypatch)
+pytestmark = pytest.mark.usefixtures("runtime_and_lumid_env")
 
 
 def _classification_yaml(fields: dict) -> str:

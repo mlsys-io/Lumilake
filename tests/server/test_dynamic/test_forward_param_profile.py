@@ -1,6 +1,5 @@
 """Data profiling resolves a SQL param forwarded from an earlier round."""
 
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -18,15 +17,9 @@ from lumilake_server.routes.jobs import (
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
-from tests.support.data_profile import pin_plan_variants
 from tests.support.data_specs import llm_config
 
-
-@pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    pin_plan_variants(monkeypatch)
-    yield
-    data_profile_offload.data_profile_registry.clear()
+pytestmark = pytest.mark.usefixtures("pinned_data_profile")
 
 
 def _build_child_submission(
