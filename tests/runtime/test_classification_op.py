@@ -4,7 +4,6 @@ import pytest
 import yaml
 from support.workflows import build_runtime_graph_from_yaml
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
@@ -20,13 +19,13 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from tests.support.lumid_envs import set_lumid_env, set_runtime_token
 
 
 @pytest.fixture(autouse=True)
 def _runtime_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test" + "-pat")
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test" + "-token")
+    set_lumid_env(monkeypatch)
+    set_runtime_token(monkeypatch)
 
 
 def _classification_yaml(fields: dict) -> str:

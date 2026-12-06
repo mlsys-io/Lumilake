@@ -5,7 +5,6 @@ from support.retrieval import retrieval_op
 from support.runtime_server import explode_fn
 from support.workflows import build_runtime_graph_from_yaml
 
-from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
@@ -21,15 +20,14 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.lumid_envs import set_runtime_token
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
-
-_RUNTIME_TOKEN = "test" + "-pat"
 
 
 @pytest.fixture(autouse=True)
 def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
+    set_runtime_token(monkeypatch)
 
 
 def test_list_lambda_explodes_input_feeds_rowwise_llm() -> None:

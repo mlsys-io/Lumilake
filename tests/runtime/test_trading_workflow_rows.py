@@ -6,10 +6,10 @@ import pytest
 import yaml
 from support.workflows import build_runtime_graph_from_yaml
 
-from lumilake import envs
 from lumilake_server.data_specs import PythonData
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from tests.support.lumid_envs import set_runtime_token
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
@@ -139,7 +139,7 @@ outputs:
 
 @pytest.fixture(autouse=True)
 def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-runtime")
+    set_runtime_token(monkeypatch, "test-runtime")
 
 
 def _build(symbols: list[str]) -> RuntimeGraph:

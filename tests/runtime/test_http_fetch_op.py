@@ -10,7 +10,6 @@ import yaml
 from support.retrieval import retrieval_op
 from support.workflows import build_runtime_graph_from_yaml
 
-from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import PythonData, build_column_table
 from lumilake_server.graphs import Graph
@@ -28,13 +27,13 @@ from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.lumid_envs import set_lumid_env, set_runtime_token
 
 
 @pytest.fixture(autouse=True)
 def _envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test" + "-pat")
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test" + "-token")
+    set_lumid_env(monkeypatch)
+    set_runtime_token(monkeypatch)
 
 
 def _fetch_yaml(fields: dict) -> str:
