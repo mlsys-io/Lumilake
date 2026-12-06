@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Any, Self
 
 from lumilake_server.common import GenerationConfig
-from lumilake_server.ops.data_ops import DataOp
+from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.llm_ops import LLMOp, LLMSpec
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
@@ -58,7 +58,9 @@ class EmbeddingOp(LLMOp):
 
     def __init__(self, content: str | list[str] | Op, spec: EmbeddingSpec) -> None:
         content_op = (
-            content if isinstance(content, Op) else DataOp(_as_text_list(content))
+            content
+            if isinstance(content, Op)
+            else DataOp(DataSpec(data=_as_text_list(content)))
         )
         super().__init__([content_op], spec)
 

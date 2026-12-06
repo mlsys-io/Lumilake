@@ -13,6 +13,7 @@ from lumilake_server.data_specs import RetrievalParam
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
+    FormatSpec,
     LambdaOp,
     OpMessage,
     as_output,
@@ -545,7 +546,7 @@ class TestUnsupportedUpstreamRejection:
         self,
     ) -> None:
         stock = input_placeholder("Stock")
-        fmt = FormatOp("prefix-{s}", s=stock)
+        fmt = FormatOp(FormatSpec(template="prefix-{s}"), s=stock)
         retrieval = retrieval_op(
             data_spec={
                 "type": "lumid",

@@ -23,6 +23,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
+    FormatSpec,
     LambdaOp,
     LambdaSpec,
     OpMessage,
@@ -183,7 +184,7 @@ def test_lambda_chain_compiles_both_steps() -> None:
 
 def test_lambda_read_by_llm_stays_inlined() -> None:
     stock = input_placeholder("Stock")
-    greeting = FormatOp("Hello, {name}!", name=stock)
+    greeting = FormatOp(FormatSpec(template="Hello, {name}!"), name=stock)
     shout = lambda_op([greeting], lambda inputs: str(inputs[0]).upper())
     llm = llm_chat(
         [OpMessage(role="user", content=shout)],

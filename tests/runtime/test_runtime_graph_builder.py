@@ -11,7 +11,9 @@ from lumilake_server.data_specs import PythonData, PythonMode, build_column_tabl
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     DataOp,
+    DataSpec,
     FormatOp,
+    FormatSpec,
     InputOp,
     LambdaOp,
     LambdaSpec,
@@ -2644,7 +2646,7 @@ def _build_read_rule_case(case: str, rows: Op, stock: Op) -> tuple[Op, Op, bool]
         consumer = llm_completion(upstream, config=_READ_RULES_MODEL)
         accepted = False
     elif case == "format_as_completion_prompt":
-        upstream = FormatOp("{0}", stock)
+        upstream = FormatOp(FormatSpec(template="{0}"), stock)
         consumer = llm_completion(upstream, config=_READ_RULES_MODEL)
         accepted = False
     elif case == "rowwise_vlm_into_list_lambda":
@@ -2672,7 +2674,7 @@ def test_output_read_rules_match_the_old_predicates(case: str) -> None:
     an image generation and a FormatOp are not, and a non-flattened rowwise
     VLM is never flattened."""
     stock = input_placeholder("Stock")
-    rows = DataOp(["a", "b"])
+    rows = DataOp(DataSpec(data=["a", "b"]))
     upstream, consumer, accepted = _build_read_rule_case(case, rows, stock)
     graph = Graph.from_ops([as_output("result", consumer)])
     # Only a pair whose chain reaches the Stock input takes a value for it.

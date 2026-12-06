@@ -22,7 +22,7 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
-from lumilake_server.ops.data_ops import DataOp
+from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op, SingleDtype
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.utils.lambda_runtime import validate_source
@@ -245,14 +245,14 @@ class FormatOp(Op):
     spec: FormatSpec
 
     def __init__(
-        self, template: str, *args: list[str] | Op, **kwargs: list[str] | Op
+        self, spec: FormatSpec, *args: list[str] | Op, **kwargs: list[str] | Op
     ) -> None:
         format_args: list[int] = []
         format_kwargs: dict[str, int] = {}
         inputs: list[Op] = []
 
         for arg in args:
-            arg = arg if isinstance(arg, Op) else DataOp(arg)
+            arg = arg if isinstance(arg, Op) else DataOp(DataSpec(data=arg))
             try:
                 i = inputs.index(arg)
                 format_args.append(i)
@@ -261,7 +261,7 @@ class FormatOp(Op):
                 inputs.append(arg)
 
         for k, v in kwargs.items():
-            v = v if isinstance(v, Op) else DataOp(v)
+            v = v if isinstance(v, Op) else DataOp(DataSpec(data=v))
             try:
                 i = inputs.index(v)
                 format_kwargs[k] = i
@@ -270,7 +270,7 @@ class FormatOp(Op):
                 inputs.append(v)
 
         super().__init__(inputs)
-        self.spec = FormatSpec(template=template)
+        self.spec = spec
         self._format_args = format_args
         self._format_kwargs = format_kwargs
 
@@ -298,14 +298,12 @@ class FormatOp(Op):
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         format_args = [other_ops[arg] for arg in data["format_args"]]
         format_kwargs = {k: other_ops[v] for k, v in data["format_kwargs"].items()}
-        spec = build_format_spec(data, f"FormatOp '{data['_id']}'")
-        op = cls(spec.template, *format_args, **format_kwargs)
-        op.spec = spec
-        return op
+        spec = validate_fields(FormatSpec, data, f"FormatOp '{data['_id']}'")
+        return cls(spec, *format_args, **format_kwargs)
 
 
 def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) -> Op:
-    return FormatOp(template, *args, **kwargs)
+    return FormatOp(FormatSpec(template=template), *args, **kwargs)
 
 
 @Op.registry.register("LambdaOp")
@@ -321,7 +319,7 @@ class LambdaOp(Op):
         sample_value: Any | None = None,
     ) -> None:
         input_ops: list[Op] = [
-            inp if isinstance(inp, Op) else DataOp(inp) for inp in inputs
+            inp if isinstance(inp, Op) else DataOp(DataSpec(data=inp)) for inp in inputs
         ]
         super().__init__(input_ops)
         self.fn = fn

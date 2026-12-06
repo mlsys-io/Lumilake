@@ -14,11 +14,14 @@ from typing import Any
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops import (
     DataOp,
+    DataSpec,
     FormatOp,
+    FormatSpec,
     LambdaOp,
     LambdaSpec,
     OpMessage,
     OutputOp,
+    OutputSpec,
     llm_chat,
     message_data,
     serialize_fn,
@@ -84,15 +87,17 @@ def fused_round_graph(
 
     leaf_outputs: dict[str, dict[str, Any]] = {}
     for leaf_id in leaf_ids:
-        leaf_ref = DataOp([])
+        leaf_ref = DataOp(DataSpec(data=[]))
         leaf_ref.id = leaf_id
-        output = OutputOp(name=f"leaf_{leaf_id}", output=leaf_ref, path="items")
+        output = OutputOp(OutputSpec(name=f"leaf_{leaf_id}", path="items"), leaf_ref)
         output.id = f"output_{leaf_id}"
         leaf_outputs[output.id] = output.serialize()
     for export_id in export_ids:
-        export_ref = DataOp([])
+        export_ref = DataOp(DataSpec(data=[]))
         export_ref.id = export_id
-        output = OutputOp(name=f"export_{export_id}", output=export_ref, path="items")
+        output = OutputOp(
+            OutputSpec(name=f"export_{export_id}", path="items"), export_ref
+        )
         output.id = f"output_export_{export_id}"
         leaf_outputs[output.id] = output.serialize()
     for node_id, node in leaf_outputs.items():
@@ -102,13 +107,13 @@ def fused_round_graph(
         return ordered
 
     if leaf_ids:
-        leaf_refs = [DataOp([]) for _ in leaf_ids]
+        leaf_refs = [DataOp(DataSpec(data=[])) for _ in leaf_ids]
         for ref, leaf_id in zip(leaf_refs, leaf_ids):
             ref.id = leaf_id
 
         rendered_leaves = []
         for ref, leaf_id in zip(leaf_refs, leaf_ids):
-            render_op = FormatOp("{ref0}", ref0=ref)
+            render_op = FormatOp(FormatSpec(template="{ref0}"), ref0=ref)
             render_op.id = f"render_{leaf_id}"
             ordered[render_op.id] = render_op.serialize()
             rendered_leaves.append(render_op)
@@ -123,7 +128,9 @@ def fused_round_graph(
         observation.id = OBSERVATION_NODE_ID
         ordered[OBSERVATION_NODE_ID] = observation.serialize()
 
-        format_op = FormatOp(f"{proposer_user}\n\n{{ref0}}", ref0=observation)
+        format_op = FormatOp(
+            FormatSpec(template=f"{proposer_user}\n\n{{ref0}}"), ref0=observation
+        )
         format_op.id = FORMAT_NODE_ID
         ordered[FORMAT_NODE_ID] = format_op.serialize()
         user_content: Any = format_op
@@ -157,7 +164,7 @@ def fused_round_graph(
     proposer.id = PROPOSER_NODE_ID
     ordered[PROPOSER_NODE_ID] = proposer.serialize()
 
-    output = OutputOp(name="plan", output=proposer, path="items.output")
+    output = OutputOp(OutputSpec(name="plan", path="items.output"), proposer)
     output.id = OUTPUT_NODE_ID
     ordered[OUTPUT_NODE_ID] = output.serialize()
     return ordered

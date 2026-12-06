@@ -23,6 +23,7 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     DataRetrievalOp,
     FormatOp,
+    FormatSpec,
     LambdaOp,
     LambdaSpec,
     LLMChatOp,
@@ -258,7 +259,7 @@ def test_api_node_downstream_of_api_node_receives_upstream_placeholder() -> None
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=first)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=first)
     second = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
@@ -289,7 +290,7 @@ def test_node_prefix_remaps_api_placeholder_stage_name() -> None:
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=first)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=first)
     second = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
@@ -324,7 +325,7 @@ def test_node_prefix_preserves_literal_placeholder_in_user_content() -> None:
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=first)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=first)
     sibling = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
@@ -371,7 +372,7 @@ def test_local_node_downstream_of_api_node_uses_text_path() -> None:
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=api_node)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=api_node)
     local_node = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -499,7 +500,7 @@ def test_image_generation_op_downstream_of_api_node_uses_text_path() -> None:
 def test_api_lambda_op_message_input_renders_literal() -> None:
     """A LambdaOp message input renders in API mode over decoded literals."""
     stock = input_placeholder("Stock")
-    greeting = FormatOp('{{"name": "{name}"}}', name=stock)
+    greeting = FormatOp(FormatSpec(template='{{"name": "{name}"}}'), name=stock)
 
     def _shout(inputs: tuple[str | list[Message], ...]) -> Any:
         (greeting,) = inputs
@@ -536,7 +537,7 @@ def test_api_lambda_over_runtime_output_fails_closed() -> None:
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    relay = FormatOp("{prior}", prior=local)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=local)
     shout = lambda_op([relay], lambda inputs: str(inputs[0]).upper())
     llm = llm_chat(
         [OpMessage(role="user", content=shout)],
@@ -660,7 +661,7 @@ def test_api_aggregate_df_prompt_renders_into_request_body() -> None:
             api=ApiConfig(),
         ),
     )
-    digest = FormatOp("Summarize the table:\n{df}", df=upstream)
+    digest = FormatOp(FormatSpec(template="Summarize the table:\n{df}"), df=upstream)
     llm = llm_chat(
         [OpMessage(role="user", content=digest)],
         config=GenerationConfig(
@@ -801,7 +802,7 @@ def test_api_ancestor_return_history_runtime_prior_prompt_fails_closed() -> None
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    relay = FormatOp("{prior}", prior=local)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=local)
     api_node = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
@@ -1068,7 +1069,7 @@ def test_api_node_consuming_fanned_api_upstream_emits_single_task() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    relay = FormatOp("{prior}", prior=draft)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=draft)
     polish = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
@@ -1495,7 +1496,7 @@ def test_api_node_consuming_upstream_feeding_local_vlm_builds() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    relay = FormatOp("{prior}", prior=draft)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=draft)
     vision = llm_vision(
         [OpMessage(role="user", content=relay)],
         image_source=stock.id,
@@ -1529,7 +1530,7 @@ def test_api_node_consuming_local_rowwise_literal_upstream_fails_closed() -> Non
             "rowwise_columns",
         ),
     )
-    relay = FormatOp("{prior}", prior=local_rw)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=local_rw)
     api = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
@@ -1573,7 +1574,7 @@ def test_image_generation_op_consuming_fanned_api_upstream_fails_closed() -> Non
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    relay = FormatOp("{ref0}", draft)
+    relay = FormatOp(FormatSpec(template="{ref0}"), draft)
     img = image_generation(content=relay, config=GenerationConfig(model="sdxl"))
     output = as_output("result", img)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL"])
@@ -1599,7 +1600,7 @@ def test_fanned_consumer_condition_fails_closed() -> None:
             "rowwise_columns",
         ),
     )
-    relay = FormatOp("{prior}", prior=gate)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=gate)
     consumer = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
@@ -1749,7 +1750,7 @@ def test_local_llm_consuming_multi_row_local_llm_binds_row_wise() -> None:
     upstream = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", stock)
     consumer = _plain_llm(
         "meta-llama/Llama-3.1-8B-Instruct",
-        FormatOp("{a} {b}", a=stock, b=upstream),
+        FormatOp(FormatSpec(template="{a} {b}"), a=stock, b=upstream),
     )
     output = as_output("result", consumer)
     compiled = Graph.from_ops([output]).compile(Stock=["A", "B", "C"])
@@ -1773,7 +1774,7 @@ def test_local_llm_message_columns_with_mismatched_rows_fail_closed() -> None:
     upstream = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", other)
     consumer = _plain_llm(
         "meta-llama/Llama-3.1-8B-Instruct",
-        FormatOp("{a} {b}", a=stock, b=upstream),
+        FormatOp(FormatSpec(template="{a} {b}"), a=stock, b=upstream),
     )
     output = as_output("result", consumer)
     compiled = Graph.from_ops([output]).compile(Stock=["A", "B"], Other=["x", "y", "z"])
@@ -1803,8 +1804,11 @@ def test_field_ref_over_a_join_pairs_nothing() -> None:
         )
 
     join = JoinOp([keyed(left), keyed(right)], JoinSpec(by=["k"], how=JoinHow.INNER))
-    template = FormatOp("{a} {b}", a=join, b=keyed(two))
-    template.spec.format_paths = {"a": "items.output.k"}
+    template = FormatOp(
+        FormatSpec(template="{a} {b}", format_paths={"a": "items.output.k"}),
+        a=join,
+        b=keyed(two),
+    )
     chat = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", template)
     compiled = Graph.from_ops([as_output("result", chat)]).compile(
         left=["1", "2", "3"], right=["1", "2"], two=["1", "2"]
@@ -2128,7 +2132,7 @@ def test_condition_source_rowwise_node_ref_fails_closed() -> None:
             [{"label": "Prior", "node": stock.id, "path": ""}], "rowwise_columns"
         ),
     )
-    relay = FormatOp("{prior}", prior=gate)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=gate)
     consumer = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
@@ -2265,7 +2269,7 @@ def test_vlm_through_format_op_feeds_api_llm() -> None:
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=vlm)
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=vlm)
     api = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(

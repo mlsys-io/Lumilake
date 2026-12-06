@@ -14,7 +14,13 @@ from lumilake_server.data_specs import (
     NodeColumn,
     NodeRead,
 )
-from lumilake_server.ops.data_ops import DataOp, MessageOp, OpMessage, message_data
+from lumilake_server.ops.data_ops import (
+    DataOp,
+    DataSpec,
+    MessageOp,
+    OpMessage,
+    message_data,
+)
 from lumilake_server.ops.ops import Op, RowShape
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -456,7 +462,9 @@ class LLMCompletionOp(LLMOp):
 
     def __init__(self, prompt: str | list[str] | Op, spec: LLMCompletionSpec) -> None:
         prompt_op = (
-            prompt if isinstance(prompt, Op) else DataOp(_as_prompt_list(prompt))
+            prompt
+            if isinstance(prompt, Op)
+            else DataOp(DataSpec(data=_as_prompt_list(prompt)))
         )
         super().__init__([prompt_op], spec)
 
@@ -586,7 +594,9 @@ class ImageGenerationOp(LLMOp):
         return True
 
     def __init__(self, content: str | Op, spec: ImageGenerationSpec) -> None:
-        content_op = content if isinstance(content, Op) else DataOp([content])
+        content_op = (
+            content if isinstance(content, Op) else DataOp(DataSpec(data=[content]))
+        )
         super().__init__([content_op], spec)
 
     @property

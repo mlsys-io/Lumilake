@@ -3,7 +3,7 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from lumilake_server.ops.data_ops import DataOp
+from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -114,12 +114,14 @@ class ClassificationOp(Op):
     ) -> None:
         self.spec = spec
         query_op = (
-            query if isinstance(query, Op) else DataOp(_as_values(query, "query"))
+            query
+            if isinstance(query, Op)
+            else DataOp(DataSpec(data=_as_values(query, "query")))
         )
         candidates_op = (
             candidates
             if isinstance(candidates, Op)
-            else DataOp(_as_values(candidates, "candidate"))
+            else DataOp(DataSpec(data=_as_values(candidates, "candidate")))
         )
         if isinstance(query_op, DataOp) and isinstance(candidates_op, DataOp):
             literal_pairs(query_op.spec.data, candidates_op.spec.data)

@@ -10,7 +10,7 @@ from pydantic import (
     field_validator,
 )
 
-from lumilake_server.ops.data_ops import DataOp
+from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -115,7 +115,11 @@ class HttpFetchOp(Op):
 
     def __init__(self, query: str | list[str] | Op, spec: HttpFetchSpec) -> None:
         validate_fetch_request(spec.url, spec.method, spec.params, spec.body)
-        query_op = query if isinstance(query, Op) else DataOp(_as_query_list(query))
+        query_op = (
+            query
+            if isinstance(query, Op)
+            else DataOp(DataSpec(data=_as_query_list(query)))
+        )
         super().__init__([query_op])
         self.spec = spec
 
