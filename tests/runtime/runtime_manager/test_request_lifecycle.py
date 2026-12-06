@@ -41,6 +41,7 @@ from tests.runtime.runtime_manager.conftest import (
     python_result,
     serve,
 )
+from tests.support.lumid_envs import set_runtime_token
 from tests.support.runtime_graphs import single_row_api_request
 
 
@@ -73,7 +74,7 @@ async def test_api_backend_returns_chat_history_like_local_backend(
 ) -> None:
     """An API-backed node must carry ``metadata.prompt`` like a local
     inference item, or ``return_history`` silently drops its history."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     storage = InMemoryJobStorage()
     monkeypatch.setattr(
@@ -181,7 +182,7 @@ async def _run_failing_request(
     """Run the two-row request against fake FlowMesh task states; return the
     manager, both row node ids and the error ``process_request`` raised.
     Workflow cancels are appended to ``cancelled_workflows``."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -394,7 +395,7 @@ async def test_api_output_node_reads_content(
     """An api-mode LLM op as the output node must surface its model content
     (the api item path), not fail on a missing ``items.output``. Row-wise api
     tasks fan out over ``items.rows``."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -467,7 +468,7 @@ async def test_list_lambda_output_aggregates_whole_list_into_one_value(
     """A list-mode Lambda output node runs once over the whole input lists,
     so its python step's several items must collapse into ONE output value
     holding the whole list, not one output per item."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -525,7 +526,7 @@ async def test_empty_list_lambda_output_archives_as_empty_output(
     """A list-mode Lambda that selects no observations returns ``items: []``;
     that is a valid empty output (one whole-list value holding ``[]``), not a
     failure."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -648,7 +649,7 @@ async def test_fail_fast_reports_every_failed_task_reason(
 ) -> None:
     """When several tasks fail in the same poll, each failed task's reason is
     reported, not only the first's."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -788,7 +789,7 @@ async def test_rowwise_lambda_output_yields_one_value_per_input_row(
     (``_populate_table``), so the runtime manager must flatten that grouped
     item back into one value per row instead of returning the whole list as a
     single value."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -870,7 +871,7 @@ async def test_rowwise_lambda_output_emits_no_history_when_grouped(
     item, so per-row prompts cannot be recovered; the runtime manager must emit
     no chat history for that node rather than a count that disagrees with the
     outputs."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",

@@ -17,7 +17,6 @@ from flowmesh.exceptions import APIError
 from flowmesh.models.result import APIResult
 from flowmesh.models.result.catalog import APIResult as CatalogAPIResult
 
-from lumilake import envs
 from lumilake_server.runtime import runtime_manager as flowmesh_module
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
@@ -31,6 +30,7 @@ from tests.runtime.runtime_manager.conftest import (
     api_result,
     serve,
 )
+from tests.support.lumid_envs import set_runtime_token
 from tests.support.runtime_graphs import single_row_api_request
 
 
@@ -207,7 +207,7 @@ async def test_output_result_retrieval_sanitizes_api_error_before_reraising(
     back the submitted task spec, Authorization header included. process_request
     must re-raise a sanitized APIError so the credential never reaches the
     caller, the log, or the persisted job error record."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
 
     request_info, row_id = single_row_api_request()
@@ -280,7 +280,7 @@ async def test_workflow_submit_sanitizes_api_error_before_reraising(
     task spec, Authorization header included. process_request must re-raise a
     sanitized APIError so the credential never reaches the caller, the log, or
     the persisted job error record."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
 
     request_info, row_id = single_row_api_request()
