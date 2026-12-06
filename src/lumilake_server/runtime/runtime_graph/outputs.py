@@ -26,6 +26,7 @@ from lumilake_server.ops.llm_ops import (
     LLMChatOp,
     LLMCompletionOp,
     LLMVisionOp,
+    RowwiseChatOp,
 )
 from lumilake_server.ops.ops import RowShape
 from lumilake_server.utils.retrieval_spec import ROWS_TABLE
@@ -146,7 +147,7 @@ def emits_one_item_per_row(op: Op) -> bool:
     if isinstance(op, LLMCompletionOp):
         return True
     return (
-        isinstance(op, LLMChatOp)
+        isinstance(op, RowwiseChatOp)
         and op.spec.rowwise_template is None
         and not is_api_task(op)
     )
@@ -156,7 +157,7 @@ def needs_flatten(op: Op) -> bool:
     """Whether a python step must flatten the op's grouped output to one value
     per row. A per-row VLM's regroup step already emits one list per group."""
     return (
-        isinstance(op, LLMChatOp)
+        isinstance(op, RowwiseChatOp)
         and not isinstance(op, LLMVisionOp)
         and op.row_shape is RowShape.GROUPED
     )
@@ -173,7 +174,7 @@ def op_output(
     if op.id in flattened_vlm_ids:
         kind = OutputKind.FLATTENED
     elif is_api_task(op):
-        rowwise = isinstance(op, LLMChatOp) and op.spec.rowwise_template is not None
+        rowwise = isinstance(op, RowwiseChatOp) and op.spec.rowwise_template is not None
         kind = OutputKind.API_ROW if rowwise else OutputKind.API_ITEM
     elif isinstance(op, LambdaOp):
         kind = (

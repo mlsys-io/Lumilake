@@ -40,7 +40,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.hooks.security import runtime_token_var
-from lumilake_server.ops import DataRetrievalOp, LLMChatOp
+from lumilake_server.ops import DataRetrievalOp, RowwiseChatOp
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.data_profile_utils import (
     DataProfileSource,
@@ -1803,7 +1803,7 @@ class LumilakeServer:
                         param.input_ref,
                         _param_list_writer(param, data),
                     )
-            if isinstance(op, LLMChatOp):
+            if isinstance(op, RowwiseChatOp):
                 for column in op.spec.rowwise_columns or []:
                     if not isinstance(column, LiteralColumn):
                         continue

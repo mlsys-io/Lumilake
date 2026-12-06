@@ -40,6 +40,7 @@ from lumilake_server.ops.llm_ops import (
     LLMChatOp,
     LLMCompletionOp,
     LLMVisionOp,
+    RowwiseChatOp,
 )
 from lumilake_server.ops.util_ops import RowLambdaFn, SubmittedFunction
 from lumilake_server.runtime import lambda_task_helpers
@@ -945,10 +946,11 @@ class _LLMBuilder(_EmbeddingBuilder):
     def _lower_llm(self, op: LLMOp, ctx: LoweringContext) -> LoweringResult | None:
         """Lower an LLM op, through the API task when it targets an external
         endpoint and through the local inference task otherwise."""
-        if isinstance(op, LLMChatOp):
+        if isinstance(op, RowwiseChatOp):
             self._mark_literal_column_producers_visited(
                 op.spec.rowwise_columns, ctx.visited
             )
+        if isinstance(op, LLMChatOp):
             self._mark_literal_column_producers_visited(
                 op.spec.aggregate_table, ctx.visited
             )
@@ -1104,7 +1106,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                     else:
                         input_messages = _trace_ancestors(message.content)
                         preserve_roles = (
-                            isinstance(message.content, LLMChatOp)
+                            isinstance(message.content, RowwiseChatOp)
                             and message.content.spec.return_history
                         )
                         for packed_msg in input_messages:

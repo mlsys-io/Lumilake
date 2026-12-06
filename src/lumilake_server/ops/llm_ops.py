@@ -57,6 +57,16 @@ class LLMSpec(BaseModel):
 
     validates_output: ClassVar[bool] = False
 
+    @property
+    def column_tables(self) -> list[ColumnTable]:
+        """The node-column tables this spec declares, for input wiring."""
+        return []
+
+    @property
+    def reads_whole_conversations(self) -> bool:
+        """Whether the spec reads each row's whole conversation from a column."""
+        return False
+
     @model_validator(mode="after")
     def _no_output_enforcement(self) -> Self:
         """Only a text chat op validates its output, so only it takes the block."""
@@ -68,20 +78,27 @@ class LLMSpec(BaseModel):
         return self
 
 
-class LLMChatSpec(LLMSpec):
-    """A chat op's declared settings: sampling, history, structured output and
-    the rowwise column, template, seed or whole-conversation column it reads."""
+class RowwiseChatSpec(LLMSpec):
+    """The settings a text or vision chat shares: history, the row template and
+    its columns, and the system messages."""
+
+    return_history: bool = False
+    rowwise_template: str | None = None
+    rowwise_columns: ColumnTable | None = None
+    system_messages: list[str] | None = None
+
+
+class LLMChatSpec(RowwiseChatSpec):
+    """A text chat's declared settings: the shared chat fields plus structured
+    output, the aggregate table, the messages column, the seed and a
+    condition."""
 
     validates_output: ClassVar[bool] = True
 
-    return_history: bool = False
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
     aggregate_table: ColumnTable | None = None
-    rowwise_template: str | None = None
-    rowwise_columns: ColumnTable | None = None
     rowwise_messages: RowwiseMessages | None = None
     rowwise_seed: NodeRead | None = None
-    system_messages: list[str] | None = None
     condition: dict[str, str] | None = None
 
     @model_validator(mode="after")
@@ -109,6 +126,18 @@ class LLMChatSpec(LLMSpec):
             )
         return self
 
+    @property
+    def column_tables(self) -> list[ColumnTable]:
+        return [
+            table
+            for table in (self.aggregate_table, self.rowwise_columns)
+            if table is not None
+        ]
+
+    @property
+    def reads_whole_conversations(self) -> bool:
+        return self.rowwise_messages is not None
+
 
 class LLMCompletionSpec(LLMSpec):
     """A completion op's declared settings."""
@@ -127,13 +156,18 @@ class LLMCompletionSpec(LLMSpec):
         return self
 
 
-class LLMVisionSpec(LLMChatSpec):
-    """A vision chat op's declared settings plus the image it reads."""
+class LLMVisionSpec(RowwiseChatSpec):
+    """A vision chat's declared settings: the shared chat fields plus the image
+    it reads."""
 
     validates_output: ClassVar[bool] = False
 
     image_source: str
     image_path: str = "images"
+
+    @property
+    def column_tables(self) -> list[ColumnTable]:
+        return [self.rowwise_columns] if self.rowwise_columns is not None else []
 
     @field_validator("image_source")
     @classmethod
@@ -220,9 +254,41 @@ class LLMOp(Op):
         raise NotImplementedError()
 
 
-@Op.registry.register("LLMChatOp")
-class LLMChatOp(LLMOp):
+class RowwiseChatOp(LLMOp):
+    """A chat-shaped op: a message list, optional rowwise columns and a row
+    template, shared by the text and vision chats."""
+
     validates_output: ClassVar[bool] = True
+    spec: RowwiseChatSpec
+
+    @property
+    def messages(self) -> Op:
+        return self.inputs[0]
+
+    @property
+    def rowwise_messages_op(self) -> Op | None:
+        """The input the column reads each row's whole conversation from."""
+        return self.inputs[1] if self.spec.reads_whole_conversations else None
+
+    @property
+    def row_shape(self) -> RowShape:
+        """A row template groups a table's rows into one item; any other chat
+        emits one value per row."""
+        return RowShape.GROUPED if self.spec.rowwise_template else RowShape.PER_ROW
+
+    def _add_column_producers(self, other_ops: dict[str, Op]) -> None:
+        """Add each node column's producer op to the chat's inputs."""
+        for table in self.spec.column_tables:
+            for column in table:
+                if not isinstance(column, NodeColumn):
+                    continue
+                producer = other_ops.get(column.node)
+                if producer is not None and producer not in self.inputs:
+                    self.inputs.append(producer)
+
+
+@Op.registry.register("LLMChatOp")
+class LLMChatOp(RowwiseChatOp):
     spec: LLMChatSpec
 
     @property
@@ -270,21 +336,6 @@ class LLMChatOp(LLMOp):
                 # graph the same way the messages column does.
                 inputs.append(rowwise_seed_op)
         super().__init__(inputs, spec)
-
-    @property
-    def messages(self) -> Op:
-        return self.inputs[0]
-
-    @property
-    def rowwise_messages_op(self) -> Op | None:
-        """The input the column reads each row's whole conversation from."""
-        return self.inputs[1] if self.spec.rowwise_messages is not None else None
-
-    @property
-    def row_shape(self) -> RowShape:
-        """A row template groups a table's rows into one item; any other chat
-        emits one value per row."""
-        return RowShape.GROUPED if self.spec.rowwise_template else RowShape.PER_ROW
 
     def _serialize(self) -> dict[str, Any]:
         spec = self.spec
@@ -337,21 +388,6 @@ class LLMChatOp(LLMOp):
         op = cls(message, spec, rowwise_messages_op, seed_op)
         op._add_column_producers(other_ops)
         return op
-
-    def _add_column_producers(self, other_ops: dict[str, Op]) -> None:
-        """Add each node column's producer op to the chat's inputs."""
-        tables = [
-            table
-            for table in (self.spec.aggregate_table, self.spec.rowwise_columns)
-            if table is not None
-        ]
-        for table in tables:
-            for column in table:
-                if not isinstance(column, NodeColumn):
-                    continue
-                producer = other_ops.get(column.node)
-                if producer is not None and producer not in self.inputs:
-                    self.inputs.append(producer)
 
 
 def _built_before(other_ops: dict[str, Op], op_id: str, role: str) -> Op:
@@ -453,8 +489,8 @@ def llm_completion(
 
 
 @Op.registry.register("LLMVisionOp")
-class LLMVisionOp(LLMChatOp):
-    """LLMChatOp variant that consumes an image input via embedding."""
+class LLMVisionOp(RowwiseChatOp):
+    """A chat that reads an image through its embedding."""
 
     validates_output: ClassVar[bool] = False
     spec: LLMVisionSpec
@@ -465,15 +501,31 @@ class LLMVisionOp(LLMChatOp):
         spec: LLMVisionSpec,
         image_source_op: Op | None = None,
     ) -> None:
-        super().__init__(messages, spec)
+        message_op = messages if isinstance(messages, Op) else message_data(messages)
+        inputs: list[Op] = [message_op]
         if image_source_op is not None:
             # Ensure the image source is part of the graph traversal.
-            self.inputs.append(image_source_op)
+            inputs.append(image_source_op)
+        LLMOp.__init__(self, inputs, spec)
 
     def _serialize(self) -> dict[str, Any]:
-        payload = super()._serialize()
-        payload["image_source"] = self.spec.image_source
-        payload["image_path"] = self.spec.image_path
+        spec = self.spec
+        payload: dict[str, Any] = dict(
+            messages=self.messages.id,
+            config=spec.config.to_dict(),
+            return_history=spec.return_history,
+            cacheable=spec.cacheable,
+            image_source=spec.image_source,
+            image_path=spec.image_path,
+        )
+        if spec.rowwise_template is not None:
+            payload["rowwise_template"] = spec.rowwise_template
+        if spec.rowwise_columns is not None:
+            payload["rowwise_columns"] = [
+                column.model_dump(exclude_none=True) for column in spec.rowwise_columns
+            ]
+        if spec.system_messages is not None:
+            payload["system_messages"] = spec.system_messages
         return payload
 
     @classmethod

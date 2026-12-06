@@ -43,7 +43,7 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
     if isinstance(op, (LLMCompletionOp, EmbeddingOp)):
         return _drop_broadcasts([op.inputs[0]], ctx)
     if isinstance(op, (LLMChatOp, LLMVisionOp)):
-        if op.spec.rowwise_messages is not None:
+        if op.spec.reads_whole_conversations:
             return op.inputs[1:2]
         if op.spec.rowwise_columns:
             nodes = {
