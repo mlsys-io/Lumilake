@@ -60,7 +60,9 @@ async def test_dispatch_loop_records_one_row_per_workflow(
         return outputs, {}
 
     patch_capacity(server, ["cpu-0", "cpu-1"], [])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
     monkeypatch.setattr(server, "_process_batch", _fake_process_batch)
 
     scheduler_task = asyncio.create_task(server._scheduler_loop())

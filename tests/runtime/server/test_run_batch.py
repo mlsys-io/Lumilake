@@ -552,9 +552,11 @@ async def test_process_batch_uses_parent_workflow_grouping_and_relocates_artifac
             output_node_map=output_node_map,
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
     await server._run_batch(["worker-1"], batch)
 
@@ -643,7 +645,7 @@ async def test_process_batch_uses_server_data_profile_collection(
             output_node_map=output_node_map,
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
     expected_profile: dict[str, list[DataProfileResultRow]] = {
         "data_profile::node::node_query": [
@@ -729,9 +731,11 @@ async def test_run_batch_skips_data_profile_when_disabled(
             output_node_map={node_id: "output"},
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
     collect_called = False
 
@@ -884,7 +888,9 @@ class _StaleSingleItemRuntimeManager(RecordingRuntimeManager):
         return {"flat_outputs": flat_outputs, "chat_histories": {}, "task_node_map": {}}
 
 
-def _install_fake_build_and_schedule(server: Any, output_name: str) -> None:
+def _install_fake_build_and_schedule(
+    monkeypatch: pytest.MonkeyPatch, server: Any, output_name: str
+) -> None:
     def _fake_build(
         compiled_graph: Any,
         task_type_override: str | None = None,
@@ -901,9 +907,11 @@ def _install_fake_build_and_schedule(server: Any, output_name: str) -> None:
             nodes={node_id: op}, node_order=[node_id], output_node_map=output_node_map
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
 
 @pytest.mark.asyncio
@@ -942,7 +950,7 @@ async def test_embedding_per_row_outputs_reach_downstream_consumer_one_per_doc(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_fake_build_and_schedule(server, "vectors")
+    _install_fake_build_and_schedule(monkeypatch, server, "vectors")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -985,7 +993,7 @@ async def test_stale_single_item_embedding_output_fails_downstream_length_check(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_fake_build_and_schedule(server, "vectors")
+    _install_fake_build_and_schedule(monkeypatch, server, "vectors")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1164,7 +1172,7 @@ class _RowwisePythonDownstreamListLambdaRuntimeManager(RecordingRuntimeManager):
 
 
 def _install_rowwise_api_list_lambda_build_and_schedule(
-    server: Any, output_name: str
+    monkeypatch: pytest.MonkeyPatch, server: Any, output_name: str
 ) -> None:
     """Fake build/schedule with a list-mode python node feeding a row-wise API
     node whose output is the workflow output. The API rows come from the list
@@ -1208,12 +1216,16 @@ def _install_rowwise_api_list_lambda_build_and_schedule(
             output_node_map=output_node_map,
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
 
-def _install_rowwise_api_build_and_schedule(server: Any, output_name: str) -> None:
+def _install_rowwise_api_build_and_schedule(
+    monkeypatch: pytest.MonkeyPatch, server: Any, output_name: str
+) -> None:
     """Fake build/schedule whose output node is a plain api task (not a
     list-mode python step), so the row-wise API demux path applies."""
 
@@ -1241,12 +1253,16 @@ def _install_rowwise_api_build_and_schedule(server: Any, output_name: str) -> No
             nodes={node_id: op}, node_order=[node_id], output_node_map=output_node_map
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
 
-def _install_list_lambda_build_and_schedule(server: Any, output_name: str) -> None:
+def _install_list_lambda_build_and_schedule(
+    monkeypatch: pytest.MonkeyPatch, server: Any, output_name: str
+) -> None:
     """Fake build/schedule that marks the output node as a list-mode python step."""
 
     def _fake_build(
@@ -1273,13 +1289,15 @@ def _install_list_lambda_build_and_schedule(server: Any, output_name: str) -> No
             nodes={node_id: op}, node_order=[node_id], output_node_map=output_node_map
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
 
 def _install_list_lambda_downstream_build_and_schedule(
-    server: Any, output_name: str
+    monkeypatch: pytest.MonkeyPatch, server: Any, output_name: str
 ) -> None:
     """Fake build/schedule with a list-mode python node feeding a downstream
     node whose output is the workflow output. The downstream node's row count
@@ -1322,13 +1340,18 @@ def _install_list_lambda_downstream_build_and_schedule(
             output_node_map=output_node_map,
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
 
 def _install_rowwise_python_downstream_build_and_schedule(
-    server: Any, output_name: str, mixed_read: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    server: Any,
+    output_name: str,
+    mixed_read: str | None = None,
 ) -> None:
     """Fake build/schedule with a list-mode python node feeding a row-mode
     python step whose output is the workflow output. The row-mode step runs
@@ -1393,9 +1416,11 @@ def _install_rowwise_python_downstream_build_and_schedule(
             output_node_map=output_node_map,
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
 
 @pytest.mark.asyncio
@@ -1441,7 +1466,7 @@ async def test_list_lambda_output_single_slice_demux_accepts_one_value(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_list_lambda_build_and_schedule(server, "observations")
+    _install_list_lambda_build_and_schedule(monkeypatch, server, "observations")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1490,7 +1515,7 @@ async def test_list_lambda_downstream_output_single_slice_demux_accepts_one_valu
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_list_lambda_downstream_build_and_schedule(server, "out")
+    _install_list_lambda_downstream_build_and_schedule(monkeypatch, server, "out")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1527,7 +1552,7 @@ async def test_list_lambda_output_multi_slice_run_fails_closed(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_list_lambda_build_and_schedule(server, "observations")
+    _install_list_lambda_build_and_schedule(monkeypatch, server, "observations")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1567,7 +1592,9 @@ class _AlignedRuntimeManager(RecordingRuntimeManager):
         return {"flat_outputs": flat_outputs, "chat_histories": {}, "task_node_map": {}}
 
 
-def _install_aligned_build_and_schedule(server: Any, output_name: str) -> None:
+def _install_aligned_build_and_schedule(
+    monkeypatch: pytest.MonkeyPatch, server: Any, output_name: str
+) -> None:
     """Fake build/schedule that marks the output node as an aligned python step."""
 
     def _fake_build(
@@ -1594,9 +1621,11 @@ def _install_aligned_build_and_schedule(server: Any, output_name: str) -> None:
             nodes={node_id: op}, node_order=[node_id], output_node_map=output_node_map
         )
 
-    server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
+    monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
+    )
 
 
 @pytest.mark.asyncio
@@ -1623,7 +1652,7 @@ async def test_aligned_output_multi_slice_run_splits_per_slice(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_aligned_build_and_schedule(server, "observations")
+    _install_aligned_build_and_schedule(monkeypatch, server, "observations")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1682,7 +1711,7 @@ async def test_rowwise_api_output_demuxes_two_row_slice(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_rowwise_api_build_and_schedule(server, "out")
+    _install_rowwise_api_build_and_schedule(monkeypatch, server, "out")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1742,7 +1771,7 @@ async def test_rowwise_api_list_lambda_output_stays_one_whole_list_value(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_rowwise_api_list_lambda_build_and_schedule(server, "out")
+    _install_rowwise_api_list_lambda_build_and_schedule(monkeypatch, server, "out")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1799,7 +1828,7 @@ async def test_list_lambda_output_two_values_for_one_row_slice_fails_closed(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_list_lambda_build_and_schedule(server, "observations")
+    _install_list_lambda_build_and_schedule(monkeypatch, server, "observations")
 
     await server._run_batch(["worker-1"], batch)
 
@@ -1859,7 +1888,9 @@ async def test_rowwise_python_downstream_list_lambda_returns_every_value(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_rowwise_python_downstream_build_and_schedule(server, "out", mixed_read)
+    _install_rowwise_python_downstream_build_and_schedule(
+        monkeypatch, server, "out", mixed_read
+    )
 
     await server._run_batch(["worker-1"], batch)
 
@@ -2131,7 +2162,7 @@ def _two_request_process_batch_setup(
         "_merge_group_compiled_graph",
         lambda items: cast(Any, SimpleNamespace(_coalesce_rewrite_hits={})),
     )
-    _install_fake_build_and_schedule(server, "output")
+    _install_fake_build_and_schedule(monkeypatch, server, "output")
     return handlers, make_batch(workflows)
 
 

@@ -14,7 +14,7 @@ from tests.support.data_specs import runtime_op
 from tests.support.optimizer_bulk_schedule_plugin import OPTIMIZER_TYPE, PAYLOAD_BYTES
 from tests.support.runtime_server import RecordingRuntimeManager
 
-_BULK_PLUGIN = "support.optimizer_bulk_schedule_plugin"
+_BULK_PLUGIN = "tests.support.optimizer_bulk_schedule_plugin"
 
 
 @pytest.mark.asyncio
