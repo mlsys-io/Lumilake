@@ -252,6 +252,21 @@ def test_join_require_match_refuses_a_key_an_input_lacks(
         )
 
 
+def test_a_join_over_a_row_lambda_reads_its_typed_value(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    """A row Lambda's join column reads the typed ``value`` field of its stage
+    entry, so a join attaches the value rather than its rendered text."""
+    node = _join_node(_REPLY + _merge("State, Reply", "    attach: {reply: Reply}\n"))
+    assert node.data_spec.plan[1].path == "value"
+    reply = {"output": '{"n": 1}', "value": {"n": 1}}
+    out = _run(
+        task_runtime_path, tmp_path, node, {0: [{"output": _ROWS}], 1: [reply] * 3}
+    )
+    keys = [item["output"]["reply"] for item in out["items"]]
+    assert keys == [{"n": 1}] * 3
+
+
 def test_join_reads_a_table_in_order_and_keeps_a_value_typed(
     task_runtime_path: Path, tmp_path: Path
 ) -> None:

@@ -1,5 +1,6 @@
 """Runtime graphs used across tests."""
 
+from collections.abc import Sequence
 from typing import Any
 
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -68,8 +69,8 @@ def tiny_preview_graphs() -> dict[str, CompiledGraph]:
     return {"preview_graph": chat_over_stock_graph()}
 
 
-def walk(value: Any, parts: list[str]) -> Any:
-    """Resolve dotted ``parts`` against a decoded result, mapping over lists."""
+def walk(value: Any, parts: Sequence[str | int]) -> Any:
+    """Resolve path ``parts`` against a decoded result, mapping over lists."""
     for idx, part in enumerate(parts):
         if isinstance(value, dict) and part in value:
             value = value[part]

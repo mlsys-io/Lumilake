@@ -35,6 +35,7 @@ from lumilake_server.ops import (
     input_placeholder,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
@@ -1595,9 +1596,8 @@ def test_embedding_op_consuming_list_lambda_uses_value_items_output(
     assert node.data_spec.model_dump(exclude_none=True)["node"] == explode.id
     assert node.data_spec.model_dump(exclude_none=True)["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA"}, {"output": "AAPL"}]}}
-    assert walk(
-        result, node.data_spec.model_dump(exclude_none=True)["path"].split(".")
-    ) == [
+    emitted = node.data_spec.model_dump(exclude_none=True)["path"]
+    assert walk(result, DotPath(emitted).parts) == [
         "NVDA",
         "AAPL",
     ]
@@ -2231,7 +2231,7 @@ def test_retrieval_param_reading_row_lambda_field_maps_to_value() -> None:
 
     # The emitted path must resolve against the python step's row wrapper.
     result = {"value": {"items": [{"output": "text", "value": {"field": "x"}}]}}
-    assert walk(result, param["path"].split(".")) == ["x"]
+    assert walk(result, DotPath(param["path"]).parts) == ["x"]
 
 
 def _grouped_column_values(

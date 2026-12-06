@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictStr
 
+from lumilake_server import paths
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
     SubgraphPlan,
@@ -96,7 +97,7 @@ def archived_element_count(items: list[Any]) -> int:
     """Count the rows an archived export holds, 0 when it returned none."""
     total = 0
     for item in items:
-        held = item.get("output") if isinstance(item, dict) else item
+        held = item.get(paths.WHOLE_OUTPUT.name) if isinstance(item, dict) else item
         total += len(held) if isinstance(held, list) else 1
     return total
 

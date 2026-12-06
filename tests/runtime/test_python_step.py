@@ -31,6 +31,7 @@ from lumilake_server.ops import (
     input_placeholder,
 )
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -1620,14 +1621,14 @@ def test_retrieval_param_paths_resolve_against_python_result() -> None:
     # The whole-item read maps to the python step's textified output.
     assert whole["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA", "value": {"field": "x"}}]}}
-    assert walk(result, whole["path"].split(".")) == ["NVDA"]
+    assert walk(result, DotPath(whole["path"]).parts) == ["NVDA"]
 
 
 def _flowmesh_walk(value: Any, expr: str) -> Any:
     """Resolve ``expr`` against a result with FlowMesh's graph-template walker
     semantics: attribute access maps over lists of dicts and never JSON-decodes
     strings (a JSON string is opaque, so a field path into it fails)."""
-    parts = expr.split(".")
+    parts = DotPath(expr).parts
     for token in parts[1:]:
         if isinstance(value, dict) and token in value:
             value = value[token]
