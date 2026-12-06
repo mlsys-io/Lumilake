@@ -64,9 +64,9 @@ def test_inputs_and_outputs_wiring() -> None:
     input_ops = list(graph.iter_ops(InputOp))
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(input_ops) == 1
-    assert input_ops[0].name == "query"
+    assert input_ops[0].spec.name == "query"
     assert len(output_ops) == 1
-    assert output_ops[0].name == "result"
+    assert output_ops[0].spec.name == "result"
 
     compiled = graph.compile(**spec["inputs"])
     assert compiled is not None

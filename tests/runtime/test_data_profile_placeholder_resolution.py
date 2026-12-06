@@ -534,7 +534,7 @@ class TestRecursiveResolverAndCycleGuard:
                 owner_node_id=op_a.id,
                 param=RetrievalParam(label="k", node="OP_B", path="items.table.x"),
                 graph_dict=graph_dict,
-                inputs_dict={stock.name: ["NVDA"]},
+                inputs_dict={stock.spec.name: ["NVDA"]},
                 input_ops_by_id={},
                 visited={op_a.id, "OP_B"},
             )

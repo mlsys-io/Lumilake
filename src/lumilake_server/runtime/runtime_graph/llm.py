@@ -172,15 +172,15 @@ class _LLMBuilder(_EmbeddingBuilder):
         if isinstance(content, str):
             return [content]
         if isinstance(content, InputOp):
-            values = inputs_dict.get(content.name)
+            values = inputs_dict.get(content.spec.name)
             if not values:
                 raise ValueError(
                     f"LLMChatOp '{op.id}' return_history references InputOp"
-                    f" '{content.name}' with no values supplied."
+                    f" '{content.spec.name}' with no values supplied."
                 )
             return list(values)
         if isinstance(content, DataOp):
-            return list(content.data)
+            return list(content.spec.data)
         return None
 
     def _build_node_from_llm_op(
@@ -223,11 +223,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                 visited_node_ids.add(content_op.id)
                 content_op = content_op.inputs[0]
             if isinstance(content_op, InputOp):
-                items = inputs_dict.get(content_op.name)
+                items = inputs_dict.get(content_op.spec.name)
                 if items is None:
                     raise ValueError(
                         f"ImageGenerationOp '{llm_op_id}' content references"
-                        f" InputOp {content_op.name!r} with no values supplied."
+                        f" InputOp {content_op.spec.name!r} with no values supplied."
                     )
                 content_data_spec = ListData(items=list(items))
                 content_dependencies: list[str] = []
@@ -289,16 +289,16 @@ class _LLMBuilder(_EmbeddingBuilder):
             prompt_op = llm_op.prompt
             visited_node_ids.add(prompt_op.id)
             if isinstance(prompt_op, InputOp):
-                prompt_values = inputs_dict.get(prompt_op.name)
+                prompt_values = inputs_dict.get(prompt_op.spec.name)
                 if prompt_values is None:
                     raise ValueError(
                         f"LLMCompletionOp '{llm_op_id}' prompt input "
-                        f"{prompt_op.name!r} has no values supplied"
+                        f"{prompt_op.spec.name!r} has no values supplied"
                     )
                 data_spec = ListData(items=list(prompt_values))
                 row_dependencies: list[str] = []
             elif isinstance(prompt_op, DataOp):
-                data_spec = ListData(items=list(prompt_op.data))
+                data_spec = ListData(items=list(prompt_op.spec.data))
                 row_dependencies = []
             else:
                 if not (
@@ -714,13 +714,13 @@ class _LLMBuilder(_EmbeddingBuilder):
             self._inline_seed_values(
                 data_spec,
                 llm_op_id=llm_op_id,
-                values=inputs_dict.get(upstream.name),
+                values=inputs_dict.get(upstream.spec.name),
                 path=path,
             )
             return
         if isinstance(upstream, DataOp):
             self._inline_seed_values(
-                data_spec, llm_op_id=llm_op_id, values=upstream.data, path=path
+                data_spec, llm_op_id=llm_op_id, values=upstream.spec.data, path=path
             )
             return
         if not _emits_one_seed_per_row(upstream):
@@ -1070,19 +1070,21 @@ class _LLMBuilder(_EmbeddingBuilder):
 
             elif isinstance(op, InputOp):
                 if op.id not in columns:
-                    columns[op.id] = Column(data=ListData(items=inputs_dict[op.name]))
-                    if len(inputs_dict[op.name]) > 1:
-                        ancestor_row_counts[op.id] = len(inputs_dict[op.name])
+                    columns[op.id] = Column(
+                        data=ListData(items=inputs_dict[op.spec.name])
+                    )
+                    if len(inputs_dict[op.spec.name]) > 1:
+                        ancestor_row_counts[op.id] = len(inputs_dict[op.spec.name])
                 self._guard_marked_column(
                     consumer_id=llm_op_id,
-                    label=op.name,
+                    label=op.spec.name,
                     upstream=op,
                 )
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
             elif isinstance(op, DataOp):
                 if op.id not in columns:
-                    columns[op.id] = Column(data=ListData(items=op.data))
+                    columns[op.id] = Column(data=ListData(items=op.spec.data))
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
             elif isinstance(op, MessageOp):
@@ -1158,17 +1160,17 @@ class _LLMBuilder(_EmbeddingBuilder):
                     if field_path:
                         upstream = graph_dict.get(v.id)
                         if isinstance(upstream, InputOp):
-                            values = inputs_dict.get(upstream.name)
+                            values = inputs_dict.get(upstream.spec.name)
                             if values is None:
                                 raise ValueError(
                                     f"FormatOp '{op.id}' references InputOp"
-                                    f" '{upstream.name}' with field path"
+                                    f" '{upstream.spec.name}' with field path"
                                     f" '{field_path}' but no values were supplied"
                                     " for that input."
                                 )
                             label = f"ref_{op.id}_{k}"
                             projected = self._project_input_field(
-                                values, field_path, upstream.name
+                                values, field_path, upstream.spec.name
                             )
                             columns[label] = Column(
                                 label=label, data=ListData(items=projected)

@@ -118,9 +118,7 @@ class HttpFetchOp(Op):
         url = spec.url.strip()
         method = spec.method.upper()
         validate_fetch_request(url, method, spec.params, spec.body)
-        query_op = (
-            query if isinstance(query, Op) else DataOp(data=_as_query_list(query))
-        )
+        query_op = query if isinstance(query, Op) else DataOp(_as_query_list(query))
         super().__init__([query_op])
         self.spec = spec
         self._url = url

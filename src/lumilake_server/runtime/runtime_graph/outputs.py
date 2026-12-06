@@ -222,10 +222,10 @@ def output_row_count(
     """Static row count of an op's output, or ``None`` when not knowable at
     build time. A rowwise op's count comes from its ``rowwise_columns``."""
     if isinstance(op, InputOp):
-        values = inputs_dict.get(op.name)
+        values = inputs_dict.get(op.spec.name)
         return len(values) if values is not None else None
     if isinstance(op, DataOp):
-        return len(op.data)
+        return len(op.spec.data)
     row_source = op.row_source
     if row_source is not None:
         return output_row_count(row_source, inputs_dict, graph_dict)

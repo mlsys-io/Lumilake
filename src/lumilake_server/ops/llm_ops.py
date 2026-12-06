@@ -26,8 +26,8 @@ class RowwiseMessages(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    # A serialized payload names the producer node beside the path; the op
-    # resolves that node from its inputs.
+    # A serialized payload names the producer node beside the path; the op resolves that
+    # node from its inputs, so the key is ignored.
     path: str | None = None
 
     @field_validator("path")
@@ -47,8 +47,8 @@ class RowwiseMessages(BaseModel):
 class LLMSpec(BaseModel):
     """Settings every LLM op declares: its generation config and cache flag.
 
-    A serialized payload also carries the op's wiring keys (its message, prompt
-    or content node), which the spec ignores: the op resolves those itself."""
+    A serialized payload also carries the op's wiring keys (its message, prompt or
+    content node), which the spec ignores: the op resolves those itself."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -329,6 +329,10 @@ class LLMChatOp(LLMOp):
             rowwise_messages_op = _built_before(other_ops, row_node, "rowwise_messages")
         seed_op: Op | None = None
         if spec.rowwise_seed is not None:
+            if not spec.rowwise_seed.node.strip():
+                raise ValueError(
+                    "LLMChatOp rowwise_seed node must be a non-empty string"
+                )
             seed_op = _built_before(other_ops, spec.rowwise_seed.node, "rowwise_seed")
         op = cls(message, spec, rowwise_messages_op, seed_op)
         op._add_column_producers(other_ops)
@@ -407,7 +411,7 @@ class LLMCompletionOp(LLMOp):
 
     def __init__(self, prompt: str | list[str] | Op, spec: LLMCompletionSpec) -> None:
         prompt_op = (
-            prompt if isinstance(prompt, Op) else DataOp(data=_as_prompt_list(prompt))
+            prompt if isinstance(prompt, Op) else DataOp(_as_prompt_list(prompt))
         )
         super().__init__([prompt_op], spec)
 
@@ -521,7 +525,7 @@ class ImageGenerationOp(LLMOp):
         return True
 
     def __init__(self, content: str | Op, spec: ImageGenerationSpec) -> None:
-        content_op = content if isinstance(content, Op) else DataOp(data=[content])
+        content_op = content if isinstance(content, Op) else DataOp([content])
         super().__init__([content_op], spec)
 
     @property

@@ -368,14 +368,14 @@ class _VisionBuilder(_RetrievalBuilder):
             )
         image_source_op = graph_dict[image_source_id]
         if isinstance(image_source_op, InputOp):
-            if image_source_op.name not in inputs_dict:
+            if image_source_op.spec.name not in inputs_dict:
                 raise ValueError(
-                    f"Missing inputs for image source '{image_source_op.name}'."
+                    f"Missing inputs for image source '{image_source_op.spec.name}'."
                 )
-            image_items = inputs_dict[image_source_op.name]
+            image_items = inputs_dict[image_source_op.spec.name]
             if not isinstance(image_items, list):
                 raise ValueError(
-                    f"Image inputs for '{image_source_op.name}' must be a list."
+                    f"Image inputs for '{image_source_op.spec.name}' must be a list."
                 )
             embedding_data_spec = ListData(items=image_items)
             batch_column = Column(

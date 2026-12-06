@@ -56,9 +56,9 @@ class _MessagesBuilder(_DerivedBuilder):
                     " the path"
                 )
             values = (
-                ctx.inputs_dict.get(upstream.name)
+                ctx.inputs_dict.get(upstream.spec.name)
                 if isinstance(upstream, InputOp)
-                else upstream.data
+                else upstream.spec.data
             )
             if not values:
                 raise ValueError(

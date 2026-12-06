@@ -58,7 +58,7 @@ class EmbeddingOp(LLMOp):
 
     def __init__(self, content: str | list[str] | Op, spec: EmbeddingSpec) -> None:
         content_op = (
-            content if isinstance(content, Op) else DataOp(data=_as_text_list(content))
+            content if isinstance(content, Op) else DataOp(_as_text_list(content))
         )
         super().__init__([content_op], spec)
 

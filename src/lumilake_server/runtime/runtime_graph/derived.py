@@ -52,16 +52,16 @@ class _DerivedBuilder(_VisionBuilder):
         """The literal values, or how an upstream op's values are read."""
         ctx.visited.add(op_ref.id)
         if isinstance(op_ref, InputOp):
-            values = ctx.inputs_dict.get(op_ref.name)
+            values = ctx.inputs_dict.get(op_ref.spec.name)
             if not values:
                 raise ValueError(
-                    f"{consumer} {op_ref.name!r} input has no values supplied"
+                    f"{consumer} {op_ref.spec.name!r} input has no values supplied"
                 )
             return values
         if isinstance(op_ref, DataOp):
-            if not op_ref.data:
+            if not op_ref.spec.data:
                 raise ValueError(f"{consumer} has empty input")
-            return op_ref.data
+            return op_ref.spec.data
         runtime_ids = ctx.dsl_to_runtime.get(op_ref.id)
         if not runtime_ids and isinstance(op_ref, LambdaOp):
             # A row-mode Lambda a derived op reads runs on its own; the derived

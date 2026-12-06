@@ -32,20 +32,20 @@ class _EmbeddingBuilder(_LambdaBuilder):
         visited_node_ids.add(content_op.id)
 
         if isinstance(content_op, InputOp):
-            items = inputs_dict.get(content_op.name)
+            items = inputs_dict.get(content_op.spec.name)
             if not items:
                 raise ValueError(
                     f"EmbeddingOp '{llm_op_id}' content references InputOp "
-                    f"{content_op.name!r} with no values supplied."
+                    f"{content_op.spec.name!r} with no values supplied."
                 )
             self._validate_embedding_texts(llm_op_id, items)
             data_spec = ListData(items=list(items))
             dependencies: list[str] = []
         elif isinstance(content_op, DataOp):
-            if not content_op.data:
+            if not content_op.spec.data:
                 raise ValueError(f"EmbeddingOp '{llm_op_id}' has empty text input")
-            self._validate_embedding_texts(llm_op_id, content_op.data)
-            data_spec = ListData(items=list(content_op.data))
+            self._validate_embedding_texts(llm_op_id, content_op.spec.data)
+            data_spec = ListData(items=list(content_op.spec.data))
             dependencies = []
         else:
             if graph_dict is not None:

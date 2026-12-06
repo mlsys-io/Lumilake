@@ -175,12 +175,12 @@ class _RetrievalBuilder(_LLMBuilder):
                     param.node, graph_dict, input_ops_by_id
                 )
                 if isinstance(upstream, InputOp):
-                    values = inputs_dict.get(upstream.name)
+                    values = inputs_dict.get(upstream.spec.name)
                     if values is None:
                         raise ValueError(
                             f"DataRetrievalOp '{op_id}' template param {param.label!r}"
-                            f" references InputOp {upstream.name!r} but no values were"
-                            " supplied for that input."
+                            f" references InputOp {upstream.spec.name!r} but no values"
+                            " were supplied for that input."
                         )
                     path = param.path
                     # InputOps never materialize a runtime envelope, so a
@@ -190,10 +190,11 @@ class _RetrievalBuilder(_LLMBuilder):
                     if path not in (None, ""):
                         raise ValueError(
                             f"DataRetrievalOp '{op_id}' template param {param.label!r}"
-                            f" references InputOp {upstream.name!r} with drill path"
-                            f" {path!r}; InputOp-derived params cannot be drilled —"
-                            " wrap record-shaped inputs in an upstream op that exposes"
-                            " the target field, or drop the ``path`` for scalar inputs."
+                            f" references InputOp {upstream.spec.name!r} with drill"
+                            f" path {path!r}; InputOp-derived params cannot be"
+                            " drilled — wrap record-shaped inputs in an upstream op"
+                            " that exposes the target field, or drop the ``path`` for"
+                            " scalar inputs."
                         )
                     literal_param = RetrievalParam(
                         label=param.label, data=ListData(items=list(values))
@@ -322,7 +323,7 @@ class _RetrievalBuilder(_LLMBuilder):
         if upstream is None:
             return None
         if isinstance(upstream, InputOp):
-            values = inputs_dict.get(upstream.name) or []
+            values = inputs_dict.get(upstream.spec.name) or []
             if not values:
                 return None
             return RetrievalParam(

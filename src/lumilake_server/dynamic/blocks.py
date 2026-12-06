@@ -84,13 +84,13 @@ def fused_round_graph(
 
     leaf_outputs: dict[str, dict[str, Any]] = {}
     for leaf_id in leaf_ids:
-        leaf_ref = DataOp(data=[])
+        leaf_ref = DataOp([])
         leaf_ref.id = leaf_id
         output = OutputOp(name=f"leaf_{leaf_id}", output=leaf_ref, path="items")
         output.id = f"output_{leaf_id}"
         leaf_outputs[output.id] = output.serialize()
     for export_id in export_ids:
-        export_ref = DataOp(data=[])
+        export_ref = DataOp([])
         export_ref.id = export_id
         output = OutputOp(name=f"export_{export_id}", output=export_ref, path="items")
         output.id = f"output_export_{export_id}"
@@ -102,7 +102,7 @@ def fused_round_graph(
         return ordered
 
     if leaf_ids:
-        leaf_refs = [DataOp(data=[]) for _ in leaf_ids]
+        leaf_refs = [DataOp([]) for _ in leaf_ids]
         for ref, leaf_id in zip(leaf_refs, leaf_ids):
             ref.id = leaf_id
 

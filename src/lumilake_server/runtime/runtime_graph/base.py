@@ -75,7 +75,7 @@ def _carries_markers(
             cache[op.id] = True
         elif isinstance(op, InputOp):
             cache[op.id] = any(
-                _holds_marker(value) for value in inputs_dict.get(op.name, [])
+                _holds_marker(value) for value in inputs_dict.get(op.spec.name, [])
             )
         elif isinstance(op, LambdaOp) and op.spec.clears_markers:
             cache[op.id] = False
@@ -313,7 +313,7 @@ class _RuntimeGraphBuilderBase:
         node_ref = column.node
         path = column.path or ""
         if isinstance(upstream, InputOp):
-            values = inputs_dict.get(upstream.name)
+            values = inputs_dict.get(upstream.spec.name)
             if values is None:
                 raise ValueError(
                     f"Column '{label}' of consumer '{consumer_id}' references"
@@ -342,7 +342,7 @@ class _RuntimeGraphBuilderBase:
                     f" '{node_ref}' with drill path {column.path!r}; a DataOp-derived"
                     " column carries the op's values whole, so it takes no path."
                 )
-            return Column(label=label, data=ListData(items=upstream.data.copy()))
+            return Column(label=label, data=ListData(items=list(upstream.spec.data)))
         if upstream is not None:
             path = self._op_output(upstream).read(
                 path, f"Column '{label}' of consumer '{consumer_id}'"

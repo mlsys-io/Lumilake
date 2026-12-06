@@ -564,7 +564,7 @@ def test_n8n_code_node_is_output_emits_output_op() -> None:
     graph = Graph.from_json(spec["graph"])
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(output_ops) == 1
-    assert output_ops[0].name == "selected_papers"
+    assert output_ops[0].spec.name == "selected_papers"
 
 
 def test_n8n_code_node_is_output_maps_through_runtime_builder() -> None:
@@ -642,7 +642,7 @@ def test_n8n_code_node_is_output_defaults_to_node_name() -> None:
     graph = Graph.from_json(spec["graph"])
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(output_ops) == 1
-    assert output_ops[0].name == "Code"
+    assert output_ops[0].spec.name == "Code"
 
 
 def test_n8n_code_node_rejects_a_non_bool_is_output() -> None:

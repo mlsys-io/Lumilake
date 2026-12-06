@@ -61,16 +61,18 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             elif isinstance(inp, InputOp):
                 ctx.visited.add(inp.id)
                 plan.append(
-                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=inputs_dict[inp.name])
+                    ColumnPlanEntry(
+                        kind=PlanKind.LITERAL, values=inputs_dict[inp.spec.name]
+                    )
                 )
-                row_counts.append((inp.id, len(inputs_dict[inp.name])))
+                row_counts.append((inp.id, len(inputs_dict[inp.spec.name])))
                 continue
             elif isinstance(inp, DataOp):
                 ctx.visited.add(inp.id)
                 plan.append(
-                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.data))
+                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.spec.data))
                 )
-                row_counts.append((inp.id, len(inp.data)))
+                row_counts.append((inp.id, len(inp.spec.data)))
                 continue
             else:
                 raise ValueError(
@@ -170,7 +172,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 plan.append(ColumnPlanEntry(kind=PlanKind.STAGE, node=inp.id))
                 dependencies.append(inp.id)
             elif isinstance(inp, InputOp):
-                values = inputs_dict.get(inp.name)
+                values = inputs_dict.get(inp.spec.name)
                 if values is None:
                     raise ValueError(
                         f"LambdaOp '{op_id}' input '{inp.id}' has no values supplied."
@@ -179,9 +181,9 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 row_counts.append((inp.id, len(values)))
             elif isinstance(inp, DataOp):
                 plan.append(
-                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.data))
+                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.spec.data))
                 )
-                row_counts.append((inp.id, len(inp.data)))
+                row_counts.append((inp.id, len(inp.spec.data)))
             else:
                 raise ValueError(
                     f"LambdaOp '{op_id}' list-mode input must be an op the graph"
@@ -309,11 +311,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         """The single-column plan a ParseOp reads: one value per input row."""
         source = op.inputs[0]
         if isinstance(source, InputOp):
-            values = list(ctx.inputs_dict[source.name])
+            values = list(ctx.inputs_dict[source.spec.name])
             return [ColumnPlanEntry(kind=PlanKind.LITERAL, values=values)], []
         if isinstance(source, DataOp):
             return [
-                ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(source.data))
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(source.spec.data))
             ], []
         if isinstance(source, LambdaOp) and not source.takes_whole_columns:
             nodes = self._build_python_step(source, ctx)
