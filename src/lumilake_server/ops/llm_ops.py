@@ -24,8 +24,10 @@ class RowwiseMessages(BaseModel):
     producing ``rowwise_messages_op`` input; an absent path reads that
     producer's whole output."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
+    # A serialized payload names the producer node beside the path; the op
+    # resolves that node from its inputs.
     path: str | None = None
 
     @field_validator("path")
@@ -43,9 +45,12 @@ class RowwiseMessages(BaseModel):
 
 
 class LLMSpec(BaseModel):
-    """Settings every LLM op declares: its generation config and cache flag."""
+    """Settings every LLM op declares: its generation config and cache flag.
 
-    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+    A serialized payload also carries the op's wiring keys (its message, prompt
+    or content node), which the spec ignores: the op resolves those itself."""
+
+    model_config = ConfigDict(extra="ignore")
 
     config: GenerationConfig
     cacheable: bool = False
@@ -316,7 +321,7 @@ class LLMChatOp(LLMOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"LLMChatOp '{data['_id']}'"
-        spec = build_chat_spec(_settings(data), where)
+        spec = build_chat_spec(data, where)
         message = other_ops[data["messages"]]
         rowwise_messages_op: Op | None = None
         if spec.rowwise_messages is not None:
@@ -354,26 +359,6 @@ def _built_before(other_ops: dict[str, Op], op_id: str, role: str) -> Op:
             " it in the op's inputs"
         )
     return op
-
-
-def _settings(data: dict[str, Any]) -> dict[str, Any]:
-    """One serialized op entry's declared settings, without its wiring keys."""
-    settings = {
-        key: value
-        for key, value in data.items()
-        if not key.startswith("_")
-        and key
-        not in ("messages", "prompt", "content", "rowwise_messages", "rowwise_seed")
-    }
-    if "rowwise_messages" in data:
-        settings["rowwise_messages"] = {"path": data["rowwise_messages"].get("path")}
-    if "rowwise_seed" in data:
-        seed = data["rowwise_seed"]
-        node = seed["node"]
-        if not node.strip():
-            raise ValueError("LLMChatOp rowwise_seed node must be a non-empty string")
-        settings["rowwise_seed"] = {"node": node, "path": seed.get("path") or ""}
-    return settings
 
 
 def llm_chat(
@@ -440,7 +425,7 @@ class LLMCompletionOp(LLMOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"LLMCompletionOp '{data['_id']}'"
-        spec = build_completion_spec(_settings(data), where)
+        spec = build_completion_spec(data, where)
         return cls(other_ops[data["prompt"]], spec)
 
 
@@ -490,7 +475,7 @@ class LLMVisionOp(LLMChatOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"LLMVisionOp '{data['_id']}'"
-        spec = build_vision_spec(_settings(data), where)
+        spec = build_vision_spec(data, where)
         message = other_ops[data["messages"]]
         image_source_op = other_ops.get(spec.image_source)
         op = cls(message, spec, image_source_op)
@@ -553,7 +538,7 @@ class ImageGenerationOp(LLMOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"ImageGenerationOp '{data['_id']}'"
-        spec = build_image_generation_spec(_settings(data), where)
+        spec = build_image_generation_spec(data, where)
         return cls(other_ops[data["content"]], spec)
 
 

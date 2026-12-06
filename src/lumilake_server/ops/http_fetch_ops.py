@@ -80,7 +80,7 @@ class HttpFetchSpec(BaseModel):
     """One ``HttpFetchOp`` entry's declared request: its url template, method,
     params and body, plus the fetch config."""
 
-    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+    model_config = ConfigDict(extra="ignore")
 
     url: str
     method: str = "GET"
@@ -152,16 +152,7 @@ class HttpFetchOp(Op):
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_http_fetch_spec(
-            {
-                "url": data["url"],
-                "method": data["method"],
-                "params": data.get("params"),
-                "body": data.get("body"),
-                "config": HttpFetchConfig(**data["config"]),
-            },
-            f"HttpFetchOp '{data['_id']}'",
-        )
+        spec = build_http_fetch_spec(data, f"HttpFetchOp '{data['_id']}'")
         return cls(other_ops[data["query"]], spec)
 
 

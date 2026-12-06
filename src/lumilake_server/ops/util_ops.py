@@ -226,9 +226,10 @@ class SubmittedFunction:
 
 class FormatSpec(BaseModel):
     """A `FormatOp` entry's declared settings: its template and the result
-    paths its placeholders read."""
+    paths its placeholders read. The serialized payload also names the input
+    ops its placeholders bind, which the op resolves itself."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     template: str
     format_paths: dict[str, str] = Field(default_factory=dict)
@@ -297,13 +298,7 @@ class FormatOp(Op):
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         format_args = [other_ops[arg] for arg in data["format_args"]]
         format_kwargs = {k: other_ops[v] for k, v in data["format_kwargs"].items()}
-        spec = build_format_spec(
-            {
-                "template": data["template"],
-                "format_paths": data.get("format_paths") or {},
-            },
-            f"FormatOp '{data['_id']}'",
-        )
+        spec = build_format_spec(data, f"FormatOp '{data['_id']}'")
         op = cls(spec.template, *format_args, **format_kwargs)
         op.spec = spec
         return op

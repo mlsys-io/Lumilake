@@ -59,7 +59,7 @@ class ClassificationSpec(BaseModel):
     """One ``ClassificationOp`` entry's declared settings: the model and
     backend it runs on."""
 
-    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+    model_config = ConfigDict(extra="ignore")
 
     config: ClassificationConfig
 
@@ -146,9 +146,7 @@ class ClassificationOp(Op):
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_classification_spec(
-            {"config": data["config"]}, f"ClassificationOp '{data['_id']}'"
-        )
+        spec = build_classification_spec(data, f"ClassificationOp '{data['_id']}'")
         return cls(other_ops[data["query"]], other_ops[data["candidates"]], spec)
 
 
