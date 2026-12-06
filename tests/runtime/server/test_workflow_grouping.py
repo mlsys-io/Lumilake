@@ -20,12 +20,8 @@ from lumilake_server.runtime.job_manager.base import WorkflowItem
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.server import LumilakeServer
-from tests.support.lumid_envs import set_lumid_env
 
-
-@pytest.fixture(autouse=True)
-def _direct_parser_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_lumid_env(monkeypatch)
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 
 def _build_image_generation_slices(
