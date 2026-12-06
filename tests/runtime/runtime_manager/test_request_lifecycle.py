@@ -41,32 +41,7 @@ from tests.runtime.runtime_manager.conftest import (
     python_result,
     serve,
 )
-
-
-def _build_single_row_api_request() -> tuple[RequestInfo, str]:
-    stock = input_placeholder("Stock")
-    llm = LLMChatOp(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(
-            model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
-        ),
-    )
-    output = as_output("result", llm)
-    compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
-    (row_id,) = runtime_graph.dsl_to_runtime[llm.id]
-
-    request_info = RequestInfo(
-        request_id="req-history",
-        runtime_graphs={"g": runtime_graph},
-        data_profile_graphs={},
-    )
-    request_info.batch_id = "batch-1"
-    request_info.runtime_graph = runtime_graph
-    request_info.data_profile_graph = RuntimeGraph(
-        nodes={}, node_order=[], output_node_map={}
-    )
-    return request_info, row_id
+from tests.support.runtime_graphs import single_row_api_request
 
 
 def test_resolve_output_items_accepts_empty_items_list() -> None:
@@ -106,7 +81,7 @@ async def test_api_backend_returns_chat_history_like_local_backend(
         lambda: storage,
     )
 
-    request_info, row_id = _build_single_row_api_request()
+    request_info, row_id = single_row_api_request()
     sent_messages = request_info.runtime_graph.nodes[row_id].api_spec["json"][
         "messages"
     ]

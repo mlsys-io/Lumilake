@@ -2,11 +2,12 @@
 
 from typing import Any
 
-from lumilake_server.common import GenerationConfig
+from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import DataSpecModel
 from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
-from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
@@ -77,3 +78,30 @@ def walk(value: Any, parts: list[str]) -> Any:
         else:
             raise KeyError(part)
     return value
+
+
+def single_row_api_request() -> tuple[RequestInfo, str]:
+    """One compiled API chat graph as a request whose single row is the chat node."""
+    stock = input_placeholder("Stock")
+    llm = LLMChatOp(
+        [OpMessage(role="user", content=stock)],
+        config=GenerationConfig(
+            model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
+        ),
+    )
+    output = as_output("result", llm)
+    compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
+    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    (row_id,) = runtime_graph.dsl_to_runtime[llm.id]
+
+    request_info = RequestInfo(
+        request_id="req-history",
+        runtime_graphs={"g": runtime_graph},
+        data_profile_graphs={},
+    )
+    request_info.batch_id = "batch-1"
+    request_info.runtime_graph = runtime_graph
+    request_info.data_profile_graph = RuntimeGraph(
+        nodes={}, node_order=[], output_node_map={}
+    )
+    return request_info, row_id

@@ -18,13 +18,9 @@ from flowmesh.models.result import APIResult
 from flowmesh.models.result.catalog import APIResult as CatalogAPIResult
 
 from lumilake import envs
-from lumilake_server.common import ApiConfig, GenerationConfig
-from lumilake_server.graphs import Graph
-from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
 from lumilake_server.runtime import runtime_manager as flowmesh_module
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
-from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import (
     FlowmeshRuntimeManager,
     _sanitize_flowmesh_api_error,
@@ -35,6 +31,7 @@ from tests.runtime.runtime_manager.conftest import (
     api_result,
     serve,
 )
+from tests.support.runtime_graphs import single_row_api_request
 
 
 def test_sanitize_flowmesh_api_error_redacts_authorization_header_in_body() -> None:
@@ -202,32 +199,6 @@ async def test_archive_task_response_sanitizes_api_error_before_reraising(
     assert "sk-live-secret" not in str(excinfo.value.body)
 
 
-def _build_single_row_api_request() -> tuple[RequestInfo, str]:
-    stock = input_placeholder("Stock")
-    llm = LLMChatOp(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(
-            model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
-        ),
-    )
-    output = as_output("result", llm)
-    compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
-    (row_id,) = runtime_graph.dsl_to_runtime[llm.id]
-
-    request_info = RequestInfo(
-        request_id="req-history",
-        runtime_graphs={"g": runtime_graph},
-        data_profile_graphs={},
-    )
-    request_info.batch_id = "batch-1"
-    request_info.runtime_graph = runtime_graph
-    request_info.data_profile_graph = RuntimeGraph(
-        nodes={}, node_order=[], output_node_map={}
-    )
-    return request_info, row_id
-
-
 @pytest.mark.asyncio
 async def test_output_result_retrieval_sanitizes_api_error_before_reraising(
     monkeypatch: pytest.MonkeyPatch,
@@ -239,7 +210,7 @@ async def test_output_result_retrieval_sanitizes_api_error_before_reraising(
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
     manager = FlowmeshRuntimeManager()
 
-    request_info, row_id = _build_single_row_api_request()
+    request_info, row_id = single_row_api_request()
 
     class _FakeWorkflows:
         async def submit(self, task_yaml: str) -> Any:
@@ -312,7 +283,7 @@ async def test_workflow_submit_sanitizes_api_error_before_reraising(
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
     manager = FlowmeshRuntimeManager()
 
-    request_info, row_id = _build_single_row_api_request()
+    request_info, row_id = single_row_api_request()
 
     class _FakeWorkflows:
         async def submit(self, task_yaml: str) -> Any:
