@@ -174,10 +174,12 @@ def test_completion_op_rejects_chat_template_kwargs() -> None:
         )
 
 
-def test_completion_refuses_output_enforcement_naming_the_field() -> None:
-    """An op that does not validate its output refuses the block, and the
-    message names the setting rather than the spec class."""
-    with pytest.raises(ValueError, match="does not support config.output_enforcement"):
+def test_completion_refuses_output_enforcement_naming_the_op() -> None:
+    """The refusal names the op and the setting."""
+    with pytest.raises(
+        ValueError,
+        match="LLMCompletionOp does not support config.output_enforcement",
+    ):
         llm_completion(
             prompt=["raw"],
             config=GenerationConfig(

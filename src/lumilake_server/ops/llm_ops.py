@@ -53,6 +53,7 @@ class LLMSpec(BaseModel):
     cacheable: bool = False
 
     validates_output: ClassVar[bool] = False
+    op_name: ClassVar[str] = "LLMOp"
 
     @property
     def column_tables(self) -> list[ColumnTable]:
@@ -69,7 +70,7 @@ class LLMSpec(BaseModel):
         """Only a text chat op validates its output, so only it takes the block."""
         if self.config.output_enforcement is not None and not self.validates_output:
             raise ValueError(
-                "does not support config.output_enforcement; use it only on LLMChatOp."
+                f"{self.op_name} does not support config.output_enforcement."
             )
         return self
 
@@ -87,6 +88,7 @@ class LLMChatSpec(RowwiseChatSpec):
     """A text chat's declared settings."""
 
     validates_output: ClassVar[bool] = True
+    op_name: ClassVar[str] = "LLMChatOp"
 
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
     aggregate_table: ColumnTable | None = None
@@ -149,6 +151,8 @@ class LLMChatSpec(RowwiseChatSpec):
 class LLMCompletionSpec(LLMSpec):
     """A completion op's declared settings."""
 
+    op_name: ClassVar[str] = "LLMCompletionOp"
+
     @model_validator(mode="after")
     def _local_only(self) -> Self:
         """Completion renders raw prompts, so it takes neither the API route
@@ -165,6 +169,8 @@ class LLMCompletionSpec(LLMSpec):
 
 class LLMVisionSpec(RowwiseChatSpec):
     """A vision chat's declared settings."""
+
+    op_name: ClassVar[str] = "LLMVisionOp"
 
     validates_output: ClassVar[bool] = False
 
@@ -185,6 +191,8 @@ class LLMVisionSpec(RowwiseChatSpec):
 
 class ImageGenerationSpec(LLMSpec):
     """An image generation op's declared settings."""
+
+    op_name: ClassVar[str] = "ImageGenerationOp"
 
 
 def _refuse_fields_beside_rowwise_messages(
