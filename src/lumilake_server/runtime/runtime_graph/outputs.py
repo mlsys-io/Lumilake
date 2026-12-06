@@ -51,11 +51,18 @@ API_ITEM_PATH = paths.JSON_PATH.choices[0].message.content.as_dotted()
 
 def _drills_index(declared: str, root: str) -> bool:
     """Whether a declared path reads a numeric position below the whole-result field."""
-    field = root.rsplit(".", 1)[-1]
-    segments = declared.replace("[", ".").replace("]", ".").split(".")
-    if field not in segments:
+    try:
+        path = paths.DotPath(declared)
+    except ValueError:
         return False
-    return any(part.isdigit() for part in segments[segments.index(field) + 1 :])
+    field = paths.DotPath(root).name
+    field_position = next(
+        (position for position, part in enumerate(path.parts) if part == field), None
+    )
+    if field_position is None:
+        return False
+    below = path.parts[field_position + 1 :]
+    return any(isinstance(later, int) or str(later).isdigit() for later in below)
 
 
 class OutputKind(Enum):

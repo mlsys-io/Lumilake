@@ -25,7 +25,7 @@ def _parse(text: str) -> tuple[str | int, ...]:
         if match is None:
             raise ValueError(f"malformed path segment {segment!r} in {text!r}")
         name, index = match.groups()
-        if not name and index is None:
+        if not name:
             raise ValueError(f"malformed path segment {segment!r} in {text!r}")
         if name:
             parts.append(name)

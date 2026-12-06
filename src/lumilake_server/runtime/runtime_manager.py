@@ -1447,7 +1447,7 @@ class FlowmeshRuntimeManager:
                         f"OutputOp {output_op_id!r} has malformed path {output_path!r}"
                     ) from None
                 if not dotted.is_relative_to(paths.ITEMS) or any(
-                    not part or part.startswith("[") for part in output_path.split(".")
+                    str(part).startswith("[") for part in dotted.parts
                 ):
                     raise RuntimeError(
                         f"OutputOp {output_op_id!r} has malformed path {output_path!r}"
