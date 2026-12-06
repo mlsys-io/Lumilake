@@ -1048,12 +1048,10 @@ class _FakePlanner:
 def fake_planner(
     job_routes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[[list[Any]], _FakePlanner]:
-    real_client = httpx.AsyncClient
-
     def _install(replies: list[Any]) -> _FakePlanner:
         planner = _FakePlanner(replies)
 
-        class _PlannerClient(real_client):  # type: ignore[valid-type, misc]
+        class _PlannerClient(httpx.AsyncClient):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(
                     transport=httpx.MockTransport(planner.handle), **kwargs

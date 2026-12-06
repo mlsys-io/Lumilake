@@ -74,7 +74,7 @@ def _make_fake_plugin_module() -> types.ModuleType:
     def install() -> BaseBindings:
         return BaseBindings(optimizer_providers=(_FakeProvider(),))
 
-    mod.install = install  # type: ignore[attr-defined]
+    setattr(mod, "install", install)
     return mod
 
 
@@ -124,7 +124,7 @@ def test_install_plugins_sync_none_return_is_safe(
     def install() -> None:
         return None
 
-    mod.install = install  # type: ignore[attr-defined]
+    setattr(mod, "install", install)
     sys.modules["tests_fake_plugin_none_return"] = mod
     monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", ["tests_fake_plugin_none_return"])
     try:
@@ -195,12 +195,14 @@ def test_install_plugins_sync_registers_shared_only_identity_provider(
     """
 
     class _FakeIdp:
+        name = "fake.identity"
+
         async def resolve(
             self, raw_token: str, logger: logging.Logger
         ) -> lumid_hooks.PrincipalContext | None:
             return None
 
-    fake_idp: lumid_hooks.IdentityProvider = _FakeIdp()  # type: ignore[assignment]
+    fake_idp = _FakeIdp()
 
     mod_name = "tests_fake_plugin_shared_only_idp"
     mod = types.ModuleType(mod_name)
@@ -208,7 +210,7 @@ def test_install_plugins_sync_registers_shared_only_identity_provider(
     def install() -> lumid_hooks.BaseBindings:
         return lumid_hooks.BaseBindings(identity_providers=(fake_idp,))
 
-    mod.install = install  # type: ignore[attr-defined]
+    setattr(mod, "install", install)
     sys.modules[mod_name] = mod
     monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", [mod_name])
 

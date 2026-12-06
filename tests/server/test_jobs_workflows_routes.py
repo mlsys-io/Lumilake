@@ -1899,8 +1899,12 @@ async def test_download_logs_returns_tar_with_task_files(
     with tarfile.open(fileobj=buf, mode="r") as tf:
         names = tf.getnames()
         assert sorted(names) == ["tsk-00000001-logs.jsonl", "tsk-00000002-logs.jsonl"]
-        assert tf.extractfile("tsk-00000001-logs.jsonl").read() == content_t1  # type: ignore[union-attr]
-        assert tf.extractfile("tsk-00000002-logs.jsonl").read() == content_t2  # type: ignore[union-attr]
+        member = tf.extractfile("tsk-00000001-logs.jsonl")
+        assert member is not None
+        assert member.read() == content_t1
+        member = tf.extractfile("tsk-00000002-logs.jsonl")
+        assert member is not None
+        assert member.read() == content_t2
 
 
 @pytest.mark.anyio
@@ -2176,7 +2180,9 @@ async def test_download_logs_spool_spills_to_disk(
     # Verify the content round-trips correctly despite spilling
     buf.seek(0)
     with tarfile.open(fileobj=buf, mode="r") as tf:
-        assert tf.extractfile("tsk-aa000001-logs.jsonl").read() == member_bytes  # type: ignore[union-attr]
+        member = tf.extractfile("tsk-aa000001-logs.jsonl")
+        assert member is not None
+        assert member.read() == member_bytes
 
 
 @pytest.mark.anyio
