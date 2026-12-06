@@ -19,24 +19,7 @@ from lumilake_server.routes.jobs import (
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
-
-
-def _llm_config(op_id: str) -> dict:
-    return {
-        "id": op_id,
-        "op": "LLMChatOp",
-        "inputs": [],
-        "prompt": {"template": "x", "format_kwargs": {}},
-    }
-
-
-def _sql_config(op_id: str) -> dict:
-    return {
-        "id": op_id,
-        "op": "DataRetrievalOp",
-        "inputs": [],
-        "data_spec": {"type": "lumid", "mode": "sql", "rows": "one"},
-    }
+from tests.support.data_specs import llm_config
 
 
 @pytest.fixture(autouse=True)
@@ -127,7 +110,7 @@ def test_forwarded_sql_param_resolves_from_round_input() -> None:
             {"output": {"start_date": "2020-01-01T00:00:00Z"}},
         ]
     }
-    configs = {planner_id: _llm_config(planner_id)}
+    configs = {planner_id: llm_config(planner_id)}
     subgraph = [
         {
             "id": "Market Query",
@@ -179,7 +162,7 @@ def test_forwarded_sql_param_is_literal_in_execution_graph() -> None:
             {"output": {"start_date": "2020-01-01T00:00:00Z"}},
         ]
     }
-    configs = {planner_id: _llm_config(planner_id)}
+    configs = {planner_id: llm_config(planner_id)}
     subgraph = [
         {
             "id": "Market Query",

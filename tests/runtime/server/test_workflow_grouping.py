@@ -6,7 +6,6 @@ import pytest
 from support.runtime_server import make_workflow, make_workflow_slices_from_inputs
 from support.workflows import compile_n8n
 
-from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnTable,
@@ -21,12 +20,12 @@ from lumilake_server.runtime.job_manager.base import WorkflowItem
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.server import LumilakeServer
+from tests.support.lumid_envs import set_lumid_env
 
 
 @pytest.fixture(autouse=True)
 def _direct_parser_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
 
 def _build_image_generation_slices(

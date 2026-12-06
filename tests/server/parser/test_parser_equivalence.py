@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER
+from tests.support.lumid_envs import set_lumid_env
 
 TEMPLATE_ROOT = Path(__file__).resolve().parents[3] / "examples" / "templates"
 N8N_DIR = TEMPLATE_ROOT / "n8n"
@@ -16,8 +16,7 @@ YAML_DIR = TEMPLATE_ROOT / "yaml"
 
 
 def _ensure_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
 
 def _collect_pairs() -> list[tuple[Path, Path]]:

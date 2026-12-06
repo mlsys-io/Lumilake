@@ -38,6 +38,7 @@ from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
+from tests.support.runtime_graphs import walk
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
@@ -1594,7 +1595,7 @@ def test_embedding_op_consuming_list_lambda_uses_value_items_output(
     assert node.data_spec.model_dump(exclude_none=True)["node"] == explode.id
     assert node.data_spec.model_dump(exclude_none=True)["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA"}, {"output": "AAPL"}]}}
-    assert _walk(
+    assert walk(
         result, node.data_spec.model_dump(exclude_none=True)["path"].split(".")
     ) == [
         "NVDA",
@@ -2160,18 +2161,6 @@ def test_inlined_row_lambda_as_embedding_content_materializes() -> None:
     assert runtime_graph.nodes[shout.id].task_type == "python"
 
 
-def _walk(value: Any, parts: list[str]) -> Any:
-    for idx, part in enumerate(parts):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        elif isinstance(value, list):
-            rest = parts[idx:]
-            return [_walk(v, rest) for v in value]
-        else:
-            raise KeyError(part)
-    return value
-
-
 def test_retrieval_param_reading_row_lambda_whole_output_maps_to_value() -> None:
     """A retrieval param reading a row LambdaOp's whole output (items.output)
     must bind to the python step's ``value.items.output``, the same mapping
@@ -2242,7 +2231,7 @@ def test_retrieval_param_reading_row_lambda_field_maps_to_value() -> None:
 
     # The emitted path must resolve against the python step's row wrapper.
     result = {"value": {"items": [{"output": "text", "value": {"field": "x"}}]}}
-    assert _walk(result, param["path"].split(".")) == ["x"]
+    assert walk(result, param["path"].split(".")) == ["x"]
 
 
 def _grouped_column_values(

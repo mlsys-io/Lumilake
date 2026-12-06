@@ -65,3 +65,15 @@ def chat_over_stock_graph() -> CompiledGraph:
 def tiny_preview_graphs() -> dict[str, CompiledGraph]:
     """The chat graph a preview schedule runs on."""
     return {"preview_graph": chat_over_stock_graph()}
+
+
+def walk(value: Any, parts: list[str]) -> Any:
+    """Resolve dotted ``parts`` against a decoded result, mapping over lists."""
+    for idx, part in enumerate(parts):
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list):
+            return [walk(item, parts[idx:]) for item in value]
+        else:
+            raise KeyError(part)
+    return value

@@ -38,6 +38,7 @@ from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_graphs import walk
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
@@ -1586,18 +1587,6 @@ def test_regroup_rejects_output_count_mismatch(
         )
 
 
-def _walk(value: Any, parts: list[str]) -> Any:
-    for idx, part in enumerate(parts):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        elif isinstance(value, list):
-            rest = parts[idx:]
-            return [_walk(v, rest) for v in value]
-        else:
-            raise KeyError(part)
-    return value
-
-
 def test_retrieval_param_paths_resolve_against_python_result() -> None:
     """The emitted retrieval param path must resolve against a python step's
     PythonResult-shaped result (``{"value": {"items": [...]}}``), so a wrong
@@ -1631,7 +1620,7 @@ def test_retrieval_param_paths_resolve_against_python_result() -> None:
     # The whole-item read maps to the python step's textified output.
     assert whole["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA", "value": {"field": "x"}}]}}
-    assert _walk(result, whole["path"].split(".")) == ["NVDA"]
+    assert walk(result, whole["path"].split(".")) == ["NVDA"]
 
 
 def _flowmesh_walk(value: Any, expr: str) -> Any:
