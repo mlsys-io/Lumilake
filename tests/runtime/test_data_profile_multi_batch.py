@@ -6,13 +6,12 @@ the lookup must find the rows that ``routes/jobs.py`` profiled once at submit.
 
 import asyncio
 import copy
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from support.workflows import compile_n8n
 
-from lumilake import envs
-from lumilake_hook import DataProfileCostEstimate
 from lumilake_server.graphs.graph import CompiledGraph
 from lumilake_server.runtime.data_profile_utils import (
     DataProfileSource,
@@ -22,6 +21,7 @@ from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.utils import data_profile_offload
+from tests.support.data_profile import pin_plan_variants
 
 WORKFLOW = {
     "nodes": [
@@ -57,23 +57,8 @@ WORKFLOW = {
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch):
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
-    monkeypatch.setattr(
-        data_profile_offload,
-        "_estimate_plan_variants",
-        lambda **_kwargs: [
-            DataProfileCostEstimate(
-                plan_id="default",
-                description="planner default",
-                raw_cost=1.0,
-                estimated_rows=7,
-                footprints={},
-            )
-        ],
-    )
-    data_profile_offload.data_profile_registry.clear()
+def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    pin_plan_variants(monkeypatch)
     yield
     data_profile_offload.data_profile_registry.clear()
 

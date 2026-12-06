@@ -1,12 +1,11 @@
 """Data profiling resolves a SQL param forwarded from an earlier round."""
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from support.workflows import compile_all
 
-from lumilake import envs
-from lumilake_hook import DataProfileCostEstimate
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import forward_refs
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
@@ -19,27 +18,13 @@ from lumilake_server.routes.jobs import (
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
+from tests.support.data_profile import pin_plan_variants
 from tests.support.data_specs import llm_config
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch):
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
-    monkeypatch.setattr(
-        data_profile_offload,
-        "_estimate_plan_variants",
-        lambda **_kwargs: [
-            DataProfileCostEstimate(
-                plan_id="default",
-                description="planner default",
-                raw_cost=1.0,
-                estimated_rows=7,
-                footprints={},
-            )
-        ],
-    )
-    data_profile_offload.data_profile_registry.clear()
+def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    pin_plan_variants(monkeypatch)
     yield
     data_profile_offload.data_profile_registry.clear()
 

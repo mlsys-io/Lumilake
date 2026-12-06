@@ -6,7 +6,9 @@ from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.schemas.progress import BatchNodeStats
 
 
-def _manager() -> FlowmeshRuntimeManager:
+@pytest.fixture
+def manager() -> FlowmeshRuntimeManager:
+    """A fresh runtime manager for one progress test."""
     return FlowmeshRuntimeManager()
 
 
@@ -25,8 +27,8 @@ def test_batch_progress_elapsed_and_node_totals(
     end_t: float | None,
     final_t: float,
     done: bool,
+    manager: FlowmeshRuntimeManager,
 ) -> None:
-    manager = _manager()
     with patch(
         "lumilake_server.runtime.runtime_manager.time.time",
         return_value=start_t,
@@ -65,8 +67,9 @@ def test_batch_progress_elapsed_and_node_totals(
     assert batch_info.elapsed_time == expected_elapsed
 
 
-def test_batch_progress_counts_flowmesh_task_status_values() -> None:
-    manager = _manager()
+def test_batch_progress_counts_flowmesh_task_status_values(
+    manager: FlowmeshRuntimeManager,
+) -> None:
     request_id = "req-3"
     batch_id = "batch-3"
     batch_key = (request_id, batch_id)
@@ -86,8 +89,9 @@ def test_batch_progress_counts_flowmesh_task_status_values() -> None:
     )
 
 
-def test_batch_progress_counts_multiple_running_batches() -> None:
-    manager = _manager()
+def test_batch_progress_counts_multiple_running_batches(
+    manager: FlowmeshRuntimeManager,
+) -> None:
     request_id = "req-4"
     first_batch = "batch-1"
     second_batch = "batch-2"
