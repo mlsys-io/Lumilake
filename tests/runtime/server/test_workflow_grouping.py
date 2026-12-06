@@ -119,7 +119,7 @@ def _find_sql_symbol_items(compiled_graph: Graph) -> list[str]:
     for op in compiled_graph.as_dict().values():
         if not isinstance(op, DataRetrievalOp):
             continue
-        spec = op.data_spec
+        spec = op.spec
         if spec.mode != "sql":
             continue
         for param in spec.params:

@@ -217,7 +217,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             content_op = llm_op.content
             if (
                 isinstance(content_op, FormatOp)
-                and content_op.template == "{ref0}"
+                and content_op.spec.template == "{ref0}"
                 and len(content_op.inputs) == 1
             ):
                 visited_node_ids.add(content_op.id)
@@ -1119,11 +1119,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                 # the message chain as an inline function step. But an input read
                 # both by field and as a whole item still needs tracing for the
                 # whole-item kwarg, so only skip it when every reference is a field.
-                field_ref_ids = {op.format_kwargs[k].id for k in op.format_paths}
+                field_ref_ids = {op.format_kwargs[k].id for k in op.spec.format_paths}
                 whole_ref_ids = {
                     op.format_kwargs[k].id
                     for k in op.format_kwargs
-                    if k not in op.format_paths
+                    if k not in op.spec.format_paths
                 }
                 skip_trace_ids = field_ref_ids - whole_ref_ids
                 message_labels = {
@@ -1146,10 +1146,10 @@ class _LLMBuilder(_EmbeddingBuilder):
                     "FormatOp inputs should each resolve to a single message, but got"
                     f" multiple in {op.id}: {multi}"
                 )
-                template = op.template
+                template = op.spec.template
                 format_kwargs = []
                 for k, v in op.format_kwargs.items():
-                    field_path = op.format_paths.get(k)
+                    field_path = op.spec.format_paths.get(k)
                     if field_path:
                         upstream = graph_dict.get(v.id)
                         if isinstance(upstream, InputOp):

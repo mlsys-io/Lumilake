@@ -1790,7 +1790,7 @@ class LumilakeServer:
         """Yield each input-bound literal list: label, items and an items writer."""
         for op in graph.as_dict().values():
             if isinstance(op, DataRetrievalOp):
-                for param in op.data_spec.params:
+                for param in op.spec.params:
                     label = param.label
                     data = param.data
                     if label is None or data is None:

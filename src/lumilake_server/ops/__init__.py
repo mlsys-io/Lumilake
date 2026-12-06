@@ -3,6 +3,7 @@ from lumilake_server.ops.classification_ops import (
     ClassificationConfig,
     ClassificationOp,
     ClassificationPair,
+    ClassificationSpec,
     classify,
 )
 from lumilake_server.ops.data_ops import (
@@ -24,7 +25,12 @@ from lumilake_server.ops.embedding_ops import (
     build_embedding_spec,
     embedding,
 )
-from lumilake_server.ops.http_fetch_ops import HttpFetchConfig, HttpFetchOp, http_fetch
+from lumilake_server.ops.http_fetch_ops import (
+    HttpFetchConfig,
+    HttpFetchOp,
+    HttpFetchSpec,
+    http_fetch,
+)
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import (
     ImageGenerationOp,
@@ -55,6 +61,7 @@ from lumilake_server.ops.ops import (
 from lumilake_server.ops.parse_ops import ParseOp, parse_op
 from lumilake_server.ops.util_ops import (
     FormatOp,
+    FormatSpec,
     LambdaOp,
     LambdaSpec,
     format_op,
@@ -66,14 +73,17 @@ __all__ = [
     "ClassificationConfig",
     "ClassificationOp",
     "ClassificationPair",
+    "ClassificationSpec",
     "DataOp",
     "DataRetrievalOp",
     "EmbeddingArtifact",
     "EmbeddingOp",
     "EmbeddingSpec",
     "FormatOp",
+    "FormatSpec",
     "HttpFetchConfig",
     "HttpFetchOp",
+    "HttpFetchSpec",
     "ImageGenerationOp",
     "ImageGenerationSpec",
     "InputOp",

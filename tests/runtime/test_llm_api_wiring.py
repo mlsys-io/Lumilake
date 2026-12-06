@@ -1804,7 +1804,7 @@ def test_field_ref_over_a_join_pairs_nothing() -> None:
 
     join = JoinOp([keyed(left), keyed(right)], JoinSpec(by=["k"], how=JoinHow.INNER))
     template = FormatOp("{a} {b}", a=join, b=keyed(two))
-    template.format_paths = {"a": "items.output.k"}
+    template.spec.format_paths = {"a": "items.output.k"}
     chat = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", template)
     compiled = Graph.from_ops([as_output("result", chat)]).compile(
         left=["1", "2", "3"], right=["1", "2"], two=["1", "2"]

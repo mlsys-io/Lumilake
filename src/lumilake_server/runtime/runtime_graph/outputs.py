@@ -190,7 +190,7 @@ def op_output(
         kind = OutputKind.DECLARED
     default_path: str | None
     if isinstance(op, DataRetrievalOp):
-        path = default_path = retrieval_items_path(op.data_spec.mode)
+        path = default_path = retrieval_items_path(op.spec.mode)
     elif op.result_path is not None:
         path = default_path = op.result_path
     elif kind is OutputKind.API_ROW:
@@ -210,9 +210,7 @@ def op_output(
         kind=kind,
         one_item_per_row=emits_one_item_per_row(op),
         needs_flatten=needs_flatten(op),
-        whole_result=(
-            isinstance(op, DataRetrievalOp) and op.data_spec.rows == ROWS_TABLE
-        ),
+        whole_result=(isinstance(op, DataRetrievalOp) and op.spec.rows == ROWS_TABLE),
     )
 
 

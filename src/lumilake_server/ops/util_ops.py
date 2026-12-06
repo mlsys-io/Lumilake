@@ -224,10 +224,24 @@ class SubmittedFunction:
         )
 
 
+class FormatSpec(BaseModel):
+    """A `FormatOp` entry's declared settings: its template and the result
+    paths its placeholders read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    template: str
+    format_paths: dict[str, str] = Field(default_factory=dict)
+
+
+def build_format_spec(fields: dict[str, Any], where: str) -> FormatSpec:
+    """Validate one `FormatOp` entry, naming the op and field in the error."""
+    return validate_fields(FormatSpec, fields, where)
+
+
 @Op.registry.register("FormatOp")
 class FormatOp(Op):
-    template: str
-    format_paths: dict[str, str]
+    spec: FormatSpec
 
     def __init__(
         self, template: str, *args: list[str] | Op, **kwargs: list[str] | Op
@@ -255,8 +269,7 @@ class FormatOp(Op):
                 inputs.append(v)
 
         super().__init__(inputs)
-        self.template = template
-        self.format_paths = {}
+        self.spec = FormatSpec(template=template)
         self._format_args = format_args
         self._format_kwargs = format_kwargs
 
@@ -272,20 +285,27 @@ class FormatOp(Op):
         format_args = [arg.id for arg in self.format_args]
         format_kwargs = {k: v.id for k, v in self.format_kwargs.items()}
         serialized = dict(
-            template=self.template,
+            template=self.spec.template,
             format_args=format_args,
             format_kwargs=format_kwargs,
         )
-        if self.format_paths:
-            serialized["format_paths"] = self.format_paths
+        if self.spec.format_paths:
+            serialized["format_paths"] = self.spec.format_paths
         return serialized
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         format_args = [other_ops[arg] for arg in data["format_args"]]
         format_kwargs = {k: other_ops[v] for k, v in data["format_kwargs"].items()}
-        op = cls(data["template"], *format_args, **format_kwargs)
-        op.format_paths = data.get("format_paths", {})
+        spec = build_format_spec(
+            {
+                "template": data["template"],
+                "format_paths": data.get("format_paths") or {},
+            },
+            f"FormatOp '{data['_id']}'",
+        )
+        op = cls(spec.template, *format_args, **format_kwargs)
+        op.spec = spec
         return op
 
 

@@ -82,14 +82,14 @@ def test_parse_n8n_templates(template_path: Path, monkeypatch: pytest.MonkeyPatc
     from lumilake_server.ops import DataRetrievalOp as _DROp
 
     for op in graph.iter_ops(_DROp):
-        retrieval = op.data_spec
+        retrieval = op.spec
         assert retrieval.type == "lumid", f"op {op.id} has type {retrieval.type!r}"
         assert retrieval.mode in {
             "sql",
             "s3",
             "agent",
         }, f"op {op.id} has unknown mode {retrieval.mode!r}"
-        assert "connection_string" not in (op.data_spec.model_extra or {})
+        assert "connection_string" not in (op.spec.model_extra or {})
 
 
 def test_rowwise_agent_reference_uses_table_path() -> None:

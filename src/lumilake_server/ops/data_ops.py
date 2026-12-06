@@ -37,20 +37,18 @@ class DataOp(Op):
 
 @Op.registry.register("DataRetrievalOp")
 class DataRetrievalOp(Op):
-    data_spec: RetrievalSpec
+    spec: RetrievalSpec
 
-    def __init__(
-        self, data_spec: RetrievalSpec, inputs: list[Op] | None = None
-    ) -> None:
+    def __init__(self, spec: RetrievalSpec, inputs: list[Op] | None = None) -> None:
         super().__init__(inputs or [])
-        self.data_spec = data_spec
+        self.spec = spec
 
     @property
     def profilable(self) -> bool:
-        return self.data_spec.mode in {"sql", "s3"}
+        return self.spec.mode in {"sql", "s3"}
 
     def _serialize(self) -> dict[str, Any]:
-        return {"data_spec": self.data_spec.model_dump(exclude_none=True)}
+        return {"data_spec": self.spec.model_dump(exclude_none=True)}
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
@@ -58,7 +56,7 @@ class DataRetrievalOp(Op):
         spec = RetrievalSpec.load(
             data["data_spec"], f"DataRetrievalOp '{data['_id']}' data_spec"
         )
-        return cls(data_spec=spec, inputs=inputs)
+        return cls(spec, inputs)
 
 
 @Op.registry.register("MessageOp")
