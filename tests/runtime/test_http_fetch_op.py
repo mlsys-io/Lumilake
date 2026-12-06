@@ -63,11 +63,11 @@ def _fetch_yaml(fields: dict) -> str:
         ({"method": "PUT"}, "method must be GET or POST"),
         (
             {"config": {"timeout_sec": 0}},
-            "config: timeout_sec: timeout_sec must be greater than zero",
+            "config: timeout_sec: must be greater than zero",
         ),
         (
             {"config": {"retries": 11}},
-            "config: retries: retries must be between 0 and 10",
+            "config: retries: must be between 0 and 10",
         ),
         ({"config": {"timeout": 5}}, r"config has unknown fields: \['timeout'\]"),
     ],

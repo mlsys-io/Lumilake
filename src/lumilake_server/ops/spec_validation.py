@@ -8,15 +8,11 @@ from pydantic import BaseModel, ValidationError
 def describe_errors(
     exc: ValidationError,
     names: dict[str, str] | None = None,
-    prefix: str = "",
 ) -> str:
-    """Each validation error as ``field: message``, joined; ``names`` renames
-    a field in the message."""
+    """Each validation error as ``field: message``; ``names`` renames a field."""
     parts: list[str] = []
     for error in exc.errors():
         message = error["msg"].removeprefix("Value error, ")
-        if prefix and message.startswith(prefix):
-            message = message[len(prefix) :]
         field = ".".join(str(loc) for loc in error["loc"])
         field = names[field] if names is not None and field in names else field
         parts.append(f"{field}: {message}" if field else message)

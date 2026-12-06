@@ -37,21 +37,21 @@ class HttpFetchConfig(BaseModel):
         cls, value: StrictFloat | StrictInt
     ) -> StrictFloat | StrictInt:
         if value <= 0:
-            raise ValueError("timeout_sec must be greater than zero")
+            raise ValueError("must be greater than zero")
         return value
 
     @field_validator("retries")
     @classmethod
     def _retries_in_range(cls, value: int) -> int:
         if not 0 <= value <= MAX_RETRIES:
-            raise ValueError(f"retries must be between 0 and {MAX_RETRIES}")
+            raise ValueError(f"must be between 0 and {MAX_RETRIES}")
         return value
 
     @field_validator("max_concurrency")
     @classmethod
     def _concurrency_in_range(cls, value: int) -> int:
         if not 1 <= value <= MAX_CONCURRENCY:
-            raise ValueError(f"max_concurrency must be between 1 and {MAX_CONCURRENCY}")
+            raise ValueError(f"must be between 1 and {MAX_CONCURRENCY}")
         return value
 
     @field_validator("request_delay_sec")
@@ -60,7 +60,7 @@ class HttpFetchConfig(BaseModel):
         cls, value: StrictFloat | StrictInt
     ) -> StrictFloat | StrictInt:
         if value < 0:
-            raise ValueError("request_delay_sec must be non-negative")
+            raise ValueError("must be non-negative")
         return value
 
     def to_dict(self) -> dict[str, Any]:

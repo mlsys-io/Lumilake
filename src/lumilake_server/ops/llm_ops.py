@@ -102,7 +102,7 @@ class LLMChatSpec(RowwiseChatSpec):
         if isinstance(value, dict):
             node = value.get("node")
             if isinstance(node, str) and not node.strip():
-                raise ValueError("rowwise_seed node must be a non-empty string")
+                raise ValueError("node must be a non-empty string")
             return {
                 key: item for key, item in value.items() if key in ("node", "path")
             } | {"path": value.get("path") or ""}
