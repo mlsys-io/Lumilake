@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Self
 
+from lumilake_server import paths
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op
 
@@ -89,7 +90,7 @@ class HttpFetchOp(Op):
     def query(self) -> Op:
         return self.inputs[0]
 
-    result_path = "items.json"
+    result_path = paths.JSON_PATH.as_dotted()
 
     @property
     def row_source(self) -> Op:

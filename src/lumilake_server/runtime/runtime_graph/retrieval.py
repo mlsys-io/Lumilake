@@ -7,6 +7,7 @@ from sqlparse.sql import TokenList
 from sqlparse.tokens import Keyword
 
 from lumilake import envs
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     DataSpecModel,
     DataType,
@@ -492,8 +493,12 @@ class _RetrievalBuilder(_LLMBuilder):
             )
 
         field_name: str | None = None
-        if isinstance(path, str) and path.startswith("items.output."):
-            field_name = path[len("items.output.") :]
+        if isinstance(path, str):
+            dotted = paths.DotPath(path)
+            if dotted.is_relative_to(paths.WHOLE_OUTPUT) and dotted != (
+                paths.WHOLE_OUTPUT
+            ):
+                field_name = dotted.relative_to(paths.WHOLE_OUTPUT).as_dotted()
 
         template_entry: dict[str, Any] | None = None
         if field_name:
@@ -614,10 +619,10 @@ class _RetrievalBuilder(_LLMBuilder):
     def _column_from_path(path: Any) -> str | None:
         if not isinstance(path, str):
             return None
-        for prefix in ("items.output.", "items.table.", "items."):
-            if path.startswith(prefix):
-                tail = path[len(prefix) :]
-                return tail or None
+        dotted = paths.DotPath(path)
+        for root in (paths.WHOLE_OUTPUT, paths.TABLE_PATH, paths.ITEMS):
+            if dotted.is_relative_to(root) and dotted != root:
+                return dotted.relative_to(root).as_dotted()
         return path or None
 
     @staticmethod
@@ -843,14 +848,17 @@ class _RetrievalBuilder(_LLMBuilder):
             path = param.path
             if label is None or node_id is None:
                 continue
-            if path is None or not path.startswith("items.output"):
+            if path is None or not paths.DotPath(path).is_relative_to(
+                paths.WHOLE_OUTPUT
+            ):
                 continue
             if label in seen:
                 continue
 
             field_name: str | None = None
-            if path != "items.output" and path.startswith("items.output."):
-                field_name = path[len("items.output.") :]
+            dotted = paths.DotPath(path)
+            if dotted != paths.WHOLE_OUTPUT:
+                field_name = dotted.relative_to(paths.WHOLE_OUTPUT).as_dotted()
 
             op = graph_dict.get(node_id)
             if not isinstance(op, LLMChatOp):

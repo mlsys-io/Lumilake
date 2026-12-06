@@ -8,12 +8,12 @@ from collections.abc import Collection
 from typing import Any, cast
 
 import pytest
-from support.worker_profiles import worker_profile
 
 from lumilake_hook import GpuDevice, WorkerProfile
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _profile(gpu_count: int, task_types: Collection[str] = ()) -> WorkerProfile:

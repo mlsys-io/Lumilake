@@ -23,6 +23,7 @@ from lumilake_server.parser.n8n_nodes.llm import (
 from lumilake_server.parser.n8n_nodes.references import items_path
 from lumilake_server.parser.n8n_nodes.tables import make_chain_node
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.lumid_envs import set_lumid_env
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "examples" / "templates" / "n8n"
 
@@ -60,8 +61,7 @@ def _build_inputs(workflow: dict) -> dict[str, list[str]]:
     ids=lambda p: str(p.relative_to(TEMPLATE_DIR)),
 )
 def test_parse_n8n_templates(template_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
     workflow = _load_template(template_path)
     inputs = _build_inputs(workflow)
@@ -214,8 +214,7 @@ def test_parse_n8n_templates_agent_missing_lumid_data_url_raises(
 def test_image_generation_digest_uses_row_summary_aggregate_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
     template_path = TEMPLATE_DIR / "image-generation.json"
     workflow = _load_template(template_path)

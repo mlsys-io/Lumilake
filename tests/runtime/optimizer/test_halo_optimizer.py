@@ -1,13 +1,13 @@
 import contextlib
 import json
 import struct
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
 from huggingface_hub.utils import NotASafetensorsRepoError
-from support.worker_profiles import worker_profile
 
 from lumilake_hook import (
     DataProfileCostEstimate,
@@ -23,10 +23,11 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, as_output, input_placeholder
-from lumilake_server.runtime.optimizer.halo import HaloOptimizer
+from lumilake_server.runtime.optimizer.halo import HaloOptimizer, QueryPlanChoice
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _simple_graph() -> RuntimeGraph:
@@ -766,19 +767,25 @@ def test_disable_data_profile_drops_supplied_results(
 
     optimizer = HaloOptimizer()
     parse_calls: list[object] = []
-    build_calls: list[dict[str, tuple[DataProfileResultRow, ...]]] = []
+    build_calls: list[int] = []
     original_build = optimizer._build_data_profile_plan_choices
 
     def parse_spy(value: object) -> dict[str, tuple[DataProfileResultRow, ...]]:
         parse_calls.append(value)
         return {}
 
-    def build_spy(graph, parsed):  # type: ignore[no-untyped-def]
-        build_calls.append(dict(parsed))
+    def build_spy(
+        self: HaloOptimizer,
+        graph: RuntimeGraph,
+        parsed: Mapping[str, Sequence[DataProfileResultRow]],
+    ) -> dict[tuple[str, str], tuple[QueryPlanChoice, ...]]:
+        build_calls.append(len(parsed))
         return original_build(graph, parsed)
 
-    optimizer._parse_data_profile_results = parse_spy  # type: ignore[assignment]
-    optimizer._build_data_profile_plan_choices = build_spy  # type: ignore[assignment]
+    monkeypatch.setattr(
+        type(optimizer), "_parse_data_profile_results", staticmethod(parse_spy)
+    )
+    monkeypatch.setattr(type(optimizer), "_build_data_profile_plan_choices", build_spy)
 
     supplied = {
         "data_profile::r1::r1_query": [
@@ -814,7 +821,7 @@ def test_disable_data_profile_drops_supplied_results(
         )
 
     assert parse_calls == []
-    assert build_calls == [{}]
+    assert build_calls == [0]
 
 
 def _gpu_python_graph(gpu: dict[str, Any] | None = None) -> RuntimeGraph:

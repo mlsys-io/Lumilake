@@ -67,6 +67,7 @@ from lumilake_server.runtime.protocol import (
     Priority,
     RequestCancelledError,
 )
+from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import (
     RequestHandler,
     RequestInfo,
@@ -767,10 +768,19 @@ class LumilakeServer:
     def workflow_dispatches_for_request(
         self, request_id: str
     ) -> list[WorkflowDispatch]:
+        """Snapshot the request's dispatch rows, each with its FlowMesh id if known."""
         state = self._requests.get(request_id)
         if state is None:
             return []
-        return list(state.workflow_dispatches)
+        known = self.runtime_manager._batch_workflow_id.copy()
+        rows: list[WorkflowDispatch] = []
+        for row in state.workflow_dispatches:
+            if row.flowmesh_workflow_id is None:
+                workflow_id = known.get((row.execution_request_id, row.batch_id))
+                if workflow_id is not None:
+                    row = row.model_copy(update={"flowmesh_workflow_id": workflow_id})
+            rows.append(row)
+        return rows
 
     @staticmethod
     def _api_credential_digest(credential: str | None) -> str | None:
@@ -3363,10 +3373,10 @@ class LumilakeServer:
                 if len(group_slices) != 1:
                     raise ValueError(
                         f"Whole-run output cannot be split across slices: {output_name}"
-                        f" covers {len(group_slices)} slice(s) in group {group_key}. A"
-                        " list-mode Lambda, an inner, full or many_to_many join, and a"
-                        " step below either each produce one value per run and cannot"
-                        " be partitioned per slice."
+                        f" covers {len(group_slices)} slice(s) in group {group_key},"
+                        f" produced by {WHOLE_RESULT_LAMBDA_WORDS}, an inner, full or"
+                        " many_to_many join, or a step below either; each yields one"
+                        " value per run and cannot be partitioned per slice."
                     )
                 (single_workflow,) = group_slices
                 direct_outputs.setdefault(single_workflow.workflow_id, {})[
@@ -3404,9 +3414,10 @@ class LumilakeServer:
                     raise ValueError(
                         f"Whole-run history cannot be split across slices:"
                         f" {output_name} covers {len(group_slices)} slice(s) in group"
-                        f" {group_key}. A list-mode Lambda, an inner, full or"
-                        " many_to_many join, and a step below either each produce one"
-                        " value per run and cannot be partitioned per slice."
+                        f" {group_key}, produced by {WHOLE_RESULT_LAMBDA_WORDS}, an"
+                        " inner, full or many_to_many join, or a step below either;"
+                        " each yields one value per run and cannot be partitioned"
+                        " per slice."
                     )
                 (single_workflow,) = group_slices
                 direct_histories[single_workflow.workflow_id][output_name] = history
