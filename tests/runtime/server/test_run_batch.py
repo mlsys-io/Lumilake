@@ -33,6 +33,30 @@ from lumilake_server.utils.lumid_data_client import data_token_var
 from tests.support.data_specs import runtime_op
 
 
+def _fake_schedule_fn(observed: dict[str, list[DataProfileResultRow]] | None = None):
+    """A schedule stub that puts the whole graph on the first selected worker."""
+
+    async def _fake_schedule(
+        *,
+        request_id: str,
+        batch_id: str,
+        optimizer_type: str,
+        runtime_graph: RuntimeGraph,
+        selected_workers: list[str],
+        worker_profiles: dict[str, dict[str, Any]],
+        data_profile_results: dict[str, list[DataProfileResultRow]],
+        member_request_ids: set[str] | None = None,
+        bearer_token: str | None = None,
+    ) -> Schedule:
+        if observed is not None:
+            observed.update(data_profile_results)
+        return Schedule(
+            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
+        )
+
+    return _fake_schedule
+
+
 @pytest.mark.asyncio
 async def test_run_batch_uses_execution_request_id_for_multi_request_batch(
     server_factory,
@@ -527,21 +551,7 @@ async def test_process_batch_uses_parent_workflow_grouping_and_relocates_artifac
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -634,25 +644,6 @@ async def test_process_batch_uses_server_data_profile_collection(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        observed_optimizer_profile.update(data_profile_results)
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
-
     expected_profile: dict[str, list[DataProfileResultRow]] = {
         "data_profile::node::node_query": [
             DataProfileResultRow(
@@ -666,6 +657,10 @@ async def test_process_batch_uses_server_data_profile_collection(
     }
     observed_sources: dict[str, list[Any]] = {}
     observed_optimizer_profile: dict[str, list[DataProfileResultRow]] = {}
+
+    server._generate_schedule_in_subprocess = _fake_schedule_fn(
+        observed_optimizer_profile
+    )
 
     async def _fake_collect_data_profile(
         **kwargs: Any,
@@ -735,21 +730,7 @@ async def test_run_batch_skips_data_profile_when_disabled(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -923,21 +904,7 @@ def _install_fake_build_and_schedule(server: Any, output_name: str) -> None:
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -1246,21 +1213,7 @@ def _install_rowwise_api_list_lambda_build_and_schedule(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -1295,21 +1248,7 @@ def _install_rowwise_api_build_and_schedule(server: Any, output_name: str) -> No
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -1343,21 +1282,7 @@ def _install_list_lambda_build_and_schedule(server: Any, output_name: str) -> No
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -1408,21 +1333,7 @@ def _install_list_lambda_downstream_build_and_schedule(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -1495,21 +1406,7 @@ def _install_rowwise_python_downstream_build_and_schedule(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
@@ -1712,21 +1609,7 @@ def _install_aligned_build_and_schedule(server: Any, output_name: str) -> None:
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    async def _fake_schedule(
-        *,
-        request_id: str,
-        batch_id: str,
-        optimizer_type: str,
-        runtime_graph: RuntimeGraph,
-        selected_workers: list[str],
-        worker_profiles: dict[str, dict[str, Any]],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-    ) -> Schedule:
-        return Schedule(
-            worker_assignment={selected_workers[0]: list(runtime_graph.node_order)}
-        )
+    _fake_schedule = _fake_schedule_fn()
 
     server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
 
