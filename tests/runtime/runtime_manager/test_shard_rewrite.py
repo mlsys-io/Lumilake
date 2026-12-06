@@ -1,5 +1,7 @@
 import pytest
 
+from lumilake_server import paths
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -282,14 +284,23 @@ def test_inlines_sliced_dep_refs_when_non_contracted_dep_stays_pinned(
     ) == "items[1].output"
 
 
-def test_shard_rewrite_slices_value_items_output_for_unsharded_dep(
+@pytest.mark.parametrize(
+    ("read_path", "tail"),
+    [
+        ("value.items.output", paths.VALUE_WHOLE_OUTPUT),
+        ("value.items", paths.VALUE_ITEMS),
+    ],
+)
+def test_shard_rewrite_slices_value_items_for_unsharded_dep(
     flowmesh_manager: FlowmeshRuntimeManager,
+    read_path: str,
+    tail: DotPath,
 ) -> None:
-    """A sharded consumer reading ``value.items.output`` from an unsharded
-    node gets one ``value.items[i].output`` ref per shard, like ``items``."""
+    """A sharded consumer reading a python step's value items from an unsharded
+    node gets one ``value.items[i]`` ref per shard, with the read's own suffix."""
     rewritten = _rewrite(
         flowmesh_manager,
-        _two_node_graph("value.items.output", ["a", "b"]),
+        _two_node_graph(read_path, ["a", "b"]),
         {
             "gpu-0": ["n1"],
             "gpu-1": ["n1"],
@@ -307,12 +318,13 @@ def test_shard_rewrite_slices_value_items_output_for_unsharded_dep(
         (((by_name["n1__shard_1"].get("spec") or {}).get("data") or {}).get("template"))
         or {}
     ).get("columns") or []
-    assert ((cols_0[0].get("data") or {}).get("items") or [{}])[0].get(
-        "path"
-    ) == "value.items[0].output"
-    assert ((cols_1[0].get("data") or {}).get("items") or [{}])[0].get(
-        "path"
-    ) == "value.items[1].output"
+    suffix = tail.relative_to(paths.VALUE_ITEMS)
+    assert ((cols_0[0].get("data") or {}).get("items") or [{}])[0].get("path") == (
+        paths.VALUE_ITEMS[0] + suffix
+    ).as_dotted()
+    assert ((cols_1[0].get("data") or {}).get("items") or [{}])[0].get("path") == (
+        paths.VALUE_ITEMS[1] + suffix
+    ).as_dotted()
 
 
 def test_shard_rewrite_inlines_unsharded_list_dependency_without_boundary_nodes(
