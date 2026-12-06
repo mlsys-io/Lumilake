@@ -50,8 +50,9 @@ def test_relative_to_rejects_a_non_component_prefix() -> None:
         DotPath("items.outputs").relative_to(DotPath("items.output"))
 
 
-def test_str_and_repr_use_the_dotted_spelling() -> None:
-    assert str(DotPath("items", "output")) == "items.output"
+def test_as_dotted_and_repr_use_the_wire_spelling() -> None:
+    assert DotPath("items", "output").as_dotted() == "items.output"
+    assert DotPath("items[2]").as_dotted() == "items[2]"
     assert repr(DotPath("items.output")) == "DotPath('items.output')"
 
 
