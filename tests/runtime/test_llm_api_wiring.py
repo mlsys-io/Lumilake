@@ -44,6 +44,7 @@ from lumilake_server.runtime.runtime_graph import (
     make_node_prefix,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
+from tests.support.lumid_envs import set_runtime_token
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
@@ -53,8 +54,11 @@ _DEFAULT_API_URL = "https://lum.id/llm/v1/chat/completions"
 
 @pytest.fixture(autouse=True)
 def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
-    monkeypatch.setattr(envs, "LUMILAKE_API_DEFAULT_URL", _DEFAULT_API_URL)
+    set_runtime_token(
+        monkeypatch,
+        _RUNTIME_TOKEN,
+        LUMILAKE_API_DEFAULT_URL=_DEFAULT_API_URL,
+    )
 
 
 def _build_api_graph(**config_kwargs: Any) -> tuple[RuntimeGraph, str]:

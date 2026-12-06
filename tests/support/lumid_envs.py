@@ -16,10 +16,14 @@ def set_lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def set_runtime_token(
-    monkeypatch: pytest.MonkeyPatch, token: str = RUNTIME_TOKEN
+    monkeypatch: pytest.MonkeyPatch,
+    token: str = RUNTIME_TOKEN,
+    **module_env: str,
 ) -> None:
-    """Give the server a runtime bearer for the task it dispatches."""
+    """Give the server a runtime bearer, plus any module-level settings."""
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", token)
+    for name, value in module_env.items():
+        monkeypatch.setattr(envs, name, value)
 
 
 @pytest.fixture
@@ -31,4 +35,10 @@ def lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
 def runtime_and_lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give every test the runtime bearer and the lumid-data fixture service."""
     set_lumid_env(monkeypatch)
+    set_runtime_token(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def runtime_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every test the runtime bearer."""
     set_runtime_token(monkeypatch)

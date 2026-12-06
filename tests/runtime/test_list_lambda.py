@@ -20,14 +20,10 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
-from tests.support.lumid_envs import set_runtime_token
+
+pytestmark = pytest.mark.usefixtures("runtime_token")
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
-
-
-@pytest.fixture(autouse=True)
-def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_runtime_token(monkeypatch)
 
 
 def test_list_lambda_explodes_input_feeds_rowwise_llm() -> None:
