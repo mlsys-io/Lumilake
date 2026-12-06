@@ -21,6 +21,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.protocol import HardwareRequirements
 from lumilake_server.runtime.worker_capability import SessionLane
+from tests.support.retry import record_sleep
 
 
 class _FailThenCancelJobManager:
@@ -42,12 +43,7 @@ async def test_scheduler_loop_continues_after_cycle_exception(
     server = server_factory()
     fake_job_manager = _FailThenCancelJobManager()
     server.job_manager = cast(Any, fake_job_manager)
-    sleep_calls: list[float] = []
-
-    async def _fake_sleep(seconds: float) -> None:
-        sleep_calls.append(seconds)
-
-    monkeypatch.setattr("lumilake_server.runtime.server.asyncio.sleep", _fake_sleep)
+    sleep_calls = record_sleep(monkeypatch)
 
     await server._scheduler_loop()
 

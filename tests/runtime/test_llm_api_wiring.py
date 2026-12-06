@@ -4,7 +4,6 @@ import types
 from typing import Any
 
 import pytest
-from support.lumid_envs import LUMID_TOKEN, LUMID_URL
 from support.retrieval import retrieval_op
 from support.workflows import build_runtime_graph, compile_spec
 
@@ -44,17 +43,21 @@ from lumilake_server.runtime.runtime_graph import (
     make_node_prefix,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
-from tests.support.lumid_envs import set_runtime_token
+from tests.support.lumid_envs import (
+    LUMID_TOKEN,
+    LUMID_URL,
+    RUNTIME_TOKEN,
+    set_runtime_token,
+)
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
-_RUNTIME_TOKEN = "test" + "-pat"
 _DEFAULT_API_URL = "https://lum.id/llm/v1/chat/completions"
 
 
 @pytest.fixture(autouse=True)
 def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_runtime_token(monkeypatch, _RUNTIME_TOKEN)
+    set_runtime_token(monkeypatch)
     monkeypatch.setattr(envs, "LUMILAKE_API_DEFAULT_URL", _DEFAULT_API_URL)
 
 
@@ -177,7 +180,7 @@ def test_api_key_redacted_on_serialization() -> None:
 
     assert node.api_spec["headers"]["Authorization"] == _API_CREDENTIAL_PLACEHOLDER
 
-    assert _RUNTIME_TOKEN not in str(runtime_graph.serialize())
+    assert RUNTIME_TOKEN not in str(runtime_graph.serialize())
     assert "Bearer" not in str(runtime_graph.serialize())
 
 
@@ -906,7 +909,7 @@ def _reload_envs_with_default_url(
     reloaded = importlib.reload(envs)
     monkeypatch.setattr(reloaded, "LUMID_DATA_URL", LUMID_URL)
     monkeypatch.setattr(reloaded, "LUMID_DATA_TOKEN", LUMID_TOKEN)
-    monkeypatch.setattr(reloaded, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
+    monkeypatch.setattr(reloaded, "RUNTIME_TOKEN", RUNTIME_TOKEN)
     return reloaded
 
 
