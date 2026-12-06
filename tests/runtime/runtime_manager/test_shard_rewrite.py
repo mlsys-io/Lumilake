@@ -1,5 +1,7 @@
 import pytest
 
+from lumilake_server import paths
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -283,11 +285,16 @@ def test_inlines_sliced_dep_refs_when_non_contracted_dep_stays_pinned(
 
 
 @pytest.mark.parametrize(
-    ("read_path", "suffix"),
-    [("value.items.output", ".output"), ("value.items", "")],
+    ("read_path", "tail"),
+    [
+        ("value.items.output", paths.VALUE_WHOLE_OUTPUT),
+        ("value.items", paths.VALUE_ITEMS),
+    ],
 )
 def test_shard_rewrite_slices_value_items_for_unsharded_dep(
-    flowmesh_manager: FlowmeshRuntimeManager, read_path: str, suffix: str
+    flowmesh_manager: FlowmeshRuntimeManager,
+    read_path: str,
+    tail: DotPath,
 ) -> None:
     """A sharded consumer reading a python step's value items from an unsharded
     node gets one ``value.items[i]`` ref per shard, with the read's own suffix."""
@@ -311,12 +318,13 @@ def test_shard_rewrite_slices_value_items_for_unsharded_dep(
         (((by_name["n1__shard_1"].get("spec") or {}).get("data") or {}).get("template"))
         or {}
     ).get("columns") or []
-    assert ((cols_0[0].get("data") or {}).get("items") or [{}])[0].get(
-        "path"
-    ) == f"value.items[0]{suffix}"
-    assert ((cols_1[0].get("data") or {}).get("items") or [{}])[0].get(
-        "path"
-    ) == f"value.items[1]{suffix}"
+    suffix = tail.relative_to(paths.VALUE_ITEMS)
+    assert ((cols_0[0].get("data") or {}).get("items") or [{}])[0].get("path") == (
+        paths.VALUE_ITEMS[0] + suffix
+    ).as_dotted()
+    assert ((cols_1[0].get("data") or {}).get("items") or [{}])[0].get("path") == (
+        paths.VALUE_ITEMS[1] + suffix
+    ).as_dotted()
 
 
 def test_shard_rewrite_inlines_unsharded_list_dependency_without_boundary_nodes(
