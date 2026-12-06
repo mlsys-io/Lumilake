@@ -8,12 +8,8 @@ import respx
 
 from lumilake import AsyncLumilakeClient, LumilakeClient
 from lumilake._base_client import BaseClient
-from tests.support.env import clear_client_env
 
-
-@pytest.fixture(autouse=True)
-def _scrub_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    clear_client_env(monkeypatch)
+pytestmark = pytest.mark.usefixtures("clear_client_env_fixture")
 
 
 @pytest.fixture

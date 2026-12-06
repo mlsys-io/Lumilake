@@ -7,12 +7,8 @@ import pytest
 from lumilake import LumilakeConfig
 from lumilake._base_client import DEFAULT_BASE_URL, resolve_config
 from lumilake.errors import ConfigInvalidError, ConfigNotFoundError
-from tests.support.env import clear_client_env
 
-
-@pytest.fixture(autouse=True)
-def _scrub_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    clear_client_env(monkeypatch)
+pytestmark = pytest.mark.usefixtures("clear_client_env_fixture")
 
 
 def test_save_and_load_round_trip(tmp_path: Path) -> None:
