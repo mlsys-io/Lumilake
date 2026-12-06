@@ -72,8 +72,7 @@ class LLMSpec(BaseModel):
         """Only a text chat op validates its output, so only it takes the block."""
         if self.config.output_enforcement is not None and not self.validates_output:
             raise ValueError(
-                f"{type(self).__name__} does not support config.output_enforcement; use"
-                " it only on LLMChatOp."
+                "does not support config.output_enforcement; use it only on LLMChatOp."
             )
         return self
 

@@ -7,7 +7,6 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
-    ValidationError,
     field_validator,
 )
 
@@ -37,23 +36,21 @@ class HttpFetchConfig(BaseModel):
         cls, value: StrictFloat | StrictInt
     ) -> StrictFloat | StrictInt:
         if value <= 0:
-            raise ValueError("HttpFetchOp timeout_sec must be greater than zero")
+            raise ValueError("timeout_sec must be greater than zero")
         return value
 
     @field_validator("retries")
     @classmethod
     def _retries_in_range(cls, value: int) -> int:
         if not 0 <= value <= MAX_RETRIES:
-            raise ValueError(f"HttpFetchOp retries must be between 0 and {MAX_RETRIES}")
+            raise ValueError(f"retries must be between 0 and {MAX_RETRIES}")
         return value
 
     @field_validator("max_concurrency")
     @classmethod
     def _concurrency_in_range(cls, value: int) -> int:
         if not 1 <= value <= MAX_CONCURRENCY:
-            raise ValueError(
-                f"HttpFetchOp max_concurrency must be between 1 and {MAX_CONCURRENCY}"
-            )
+            raise ValueError(f"max_concurrency must be between 1 and {MAX_CONCURRENCY}")
         return value
 
     @field_validator("request_delay_sec")
@@ -62,7 +59,7 @@ class HttpFetchConfig(BaseModel):
         cls, value: StrictFloat | StrictInt
     ) -> StrictFloat | StrictInt:
         if value < 0:
-            raise ValueError("HttpFetchOp request_delay_sec must be non-negative")
+            raise ValueError("request_delay_sec must be non-negative")
         return value
 
     def to_dict(self) -> dict[str, Any]:
@@ -102,14 +99,6 @@ class HttpFetchSpec(BaseModel):
 def build_http_fetch_spec(fields: dict[str, Any], where: str) -> HttpFetchSpec:
     """Validate one `HttpFetchOp` entry, naming the op and field in the error."""
     return validate_fields(HttpFetchSpec, fields, where)
-
-
-def _config_error(exc: ValidationError) -> str:
-    """One config field's message, without the model wrapper pydantic adds."""
-    error = exc.errors(include_url=False)[0]
-    message = error["msg"].removeprefix("Value error, ")
-    field = ".".join(str(part) for part in error["loc"])
-    return f"{field}: {message}" if field else message
 
 
 @Op.registry.register("HttpFetchOp")

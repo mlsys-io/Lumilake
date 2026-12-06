@@ -58,16 +58,23 @@ def _fetch_yaml(fields: dict) -> str:
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
-        ({"url": ""}, "non-empty url"),
-        ({"url": "http://x.test/s"}, "requires '{query}'"),
+        ({"url": ""}, "requires a non-empty url template"),
+        ({"url": "http://x.test/s"}, "requires '{query}' in url, params, or body"),
         ({"method": "PUT"}, "method must be GET or POST"),
-        ({"config": {"timeout_sec": 0}}, "timeout_sec must be greater than zero"),
+        (
+            {"config": {"timeout_sec": 0}},
+            "config: timeout_sec: timeout_sec must be greater than zero",
+        ),
+        (
+            {"config": {"retries": 11}},
+            "config: retries: retries must be between 0 and 10",
+        ),
         ({"config": {"timeout": 5}}, r"config has unknown fields: \['timeout'\]"),
     ],
 )
 def test_http_fetch_yaml_errors_name_the_op(fields: dict, message: str) -> None:
     """The parser runs the constructor's request and config checks, naming the op."""
-    with pytest.raises(ValueError, match=rf"HttpFetchOp 'Search' .*{message}"):
+    with pytest.raises(ValueError, match=rf"^HttpFetchOp 'Search' {message}$"):
         parse_yaml_payload(_fetch_yaml(fields))
 
 

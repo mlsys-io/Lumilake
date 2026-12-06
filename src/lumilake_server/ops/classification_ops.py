@@ -1,7 +1,7 @@
 from enum import StrEnum
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from lumilake_server.ops.data_ops import DataOp
 from lumilake_server.ops.ops import Op
@@ -49,9 +49,11 @@ class ClassificationPair(BaseModel):
 
     @field_validator("query", "candidate")
     @classmethod
-    def _non_empty(cls, value: str) -> str:
+    def _non_empty(cls, value: str, info: ValidationInfo) -> str:
         if not value.strip():
-            raise ValueError("ClassificationOp values must be non-empty strings")
+            raise ValueError(
+                f"ClassificationOp {info.field_name} must be a non-empty string"
+            )
         return value
 
 

@@ -6,7 +6,7 @@ import pytest
 from support.retrieval import retrieval_op
 
 from lumilake import envs
-from lumilake_server.common import ApiConfig, GenerationConfig
+from lumilake_server.common import ApiConfig, GenerationConfig, OutputEnforcement
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     PythonMode,
@@ -170,5 +170,18 @@ def test_completion_op_rejects_chat_template_kwargs() -> None:
             config=GenerationConfig(
                 model="Qwen/Qwen3-8B",
                 chat_template_kwargs={"enable_thinking": False},
+            ),
+        )
+
+
+def test_completion_refuses_output_enforcement_naming_the_field() -> None:
+    """An op that does not validate its output refuses the block, and the
+    message names the setting rather than the spec class."""
+    with pytest.raises(ValueError, match="does not support config.output_enforcement"):
+        llm_completion(
+            prompt=["raw"],
+            config=GenerationConfig(
+                model="Qwen/Qwen3-8B",
+                output_enforcement=OutputEnforcement(text_regex="^ok$"),
             ),
         )
