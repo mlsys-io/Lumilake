@@ -34,14 +34,22 @@ class MessageEntry(BaseModel):
             raise ValueError("needs exactly one of text or input")
         return self
 
+    def content(self, inputs: list[Op]) -> str | Op:
+        """This message's literal text, or the input its index names."""
+        if isinstance(self.input, int):
+            return inputs[self.input]
+        if self.text is None:
+            raise ValueError("message entry declares no content")
+        return self.text
+
 
 class MessagePayload(BaseModel):
     """One serialized message: its role and its literal text or input op id."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
-    role: StrictStr
-    content: StrictStr
+    role: str
+    content: str
 
 
 class MessagePayloadList(BaseModel):
@@ -54,8 +62,6 @@ class MessagePayloadList(BaseModel):
 
 class MessageSpec(BaseModel):
     """A chat op's message list, in order."""
-
-    model_config = ConfigDict(extra="ignore")
 
     messages: list[MessageEntry] = Field(default_factory=list)
 
@@ -143,16 +149,10 @@ class MessageOp(Op):
 
     def resolved(self) -> list[OpMessage]:
         """The messages as values, each input index resolved to its input op."""
-        messages: list[OpMessage] = []
-        for entry in self.spec.messages:
-            if entry.text is not None:
-                messages.append(OpMessage(role=entry.role, content=entry.text))
-                continue
-            assert entry.input is not None
-            messages.append(
-                OpMessage(role=entry.role, content=self.inputs[entry.input])
-            )
-        return messages
+        return [
+            OpMessage(role=entry.role, content=entry.content(self.inputs))
+            for entry in self.spec.messages
+        ]
 
     def _serialize(self) -> dict[str, Any]:
         return {
