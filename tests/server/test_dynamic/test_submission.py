@@ -1169,13 +1169,10 @@ async def test_dynamic_proposer_first_emitted_subgraph_is_round_one(
 
     assert record.status == "completed", record.error
     (dispatched,) = job_routes._fake_runtime_server.executed_graphs[1].values()
-    generated = next(
-        op
-        for op in dispatched.iter_ops(LambdaOp)
-        if op.code.startswith("import hashlib")
-    )
+    generated = next(op for op in dispatched.iter_ops(LambdaOp) if op.spec.seed_step)
     draws = documented_seed(["NVDA"], seed=0, op_id="Sample", round_number=1)
-    assert lambda_runtime.materialize(generated.code)(("NVDA",)) == draws[0]
+    seed = lambda_runtime.materialize(generated.code, generated.fn.__name__)
+    assert seed(("NVDA",)) == draws[0]
 
 
 @pytest.mark.anyio
