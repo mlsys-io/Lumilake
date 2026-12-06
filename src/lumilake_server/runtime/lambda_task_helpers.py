@@ -98,6 +98,14 @@ class OnMissing(StrEnum):
     FAIL_ROW = "fail_row"
 
 
+class JoinCardinality(StrEnum):
+    """How many rows of one key each input of a join may carry."""
+
+    ONE_TO_ONE = "one_to_one"
+    ONE_TO_MANY = "one_to_many"
+    MANY_TO_MANY = "many_to_many"
+
+
 class ParseFormat(StrEnum):
     """How a parse step reads one value: a JSON document or a regex match."""
 

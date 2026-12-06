@@ -21,6 +21,7 @@ materialize = _RUNTIME.materialize
 parse_row = _RUNTIME.parse_row
 fail_marker = _RUNTIME.fail_marker
 JoinHow = _RUNTIME.JoinHow
+JoinCardinality = _RUNTIME.JoinCardinality
 ReduceOnFail = _RUNTIME.ReduceOnFail
 ExpandOnEmpty = _RUNTIME.ExpandOnEmpty
 OnMissing = _RUNTIME.OnMissing
