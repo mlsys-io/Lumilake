@@ -3,18 +3,18 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import (
-    RecordingRuntimeManager,
-    attach_request_states,
-    enqueue_job,
-    make_workflow,
-)
-from support.worker_profiles import worker_profile
 
 from lumilake import envs
 from lumilake_hook import WorkerProfile
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.server import LumilakeServerConfig
+from tests.support.runtime_server import (
+    RecordingRuntimeManager,
+    attach_request_states,
+    enqueue_job,
+    make_workflow,
+)
+from tests.support.worker_profiles import worker_profile
 
 
 class _PoolRuntimeManager(RecordingRuntimeManager):

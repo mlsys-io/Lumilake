@@ -15,7 +15,6 @@ from flowmesh.models.result import (
     InferenceResult,
     PythonResult,
 )
-from support.runtime_server import explode_fn
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -43,6 +42,7 @@ from tests.runtime.runtime_manager.conftest import (
 )
 from tests.support.lumid_envs import set_runtime_token
 from tests.support.runtime_graphs import single_row_api_request
+from tests.support.runtime_server import explode_fn
 
 
 def test_resolve_output_items_accepts_empty_items_list() -> None:

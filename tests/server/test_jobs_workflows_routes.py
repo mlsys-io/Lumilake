@@ -13,7 +13,6 @@ import pytest
 from fastapi import FastAPI
 from flowmesh.exceptions import APIError, FlowMeshConnectionError, NotFoundError
 from flowmesh.models.result import ResultEnvelope
-from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import LogEvent
@@ -25,6 +24,7 @@ from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.schemas.progress import ProgressStep, RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
 
 pytestmark = pytest.mark.usefixtures("reset_hooks")
 

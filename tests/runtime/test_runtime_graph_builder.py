@@ -3,15 +3,6 @@ import textwrap
 from typing import Any
 
 import pytest
-from support.lumid_envs import LUMID_TOKEN, LUMID_URL
-from support.retrieval import retrieval_op
-from support.runtime_server import explode_fn
-from support.workflows import (
-    build_runtime_graph,
-    build_runtime_graph_from_yaml,
-    compile_n8n,
-    compile_yaml,
-)
 
 from lumilake import envs
 from lumilake_server.common import GenerationConfig
@@ -39,7 +30,16 @@ from lumilake_server.paths import DotPath
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
+from tests.support.lumid_envs import LUMID_TOKEN, LUMID_URL
+from tests.support.retrieval import retrieval_op
 from tests.support.runtime_graphs import walk
+from tests.support.runtime_server import explode_fn
+from tests.support.workflows import (
+    build_runtime_graph,
+    build_runtime_graph_from_yaml,
+    compile_n8n,
+    compile_yaml,
+)
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

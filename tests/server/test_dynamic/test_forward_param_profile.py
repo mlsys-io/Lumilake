@@ -3,7 +3,6 @@
 from typing import Any
 
 import pytest
-from support.workflows import compile_all
 
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import forward_refs
@@ -18,6 +17,7 @@ from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
 from tests.support.data_specs import llm_config
+from tests.support.workflows import compile_all
 
 pytestmark = pytest.mark.usefixtures("pinned_data_profile")
 

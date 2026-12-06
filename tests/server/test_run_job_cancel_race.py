@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from lumid_hooks import PrincipalContext
-from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.routes.jobs as job_routes_module
 from lumilake_server.records import TERMINAL_JOB_STATUSES, JobRecord, JobStatus
@@ -21,6 +20,7 @@ from lumilake_server.routes.jobs import _run_job
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
+from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
 
 
 def _make_record(job_id: str) -> JobRecord:

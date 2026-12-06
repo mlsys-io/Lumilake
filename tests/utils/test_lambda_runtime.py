@@ -8,7 +8,6 @@ import re
 from typing import Any
 
 import pytest
-from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
@@ -17,6 +16,7 @@ from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.lambda_task_helpers import decode
 from lumilake_server.utils import lambda_runtime
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

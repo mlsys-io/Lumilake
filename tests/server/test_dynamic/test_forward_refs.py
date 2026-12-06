@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
-from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.data_specs import (
     ExpandOnEmpty,
@@ -33,6 +32,7 @@ from lumilake_server.routes.jobs import (
 )
 from lumilake_server.runtime import python_step
 from tests.support.data_specs import llm_config, sql_config
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 
 def _internal_id(scope: str, op_type: str, user_id: str) -> str:

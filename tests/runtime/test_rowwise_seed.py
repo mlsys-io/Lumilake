@@ -5,11 +5,11 @@ from typing import Any
 
 import pytest
 import yaml
-from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LLMChatOp
 from lumilake_server.parser import parse_yaml_payload
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 _WORKFLOW = yaml.safe_load("""
 name: seeded-chat

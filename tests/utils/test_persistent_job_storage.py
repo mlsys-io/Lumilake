@@ -7,7 +7,6 @@ Verifies exact blob key shapes and ArchiveNotFound semantics.
 import threading
 
 import pytest
-from support.job_storage import MemBlobStore, job_record
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server.utils.job_storage import (
@@ -15,6 +14,7 @@ from lumilake_server.utils.job_storage import (
     JobStorage,
     PersistentJobStorage,
 )
+from tests.support.job_storage import MemBlobStore, job_record
 
 
 def _make_storage(

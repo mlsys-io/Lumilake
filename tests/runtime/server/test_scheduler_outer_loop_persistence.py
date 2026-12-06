@@ -3,12 +3,6 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import (
-    attach_request_states,
-    make_runtime_op,
-    patch_capacity,
-)
-from support.worker_profiles import worker_profile
 
 from lumilake import envs
 from lumilake_hook import WorkerProfile
@@ -22,6 +16,13 @@ from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.protocol import HardwareRequirements
 from lumilake_server.runtime.worker_capability import SessionLane
 from tests.support.retry import record_sleep
+from tests.support.runtime_server import (
+    attach_request_states,
+    make_runtime_op,
+    make_workflow,
+    patch_capacity,
+)
+from tests.support.worker_profiles import worker_profile
 
 
 class _FailThenCancelJobManager:
@@ -481,12 +482,11 @@ async def _fail_unplaceable(
     handlers = attach_request_states(
         server,
         [
-            SimpleNamespace(
-                request_id="req-1",
+            make_workflow(
                 workflow_id="wf-1",
+                request_id="req-1",
+                graph_name="g",
                 public_graph_name="g",
-                slice_index=0,
-                runtime_graph=SimpleNamespace(node_count=1),
             )
         ],
     )

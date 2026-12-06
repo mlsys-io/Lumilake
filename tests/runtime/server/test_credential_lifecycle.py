@@ -8,17 +8,6 @@ import time
 from typing import Any, cast
 
 import pytest
-from support.runtime_graphs import (
-    build_dummy_runtime_graph,
-    chat_over_stock_graph,
-    tiny_preview_graphs,
-)
-from support.runtime_server import (
-    RecordingRuntimeManager,
-    attach_request_states,
-    make_batch,
-    make_server,
-)
 
 from lumilake import envs
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
@@ -30,6 +19,17 @@ from lumilake_server.runtime.request import (
     RequestHandler,
     RequestInfo,
     WorkflowSliceMeta,
+)
+from tests.support.runtime_graphs import (
+    build_dummy_runtime_graph,
+    chat_over_stock_graph,
+    tiny_preview_graphs,
+)
+from tests.support.runtime_server import (
+    RecordingRuntimeManager,
+    attach_request_states,
+    make_batch,
+    make_server,
 )
 
 

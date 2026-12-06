@@ -1,7 +1,6 @@
 """The metadata an op declares matches the nodes its lowering emits."""
 
 import pytest
-from support.retrieval import retrieval_op
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import build_column_table
@@ -16,6 +15,7 @@ from lumilake_server.ops import (
     input_placeholder,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.retrieval import retrieval_op
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

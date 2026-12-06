@@ -4,8 +4,6 @@ import types
 from typing import Any
 
 import pytest
-from support.retrieval import retrieval_op
-from support.workflows import build_runtime_graph, compile_spec
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -49,6 +47,8 @@ from tests.support.lumid_envs import (
     RUNTIME_TOKEN,
     set_runtime_token,
 )
+from tests.support.retrieval import retrieval_op
+from tests.support.workflows import build_runtime_graph, compile_spec
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

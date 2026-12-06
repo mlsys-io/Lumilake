@@ -9,8 +9,6 @@ from flowmesh.models.result import (
     InferenceResult,
     OmniText2ImageResult,
 )
-from support.runtime_server import StubFm
-from support.workflows import build_runtime_graph_from_yaml
 
 import lumilake_server.runtime.runtime_manager as fm_mod
 from lumilake_server.common import GenerationConfig
@@ -24,6 +22,8 @@ from lumilake_server.ops import (
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from tests.support.runtime_server import StubFm
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

@@ -5,11 +5,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.workflows import build_runtime_graph, compile_spec
 
 from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PlanKind, PythonData
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import join_step, python_step
+from tests.support.workflows import build_runtime_graph, compile_spec
 
 _ROWS = [
     {"case_id": "a", "text": "hello"},

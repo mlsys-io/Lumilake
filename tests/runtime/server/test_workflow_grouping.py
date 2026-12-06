@@ -3,8 +3,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from support.runtime_server import make_workflow, make_workflow_slices_from_inputs
-from support.workflows import compile_n8n
 
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
@@ -20,6 +18,8 @@ from lumilake_server.runtime.job_manager.base import WorkflowItem
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.server import LumilakeServer
+from tests.support.runtime_server import make_workflow, make_workflow_slices_from_inputs
+from tests.support.workflows import compile_n8n
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

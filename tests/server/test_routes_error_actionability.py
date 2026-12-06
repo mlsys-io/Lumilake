@@ -16,7 +16,6 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from fastapi import FastAPI
-from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake.log import trace_id_var
@@ -28,6 +27,7 @@ from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
 
 pytestmark = pytest.mark.usefixtures("reset_hooks")
 

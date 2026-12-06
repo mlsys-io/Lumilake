@@ -4,7 +4,6 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from support.retrieval import retrieval_op
 
 from lumilake import envs
 from lumilake.envs import _positive_float
@@ -26,6 +25,7 @@ from lumilake_server.utils.data_profile_offload import (
     _collect_data_profile_param_candidates,
 )
 from tests.support.lumid_envs import set_lumid_env
+from tests.support.retrieval import retrieval_op
 
 
 def _build_profile_node(compiled: Any, op_id: str) -> Any:

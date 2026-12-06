@@ -4,8 +4,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-from support.runtime_graphs import build_dummy_runtime_graph
-
 from lumilake_hook import WorkerProfile
 from lumilake_server.data_specs import DataSpecModel
 from lumilake_server.runtime.capacity import FreeCapacity
@@ -25,6 +23,7 @@ from lumilake_server.runtime.server import (
 )
 from lumilake_server.schemas.progress import JobProgress, RuntimeStatus
 from lumilake_server.utils.job_storage import get_job_storage
+from tests.support.runtime_graphs import build_dummy_runtime_graph
 
 
 class FakeHandler:

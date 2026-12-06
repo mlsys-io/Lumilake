@@ -5,10 +5,10 @@ import logging
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from support.optimizer_providers import StubProvider
 
 from lumilake_server.routes import optimizer as optimizer_routes
 from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS, OPTIMIZER_TYPES
+from tests.support.optimizer_providers import StubProvider
 
 pytestmark = pytest.mark.usefixtures("clean_providers")
 

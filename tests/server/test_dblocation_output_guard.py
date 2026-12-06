@@ -15,7 +15,6 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
-from support.anyio import anyio_backend  # noqa: F401 - fixture
 
 import lumilake_server.routes.jobs as jmod
 import lumilake_server.utils.job_storage as job_storage_module
@@ -31,6 +30,7 @@ from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import DBLocation, LocationType, S3Location
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
 
 pytestmark = pytest.mark.usefixtures("reset_hooks")
 

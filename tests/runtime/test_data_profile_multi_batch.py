@@ -9,7 +9,6 @@ import copy
 from typing import Any
 
 import pytest
-from support.workflows import compile_n8n
 
 from lumilake_server.graphs.graph import CompiledGraph
 from lumilake_server.runtime.data_profile_utils import (
@@ -20,6 +19,7 @@ from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.utils import data_profile_offload
+from tests.support.workflows import compile_n8n
 
 pytestmark = pytest.mark.usefixtures("pinned_data_profile")
 

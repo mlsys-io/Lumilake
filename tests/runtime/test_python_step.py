@@ -8,8 +8,6 @@ from typing import Any
 
 import pytest
 from flowmesh.models.result import PythonResult
-from support.retrieval import retrieval_op
-from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -39,7 +37,9 @@ from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.retrieval import retrieval_op
 from tests.support.runtime_graphs import walk
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

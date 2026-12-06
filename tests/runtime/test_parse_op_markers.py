@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.utils.lambda_runtime import materialize
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 

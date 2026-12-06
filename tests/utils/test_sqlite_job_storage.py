@@ -15,7 +15,6 @@ import sqlite3
 import threading
 
 import pytest
-from support.job_storage import MemBlobStore, job_record
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server.utils.job_storage import (
@@ -23,6 +22,7 @@ from lumilake_server.utils.job_storage import (
     PersistentJobStorage,
     SqliteJobStorage,
 )
+from tests.support.job_storage import MemBlobStore, job_record
 
 
 def _wire_blobs(prefix: str, monkeypatch: pytest.MonkeyPatch) -> MemBlobStore:

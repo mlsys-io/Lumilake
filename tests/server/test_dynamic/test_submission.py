@@ -13,8 +13,6 @@ import pytest
 from fastapi import FastAPI
 from flowmesh.models.result import ResultEnvelope
 from lumid_hooks import PrincipalContext, ResourceRef
-from support.hooks import AllowAllPermissions
-from support.workflows import compile_all
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server import hooks
@@ -34,7 +32,9 @@ from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.hooks import AllowAllPermissions
 from tests.support.lumid_envs import set_lumid_env
+from tests.support.workflows import compile_all
 
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",

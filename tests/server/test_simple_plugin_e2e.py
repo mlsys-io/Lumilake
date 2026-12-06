@@ -91,6 +91,9 @@ class _FakeRuntimeServer(StubCompiledServer):
     ) -> list[WorkflowDispatch]:
         return []
 
+    def task_ids_for_request(self, request_id: str) -> dict[str, list[str]]:
+        return {}
+
     def release_request_workflows(self, job_id: str) -> None:
         self.runtime_manager.clear_dispatch_token(job_id)
 

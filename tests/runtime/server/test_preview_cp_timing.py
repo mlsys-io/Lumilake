@@ -1,9 +1,9 @@
 """Verify /jobs/preview surfaces job-manager + optimizer timings."""
 
 import pytest
-from support.runtime_graphs import tiny_preview_graphs
 
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
+from tests.support.runtime_graphs import tiny_preview_graphs
 
 
 @pytest.mark.asyncio

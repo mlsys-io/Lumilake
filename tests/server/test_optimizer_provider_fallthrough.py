@@ -1,13 +1,13 @@
 """Tests for create_optimizer fall-through to registered OptimizerProviders."""
 
 import pytest
-from support.optimizer_providers import StubOptimizer, StubProvider
 
 from lumilake_server.runtime.optimizer import (
     OPTIMIZER_PROVIDERS,
     OPTIMIZER_TYPES,
     create_optimizer,
 )
+from tests.support.optimizer_providers import StubOptimizer, StubProvider
 
 pytestmark = pytest.mark.usefixtures("clean_providers")
 

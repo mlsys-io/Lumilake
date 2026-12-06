@@ -3,8 +3,6 @@
 import textwrap
 
 import pytest
-from support.retrieval import retrieval_op
-from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.graphs import Graph
@@ -17,6 +15,8 @@ from lumilake_server.ops import (
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.lumid_envs import set_lumid_env
+from tests.support.retrieval import retrieval_op
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 
 def test_completion_op_compiles_to_string_prompt_list_without_chat_template() -> None:

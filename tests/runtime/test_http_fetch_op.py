@@ -7,8 +7,6 @@ from typing import Any
 
 import pytest
 import yaml
-from support.retrieval import retrieval_op
-from support.workflows import build_runtime_graph_from_yaml
 
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import PythonData, build_column_table
@@ -27,6 +25,8 @@ from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.retrieval import retrieval_op
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 pytestmark = pytest.mark.usefixtures("runtime_and_lumid_env")
 

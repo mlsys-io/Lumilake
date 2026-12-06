@@ -1,14 +1,14 @@
 import pytest
-from support.shard_rewrite import (
+
+from lumilake_server import paths
+from lumilake_server.paths import DotPath
+from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from tests.support.shard_rewrite import (
     rewrite_shard_intent,
     shard_graph,
     shard_op,
     two_node_graph,
 )
-
-from lumilake_server import paths
-from lumilake_server.paths import DotPath
-from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 
 
 def test_shard_rewrite_caps_shards_when_items_less_than_workers(

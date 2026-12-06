@@ -12,8 +12,6 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from fastapi import FastAPI
-from support.anyio import anyio_backend  # noqa: F401 - fixture
-from support.workflows import compile_all
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server.graphs import CompiledGraph
@@ -24,7 +22,9 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.anyio import anyio_backend  # noqa: F401 - fixture
 from tests.support.runtime_graphs import StubCompiledServer
+from tests.support.workflows import compile_all
 
 pytestmark = pytest.mark.usefixtures("reset_hooks")
 
