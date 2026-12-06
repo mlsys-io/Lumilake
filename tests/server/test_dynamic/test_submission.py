@@ -17,7 +17,6 @@ from support.hooks import AllowAllPermissions
 from support.workflows import compile_all
 
 import lumilake_server.utils.job_storage as job_storage_module
-from lumilake import envs
 from lumilake_server import hooks
 from lumilake_server.dynamic.driver import (
     build_round,
@@ -35,6 +34,7 @@ from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.lumid_envs import set_lumid_env
 
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",
@@ -858,8 +858,7 @@ async def test_static_yaml_without_type_runs_as_static(
     """A YAML workflow with no ``type`` field defaults to static: it is parsed
     as a normal graph and dispatched through the static ``_run_job`` path, not
     the dynamic planning loop."""
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(

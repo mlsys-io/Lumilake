@@ -4,8 +4,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from lumilake import envs
 from lumilake_hook import DataProfileCostEstimate
+from tests.support.lumid_envs import set_lumid_env
 
 
 def _offload():
@@ -18,8 +18,7 @@ def _offload():
 def pin_plan_variants(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer every profile plan with one fixed estimate and no cached registry."""
     offload = _offload()
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
     monkeypatch.setattr(
         offload,
         "_estimate_plan_variants",

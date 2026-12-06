@@ -6,7 +6,6 @@ import pytest
 from support.retrieval import retrieval_op
 from support.workflows import build_runtime_graph_from_yaml
 
-from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
@@ -17,6 +16,7 @@ from lumilake_server.ops import (
     input_placeholder,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.lumid_envs import set_lumid_env
 
 
 def test_completion_op_compiles_to_string_prompt_list_without_chat_template() -> None:
@@ -128,8 +128,7 @@ def test_completion_prompt_from_list_mode_lambda_skips_message_inference() -> No
 def test_completion_prompt_from_data_retrieval_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
     stock = input_placeholder("Stock")
     retrieval = retrieval_op(
         data_spec={

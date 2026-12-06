@@ -6,9 +6,9 @@ from flowmesh.models.result import AnyExecutorResult
 from flowmesh.models.tasks import TaskInfo, TaskStatusPage
 from pydantic import TypeAdapter
 
-from lumilake import envs
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.lumid_envs import set_lumid_env
 
 API_URL = "https://api.example.com/v1/chat"
 
@@ -76,8 +76,7 @@ def job_storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage", lambda: storage
     )
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
     return storage
 
 

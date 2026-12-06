@@ -18,6 +18,7 @@ from lumilake_server.utils.lumid_data_client import (
     list_blobs,
     put_blob,
 )
+from tests.support.lumid_envs import set_lumid_env
 
 
 def _make_sync_response(
@@ -33,15 +34,9 @@ def _make_sync_response(
     return resp
 
 
-def _base_url_and_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch envs to supply a stable URL and token."""
-    monkeypatch.setattr(m.envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(m.envs, "LUMID_DATA_TOKEN", "test-token")
-
-
 class TestPutBlob:
     def test_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(200)
         with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
             mock_req.put.return_value = resp
@@ -53,7 +48,7 @@ class TestPutBlob:
     def test_413_raises_runtime_error_naming_quota(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(413)
         resp.raise_for_status = MagicMock()
         with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
@@ -63,7 +58,7 @@ class TestPutBlob:
 
     def test_url_encodes_special_chars(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Spaces, ``#``, ``?`` in keys are URL-encoded; ``/`` is preserved."""
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(200)
         with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
             mock_req.put.return_value = resp
@@ -72,7 +67,7 @@ class TestPutBlob:
         assert url == "http://lumid-data/blobs/dir%20a/b%23c%3Fd.txt"
 
     def test_allow_redirects_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(200)
         with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
             mock_req.put.return_value = resp
@@ -82,7 +77,7 @@ class TestPutBlob:
 
 class TestGetBlob:
     def test_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(
             200,
             content=b"hello bytes",
@@ -95,7 +90,7 @@ class TestGetBlob:
         assert ct == "text/plain"
 
     def test_404_raises_blob_not_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(404)
         resp.raise_for_status = MagicMock()
         with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
@@ -104,7 +99,7 @@ class TestGetBlob:
                 get_blob("missing/key.json")
 
     def test_allow_redirects_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(
             200, content=b"x", headers={"Content-Type": "text/plain"}
         )
@@ -117,7 +112,7 @@ class TestGetBlob:
 class TestAlistBlobKeys:
     @pytest.mark.asyncio
     async def test_single_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         page = {
             "objects": [
                 {"key": "pfx/b.txt"},
@@ -136,7 +131,7 @@ class TestAlistBlobKeys:
     async def test_sends_limit_10000_and_returns_all_keys(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         page = {
             "objects": [
                 {"key": "pfx/a.txt"},
@@ -162,7 +157,7 @@ class TestAlistBlobKeys:
     async def test_truncated_response_raises_runtime_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         page = {
             "objects": [{"key": f"pfx/{i}.txt"} for i in range(10000)],
             "truncated": True,
@@ -178,7 +173,7 @@ class TestAlistBlobKeys:
 class TestListBlobs:
     @pytest.mark.asyncio
     async def test_sends_limit_10000(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         captured_params: dict[str, Any] = {}
 
         async def _fake_aget_json(url: str, **kwargs: Any) -> dict:
@@ -195,7 +190,7 @@ class TestListBlobs:
     async def test_truncated_response_raises_runtime_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         page = {
             "objects": [{"key": f"pfx/{i}.txt", "size": 1} for i in range(10000)],
             "truncated": True,
@@ -211,7 +206,7 @@ class TestListBlobs:
     async def test_drops_sibling_prefix_matches(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         page = {
             "objects": [
                 {"key": "foo/a.json", "size": 10},
@@ -242,7 +237,7 @@ class TestValidateSqlIdentifier:
 class TestAcatalogColumnExists:
     @pytest.mark.asyncio
     async def test_column_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         fake_resp = MagicMock()
         fake_resp.status = 200
         fake_resp.raise_for_status = MagicMock()
@@ -258,7 +253,7 @@ class TestAcatalogColumnExists:
 
     @pytest.mark.asyncio
     async def test_column_not_in_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         fake_resp = MagicMock()
         fake_resp.status = 200
         fake_resp.raise_for_status = MagicMock()
@@ -272,7 +267,7 @@ class TestAcatalogColumnExists:
 
     @pytest.mark.asyncio
     async def test_404_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         fake_resp = MagicMock()
         fake_resp.status = 404
         fake_resp.raise_for_status = MagicMock()
@@ -288,7 +283,7 @@ class TestRateLimitRetry:
     def test_put_blob_waits_retry_after_then_succeeds(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         sleeps: list[float] = []
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429, headers={"Retry-After": "7"})
@@ -303,7 +298,7 @@ class TestRateLimitRetry:
     def test_get_blob_backs_off_without_retry_after(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         sleeps: list[float] = []
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429)
@@ -316,7 +311,7 @@ class TestRateLimitRetry:
     def test_put_blob_raises_after_retries_exhausted(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         sleeps: list[float] = []
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429, headers={"Retry-After": "600"})
@@ -332,7 +327,7 @@ class TestRequestIdForwarding:
     def test_put_blob_forwards_x_request_id(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         token = m.trace_id_var.set("trace-abc-123")
         try:
             resp = _make_sync_response(200)
@@ -348,7 +343,7 @@ class TestRequestIdForwarding:
     def test_put_blob_omits_x_request_id_when_unset(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         resp = _make_sync_response(200)
         with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
             mock_req.put.return_value = resp
@@ -359,7 +354,7 @@ class TestRequestIdForwarding:
     def test_get_blob_forwards_x_request_id(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         token = m.trace_id_var.set("trace-get-1")
         try:
             resp = _make_sync_response(
@@ -377,7 +372,7 @@ class TestRequestIdForwarding:
     async def test_acatalog_forwards_x_request_id(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
         token = m.trace_id_var.set("trace-cat-2")
         captured: dict[str, Any] = {}
 
@@ -402,7 +397,7 @@ class TestRetrieveSampleMaterializedUri:
     def test_resolves_relative_path_against_base_url(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
 
         captured: dict[str, str] = {}
 
@@ -425,7 +420,7 @@ class TestRetrieveSampleMaterializedUri:
         assert captured["url"] == "http://lumid-data/blobs/retrievals/abc/result.jsonl"
 
     def test_rejects_absolute_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
 
         def _fake_post_json(*args: Any, **kwargs: Any) -> Any:
             return {"materialized_uri": "https://attacker.example/leak"}
@@ -435,7 +430,7 @@ class TestRetrieveSampleMaterializedUri:
             m.retrieve_sample("SELECT 1")
 
     def test_rejects_missing_uri(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _base_url_and_token(monkeypatch)
+        set_lumid_env(monkeypatch)
 
         def _fake_post_json(*args: Any, **kwargs: Any) -> Any:
             return {}
@@ -448,7 +443,7 @@ class TestRetrieveSampleMaterializedUri:
 def test_job_token_covers_reads_but_not_the_archive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _base_url_and_token(monkeypatch)
+    set_lumid_env(monkeypatch)
     reset = m.data_token_var.set("job-token")
     try:
         assert (
