@@ -75,13 +75,7 @@ class EmbeddingOp(LLMOp):
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_embedding_spec(
-            {
-                "config": GenerationConfig(**data["config"]),
-                "cacheable": data["cacheable"],
-            },
-            f"EmbeddingOp '{data['_id']}'",
-        )
+        spec = build_embedding_spec(data, f"EmbeddingOp '{data['_id']}'")
         return cls(other_ops[data["content"]], spec)
 
     @staticmethod
