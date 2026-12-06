@@ -1,7 +1,6 @@
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import FakeHandler, RecordingRuntimeManager
 
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
 from lumilake_server.runtime.request import RequestHandler
@@ -17,6 +16,7 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
+from tests.support.runtime_server import FakeHandler, RecordingRuntimeManager
 
 
 def _status(

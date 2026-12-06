@@ -1,10 +1,8 @@
 import json
 import textwrap
-from collections.abc import Sequence
 from typing import Any
 
 import pytest
-from support.retrieval import retrieval_op
 
 from lumilake import envs
 from lumilake_server.common import GenerationConfig
@@ -17,7 +15,6 @@ from lumilake_server.ops import (
     FormatSpec,
     InputOp,
     LambdaOp,
-    LambdaSpec,
     LLMChatOp,
     LLMVisionOp,
     Op,
@@ -32,24 +29,24 @@ from lumilake_server.ops import (
     llm_completion,
     llm_vision,
     message_data,
-    serialize_fn,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
-from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.n8n import parse_n8n_payload
 from lumilake_server.paths import DotPath
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import runtime_op
+from tests.support.lumid_envs import LUMID_TOKEN, LUMID_URL
+from tests.support.retrieval import retrieval_op
+from tests.support.runtime_graphs import walk
+from tests.support.runtime_server import explode_fn
+from tests.support.workflows import (
+    build_runtime_graph,
+    build_runtime_graph_from_yaml,
+    compile_n8n,
+    compile_yaml,
+)
 
-_LUMID_URL = "http://lumid-data"
-_LUMID_TOKEN = "test-token"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", _LUMID_URL)
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", _LUMID_TOKEN)
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 
 def _sql_spec(template: str, params: list) -> dict:
@@ -59,10 +56,6 @@ def _sql_spec(template: str, params: list) -> dict:
         "template": template,
         "params": params,
     }
-
-
-def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
-    return [{"value": v} for v in items[0]]
 
 
 def _s3_spec(template: str, params: list) -> dict:
@@ -99,8 +92,8 @@ def test_runtime_graph_builder_accepts_input_used_only_by_retrieval() -> None:
     ds = runtime_graph.nodes[retrieval.id].data_spec.model_dump(exclude_none=True)
     assert ds["type"] == "lumid"
     assert ds["mode"] == "sql"
-    assert ds["lumid_data_url"] == _LUMID_URL
-    assert ds["lumid_data_token"] == _LUMID_TOKEN
+    assert ds["lumid_data_url"] == LUMID_URL
+    assert ds["lumid_data_token"] == LUMID_TOKEN
     assert "connection_string" not in ds
 
 
@@ -794,10 +787,7 @@ def test_runtime_graph_builder_omits_unused_upstream_context_column() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     upstream_id = next(nid for nid in runtime_graph.nodes if "Upstream" in nid)
     downstream_id = next(nid for nid in runtime_graph.nodes if "Downstream" in nid)
@@ -872,10 +862,7 @@ def test_plain_prompt_field_ref_binds_column_with_path() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     code_id = next(nid for nid in runtime_graph.nodes if "Protocol" in nid)
@@ -954,10 +941,7 @@ def test_plain_prompt_field_ref_emits_no_inline_function_step() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     code_id = next(nid for nid in runtime_graph.nodes if "Protocol" in nid)
@@ -1020,10 +1004,7 @@ def test_plain_prompt_field_ref_from_input_projects_literal() -> None:
             }
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     columns = runtime_graph.nodes[chain_id].data_spec.model_dump(exclude_none=True)[
@@ -1085,10 +1066,7 @@ def test_plain_prompt_field_ref_to_input_field_named_output() -> None:
             }
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     columns = runtime_graph.nodes[chain_id].data_spec.model_dump(exclude_none=True)[
@@ -1173,10 +1151,7 @@ def test_plain_prompt_field_ref_from_llm_structured_output_binds_column() -> Non
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     parser_id = next(nid for nid in runtime_graph.nodes if "Criteria" in nid)
@@ -1265,10 +1240,7 @@ def test_plain_prompt_item_output_field_ref_binds_single_output_segment() -> Non
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     parser_id = next(nid for nid in runtime_graph.nodes if "Criteria" in nid)
@@ -1361,10 +1333,7 @@ def test_plain_prompt_mixed_field_and_whole_item_ref_same_node() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    parsed = parse_n8n_payload(payload)
-    spec = parsed["graph"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "graph"))
 
     chain_id = next(nid for nid in runtime_graph.nodes if "Chain" in nid)
     parser_id = next(nid for nid in runtime_graph.nodes if "Criteria" in nid)
@@ -1398,8 +1367,8 @@ def test_attach_lumid_cfg_injected_for_s3_image_inputs() -> None:
     ds = embedding.data_spec.model_dump(exclude_none=True)
     assert ds["type"] == "list"
     assert ds["lumid_cfg"] == {
-        "lumid_data_url": _LUMID_URL,
-        "lumid_data_token": _LUMID_TOKEN,
+        "lumid_data_url": LUMID_URL,
+        "lumid_data_token": LUMID_TOKEN,
     }
     assert "s3_cfg" not in ds
 
@@ -1741,7 +1710,7 @@ def test_embedding_op_consuming_list_lambda_uses_value_items_output(
     assert node.data_spec.model_dump(exclude_none=True)["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA"}, {"output": "AAPL"}]}}
     emitted = node.data_spec.model_dump(exclude_none=True)["path"]
-    assert _walk(result, DotPath(emitted).parts) == [
+    assert walk(result, DotPath(emitted).parts) == [
         "NVDA",
         "AAPL",
     ]
@@ -1837,10 +1806,8 @@ def test_aggregate_prompt_bound_only_by_df_needs_no_format_kwargs() -> None:
           - name: result
             ref: Select
         """)
-    specs = parse_yaml_payload(workflow)
-    spec = specs["df_only"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    compiled = compile_yaml(workflow)
+    runtime_graph = build_runtime_graph(compiled)
 
     llm = next(
         op for op in compiled.graph.as_dict().values() if isinstance(op, LLMChatOp)
@@ -1920,10 +1887,7 @@ _DATAOP_COLUMN_PATH_FORMS = {
 def test_chat_column_referencing_dataop_binds_literal_list(form: str) -> None:
     """A chat column that reads a DataOp carries its values, like an InputOp column."""
     yaml_text = _DATAOP_COLUMN_WORKFLOW.replace("COLUMN", _DATAOP_COLUMN_FORMS[form])
-    spec = next(iter(parse_yaml_payload(yaml_text).values()))
-    runtime_graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     (node,) = runtime_graph.nodes.values()
     data_spec = node.data_spec.model_dump(exclude_none=True)
@@ -1946,8 +1910,7 @@ def test_chat_column_referencing_dataop_rejects_drill_path(form: str) -> None:
     yaml_text = _DATAOP_COLUMN_WORKFLOW.replace(
         "COLUMN", _DATAOP_COLUMN_PATH_FORMS[form]
     )
-    spec = next(iter(parse_yaml_payload(yaml_text).values()))
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+    compiled = compile_yaml(yaml_text)
     with pytest.raises(
         ValueError,
         match=r"Column 'topic' of consumer .* references DataOp .* with drill path"
@@ -1981,7 +1944,7 @@ def test_two_output_ops_on_one_list_lambda_rejected() -> None:
     one source would silently drop one. The builder must fail loudly instead
     of overwriting the first mapping."""
     stock = input_placeholder("Stock")
-    explode = lambda_op([stock], _explode_fn, mode=PythonMode.LIST)
+    explode = lambda_op([stock], explode_fn, mode=PythonMode.LIST)
     out_a = as_output("a", explode)
     out_b = as_output("b", explode)
     compiled = Graph.from_ops([out_a, out_b]).compile(Stock=["NVDA", "AAPL"])
@@ -2001,15 +1964,11 @@ def test_prefixed_row_step_below_a_whole_result_lambda_is_a_fanout_node(
     """The node prefix must keep each whole-result mode a ``PythonMode`` member, so a
     row step reading only that Lambda stays in its fan-out."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp(
+    explode = lambda_op(
         [stock],
-        _explode_fn,
-        spec=LambdaSpec(
-            fn_name="_explode_fn",
-            code=serialize_fn(_explode_fn),
-            mode=mode,
-            by="value" if mode is PythonMode.REDUCE else None,
-        ),
+        explode_fn,
+        mode=mode,
+        by="value" if mode is PythonMode.REDUCE else None,
     )
     shout = lambda_op([explode], _row_lambda_fn)
     compiled = Graph.from_ops([as_output("shouted", shout)]).compile(
@@ -2315,18 +2274,6 @@ def test_inlined_row_lambda_as_embedding_content_materializes() -> None:
     assert runtime_graph.nodes[shout.id].task_type == "python"
 
 
-def _walk(value: Any, parts: Sequence[str | int]) -> Any:
-    for idx, part in enumerate(parts):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        elif isinstance(value, list):
-            rest = parts[idx:]
-            return [_walk(v, rest) for v in value]
-        else:
-            raise KeyError(part)
-    return value
-
-
 def test_retrieval_param_reading_row_lambda_whole_output_maps_to_value() -> None:
     """A retrieval param reading a row LambdaOp's whole output (items.output)
     must bind to the python step's ``value.items.output``, the same mapping
@@ -2397,7 +2344,7 @@ def test_retrieval_param_reading_row_lambda_field_maps_to_value() -> None:
 
     # The emitted path must resolve against the python step's row wrapper.
     result = {"value": {"items": [{"output": "text", "value": {"field": "x"}}]}}
-    assert _walk(result, DotPath(param["path"]).parts) == ["x"]
+    assert walk(result, DotPath(param["path"]).parts) == ["x"]
 
 
 def _grouped_column_values(
@@ -2491,10 +2438,7 @@ def test_rowwise_input_field_ref_groups_one_value_per_input_row() -> None:
         "Paper": ['{"title": "t0", "year": 2020}', '{"title": "t1", "year": 2021}']
     }
     payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": inputs}]}
-    spec = parse_n8n_payload(payload)["g"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "g"))
 
     (llm_id,) = [
         nid
@@ -2571,10 +2515,7 @@ def _rowwise_chat_columns(prompt_text: str, inputs: dict[str, list[str]]) -> lis
         },
     }
     payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": inputs}]}
-    spec = parse_n8n_payload(payload)["g"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph(compile_n8n(payload, "g"))
     (llm_id,) = [
         nid
         for nid, node in runtime_graph.nodes.items()
@@ -2760,7 +2701,7 @@ def _build_read_rule_case(case: str, rows: Op, stock: Op) -> tuple[Op, Op, bool]
         accepted = False
     elif case == "rowwise_vlm_into_list_lambda":
         upstream = _rowwise_vlm(rows, stock)
-        consumer = lambda_op([upstream], _explode_fn, mode=PythonMode.LIST)
+        consumer = lambda_op([upstream], explode_fn, mode=PythonMode.LIST)
         accepted = True
     else:
         raise AssertionError(case)
@@ -2822,7 +2763,7 @@ def test_messages_column_lowers_to_a_list_fed_task() -> None:
     the task depends on instead of the rendered message; a literal producer
     binds its values decoded, one row each."""
     rows = input_placeholder("rows")
-    prompts = lambda_op([rows], _explode_fn, mode=PythonMode.LIST)
+    prompts = lambda_op([rows], explode_fn, mode=PythonMode.LIST)
     turn = llm_chat(
         [],
         config=GenerationConfig(model="m"),
@@ -2883,7 +2824,7 @@ def test_messages_column_refuses_a_row_mode_lambda_producer() -> None:
     """A row-mode Lambda does not materialize before the chat op lowers, so it
     is refused by kind, naming the kinds the column reads."""
     rows = input_placeholder("rows")
-    prompts = lambda_op([rows], _explode_fn)
+    prompts = lambda_op([rows], explode_fn)
     llm = llm_chat(
         [],
         config=GenerationConfig(model="m"),

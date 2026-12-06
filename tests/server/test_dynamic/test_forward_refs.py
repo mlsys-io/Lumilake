@@ -18,7 +18,6 @@ from lumilake_server.dynamic.driver import (
     validate_emitted_subgraph,
     walk_archived_items,
 )
-from lumilake_server.graphs import Graph
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
@@ -27,29 +26,12 @@ from lumilake_server.routes.jobs import (
     _dispatch_workflow_to_graph_specs,
 )
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.data_specs import llm_config, sql_config
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 
 def _internal_id(scope: str, op_type: str, user_id: str) -> str:
     return make_id(scope, op_id_prefix(op_type), user_id)
-
-
-def _llm_config(op_id: str) -> dict:
-    return {
-        "id": op_id,
-        "op": "LLMChatOp",
-        "inputs": [],
-        "prompt": {"template": "x", "format_kwargs": {}},
-    }
-
-
-def _sql_config(op_id: str) -> dict:
-    return {
-        "id": op_id,
-        "op": "DataRetrievalOp",
-        "inputs": [],
-        "data_spec": {"type": "lumid", "mode": "sql", "rows": "one"},
-    }
 
 
 def test_forward_implicit_llm_reference_binds_default_path():
@@ -58,7 +40,7 @@ def test_forward_implicit_llm_reference_binds_default_path():
     # runtime's default path (``items.output``).
     llm_id = "s0"
     results = {llm_id: [{"output": "hello", "extra": 1}]}
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     subgraph = [
         {
             "id": "q1",
@@ -82,7 +64,7 @@ def test_forward_explicit_sql_column_reference_binds_and_rewrites():
     # rewritten to a per-(node, path) input with ``path: ""``.
     sql_id = "s1"
     results = {sql_id: [{"table": json.dumps({"symbol": {"0": "NVDA"}})}]}
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q2",
@@ -111,7 +93,7 @@ def test_forward_implicit_sql_reference_uses_retrieval_path():
     # An implicit ``inputs`` reference to a SQL op reads ``items.table``.
     sql_id = "s1"
     results = {sql_id: [{"table": json.dumps({"symbol": {"0": "NVDA"}})}]}
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q3",
@@ -130,7 +112,7 @@ def test_forward_aggregate_table_column_reference():
     # references and are rewritten like params.
     sql_id = "s1"
     results = {sql_id: [{"table": json.dumps({"close": {"0": 107.5}})}]}
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q4",
@@ -195,7 +177,7 @@ def test_forward_does_not_mutate_input_subgraph():
     # param must not mutate the caller's plan / node_registry dicts.
     sql_id = "s1"
     results = {sql_id: [{"table": json.dumps({"close": {"0": 107.5}})}]}
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q4",
@@ -218,7 +200,7 @@ def test_forward_rewritten_ops_parse_through_yaml_parser():
     # id resolvable from the workflow inputs block.
     sql_id = "s1"
     results = {sql_id: [{"table": json.dumps({"close": {"0": 107.5}})}]}
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q4",
@@ -247,7 +229,7 @@ def test_forward_rewritten_ops_parse_through_yaml_parser():
 def test_validate_rejects_reference_to_unavailable_earlier_op():
     # A reference to an earlier op whose result is not available (neither a
     # leaf nor exported) must be rejected, never recomputed.
-    node_registry = {"s0": _sql_config("s0")}
+    node_registry = {"s0": sql_config("s0")}
     subgraph = [
         {
             "id": "q1",
@@ -268,7 +250,7 @@ def test_validate_rejects_reference_to_unavailable_earlier_op():
 def test_validate_accepts_reference_to_available_earlier_op():
     # A reference to an earlier op whose result IS available (a leaf or
     # exported) is accepted.
-    node_registry = {"s0": _sql_config("s0")}
+    node_registry = {"s0": sql_config("s0")}
     subgraph = [
         {
             "id": "q1",
@@ -369,7 +351,7 @@ def test_build_round_round2_graph_has_no_round1_op():
     # contain only round 2's ops (plus the observation/proposer wiring), never
     # the round-1 op — the reference is forwarded as a workflow input instead.
     sql_id = "s1"
-    node_registry = {sql_id: _sql_config(sql_id)}
+    node_registry = {sql_id: sql_config(sql_id)}
     results = {sql_id: [{"table": json.dumps({"symbol": {"0": "NVDA"}})}]}
     round2_subgraph = [
         {
@@ -417,7 +399,7 @@ def test_walk_archived_items_preserves_observation_for_llm_leaf():
     # value the observation lambda saw before forwarding, so the observation the
     # planner sees is unchanged.
     llm_id = "s0"
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     # The archived whole item for an LLM leaf; its default path is items.output.
     archived = {llm_id: [json.dumps({"output": "hello", "extra": 1})]}
     walked = walk_archived_items(archived, configs)
@@ -433,7 +415,7 @@ def test_walk_archived_items_handles_multiple_rows():
     # A row-wise producer emits one archived item per row (path: items). Walking
     # must keep every item and the observation must count all rows.
     llm_id = "s0"
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     archived = {
         llm_id: [
             json.dumps({"output": "a"}),
@@ -451,7 +433,7 @@ def test_walk_archived_items_rejects_non_json():
     # Archived values are always JSON items now; a non-JSON value is a protocol
     # violation, not a plain-text fallback.
     llm_id = "s0"
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     archived = {llm_id: ["not json"]}
     with pytest.raises(DriverProtocolError, match="not a JSON item"):
         walk_archived_items(archived, configs)
@@ -472,7 +454,7 @@ def _three_row_subgraph(ref: str) -> list[dict]:
 def test_forward_per_row_implicit_reference_aligns_items_to_rows():
     llm_id = "s0"
     results = {llm_id: [{"output": "a"}, {"output": "b"}, {"output": "c"}]}
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     _, inputs = forward_refs(_three_row_subgraph(llm_id), results, configs, rows=3)
     assert inputs == {llm_id: ["a", "b", "c"]}
 
@@ -482,7 +464,7 @@ def test_forward_per_row_explicit_reference_aligns_items_to_rows():
     results = {
         sql_id: [{"table": json.dumps({"close": {"0": float(i)}})} for i in range(3)]
     }
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q4",
@@ -518,7 +500,7 @@ def test_forward_per_row_splits_one_item_holding_the_whole_list():
 
 def test_forward_per_row_rejects_item_count_that_is_not_the_row_count():
     llm_id = "s0"
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     for items in (
         [{"output": "a"}],
         [{"output": "a"}, {"output": "b"}],
@@ -530,7 +512,7 @@ def test_forward_per_row_rejects_item_count_that_is_not_the_row_count():
 def test_forward_per_row_rejects_variable_length_row_value():
     llm_id = "s0"
     results = {llm_id: [{"output": ["a"]}, {"output": ["b", "c"]}, {"output": ["d"]}]}
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     with pytest.raises(DriverProtocolError, match="q2.*s0.*some rows hold a list"):
         forward_refs(_three_row_subgraph(llm_id), results, configs, rows=3)
 
@@ -549,7 +531,7 @@ def test_forward_grouped_list_aggregate_column_materializes():
             {"output": ["e", "f", "g"]},
         ]
     }
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q4",
@@ -601,11 +583,8 @@ def test_forward_grouped_list_materializer_parses_through_yaml_parser(
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, {sql_id: _sql_config(sql_id)}, rows=2)
-    spec = parse_yaml_payload({"name": "r1", "inputs": inputs, "ops": ops})["r1"]
-    graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    ops, inputs = forward_refs(subgraph, results, {sql_id: sql_config(sql_id)}, rows=2)
+    graph = build_runtime_graph_from_yaml({"name": "r1", "inputs": inputs, "ops": ops})
     (node,) = [n for n in graph.nodes.values() if n.task_type == "python"]
     d = node.data_spec
     assert isinstance(d, PythonData)
@@ -633,7 +612,7 @@ def test_forward_scalar_per_row_keeps_today_path():
     results = {
         sql_id: [{"table": json.dumps({"close": {"0": float(i)}})} for i in range(3)]
     }
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q4",
@@ -657,7 +636,7 @@ def test_forward_rowwise_columns_reference():
     # and are forwarded like aggregate_table columns.
     sql_id = "s1"
     results = {sql_id: [{"table": json.dumps({"title": {"0": "a"}})}]}
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q5",
@@ -687,7 +666,7 @@ def test_forward_grouped_rowwise_columns_materializes():
             {"output": ["c", "d"]},
         ]
     }
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q5",
@@ -717,7 +696,7 @@ def test_forward_grouped_implicit_reference_materializes():
     results = {
         llm_id: [{"output": ["a", "b"]}, {"output": ["c", "d"]}],
     }
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     subgraph = [
         {
             "id": "q2",
@@ -748,7 +727,7 @@ def test_forward_grouped_image_source_rejected():
     results = {
         llm_id: [{"output": ["a", "b"]}, {"output": ["c", "d"]}],
     }
-    configs = {llm_id: _llm_config(llm_id)}
+    configs = {llm_id: llm_config(llm_id)}
     subgraph = [
         {
             "id": "q6",
@@ -814,7 +793,7 @@ def test_forward_serialized_dataframe_columns_materialize():
             ),
         ]
     }
-    configs = {sql_id: _sql_config(sql_id)}
+    configs = {sql_id: sql_config(sql_id)}
     subgraph = [
         {
             "id": "q4",
@@ -869,14 +848,11 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
         }
     ]
     results = {seed_id: [{"output": 7}, {"output": 9}]}
-    configs = {seed_id: _llm_config(seed_id)}
+    configs = {seed_id: llm_config(seed_id)}
     ops, inputs = forward_refs(subgraph, results, configs, rows=2)
     assert ops[0]["rowwise_seed"] == {"node": f"{seed_id} | items.output", "path": ""}
     payload = {"inputs": inputs, "ops": ops, "outputs": [{"name": "o", "ref": "q7"}]}
-    spec = next(iter(parse_yaml_payload(payload).values()))
-    graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    graph = build_runtime_graph_from_yaml(payload)
     node = next(n for n in graph.nodes.values() if "q7" in n.node_id)
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == [7, 9]
 
@@ -897,7 +873,7 @@ def test_forward_seed_without_a_path_reads_the_upstream_value_itself():
             "rowwise_seed": {"node": seed_id},
         }
     ]
-    configs = {seed_id: _llm_config(seed_id), "q8": _llm_config("q8")}
+    configs = {seed_id: llm_config(seed_id), "q8": llm_config("q8")}
     ops, inputs = forward_refs(subgraph, {seed_id: [{"output": 7}]}, configs, rows=1)
     assert ops[0]["rowwise_seed"] == {"node": seed_id}
     assert inputs == {seed_id: ["7"]}
@@ -908,9 +884,6 @@ def test_forward_aligned_materializers_are_row_cardinality():
     # multi-row group: the materializer runtime nodes are aligned (not list),
     # so neither they nor News Report are whole-list-per-run, and News Report's
     # columns still read the materializers at value.items.output.
-    from lumilake_server.graphs import Graph
-    from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
-
     sql_id = "s1"
     sql_id2 = "s2"
     results = {
@@ -925,7 +898,7 @@ def test_forward_aligned_materializers_are_row_cardinality():
             {"output": ["k", "l"]},
         ],
     }
-    configs = {sql_id: _sql_config(sql_id), sql_id2: _sql_config(sql_id2)}
+    configs = {sql_id: sql_config(sql_id), sql_id2: sql_config(sql_id2)}
     subgraph = [
         {
             "id": "q4",
@@ -948,10 +921,7 @@ def test_forward_aligned_materializers_are_row_cardinality():
         "ops": ops,
         "outputs": [{"name": "o", "ref": "q4"}],
     }
-    spec = next(iter(parse_yaml_payload(workflow).values()))
-    graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    graph = build_runtime_graph_from_yaml(workflow)
     # The two materializers compile to aligned python steps.
     aligned = [
         node

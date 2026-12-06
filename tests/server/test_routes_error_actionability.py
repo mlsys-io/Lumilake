@@ -10,18 +10,15 @@ Exercises:
 
 import datetime as dt
 import logging
-from collections.abc import Iterator
 from typing import Any
 from unittest.mock import Mock
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake.log import trace_id_var
-from lumilake_server import hooks
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.parser import YamlParseError, parse_yaml_payload
 from lumilake_server.records import JobRecord, JobStatus
@@ -31,44 +28,10 @@ from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
-_DEMO_PRINCIPAL = PrincipalContext(
-    principal_id="alice",
-    org_id="demo",
-    external_id="alice@example.com",
-    principal_type="user",
-    scopes=["admin"],
-)
-
-
-class _AllowAllIdentity:
-    name = "test.identity"
-
-    async def resolve(
-        self, token: str, logger: logging.Logger
-    ) -> PrincipalContext | None:
-        return _DEMO_PRINCIPAL.model_copy(deep=True) if token == "token" else None
-
-
-class _AllowAllPermissions:
-    name = "test.permissions"
-
-    async def accessible_ids(
-        self,
-        principal: PrincipalContext,
-        kind: str,
-        action: str,
-        logger: logging.Logger,
-    ) -> frozenset[str] | None:
-        return None
-
-    async def require(
-        self,
-        principal: PrincipalContext,
-        resource: ResourceRef,
-        action: str,
-        logger: logging.Logger,
-    ) -> None:
-        return None
+pytestmark = [
+    pytest.mark.usefixtures("reset_hooks"),
+    pytest.mark.usefixtures("anyio_backend"),
+]
 
 
 class _FakeRuntimeServer:
@@ -106,23 +69,6 @@ class _FakeRuntimeServer:
 
     async def cancel_request(self, job_id: str) -> None:
         self.cancel_calls.append(job_id)
-
-
-@pytest.fixture(autouse=True)
-def _reset_hook_state() -> Iterator[None]:
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-    hooks.IDENTITY_PROVIDERS.append(_AllowAllIdentity())
-    hooks.PERMISSION_CHECKERS.append(_AllowAllPermissions())
-    yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
 
 
 @pytest.fixture
@@ -461,8 +407,3 @@ async def test_empty_inputs_after_resolution_echoes_input_name(
         "message": "input 'my_input' resolved to an empty value list",
         "parsed_input_names": ["my_input"],
     }
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"

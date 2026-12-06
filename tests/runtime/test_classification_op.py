@@ -3,7 +3,6 @@
 import pytest
 import yaml
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
@@ -19,13 +18,9 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from tests.support.workflows import build_runtime_graph_from_yaml
 
-
-@pytest.fixture(autouse=True)
-def _runtime_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test" + "-pat")
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test" + "-token")
+pytestmark = pytest.mark.usefixtures("runtime_and_lumid_env")
 
 
 def _classification_yaml(fields: dict) -> str:
@@ -56,17 +51,12 @@ def _classification_yaml(fields: dict) -> str:
 def test_classification_yaml_lowers_to_a_classification_node(
     backend: str, model_block: dict[str, str]
 ) -> None:
-    spec = parse_yaml_payload(
-        _classification_yaml(
-            {
-                "inputs": ["Query", "Query"],
-                "candidates": "Query",
-                "config": {"model": "org/reranker", "backend": backend},
-            }
-        )
-    )["classify_pairs"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    fields = {
+        "inputs": ["Query", "Query"],
+        "candidates": "Query",
+        "config": {"model": "org/reranker", "backend": backend},
+    }
+    runtime_graph = build_runtime_graph_from_yaml(_classification_yaml(fields))
     [node] = [
         node
         for node in runtime_graph.nodes.values()

@@ -10,7 +10,7 @@ from lumilake_server.data_specs import NodeRead
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LLMChatOp
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 _WORKFLOW = yaml.safe_load("""
 name: seeded-chat
@@ -41,9 +41,7 @@ def _load_native(seed: dict[str, Any]) -> Graph:
 def _build(mutate: Callable[[dict[str, Any]], None]) -> Any:
     payload = yaml.safe_load(yaml.safe_dump(_WORKFLOW))
     mutate(payload)
-    spec = next(iter(parse_yaml_payload(payload).values()))
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    nodes = RuntimeGraphBuilder().build(compiled).nodes
+    nodes = build_runtime_graph_from_yaml(payload).nodes
     (node_id,) = [node_id for node_id in nodes if "Answer" in node_id]
     return nodes[node_id]
 

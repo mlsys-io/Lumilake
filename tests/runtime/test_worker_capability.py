@@ -2,8 +2,6 @@
 
 from typing import Any
 
-from support.worker_profiles import worker_profile
-
 from lumilake_hook import GpuDevice, WorkerProfile
 from lumilake_server.data_specs import DataSpecModel, GpuRequest, PythonData
 from lumilake_server.runtime.capacity import FreeCapacity
@@ -15,6 +13,7 @@ from lumilake_server.runtime.worker_capability import (
     requires_cpu_worker,
     session_limits_admit,
 )
+from tests.support.worker_profiles import worker_profile
 
 
 def test_only_python_is_gated_today() -> None:

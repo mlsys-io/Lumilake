@@ -8,24 +8,9 @@ import time
 from typing import Any, cast
 
 import pytest
-from support.runtime_graphs import build_dummy_runtime_graph
-from support.runtime_server import (
-    RecordingRuntimeManager,
-    attach_request_states,
-    make_batch,
-    make_server,
-)
 
 from lumilake import envs
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
-from lumilake_server.common import GenerationConfig
-from lumilake_server.graphs import Graph
-from lumilake_server.ops import (
-    OpMessage,
-    as_output,
-    input_placeholder,
-    llm_chat,
-)
 from lumilake_server.runtime.job_manager.base import WorkflowItem
 from lumilake_server.runtime.job_manager.priority_queue import PriorityJobManager
 from lumilake_server.runtime.optimizer.base import Schedule
@@ -34,6 +19,17 @@ from lumilake_server.runtime.request import (
     RequestHandler,
     RequestInfo,
     WorkflowSliceMeta,
+)
+from tests.support.runtime_graphs import (
+    build_dummy_runtime_graph,
+    chat_over_stock_graph,
+    tiny_preview_graphs,
+)
+from tests.support.runtime_server import (
+    RecordingRuntimeManager,
+    attach_request_states,
+    make_batch,
+    make_server,
 )
 
 
@@ -86,17 +82,6 @@ async def test_real_path_same_credential_one_partition():
     assert None not in digests
 
 
-def _tiny_preview_graphs():
-    stock = input_placeholder("Stock")
-    llm = llm_chat(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
-    )
-    output = as_output("result", llm)
-    compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
-    return {"preview_graph": compiled}
-
-
 @pytest.mark.asyncio
 async def test_preview_path_carries_api_credential_digest(
     monkeypatch: pytest.MonkeyPatch,
@@ -120,7 +105,7 @@ async def test_preview_path_carries_api_credential_digest(
         server, "_select_preview_workers_and_profiles", _stub_select_workers
     )
     await server.preview_schedule(
-        graphs=_tiny_preview_graphs(),
+        graphs=tiny_preview_graphs(),
         request_id="preview-1",
         data_profile_results={},
     )
@@ -173,18 +158,8 @@ def test_releasing_one_member_keeps_the_other_members_workflows_and_tasks() -> N
     assert server._unreleased_execution_members == {}
 
 
-def _compiled():
-    stock = input_placeholder("Stock")
-    llm = llm_chat(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
-    )
-    output = as_output("result", llm)
-    return Graph.from_ops([output]).compile(Stock=["NVDA"])
-
-
 def _workflow(workflow_id: str, request_id: str, graph_name: str) -> WorkflowItem:
-    compiled = _compiled()
+    compiled = chat_over_stock_graph()
     runtime_graph = server_runtime_builder().build(compiled, node_prefix=graph_name)
     return WorkflowItem(
         workflow_id=workflow_id,

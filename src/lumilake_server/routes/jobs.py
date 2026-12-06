@@ -2368,7 +2368,7 @@ async def _run_dynamic_job(
                 }
             )
         await asyncio.to_thread(_job_storage.save, record)
-    except Exception as exc:  # noqa: BLE001 - any escape must fail the parent
+    except Exception as exc:
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
@@ -2377,7 +2377,7 @@ async def _run_dynamic_job(
             record.finished_at = _now()
         try:
             await asyncio.to_thread(_job_storage.save, record)
-        except Exception as save_exc:  # noqa: BLE001 - persistence is best-effort
+        except Exception as save_exc:
             logger.error(
                 "failed to persist failed dynamic parent %s: %s",
                 parent_job_id,
@@ -2626,7 +2626,7 @@ async def _run_template_job(
                 outputs={"round": {"plan": plans, "results": round_results}}
             )
         await asyncio.to_thread(_job_storage.save, record)
-    except Exception as exc:  # noqa: BLE001 - any escape must fail the parent
+    except Exception as exc:
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
@@ -2635,7 +2635,7 @@ async def _run_template_job(
             record.finished_at = _now()
         try:
             await asyncio.to_thread(_job_storage.save, record)
-        except Exception as save_exc:  # noqa: BLE001 - persistence is best-effort
+        except Exception as save_exc:
             logger.error(
                 "failed to persist failed dynamic parent %s: %s",
                 parent_job_id,

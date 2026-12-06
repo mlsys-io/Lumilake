@@ -355,9 +355,10 @@ def lambda_op(
     inputs: list[list[str] | Op],
     fn: Callable[..., Any],
     mode: PythonMode = PythonMode.ROW,
+    by: str | None = None,
 ) -> LambdaOp:
     return LambdaOp(
         inputs,
         fn,
-        spec=LambdaSpec(fn_name=fn.__name__, code=serialize_fn(fn), mode=mode),
+        spec=LambdaSpec(fn_name=fn.__name__, code=serialize_fn(fn), mode=mode, by=by),
     )

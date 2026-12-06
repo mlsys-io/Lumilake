@@ -1,4 +1,4 @@
-"""Runtime ops for tests, built from their serialized ``data_spec`` dicts."""
+"""Runtime ops and minimal workflow entries for tests."""
 
 from typing import Any
 
@@ -28,3 +28,23 @@ def runtime_op(
         inference_spec=inference_spec,
         **fields,
     )
+
+
+def llm_config(op_id: str) -> dict[str, Any]:
+    """A minimal chat op entry for a forward-reference test."""
+    return {
+        "id": op_id,
+        "op": "LLMChatOp",
+        "inputs": [],
+        "prompt": {"template": "x", "format_kwargs": {}},
+    }
+
+
+def sql_config(op_id: str) -> dict[str, Any]:
+    """A minimal one-row SQL retrieval entry for a forward-reference test."""
+    return {
+        "id": op_id,
+        "op": "DataRetrievalOp",
+        "inputs": [],
+        "data_spec": {"type": "lumid", "mode": "sql", "rows": "one"},
+    }

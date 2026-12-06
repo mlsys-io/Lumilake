@@ -3,9 +3,7 @@
 import textwrap
 
 import pytest
-from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig, OutputEnforcement
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
@@ -15,8 +13,10 @@ from lumilake_server.ops import (
     lambda_op,
     llm_completion,
 )
-from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.lumid_envs import set_lumid_env
+from tests.support.retrieval import retrieval_op
+from tests.support.workflows import build_runtime_graph_from_yaml
 
 
 def test_completion_op_compiles_to_string_prompt_list_without_chat_template() -> None:
@@ -64,9 +64,7 @@ def test_completion_yaml_uses_string_prompt_and_no_chat_template() -> None:
           - name: answer
             ref: Generate
         """)
-    spec = parse_yaml_payload(yaml_text)["raw_prompts"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
     [node] = [
         node for node in runtime_graph.nodes.values() if node.task_type == "inference"
     ]
@@ -130,8 +128,7 @@ def test_completion_prompt_from_list_mode_lambda_skips_message_inference() -> No
 def test_completion_prompt_from_data_retrieval_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
     stock = input_placeholder("Stock")
     retrieval = retrieval_op(
         data_spec={

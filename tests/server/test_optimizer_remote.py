@@ -5,7 +5,6 @@ import json
 import httpx
 import pytest
 import respx
-from support.worker_profiles import worker_profile
 
 from lumilake import envs as envs_mod
 from lumilake_hook import (
@@ -20,6 +19,7 @@ from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from tests.support.data_specs import runtime_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _make_graph() -> RuntimeGraph:

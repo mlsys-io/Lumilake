@@ -3,15 +3,12 @@
 import json
 import subprocess
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 from flowmesh.models.result import PythonResult
-from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
@@ -45,6 +42,11 @@ from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.retrieval import retrieval_op
+from tests.support.runtime_graphs import walk
+from tests.support.workflows import build_runtime_graph_from_yaml
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
 
@@ -54,10 +56,8 @@ def _shout(inputs: list[Any]) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
+def _job_storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
     """Point blob publishing at an in-memory store and return that store."""
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
     storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -273,9 +273,7 @@ outputs:
   - name: lowercased
     ref: "Lowercase"
 """
-    spec = parse_yaml_payload(payload)["lambda-output"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    graph = RuntimeGraphBuilder().build(compiled)
+    graph = build_runtime_graph_from_yaml(payload)
     assert len(_python_nodes(graph)) == 1
 
 
@@ -455,6 +453,7 @@ def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
 
 
 def _run_wrapper(
+    task_runtime_path: Path,
     code: str,
     plan: list[dict[str, Any]],
     inputs: dict[str, str],
@@ -465,7 +464,7 @@ def _run_wrapper(
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
     declared = fn_name or lambda_runtime.validate_source(code)
     namespace: dict[str, Any] = {}
-    runtime_mount = _materialize_task_runtime()
+    runtime_mount = str(task_runtime_path)
     exec(
         python_step.wrapper_source(
             "op-1",
@@ -483,6 +482,7 @@ def _run_wrapper(
 
 
 def _run_reshape(
+    task_runtime_path: Path,
     mode: PythonMode,
     plan: list[dict[str, Any]],
     inputs: dict[str, str],
@@ -490,7 +490,7 @@ def _run_reshape(
 ):
     """Run a generated flatten/regroup step, which never calls user code."""
     namespace: dict[str, Any] = {}
-    runtime_mount = _materialize_task_runtime()
+    runtime_mount = str(task_runtime_path)
     if mode is PythonMode.FLATTEN:
         code = python_step.flatten_source("reshape", _entries(plan), template).replace(
             python_step.TASK_RUNTIME_MOUNT, runtime_mount
@@ -501,21 +501,6 @@ def _run_reshape(
         )
     exec(code, namespace)
     return namespace["main"](inputs)
-
-
-_RUNTIME_MOUNT: dict[str, str] = {}
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _task_runtime_mount(tmp_path_factory: pytest.TempPathFactory) -> None:
-    """Write the generated task runtime once into a pytest-managed directory."""
-    path = tmp_path_factory.mktemp("lambda-runtime") / "lumilake-runtime.py"
-    path.write_bytes(python_step.runtime_blob().body)
-    _RUNTIME_MOUNT["path"] = str(path)
-
-
-def _materialize_task_runtime() -> str:
-    return _RUNTIME_MOUNT["path"]
 
 
 def test_runtime_blob_imports_where_lumilake_server_is_absent(tmp_path: Path) -> None:
@@ -543,9 +528,12 @@ def _stage(tmp_path: Path, name: str, result: dict[str, Any]) -> str:
     return str(stage)
 
 
-def test_wrapper_applies_fn_per_row_and_broadcasts(tmp_path: Path) -> None:
+def test_wrapper_applies_fn_per_row_and_broadcasts(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     llm_dir = _stage(tmp_path, "llm", {"items": [{"output": "a"}, {"output": "b"}]})
     out = _run_wrapper(
+        task_runtime_path,
         "def join(inputs):\n    return '-'.join(inputs)\n",
         [{"kind": "stage", "node": "llm"}, {"kind": "literal", "values": ["x"]}],
         {"llm": llm_dir},
@@ -557,16 +545,20 @@ def test_wrapper_applies_fn_per_row_and_broadcasts(tmp_path: Path) -> None:
     mounted = tmp_path / "values.json"
     mounted.write_text(json.dumps(["mounted"]))
     assert _run_wrapper(
+        task_runtime_path,
         "def identity(inputs):\n    return str(inputs[0])\n",
         [{"kind": "literal", "file": str(mounted)}],
         {},
     ) == {"items": [{"output": "mounted", "value": "mounted"}]}
 
 
-def test_wrapper_reads_python_and_api_upstreams(tmp_path: Path) -> None:
+def test_wrapper_reads_python_and_api_upstreams(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     py_dir = _stage(tmp_path, "py", {"value": {"items": [{"output": "p"}]}})
     api_dir = _stage(tmp_path, "api", {"text": "t"})
     out = _run_wrapper(
+        task_runtime_path,
         "lambda inputs: inputs[0] + inputs[1]",
         [{"kind": "stage", "node": "py"}, {"kind": "stage", "node": "api"}],
         {"py": py_dir, "api": api_dir},
@@ -574,7 +566,9 @@ def test_wrapper_reads_python_and_api_upstreams(tmp_path: Path) -> None:
     assert out == {"items": [{"output": "pt", "value": "pt"}]}
 
 
-def test_wrapper_flattens_rowwise_llm_grouped_item(tmp_path: Path) -> None:
+def test_wrapper_flattens_rowwise_llm_grouped_item(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # A rowwise LLM upstream groups its per-row outputs back into one item
     # (FlowMesh ``_populate_table``); the ``flatten`` plan flag must expand it
     # back to one value per row so a list-mode Lambda sees N values, not one.
@@ -584,6 +578,7 @@ def test_wrapper_flattens_rowwise_llm_grouped_item(tmp_path: Path) -> None:
         {"items": [{"output": ["r0", "r1", "r2"]}]},
     )
     out = _run_wrapper(
+        task_runtime_path,
         "lambda inputs: inputs[0]",
         [{"kind": "stage", "node": "llm", "flatten": True}],
         {"llm": llm_dir},
@@ -592,7 +587,9 @@ def test_wrapper_flattens_rowwise_llm_grouped_item(tmp_path: Path) -> None:
     assert out == {"items": [{"output": "r0"}, {"output": "r1"}, {"output": "r2"}]}
 
 
-def test_wrapper_flattens_api_rowwise_llm_rows_list_mode(tmp_path: Path) -> None:
+def test_wrapper_flattens_api_rowwise_llm_rows_list_mode(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # An API rowwise LLM fans out over ``items.rows`` (one completion per row)
     # instead of the grouped ``items.output`` list a local rowwise LLM emits.
     # The ``flatten`` plan flag must expand each row's completion to one value
@@ -622,6 +619,7 @@ def test_wrapper_flattens_api_rowwise_llm_rows_list_mode(tmp_path: Path) -> None
         },
     )
     out = _run_wrapper(
+        task_runtime_path,
         "lambda inputs: inputs[0]",
         [{"kind": "stage", "node": "llm", "flatten": True}],
         {"llm": llm_dir},
@@ -630,7 +628,9 @@ def test_wrapper_flattens_api_rowwise_llm_rows_list_mode(tmp_path: Path) -> None
     assert out == {"items": [{"output": "r0"}, {"output": "r1"}, {"output": "r2"}]}
 
 
-def test_wrapper_flattens_api_rowwise_llm_rows_standalone(tmp_path: Path) -> None:
+def test_wrapper_flattens_api_rowwise_llm_rows_standalone(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # A standalone (row-mode) Lambda over an API rowwise LLM must also expand
     # ``items.rows`` to one completion per row, not hand the Lambda a single
     # serialized outer dict.
@@ -655,6 +655,7 @@ def test_wrapper_flattens_api_rowwise_llm_rows_standalone(tmp_path: Path) -> Non
         },
     )
     out = _run_wrapper(
+        task_runtime_path,
         "lambda inputs: inputs[0]",
         [{"kind": "stage", "node": "llm", "flatten": True}],
         {"llm": llm_dir},
@@ -665,7 +666,9 @@ def test_wrapper_flattens_api_rowwise_llm_rows_standalone(tmp_path: Path) -> Non
     }
 
 
-def test_wrapper_flatten_keeps_a_list_value_as_one_value(tmp_path: Path) -> None:
+def test_wrapper_flatten_keeps_a_list_value_as_one_value(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # A per-row value that is itself a list must stay one value per row, not be
     # expanded further. The grouped item carries one list per row.
     llm_dir = _stage(
@@ -674,6 +677,7 @@ def test_wrapper_flatten_keeps_a_list_value_as_one_value(tmp_path: Path) -> None
         {"items": [{"output": [["a", "b"], ["c", "d"]]}]},
     )
     out = _run_wrapper(
+        task_runtime_path,
         "lambda inputs: inputs[0]",
         [{"kind": "stage", "node": "llm", "flatten": True}],
         {"llm": llm_dir},
@@ -682,7 +686,9 @@ def test_wrapper_flatten_keeps_a_list_value_as_one_value(tmp_path: Path) -> None
     assert out == {"items": [{"output": ["a", "b"]}, {"output": ["c", "d"]}]}
 
 
-def test_wrapper_flatten_multiple_grouped_items(tmp_path: Path) -> None:
+def test_wrapper_flatten_multiple_grouped_items(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # Several FlowMesh tables/slices each group their per-row outputs into one
     # item; flattening must expand every item, not just the first.
     llm_dir = _stage(
@@ -696,6 +702,7 @@ def test_wrapper_flatten_multiple_grouped_items(tmp_path: Path) -> None:
         },
     )
     out = _run_wrapper(
+        task_runtime_path,
         "lambda inputs: inputs[0]",
         [{"kind": "stage", "node": "llm", "flatten": True}],
         {"llm": llm_dir},
@@ -711,7 +718,9 @@ def test_wrapper_flatten_multiple_grouped_items(tmp_path: Path) -> None:
     }
 
 
-def test_wrapper_list_mode_reads_retrieval_stage(tmp_path: Path) -> None:
+def test_wrapper_list_mode_reads_retrieval_stage(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     ret_dir = _stage(
         tmp_path,
         "ret",
@@ -723,6 +732,7 @@ def test_wrapper_list_mode_reads_retrieval_stage(tmp_path: Path) -> None:
         },
     )
     out = _run_wrapper(
+        task_runtime_path,
         "lambda inputs: [v[0]['title'] for v in inputs[0]]",
         [{"kind": "stage", "node": "ret"}],
         {"ret": ret_dir},
@@ -732,9 +742,12 @@ def test_wrapper_list_mode_reads_retrieval_stage(tmp_path: Path) -> None:
     assert out == {"items": [{"output": "t0"}, {"output": "t1"}]}
 
 
-def test_wrapper_rejects_misaligned_rows(tmp_path: Path) -> None:
+def test_wrapper_rejects_misaligned_rows(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     with pytest.raises(ValueError, match="expected 1 or 3"):
         _run_wrapper(
+            task_runtime_path,
             "lambda inputs: inputs[0]",
             [
                 {"kind": "literal", "values": ["a", "b", "c"]},
@@ -744,25 +757,31 @@ def test_wrapper_rejects_misaligned_rows(tmp_path: Path) -> None:
         )
 
 
-def test_wrapper_calls_the_declared_function_or_rejects_the_mismatch() -> None:
+def test_wrapper_calls_the_declared_function_or_rejects_the_mismatch(
+    task_runtime_path: Path,
+) -> None:
     code = "def a(inputs):\n    return 'a'\n"
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": ["x"]}]
-    assert _run_wrapper(code, plan, {}, fn_name="a") == {
+    assert _run_wrapper(task_runtime_path, code, plan, {}, fn_name="a") == {
         "items": [{"output": "a", "value": "a"}]
     }
     with pytest.raises(ValueError, match="no top-level function named 'b'"):
-        _run_wrapper(code, plan, {}, fn_name="b")
+        _run_wrapper(task_runtime_path, code, plan, {}, fn_name="b")
 
 
-def test_wrapper_whole_column_modes_decode_each_element() -> None:
+def test_wrapper_whole_column_modes_decode_each_element(
+    task_runtime_path: Path,
+) -> None:
     item = {"table": {"df": '{"k": {"0": 1}}'}}
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": [json.dumps(item)]}]
     for mode in (PythonMode.LIST, PythonMode.ALIGNED):
-        out = _run_wrapper("lambda c: c[0][0]", plan, {}, mode=mode)
+        out = _run_wrapper(task_runtime_path, "lambda c: c[0][0]", plan, {}, mode=mode)
         assert out == {"items": [{"output": {"k": 1}}]}
 
 
-def test_wrapper_whole_column_modes_pass_each_row_decoded() -> None:
+def test_wrapper_whole_column_modes_pass_each_row_decoded(
+    task_runtime_path: Path,
+) -> None:
     # A whole-column function receives its JSON rows already decoded, so one
     # group per row comes back as a list of lists under either mode.
     code = "def rows(columns):\n    return columns[0]\n"
@@ -770,11 +789,13 @@ def test_wrapper_whole_column_modes_pass_each_row_decoded() -> None:
         {"kind": "literal", "values": [json.dumps(["a", "b"]), json.dumps(["c"])]}
     ]
     for mode in (PythonMode.LIST, PythonMode.ALIGNED):
-        out = _run_wrapper(code, plan, {}, fn_name="rows", mode=mode)
+        out = _run_wrapper(task_runtime_path, code, plan, {}, fn_name="rows", mode=mode)
         assert out == {"items": [{"output": ["a", "b"]}, {"output": ["c"]}]}
 
 
-def test_wrapper_aligned_mode_rejects_wrong_length(tmp_path: Path) -> None:
+def test_wrapper_aligned_mode_rejects_wrong_length(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # An aligned lambda that returns a different number of values than there are
     # rows is rejected by the wrapper.
     code = "def bad(columns):\n    return [columns[0][0]]\n"
@@ -782,29 +803,43 @@ def test_wrapper_aligned_mode_rejects_wrong_length(tmp_path: Path) -> None:
     with pytest.raises(
         ValueError, match="aligned lambda 'op-1' returned 1 values for 3 rows"
     ):
-        _run_wrapper(code, plan, {}, fn_name="bad", mode=PythonMode.ALIGNED)
+        _run_wrapper(
+            task_runtime_path, code, plan, {}, fn_name="bad", mode=PythonMode.ALIGNED
+        )
 
 
-def test_wrapper_aligned_mode_rejects_unequal_columns(tmp_path: Path) -> None:
+def test_wrapper_aligned_mode_rejects_unequal_columns(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     code = "def f(columns):\n    return columns[0]\n"
     plan: list[dict[str, Any]] = [
         {"kind": "literal", "values": ["a", "b", "c"]},
         {"kind": "literal", "values": ["x", "y"]},
     ]
     with pytest.raises(ValueError, match="expected 1 or 3"):
-        _run_wrapper(code, plan, {}, fn_name="f", mode=PythonMode.ALIGNED)
+        _run_wrapper(
+            task_runtime_path, code, plan, {}, fn_name="f", mode=PythonMode.ALIGNED
+        )
 
 
-def test_wrapper_treats_fn_name_as_a_label_for_a_lambda() -> None:
+def test_wrapper_treats_fn_name_as_a_label_for_a_lambda(
+    task_runtime_path: Path,
+) -> None:
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": ["x"]}]
-    out = _run_wrapper("lambda inputs: inputs[0]", plan, {}, fn_name="anything")
+    out = _run_wrapper(
+        task_runtime_path, "lambda inputs: inputs[0]", plan, {}, fn_name="anything"
+    )
     assert out == {"items": [{"output": "x", "value": "x"}]}
 
 
-def test_wrapper_expand_mode_emits_one_item_per_element_and_drops_empty() -> None:
+def test_wrapper_expand_mode_emits_one_item_per_element_and_drops_empty(
+    task_runtime_path: Path,
+) -> None:
     code = "def split(row):\n    return [k for k in row[0].split(',') if k]\n"
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": ["a,b", "", "c"]}]
-    out = _run_wrapper(code, plan, {}, fn_name="split", mode=PythonMode.EXPAND)
+    out = _run_wrapper(
+        task_runtime_path, code, plan, {}, fn_name="split", mode=PythonMode.EXPAND
+    )
     assert out == {
         "items": [
             {"output": "a", "parent": 0, "child": 0},
@@ -814,12 +849,22 @@ def test_wrapper_expand_mode_emits_one_item_per_element_and_drops_empty() -> Non
     }
 
 
-def test_wrapper_reduce_mode_groups_rows_in_first_appearance_order() -> None:
+def test_wrapper_reduce_mode_groups_rows_in_first_appearance_order(
+    task_runtime_path: Path,
+) -> None:
     code = "def best(rows):\n    return sorted(rows, key=lambda r: -r[0]['s'])[:2]\n"
     pairs = (("p1", 5), ("p2", 9), ("p1", 7), (1, 2), ("1", 3), ("p1", 1))
     rows = [json.dumps({"id": i, "s": s}) for i, s in pairs]
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": rows}]
-    out = _run_wrapper(code, plan, {}, fn_name="best", mode=PythonMode.REDUCE, by="id")
+    out = _run_wrapper(
+        task_runtime_path,
+        code,
+        plan,
+        {},
+        fn_name="best",
+        mode=PythonMode.REDUCE,
+        by="id",
+    )
     scores = [[row[0]["s"] for row in item["output"]] for item in out["items"]]
     assert scores == [[7, 5], [9], [2], [3]]
 
@@ -843,18 +888,30 @@ _DF_ROWS = [
     ],
 )
 def test_wrapper_expand_mode_decodes_only_a_serialized_table(
-    value: dict[str, Any], expected: list[dict[str, Any]]
+    task_runtime_path: Path, value: dict[str, Any], expected: list[dict[str, Any]]
 ) -> None:
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": [json.dumps(value)]}]
     code = "def rows(r):\n    return r[0] if isinstance(r[0], list) else [r[0]]\n"
-    out = _run_wrapper(code, plan, {}, fn_name="rows", mode=PythonMode.EXPAND)
+    out = _run_wrapper(
+        task_runtime_path, code, plan, {}, fn_name="rows", mode=PythonMode.EXPAND
+    )
     assert out == {"items": expected}
 
 
-def test_wrapper_reduce_mode_names_the_row_missing_its_by_path() -> None:
+def test_wrapper_reduce_mode_names_the_row_missing_its_by_path(
+    task_runtime_path: Path,
+) -> None:
     plan: list[dict[str, Any]] = [{"kind": "literal", "values": ['{"x": 1}']}]
     with pytest.raises(ValueError, match="group row 0 by 'patient_id'"):
-        _run_wrapper("lambda rows: 0", plan, {}, "f", PythonMode.REDUCE, "patient_id")
+        _run_wrapper(
+            task_runtime_path,
+            "lambda rows: 0",
+            plan,
+            {},
+            "f",
+            PythonMode.REDUCE,
+            "patient_id",
+        )
 
 
 @pytest.mark.parametrize(
@@ -877,9 +934,9 @@ outputs: [{{name: out, ref: Group}}]
         parse_yaml_payload(payload)
 
 
-def test_wrapper_requires_a_function() -> None:
+def test_wrapper_requires_a_function(task_runtime_path: Path) -> None:
     with pytest.raises(ValueError, match="no top-level function named 'a'"):
-        _run_wrapper("X = 1\n", [], {}, fn_name="a")
+        _run_wrapper(task_runtime_path, "X = 1\n", [], {}, fn_name="a")
 
 
 _PLAN_X: list[dict[str, Any]] = [{"kind": "literal", "values": ["x"]}]
@@ -906,35 +963,51 @@ _PLAN_X: list[dict[str, Any]] = [{"kind": "literal", "values": ["x"]}]
         ),
     ],
 )
-def test_wrapper_runs_stdlib_imports_and_a_preamble(code: str, output: str) -> None:
-    out = _run_wrapper(code, _PLAN_X, {}, fn_name="main")
+def test_wrapper_runs_stdlib_imports_and_a_preamble(
+    task_runtime_path: Path, code: str, output: str
+) -> None:
+    out = _run_wrapper(task_runtime_path, code, _PLAN_X, {}, fn_name="main")
     # ``output`` is the textified result; ``value`` carries the raw value.
     assert out["items"][0]["output"] == output
     assert out["items"][0]["value"] == (float(output) if output == "4.0" else output)
 
 
-def test_wrapper_keeps_the_restricted_namespace() -> None:
+def test_wrapper_keeps_the_restricted_namespace(task_runtime_path: Path) -> None:
     out = _run_wrapper(
+        task_runtime_path,
         "def f(inputs):\n    return json.dumps([math.floor(2.5), len(inputs)])",
         [{"kind": "literal", "values": ["x"]}],
         {},
     )
     assert out == {"items": [{"output": "[2, 1]", "value": "[2, 1]"}]}
     with pytest.raises(ValueError, match="'open'.*does not provide"):
-        _run_wrapper("def f(inputs):\n    return open('/etc/passwd').read()", [], {})
+        _run_wrapper(
+            task_runtime_path,
+            "def f(inputs):\n    return open('/etc/passwd').read()",
+            [],
+            {},
+        )
 
 
-def test_wrapper_allows_importing_any_module_the_container_image_provides() -> None:
+def test_wrapper_allows_importing_any_module_the_container_image_provides(
+    task_runtime_path: Path,
+) -> None:
     # The container is the isolation boundary for a standalone task: any module
     # the image provides may be imported, so __import__ is not restricted.
     out = _run_wrapper(
-        "def f(inputs):\n    import requests\n    return requests.__name__", [], {}
+        task_runtime_path,
+        "def f(inputs):\n    import requests\n    return requests.__name__",
+        [],
+        {},
     )
     assert out == {"items": [{"output": "requests", "value": "requests"}]}
 
 
-def test_wrapper_imports_numpy_and_pandas_only_when_named() -> None:
+def test_wrapper_imports_numpy_and_pandas_only_when_named(
+    task_runtime_path: Path,
+) -> None:
     out = _run_wrapper(
+        task_runtime_path,
         "def f(inputs):\n    return str(np.array([1, 2]).sum() + len(pd.Series([1])))",
         [],
         {},
@@ -977,7 +1050,7 @@ def test_prefixed_python_step_mounts_the_prefixed_stage() -> None:
     assert fm["spec"]["data"]["plan"][0]["node"] == llm_id
 
 
-def test_python_step_carries_the_declared_fn_name() -> None:
+def test_python_step_carries_the_declared_fn_name(task_runtime_path: Path) -> None:
     def shout(inputs: tuple[str | list[Message], ...]) -> str:
         return str(inputs[0]).upper()
 
@@ -989,7 +1062,7 @@ def test_python_step_carries_the_declared_fn_name() -> None:
     assert node.data_spec.model_dump(exclude_none=True)["fn_name"] == "shout"
     code = _spec(node)["code"]
     namespace: dict[str, Any] = {}
-    runtime_mount = _materialize_task_runtime()
+    runtime_mount = str(task_runtime_path)
     code = code.replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount)
     exec(code, namespace)
     assert namespace["main"]({}) == {"items": [{"output": "NVDA", "value": "NVDA"}]}
@@ -1146,7 +1219,7 @@ def test_python_step_passes_cache_through_when_set_and_omits_it_when_not() -> No
 
 @pytest.mark.asyncio
 async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
-    _lumid_envs: InMemoryJobStorage,
+    _job_storage: InMemoryJobStorage,
 ) -> None:
     shared = ["x" * 2000]
     graph = RuntimeGraphBuilder().build(
@@ -1167,7 +1240,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     )
 
     runtime_key = python_step.runtime_blob().key
-    (literal_key,) = [key for key in _lumid_envs._blobs if key != runtime_key]
+    (literal_key,) = [key for key in _job_storage._blobs if key != runtime_key]
     specs = [node["spec"] for node in spec["spec"]["graph"]["nodes"]]
     mounted = [blob["mountPath"] for blob in specs[0]["blobs"]]
     assert mounted == [
@@ -1317,12 +1390,18 @@ def _flatten_inputs(
     return {"news": news, "art": art}
 
 
-def test_flatten_renders_one_prompt_per_image_row_major(tmp_path: Path) -> None:
+def test_flatten_renders_one_prompt_per_image_row_major(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # sizes (2, 0, 3): symbol 0 has 2 images, symbol 1 none, symbol 2 has 3.
     titles = [["t0", "t1"], [], ["t2", "t3", "t4"]]
     inputs = _flatten_inputs(tmp_path, [2, 0, 3], titles)
     out = _run_reshape(
-        PythonMode.FLATTEN, _flatten_plan(), inputs, template="{symbol}: {title}"
+        task_runtime_path,
+        PythonMode.FLATTEN,
+        _flatten_plan(),
+        inputs,
+        template="{symbol}: {title}",
     )
     items = out["items"]
     assert len(items) == 5
@@ -1334,18 +1413,26 @@ def test_flatten_renders_one_prompt_per_image_row_major(tmp_path: Path) -> None:
     assert items[4]["output"] == "CCC: t4"
 
 
-def test_flatten_renders_one_prompt_per_image_middle_empty(tmp_path: Path) -> None:
+def test_flatten_renders_one_prompt_per_image_middle_empty(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     titles = [["t0", "t1"], ["t2", "t3", "t4"], []]
     inputs = _flatten_inputs(tmp_path, [2, 3, 0], titles)
     out = _run_reshape(
-        PythonMode.FLATTEN, _flatten_plan(), inputs, template="{symbol}: {title}"
+        task_runtime_path,
+        PythonMode.FLATTEN,
+        _flatten_plan(),
+        inputs,
+        template="{symbol}: {title}",
     )
     items = out["items"]
     assert len(items) == 5
     assert [i["row"] for i in items] == [0, 0, 1, 1, 1]
 
 
-def test_flatten_rejects_group_size_mismatch(tmp_path: Path) -> None:
+def test_flatten_rejects_group_size_mismatch(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # 3 symbols; row 0 has 4 news titles but only 3 art keys -> grouped size mismatch.
     news = _sql_stage(
         tmp_path,
@@ -1359,19 +1446,21 @@ def test_flatten_rejects_group_size_mismatch(tmp_path: Path) -> None:
     art = _s3_stage(tmp_path, "art", [["k0", "k1", "k2"], ["k3"], ["k4"]])
     inputs = {"news": news, "art": art}
     with pytest.raises(ValueError, match="row 0 has 4 values; expected 3"):
-        _run_reshape(PythonMode.FLATTEN, _flatten_plan(), inputs)
+        _run_reshape(task_runtime_path, PythonMode.FLATTEN, _flatten_plan(), inputs)
 
 
-def test_flatten_rejects_missing_key(tmp_path: Path) -> None:
+def test_flatten_rejects_missing_key(task_runtime_path: Path, tmp_path: Path) -> None:
     news = _sql_stage(tmp_path, "news", [{"title": {"0": "t0", "1": "t1"}}])
     # art item carries no "keys" key -> _walk_path raises naming node and path.
     art = _stage(tmp_path, "art", {"items": [{"nokeys": []}]})
     inputs = {"news": news, "art": art}
     with pytest.raises(ValueError, match="missing 'keys'"):
-        _run_reshape(PythonMode.FLATTEN, _flatten_plan(), inputs)
+        _run_reshape(task_runtime_path, PythonMode.FLATTEN, _flatten_plan(), inputs)
 
 
-def test_flatten_checks_grouped_columns_against_image_counts(tmp_path: Path) -> None:
+def test_flatten_checks_grouped_columns_against_image_counts(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # The image column (first) has groups [2, 1]; the title column has [2, 2],
     # so row 1's title count (2) mismatches the image count (1).
     news = _sql_stage(
@@ -1401,10 +1490,11 @@ def test_flatten_checks_grouped_columns_against_image_counts(tmp_path: Path) -> 
     ]
     inputs = {"news": news, "art": art}
     with pytest.raises(ValueError, match="row 1 has 2 values; expected 1"):
-        _run_reshape(PythonMode.FLATTEN, plan, inputs)
+        _run_reshape(task_runtime_path, PythonMode.FLATTEN, plan, inputs)
 
 
 def test_flatten_with_only_literal_symbol_emits_prompts_without_image_text(
+    task_runtime_path: Path,
     tmp_path: Path,
 ) -> None:
     # Images [2, 1] and only a literal symbol column: 3 prompts, rows [0,0,1],
@@ -1425,7 +1515,9 @@ def test_flatten_with_only_literal_symbol_emits_prompts_without_image_text(
             "grouped": False,
         },
     ]
-    out = _run_reshape(PythonMode.FLATTEN, plan, {"art": art}, template="{symbol}")
+    out = _run_reshape(
+        task_runtime_path, PythonMode.FLATTEN, plan, {"art": art}, template="{symbol}"
+    )
     items = out["items"]
     assert len(items) == 3
     assert [i["row"] for i in items] == [0, 0, 1]
@@ -1435,7 +1527,9 @@ def test_flatten_with_only_literal_symbol_emits_prompts_without_image_text(
     assert all("k0" not in i["output"] and "k1" not in i["output"] for i in items)
 
 
-def test_regroup_groups_outputs_back_per_symbol(tmp_path: Path) -> None:
+def test_regroup_groups_outputs_back_per_symbol(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # flatten produced 5 prompts with rows [0,0,2,2,2]; regroup must give 3 groups.
     infer = _stage(
         tmp_path,
@@ -1478,7 +1572,10 @@ def test_regroup_groups_outputs_back_per_symbol(tmp_path: Path) -> None:
         {"kind": "stage", "node": "news", "path": "table.title", "grouped": True},
     ]
     out = _run_reshape(
-        PythonMode.REGROUP, plan, {"infer": infer, "flatten": flatten, "news": news}
+        task_runtime_path,
+        PythonMode.REGROUP,
+        plan,
+        {"infer": infer, "flatten": flatten, "news": news},
     )
     assert out == {
         "items": [
@@ -1489,7 +1586,9 @@ def test_regroup_groups_outputs_back_per_symbol(tmp_path: Path) -> None:
     }
 
 
-def test_regroup_rejects_row_out_of_range(tmp_path: Path) -> None:
+def test_regroup_rejects_row_out_of_range(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     infer = _stage(tmp_path, "infer", {"items": [{"output": "o0"}]})
     flatten = _stage(tmp_path, "flatten", {"items": [{"output": "p", "row": 5}]})
     news = _sql_stage(
@@ -1504,13 +1603,16 @@ def test_regroup_rejects_row_out_of_range(tmp_path: Path) -> None:
     ]
     with pytest.raises(ValueError, match="row 5 out of range for 3 symbols"):
         _run_reshape(
+            task_runtime_path,
             PythonMode.REGROUP,
             plan,
             {"infer": infer, "flatten": flatten, "news": news},
         )
 
 
-def test_regroup_rejects_output_count_mismatch(tmp_path: Path) -> None:
+def test_regroup_rejects_output_count_mismatch(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     infer = _stage(tmp_path, "infer", {"items": [{"output": "o0"}]})
     flatten = _stage(
         tmp_path,
@@ -1525,22 +1627,11 @@ def test_regroup_rejects_output_count_mismatch(tmp_path: Path) -> None:
     ]
     with pytest.raises(ValueError, match="1 outputs but 2 rows"):
         _run_reshape(
+            task_runtime_path,
             PythonMode.REGROUP,
             plan,
             {"infer": infer, "flatten": flatten, "news": news},
         )
-
-
-def _walk(value: Any, parts: Sequence[str | int]) -> Any:
-    for idx, part in enumerate(parts):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        elif isinstance(value, list):
-            rest = parts[idx:]
-            return [_walk(v, rest) for v in value]
-        else:
-            raise KeyError(part)
-    return value
 
 
 def test_retrieval_param_paths_resolve_against_python_result() -> None:
@@ -1576,7 +1667,7 @@ def test_retrieval_param_paths_resolve_against_python_result() -> None:
     # The whole-item read maps to the python step's textified output.
     assert whole["path"] == "value.items.output"
     result = {"value": {"items": [{"output": "NVDA", "value": {"field": "x"}}]}}
-    assert _walk(result, DotPath(whole["path"]).parts) == ["NVDA"]
+    assert walk(result, DotPath(whole["path"]).parts) == ["NVDA"]
 
 
 def _flowmesh_walk(value: Any, expr: str) -> Any:
@@ -1599,12 +1690,15 @@ def _flowmesh_walk(value: Any, expr: str) -> Any:
     return value
 
 
-def test_row_wrapper_field_path_resolves_without_json_decode(tmp_path: Path) -> None:
+def test_row_wrapper_field_path_resolves_without_json_decode(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     # A row-mode LambdaOp whose result is a dict must expose the raw value so a
     # prompt field ref can read a field of it. FlowMesh's graph-template walker
     # never JSON-decodes strings, so the step must emit the raw value under its
     # own key (``value``) rather than only the textified ``output``.
     out = _run_wrapper(
+        task_runtime_path,
         "def q(row):\n    return {'question': 'what?'}\n",
         [{"kind": "literal", "values": ["x"]}],
         {},

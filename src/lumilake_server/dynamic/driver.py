@@ -44,13 +44,13 @@ from lumilake_server.runtime.runtime_manager import (
 from lumilake_server.schemas.io import IOLocation, S3Location
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
-_OBSERVATION_TEMPLATE_FILE = Path(__file__).with_name("observation_template.py")
+_OBSERVATION_TEMPLATE_FILE = Path(__file__).with_name("observation_template.py.tpl")
 
 
 def observation_lambda(*, preview_width: int = 900) -> str:
     """Load the observation LambdaOp source for ``preview_width`` chars.
 
-    Reads the standalone ``observation_template.py`` and substitutes the
+    Reads the standalone ``observation_template.py.tpl`` and substitutes the
     preview character budget into its ``{width}`` placeholder.
     """
     source = _OBSERVATION_TEMPLATE_FILE.read_text()
@@ -960,7 +960,7 @@ def compute_observation(leaf_outputs: dict[str, list[str]], preview_width: int) 
     """Compute the round observation string from the archived leaf outputs."""
     source = observation_lambda(preview_width=preview_width)
     namespace: dict[str, Any] = {"json": json}
-    exec(source, namespace)  # noqa: S102 - server-authored template
+    exec(source, namespace)
     observe = namespace["observe"]
     per_leaf: list[Any] = [leaf_outputs[leaf_id] for leaf_id in sorted(leaf_outputs)]
     return observe(per_leaf)

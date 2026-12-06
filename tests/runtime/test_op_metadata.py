@@ -1,9 +1,7 @@
 """The metadata an op declares matches the nodes its lowering emits."""
 
 import pytest
-from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
@@ -17,14 +15,11 @@ from lumilake_server.ops import (
     llm_chat,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.retrieval import retrieval_op
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
 def _build(op, task_type_override=None):
