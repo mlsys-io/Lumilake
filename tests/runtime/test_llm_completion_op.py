@@ -178,7 +178,10 @@ def test_completion_refuses_output_enforcement_naming_the_op() -> None:
     """The refusal names the op and the setting."""
     with pytest.raises(
         ValueError,
-        match="LLMCompletionOp does not support config.output_enforcement",
+        match=(
+            "LLMCompletionOp does not support config.output_enforcement; use it only on"
+            " LLMChatOp."
+        ),
     ):
         llm_completion(
             prompt=["raw"],

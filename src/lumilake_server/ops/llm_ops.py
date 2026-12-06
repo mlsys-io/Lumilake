@@ -52,9 +52,6 @@ class LLMSpec(BaseModel):
     config: GenerationConfig
     cacheable: bool = False
 
-    validates_output: ClassVar[bool] = False
-    op_name: ClassVar[str] = "LLMOp"
-
     @property
     def column_tables(self) -> list[ColumnTable]:
         """The node-column tables this spec declares, for input wiring."""
@@ -64,15 +61,6 @@ class LLMSpec(BaseModel):
     def reads_whole_conversations(self) -> bool:
         """Whether the spec reads each row's whole conversation from a column."""
         return False
-
-    @model_validator(mode="after")
-    def _no_output_enforcement(self) -> Self:
-        """Only a text chat op validates its output, so only it takes the block."""
-        if self.config.output_enforcement is not None and not self.validates_output:
-            raise ValueError(
-                f"{self.op_name} does not support config.output_enforcement."
-            )
-        return self
 
 
 class RowwiseChatSpec(LLMSpec):
@@ -92,9 +80,6 @@ class RowwiseChatSpec(LLMSpec):
 class LLMChatSpec(RowwiseChatSpec):
     """A text chat's declared settings."""
 
-    validates_output: ClassVar[bool] = True
-    op_name: ClassVar[str] = "LLMChatOp"
-
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
     aggregate_table: ColumnTable | None = None
     rowwise_messages: RowwiseMessages | None = None
@@ -107,13 +92,14 @@ class LLMChatSpec(RowwiseChatSpec):
         """A null seed path reads the producer's whole output."""
         if not isinstance(value, dict):
             return value
-        try:
-            seed = NodeRead(node=value["node"], path=value.get("path") or "")
-        except KeyError as exc:
-            raise ValueError("needs a node") from exc
-        if not seed.node.strip():
+        return {"node": value.get("node"), "path": value.get("path") or ""}
+
+    @field_validator("rowwise_seed")
+    @classmethod
+    def _seed_names_a_node(cls, value: NodeRead | None) -> NodeRead | None:
+        if value is not None and not value.node.strip():
             raise ValueError("node must be a non-empty string")
-        return seed
+        return value
 
     @model_validator(mode="after")
     def _seed_fits_a_rowwise_chat(self) -> Self:
@@ -152,8 +138,6 @@ class LLMChatSpec(RowwiseChatSpec):
 class LLMCompletionSpec(LLMSpec):
     """A completion op's declared settings."""
 
-    op_name: ClassVar[str] = "LLMCompletionOp"
-
     @model_validator(mode="after")
     def _local_only(self) -> Self:
         """Completion renders raw prompts, so it takes no API or chat template."""
@@ -170,8 +154,6 @@ class LLMCompletionSpec(LLMSpec):
 class LLMVisionSpec(RowwiseChatSpec):
     """A vision chat's declared settings."""
 
-    op_name: ClassVar[str] = "LLMVisionOp"
-
     image_source: str
     image_path: str = "images"
 
@@ -185,8 +167,6 @@ class LLMVisionSpec(RowwiseChatSpec):
 
 class ImageGenerationSpec(LLMSpec):
     """An image generation op's declared settings."""
-
-    op_name: ClassVar[str] = "ImageGenerationOp"
 
 
 def _refuse_fields_beside_rowwise_messages(
@@ -225,10 +205,16 @@ def _decodes_by_sampling(config: GenerationConfig) -> bool:
 
 class LLMOp(Op):
     spec: LLMSpec
+    validates_output: ClassVar[bool] = False
 
     def __init__(self, inputs: list[Op] | None, spec: LLMSpec) -> None:
         super().__init__(inputs)
         self.spec = spec
+        if spec.config.output_enforcement is not None and not self.validates_output:
+            raise ValueError(
+                f"{type(self).__name__} does not support config.output_enforcement;"
+                " use it only on LLMChatOp."
+            )
 
     def _serialize(self) -> dict[str, Any]:
         raise NotImplementedError()
@@ -271,6 +257,7 @@ class RowwiseChatOp(LLMOp):
 @Op.registry.register("LLMChatOp")
 class LLMChatOp(RowwiseChatOp):
     spec: LLMChatSpec
+    validates_output: ClassVar[bool] = True
 
     @property
     def samples(self) -> bool:

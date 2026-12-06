@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, ClassVar, Self
+from typing import Any, Self
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops.data_ops import DataOp, DataSpec
@@ -10,8 +10,6 @@ from lumilake_server.ops.spec_validation import validate_fields
 
 class EmbeddingSpec(LLMSpec):
     """An embedding op's declared settings."""
-
-    op_name: ClassVar[str] = "EmbeddingOp"
 
 
 @dataclass(frozen=True)
