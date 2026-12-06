@@ -40,7 +40,6 @@ from lumilake_server.ops.llm_ops import (
     ImageGenerationOp,
     LLMChatOp,
     LLMCompletionOp,
-    LLMVisionOp,
     RowwiseChatOp,
 )
 from lumilake_server.ops.util_ops import RowLambdaFn, SubmittedFunction
@@ -88,7 +87,6 @@ def _emits_one_seed_per_row(op: Op) -> bool:
     return (
         isinstance(op, LLMChatOp)
         and op.spec.structural_outputs is not None
-        and not isinstance(op, LLMVisionOp)
         and emits_one_item_per_row(op)
     )
 
@@ -155,7 +153,7 @@ class _LLMBuilder(_EmbeddingBuilder):
 
     def _api_prior_prompt(
         self,
-        op: LLMChatOp,
+        op: RowwiseChatOp,
         inputs_dict: dict[str, list[str]],
     ) -> list[str] | None:
         """Resolve an API-backed op's user message to a literal prior prompt
@@ -333,7 +331,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 source_op=llm_op,
             )
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.spec.rowwise_template:
+        if isinstance(llm_op, RowwiseChatOp) and llm_op.spec.rowwise_template:
             rowwise_spec, row_dependencies = self._rowwise_data_spec(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -342,15 +340,16 @@ class _LLMBuilder(_EmbeddingBuilder):
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
             )
-            self._attach_rowwise_seed(
-                rowwise_spec,
-                llm_op_id=llm_op_id,
-                llm_op=llm_op,
-                dependencies=row_dependencies,
-                graph_dict=graph_dict,
-                inputs_dict=inputs_dict,
-                visited_node_ids=visited_node_ids,
-            )
+            if isinstance(llm_op, LLMChatOp):
+                self._attach_rowwise_seed(
+                    rowwise_spec,
+                    llm_op_id=llm_op_id,
+                    llm_op=llm_op,
+                    dependencies=row_dependencies,
+                    graph_dict=graph_dict,
+                    inputs_dict=inputs_dict,
+                    visited_node_ids=visited_node_ids,
+                )
             return self._create_runtime_op(
                 name=llm_op_id,
                 task_type=task_type,
@@ -363,7 +362,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
                 condition=self._row_condition(
-                    llm_op.spec.condition,
+                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
                     output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                     graph_dict,
                     inputs_dict,
@@ -395,7 +394,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 dependencies=aggregate_dependencies if aggregate_dependencies else None,
                 output_spec=output_spec,
                 condition=self._row_condition(
-                    llm_op.spec.condition,
+                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
                     output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                     graph_dict,
                     inputs_dict,
@@ -477,7 +476,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         dsl_to_runtime: dict[str, list[str]] | None = None,
     ) -> list[RuntimeOp]:
         """Dispatch an API LLM op to its row-wise, aggregate or plain builder."""
-        if isinstance(llm_op, LLMChatOp) and llm_op.spec.rowwise_template:
+        if isinstance(llm_op, RowwiseChatOp) and llm_op.spec.rowwise_template:
             return self._build_api_rowwise_op(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -617,7 +616,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         self,
         *,
         llm_op_id: str,
-        llm_op: LLMChatOp,
+        llm_op: RowwiseChatOp,
         upstream_llm_ids: list[str],
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
@@ -865,7 +864,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         self,
         *,
         llm_op_id: str,
-        llm_op: LLMChatOp,
+        llm_op: RowwiseChatOp,
         api_config: ApiConfig,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
@@ -1043,7 +1042,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                                     " would silently drop every row but the first."
                                 )
                             ancestor_row_counts[op.id] = row_count
-                    if isinstance(op, LLMChatOp) and op.spec.return_history:
+                    if isinstance(op, RowwiseChatOp) and op.spec.return_history:
                         if is_api_ancestor:
                             prior = self._api_prior_prompt(op, inputs_dict)
                             if prior is None:
@@ -1065,7 +1064,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                             )
                     columns[f"{op.id}_output"] = Column(node=op.id, path=output.path)
 
-                if isinstance(op, LLMChatOp) and op.spec.return_history:
+                if isinstance(op, RowwiseChatOp) and op.spec.return_history:
                     ancestor_buffer[op.id] = [
                         f"{op.id}_context",
                         (Roles.ASSISTANT, f"{op.id}_output"),

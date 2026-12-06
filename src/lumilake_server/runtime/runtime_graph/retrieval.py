@@ -24,6 +24,7 @@ from lumilake_server.ops import (
     LLMChatOp,
     LLMOp,
     Op,
+    RowwiseChatOp,
 )
 from lumilake_server.runtime.runtime_graph.llm import _LLMBuilder
 from lumilake_server.runtime.runtime_graph.lowering import (
@@ -337,14 +338,19 @@ class _RetrievalBuilder(_LLMBuilder):
             return RetrievalParam(
                 label=label, data=ListData(type=DataType.LIST, items=list(values))
             )
-        if isinstance(upstream, LLMChatOp):
+        if isinstance(upstream, RowwiseChatOp):
+            structural_outputs = (
+                upstream.spec.structural_outputs
+                if isinstance(upstream, LLMChatOp)
+                else None
+            )
             sample = self._sample_value_from_structural_outputs(
                 owner_node_id=owner_node_id,
                 label=label,
                 path=param.path,
                 upstream_id=node_id,
                 upstream_op_kind=type(upstream).__name__,
-                structural_outputs=upstream.spec.structural_outputs,
+                structural_outputs=structural_outputs,
             )
             return RetrievalParam(
                 label=label, data=ListData(type=DataType.LIST, items=[sample])

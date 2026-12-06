@@ -24,7 +24,6 @@ from lumilake_server.ops.embedding_ops import EmbeddingOp
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import (
     ImageGenerationOp,
-    LLMChatOp,
     LLMCompletionOp,
     LLMVisionOp,
     RowwiseChatOp,
@@ -259,7 +258,7 @@ def output_row_count(
     if isinstance(op, (LLMCompletionOp, EmbeddingOp, ImageGenerationOp)):
         content = op.prompt if isinstance(op, LLMCompletionOp) else op.content
         return output_row_count(content, inputs_dict, graph_dict)
-    if isinstance(op, LLMChatOp):
+    if isinstance(op, RowwiseChatOp):
         return _llm_row_count(op, inputs_dict, graph_dict)
     return None
 
@@ -281,7 +280,7 @@ def column_row_count(
 
 
 def _llm_row_count(
-    op: LLMChatOp,
+    op: RowwiseChatOp,
     inputs_dict: dict[str, list[str]],
     graph_dict: dict[str, Op],
 ) -> int | None:

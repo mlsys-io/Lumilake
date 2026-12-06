@@ -621,6 +621,72 @@ def test_row_lambda_message_step_keeps_multi_message_arguments() -> None:
     assert [message["role"] for message in argument] == ["user", "assistant"]
 
 
+def test_multi_row_vision_ancestor_records_its_row_count() -> None:
+    """A 3-row vision ancestor is counted, so a 2-row column beside it is refused."""
+    images = input_placeholder("Images")
+    stock = input_placeholder("Stock")
+    vision = llm_vision(
+        [OpMessage(role="user", content=images)],
+        image_source=images.id,
+        image_source_op=images,
+        config=GenerationConfig(model="llava-hf/llava-1.5-7b-hf"),
+        rowwise_template="Describe {name}.",
+        rowwise_columns=build_column_table(
+            [{"label": "name", "data": {"type": "list", "items": ["a", "b", "c"]}}],
+            "rowwise_columns",
+        ),
+    )
+    chat = llm_chat(
+        [OpMessage(role="user", content=stock)],
+        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
+        rowwise_template="{summary} / {word}",
+        rowwise_columns=build_column_table(
+            [
+                {"label": "summary", "node": vision.id, "path": "items.output"},
+                {"label": "word", "data": {"type": "list", "items": ["x", "y"]}},
+            ],
+            "rowwise_columns",
+        ),
+    )
+    chat.inputs.append(vision)
+    graph = Graph.from_ops([as_output("result", chat)])
+    compiled = graph.compile(Images=["a.png", "b.png", "c.png"], Stock=["NVDA"])
+    with pytest.raises(ValueError, match="different row counts"):
+        RuntimeGraphBuilder().build(compiled)
+
+
+def test_vision_ancestor_carries_its_history_column() -> None:
+    """A vision ancestor with return_history contributes its context column."""
+    images = input_placeholder("Images")
+    vision = llm_vision(
+        [OpMessage(role="user", content=images)],
+        image_source=images.id,
+        image_source_op=images,
+        config=GenerationConfig(model="llava-hf/llava-1.5-7b-hf"),
+        return_history=True,
+    )
+    chat = llm_chat(
+        [OpMessage(role="user", content=vision)],
+        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
+    )
+    compiled = Graph.from_ops([as_output("result", chat)]).compile(
+        Images=["a.png", "b.png", "c.png"]
+    )
+    runtime_graph = RuntimeGraphBuilder().build(compiled)
+
+    (chat_id,) = runtime_graph.dsl_to_runtime[chat.id]
+    template = runtime_graph.nodes[chat_id].data_spec.model_dump(exclude_none=True)[
+        "template"
+    ]
+    labels = [column["label"] for column in template["columns"]]
+    assert f"{vision.id}_context" in labels
+    assert f"{vision.id}_output" in labels
+    assert [
+        (message["role"], message["content"])
+        for message in template["options"]["format"]["messages"]
+    ] == [("user", f"{vision.id}_context"), ("assistant", f"{vision.id}_output")]
+
+
 def test_message_text_equal_to_an_op_id_stays_literal() -> None:
     """A code-built message reading like an op's id reaches the lowerer as text."""
     other: Op = DataOp(DataSpec(data=["x"]))

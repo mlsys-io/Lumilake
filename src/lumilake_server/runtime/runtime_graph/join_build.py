@@ -18,7 +18,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops import DataOp, InputOp, LambdaOp, Op
 from lumilake_server.ops.embedding_ops import EmbeddingOp
 from lumilake_server.ops.join_ops import JoinOp
-from lumilake_server.ops.llm_ops import LLMChatOp, LLMCompletionOp, LLMVisionOp
+from lumilake_server.ops.llm_ops import LLMCompletionOp, RowwiseChatOp
 from lumilake_server.ops.util_ops import FormatOp
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
@@ -43,7 +43,7 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
         return _drop_broadcasts(_non_literal(op), ctx)
     if isinstance(op, (LLMCompletionOp, EmbeddingOp)):
         return _drop_broadcasts([op.inputs[0]], ctx)
-    if isinstance(op, (LLMChatOp, LLMVisionOp)):
+    if isinstance(op, RowwiseChatOp):
         if op.spec.reads_whole_conversations:
             return op.inputs[1:2]
         if op.spec.rowwise_columns:
