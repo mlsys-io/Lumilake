@@ -1998,8 +1998,8 @@ class FlowmeshRuntimeManager:
             active_worker_assignment = rewrite.worker_assignment
             flowmesh_to_raw = rewrite.flowmesh_to_raw
 
-        # The runtime graph already holds each python node's typed data spec, so
-        # read it there rather than parsing a dict this module just dumped.
+        # The runtime graph already holds each python node's typed data spec, so read it
+        # there rather than parsing a dict this module just dumped.
         typed_data_specs = self._python_data_specs(runtime_graph)
         python_nodes: list[tuple[dict[str, Any], dict[str, Any], str, PythonData]] = []
         final_plans: list[python_step.ColumnPlan] = []

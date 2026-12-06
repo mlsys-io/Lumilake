@@ -563,8 +563,8 @@ class _LLMBuilder(_EmbeddingBuilder):
                 }
             else:
                 raise ValueError(
-                    "api mode takes structural_outputs as a JSON-schema object; "
-                    f"got {type(llm_op.spec.structural_outputs).__name__}"
+                    "api mode takes structural_outputs as a JSON-schema object; got"
+                    f" {type(llm_op.spec.structural_outputs).__name__}"
                 )
         api_output_enforcement = llm_op.spec.config.output_enforcement_spec()
         api_spec: dict[str, Any] = {

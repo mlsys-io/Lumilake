@@ -52,8 +52,7 @@ class HttpFetchConfig(BaseModel):
     def _concurrency_in_range(cls, value: int) -> int:
         if not 1 <= value <= MAX_CONCURRENCY:
             raise ValueError(
-                "HttpFetchOp max_concurrency must be between 1 and "
-                f"{MAX_CONCURRENCY}"
+                f"HttpFetchOp max_concurrency must be between 1 and {MAX_CONCURRENCY}"
             )
         return value
 

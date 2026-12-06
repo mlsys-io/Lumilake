@@ -88,14 +88,14 @@ class LLMChatSpec(LLMSpec):
             return self
         if self.rowwise_template is None:
             raise ValueError(
-                "rowwise_seed needs a rowwise_template; only a rowwise LLMChatOp"
-                " seeds each row separately"
+                "rowwise_seed needs a rowwise_template; only a rowwise LLMChatOp seeds"
+                " each row separately"
             )
         num_beams = self.config.num_beams
         if num_beams is not None and num_beams > 1:
             raise ValueError(
-                "rowwise_seed is not supported with num_beams > 1: the beam path"
-                " takes no per-row seed"
+                "rowwise_seed is not supported with num_beams > 1: the beam path takes"
+                " no per-row seed"
             )
         if self.config.api is not None:
             raise ValueError(
@@ -116,8 +116,8 @@ class LLMCompletionSpec(LLMSpec):
             raise ValueError("LLMCompletionOp does not support API mode")
         if self.config.chat_template_kwargs is not None:
             raise ValueError(
-                "LLMCompletionOp does not apply the chat template, so it"
-                " does not support chat_template_kwargs"
+                "LLMCompletionOp does not apply the chat template, so it does not"
+                " support chat_template_kwargs"
             )
         return self
 
@@ -350,8 +350,8 @@ def _built_before(other_ops: dict[str, Op], op_id: str, role: str) -> Op:
     op = other_ops.get(op_id)
     if op is None:
         raise ValueError(
-            f"LLMChatOp {role} references '{op_id}', which is not built before it;"
-            " list it in the op's inputs"
+            f"LLMChatOp {role} references '{op_id}', which is not built before it; list"
+            " it in the op's inputs"
         )
     return op
 
