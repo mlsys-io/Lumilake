@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from lumilake.config import LumilakeConfig
 from lumilake_cli.commands.base import _redact_api_key, app
 from lumilake_cli.core import http
+from tests.support.env import clear_client_env
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 BOX_RE = re.compile(r"[│─╭╮╰╯]")
@@ -29,8 +30,7 @@ def _plain_output(output: str) -> str:
 
 @pytest.fixture(autouse=True)
 def _scrub_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LUMILAKE_API_KEY", raising=False)
-    monkeypatch.delenv("LUMILAKE_BASE_URL", raising=False)
+    clear_client_env(monkeypatch)
 
 
 @pytest.fixture

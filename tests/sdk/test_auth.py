@@ -8,17 +8,12 @@ import respx
 
 from lumilake import AsyncLumilakeClient, LumilakeClient
 from lumilake._base_client import BaseClient
+from tests.support.env import clear_client_env
 
 
 @pytest.fixture(autouse=True)
 def _scrub_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LUMILAKE_API_KEY", raising=False)
-    monkeypatch.delenv("LUMILAKE_BASE_URL", raising=False)
-
-
-@pytest.fixture
-def base_url() -> str:
-    return "http://lumilake.test"
+    clear_client_env(monkeypatch)
 
 
 @pytest.fixture
