@@ -1927,19 +1927,6 @@ class FlowmeshRuntimeManager:
             "task_node_map": dict(raw_task_node_map),
         }
 
-    @staticmethod
-    def _python_data_specs(runtime_graph: RuntimeGraph) -> dict[str, PythonData]:
-        """Each python node's typed data spec, keyed by its FlowMesh node name.
-
-        The spec is taken from the runtime graph, so a python node's plan is not
-        parsed back out of the payload this module dumped moments earlier.
-        """
-        return {
-            node_id: node.data_spec
-            for node_id, node in runtime_graph.nodes.items()
-            if isinstance(node.data_spec, PythonData)
-        }
-
     async def _build_task_spec(
         self,
         request_info: RequestInfo,
@@ -1998,9 +1985,6 @@ class FlowmeshRuntimeManager:
             active_worker_assignment = rewrite.worker_assignment
             flowmesh_to_raw = rewrite.flowmesh_to_raw
 
-        # The runtime graph already holds each python node's typed data spec, so read it
-        # there rather than parsing a dict this module just dumped.
-        typed_data_specs = self._python_data_specs(runtime_graph)
         python_nodes: list[tuple[dict[str, Any], dict[str, Any], str, PythonData]] = []
         final_plans: list[python_step.ColumnPlan] = []
         for node in nodes:
@@ -2008,10 +1992,7 @@ class FlowmeshRuntimeManager:
             view_spec = node["spec"]
             if view_spec["taskType"] != PYTHON_TASK_TYPE:
                 continue
-            data_spec = typed_data_specs.get(node_name)
-            if data_spec is None:
-                data_spec = PythonData.model_validate(view_spec["data"])
-                typed_data_specs[node_name] = data_spec
+            data_spec = PythonData.model_validate(view_spec["data"])
             python_nodes.append((node, view_spec, node_name, data_spec))
             final_plans.append(data_spec.plan)
 
