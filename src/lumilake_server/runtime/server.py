@@ -3416,8 +3416,8 @@ class LumilakeServer:
                         f" {output_name} covers {len(group_slices)} slice(s) in group"
                         f" {group_key}, produced by {WHOLE_RESULT_LAMBDA_WORDS}, an"
                         " inner, full or many_to_many join, or a step below either;"
-                        " each yields one value per run and cannot be partitioned"
-                        " per slice."
+                        " each yields one value per run and cannot be partitioned per"
+                        " slice."
                     )
                 (single_workflow,) = group_slices
                 direct_histories[single_workflow.workflow_id][output_name] = history
