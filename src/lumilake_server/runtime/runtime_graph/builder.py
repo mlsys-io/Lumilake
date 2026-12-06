@@ -95,8 +95,8 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             source = op.inputs[0]
             if not has_lowering(source):
                 raise ValueError(
-                    f"OutputOp '{op.spec.name}' input must be an LLMOp, a retrieval,"
-                    f" a Lambda or a join (got {type(source).__name__})"
+                    f"OutputOp '{op.spec.name}' input must be an LLMOp, a retrieval, a"
+                    f" Lambda or a join (got {type(source).__name__})"
                 )
             visited_node_ids.add(op.id)
             outputs_by_source.setdefault(source.id, []).append(
