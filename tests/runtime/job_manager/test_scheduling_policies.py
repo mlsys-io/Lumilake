@@ -4,7 +4,6 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from support.worker_profiles import worker_profile
 
 from lumilake import envs
 from lumilake_hook import GpuDevice, WorkerProfile
@@ -25,6 +24,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.worker_capability import SessionLane
 from tests.support.data_specs import runtime_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _op(node_id: str, kind: str, dependencies: tuple[str, ...]) -> RuntimeOp:

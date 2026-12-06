@@ -7,10 +7,9 @@ from typing import Any
 import pytest
 
 from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PlanKind, PythonData
-from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import join_step, python_step
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.workflows import build_runtime_graph, compile_spec
 
 _ROWS = [
     {"case_id": "a", "text": "hello"},
@@ -68,27 +67,15 @@ def _join_of(runtime: Any) -> Any:
 
 
 def _build(ops: str) -> Any:
-    spec = _parse(ops)
-    return RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    return build_runtime_graph(compile_spec(_parse(ops)))
 
 
 def _join_node(ops: str) -> Any:
     return _join_of(_build(ops))
 
 
-_RUNTIME_MOUNT: dict[str, str] = {}
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _task_runtime_mount(tmp_path_factory: pytest.TempPathFactory) -> None:
-    path = tmp_path_factory.mktemp("join-runtime") / "lumilake-runtime.py"
-    path.write_bytes(python_step.runtime_blob().body)
-    _RUNTIME_MOUNT["path"] = str(path)
-
-
 def _run(
+    task_runtime_path: Path,
     tmp_path: Path,
     node: Any,
     upstream: dict[int, list[dict[str, Any]]],
@@ -106,17 +93,23 @@ def _run(
         stages[str(plan[index].node)] = str(stage)
     code = join_step.join_source(
         node.node_id, node.data_spec.join, plan, python_step.TASK_RUNTIME_MOUNT
-    ).replace(python_step.TASK_RUNTIME_MOUNT, _RUNTIME_MOUNT["path"])
+    ).replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path))
     namespace: dict[str, Any] = {}
     exec(code, namespace)
     return namespace["main"](stages)
 
 
 def test_join_merges_a_disjoint_branch_and_leaves_its_fields_out(
+    task_runtime_path: Path,
     tmp_path: Path,
 ) -> None:
     node = _join_node(_merge("State, Route.diagnose"))
-    out = _run(tmp_path, node, {0: [{"output": _ROWS}], 1: [{"output": [_ROWS[1]]}]})
+    out = _run(
+        task_runtime_path,
+        tmp_path,
+        node,
+        {0: [{"output": _ROWS}], 1: [{"output": [_ROWS[1]]}]},
+    )
     rows = [item["output"] for item in out["items"]]
     assert [row["case_id"] for row in rows] == ["a", "b", "c"]
     assert rows[1]["text"] == _ROWS[1]["text"]
@@ -176,12 +169,13 @@ def test_join_refuses_a_format_op_as_an_attach_target() -> None:
         _join_node(ops)
 
 
-def test_join_fails_on_a_bad_key(tmp_path: Path) -> None:
+def test_join_fails_on_a_bad_key(task_runtime_path: Path, tmp_path: Path) -> None:
     """A repeated first-input key and a further-input row without its key fail."""
     node = _join_node(_merge("State, Route.diagnose"))
     stray = {"text": "no key at all"}
     with pytest.raises(ValueError, match="duplicate key"):
         _run(
+            task_runtime_path,
             tmp_path,
             node,
             {0: [{"output": [_ROWS[1]] * 2}], 1: [{"output": []}]},
@@ -189,6 +183,7 @@ def test_join_fails_on_a_bad_key(tmp_path: Path) -> None:
         )
     with pytest.raises(ValueError, match="cannot be placed"):
         _run(
+            task_runtime_path,
             tmp_path,
             node,
             {0: [{"output": [_ROWS[1]]}], 1: [{"output": [stray]}]},
@@ -196,12 +191,14 @@ def test_join_fails_on_a_bad_key(tmp_path: Path) -> None:
         )
 
 
-def test_join_require_match_refuses_a_stray_key(tmp_path: Path) -> None:
+def test_join_require_match_refuses_a_stray_key(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     node = _join_node(_merge("State, Route.diagnose", "    require_match: true\n"))
     stray = {"case_id": "z", "text": "not in the first input"}
     outsider = {0: [{"output": [_ROWS[1]]}], 1: [{"output": [_ROWS[1], stray]}]}
     with pytest.raises(ValueError, match='key "z" is not in'):
-        _run(tmp_path, node, outsider, "stray")
+        _run(task_runtime_path, tmp_path, node, outsider, "stray")
 
 
 _PER_ROW = """
@@ -220,13 +217,18 @@ def test_a_join_follows_its_first_input_s_row_count() -> None:
         assert (merged.node_id in runtime.own_row_count_nodes()) is whole_run
 
 
-def test_join_how_keeps_the_keys_its_choice_names(tmp_path: Path) -> None:
+def test_join_how_keeps_the_keys_its_choice_names(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     stray = {"case_id": "z", "text": "not in the first input"}
     staged = {0: [{"output": [_ROWS[0], _ROWS[1]]}], 1: [{"output": [_ROWS[1], stray]}]}
 
     def run(how: str, name: str) -> list[dict[str, Any]]:
         node = _join_node(_merge("State, Route.diagnose", f"    how: {how}\n"))
-        return [item["output"] for item in _run(tmp_path, node, staged, name)["items"]]
+        return [
+            item["output"]
+            for item in _run(task_runtime_path, tmp_path, node, staged, name)["items"]
+        ]
 
     left = run("left", "left")
     assert [row["case_id"] for row in left] == ["a", "b"]
@@ -237,34 +239,58 @@ def test_join_how_keeps_the_keys_its_choice_names(tmp_path: Path) -> None:
         _join_node(_merge("State, Route.diagnose", "    how:\n"))
 
 
-def test_join_require_match_refuses_a_key_an_input_lacks(tmp_path: Path) -> None:
+def test_join_require_match_refuses_a_key_an_input_lacks(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     node = _join_node(_merge("State, Route.diagnose", "    require_match: true\n"))
     with pytest.raises(ValueError, match=r'key "a" is missing from'):
-        _run(tmp_path, node, {0: [{"output": _ROWS}], 1: [{"output": [_ROWS[1]]}]})
+        _run(
+            task_runtime_path,
+            tmp_path,
+            node,
+            {0: [{"output": _ROWS}], 1: [{"output": [_ROWS[1]]}]},
+        )
 
 
-def test_a_join_over_a_row_lambda_reads_its_typed_value(tmp_path: Path) -> None:
+def test_a_join_over_a_row_lambda_reads_its_typed_value(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     """A row Lambda's join column reads the typed ``value`` field of its stage
     entry, so a join attaches the value rather than its rendered text."""
     node = _join_node(_REPLY + _merge("State, Reply", "    attach: {reply: Reply}\n"))
     assert node.data_spec.plan[1].path == "value"
     reply = {"output": '{"n": 1}', "value": {"n": 1}}
-    out = _run(tmp_path, node, {0: [{"output": _ROWS}], 1: [reply] * 3})
+    out = _run(
+        task_runtime_path, tmp_path, node, {0: [{"output": _ROWS}], 1: [reply] * 3}
+    )
     keys = [item["output"]["reply"] for item in out["items"]]
     assert keys == [{"n": 1}] * 3
 
 
-def test_join_reads_a_table_in_order_and_keeps_a_value_typed(tmp_path: Path) -> None:
+def test_join_reads_a_table_in_order_and_keeps_a_value_typed(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
     node = _join_node(_REPLY + _merge("State, Reply", "    attach: {reply: Reply}\n"))
     table = {"case_id": {"0": "a", "2": "c"}, "text": {"0": "x", "2": "z"}}
     reply = [{"output": '{"n": 1}', "value": '{"n": 1}'}] * 2
-    out = _run(tmp_path, node, {0: [{"output": [{"df": json.dumps(table)}]}], 1: reply})
+    out = _run(
+        task_runtime_path,
+        tmp_path,
+        node,
+        {0: [{"output": [{"df": json.dumps(table)}]}], 1: reply},
+    )
     assert [item["output"] for item in out["items"]] == [
         {"case_id": "a", "text": "x", "reply": {"n": 1}},
         {"case_id": "c", "text": "z", "reply": {"n": 1}},
     ]
     with pytest.raises(ValueError, match="table is not a column table"):
-        _run(tmp_path, node, {0: [{"output": [{"df": "[1, 2]"}]}]}, name="bad")
+        _run(
+            task_runtime_path,
+            tmp_path,
+            node,
+            {0: [{"output": [{"df": "[1, 2]"}]}]},
+            name="bad",
+        )
 
 
 _MARK = {"_fail": {"op": "P", "reason": "no JSON object"}}
@@ -315,6 +341,7 @@ _PARTED = {0: _rows(_A, _B, _C), 1: _rows(_B), 2: _cells(1), 3: _rows(_B)}
     ],
 )
 def test_a_marked_join_row_keeps_its_key_and_every_other_row(
+    task_runtime_path: Path,
     ops: str,
     upstream: dict[int, list[dict[str, Any]]],
     expected: Any,
@@ -323,10 +350,10 @@ def test_a_marked_join_row_keeps_its_key_and_every_other_row(
     node = _join_node(ops)
     if isinstance(expected, str):
         with pytest.raises(ValueError, match=expected):
-            _run(tmp_path, node, upstream)
+            _run(task_runtime_path, tmp_path, node, upstream)
         return
     got = []
-    for item in _run(tmp_path, node, upstream)["items"]:
+    for item in _run(task_runtime_path, tmp_path, node, upstream)["items"]:
         row = item["output"]
         if row.get("_fail", {}).get("op") == node.node_id:
             assert "is missing from" in row["_fail"]["reason"]

@@ -9,23 +9,18 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
 from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, as_output
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.lambda_task_helpers import decode
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import lambda_runtime
+from tests.support.workflows import build_runtime_graph_from_yaml
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _SHOUT = "def shout(inputs):\n    (text,) = inputs\n    return text.upper()"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
 def test_materialized_function_keeps_the_contract() -> None:
@@ -283,7 +278,7 @@ def test_deserialize_rejects_a_fn_name_the_code_does_not_define() -> None:
 def test_yaml_fn_name_that_the_code_does_not_define_is_rejected() -> None:
     payload = _CHAIN.replace("fn_name: shout", "fn_name: whisper")
     with pytest.raises(ValueError, match="no top-level function named 'whisper'"):
-        _build(payload)
+        build_runtime_graph_from_yaml(payload)
 
 
 def test_deserialize_rejects_bad_source_and_limits() -> None:
@@ -341,12 +336,6 @@ outputs:
 """
 
 
-def _build(payload: str) -> Any:
-    spec = parse_yaml_payload(payload)["chain"]
-    graph = Graph.from_json(spec["graph"])
-    return RuntimeGraphBuilder().build(graph.compile(**spec["inputs"]))
-
-
 def test_yaml_limits_reach_the_op() -> None:
     spec = parse_yaml_payload(_CHAIN)["chain"]
     (lambda_dict,) = [d for d in spec["graph"].values() if d["_op"] == "LambdaOp"]
@@ -358,7 +347,7 @@ def test_yaml_limits_reach_the_op() -> None:
 
 
 def test_submitted_literal_lambda_is_not_folded_by_the_server() -> None:
-    runtime = _build(_CHAIN)
+    runtime = build_runtime_graph_from_yaml(_CHAIN)
     rendered = json.dumps(
         [
             node.data_spec.model_dump(exclude_none=True)
@@ -375,7 +364,7 @@ def test_submitted_lambda_in_api_mode_fails_closed() -> None:
         "config: {model: meta-llama/Llama-3.1-8B-Instruct, api: {timeout_sec: 60}}",
     )
     with pytest.raises(ValueError, match="Lambda message transform"):
-        _build(payload)
+        build_runtime_graph_from_yaml(payload)
 
 
 def test_yaml_rejects_a_non_numeric_limit() -> None:
@@ -527,9 +516,7 @@ ops:
 
 def test_yaml_standalone_lambda_with_imports_compiles() -> None:
     """Imports before and inside ``main`` compile to a python task."""
-    spec = parse_yaml_payload(_STANDALONE)["lambda-import-test"]
-    graph = Graph.from_json(spec["graph"])
-    runtime = RuntimeGraphBuilder().build(graph.compile(**spec["inputs"]))
+    runtime = build_runtime_graph_from_yaml(_STANDALONE)
     (node,) = [n for n in runtime.nodes.values() if n.task_type == "python"]
     assert "import math" in node.data_spec.model_dump(exclude_none=True)["code"]
 
@@ -545,7 +532,7 @@ def _run_inlined(body: str, row: str) -> str:
     payload = _CHAIN.replace('Name: ["world"]', f"Name: [{json.dumps(row)}]")
     body = "\n".join("      " + s for s in body.splitlines())
     payload = payload.replace(shout + "          return greeting.upper()", body)
-    nodes = _build(payload).nodes.values()
+    nodes = build_runtime_graph_from_yaml(payload).nodes.values()
     reply = next(n for n in nodes if n.task_type == "inference")
     data = reply.data_spec
     assert isinstance(data, GraphTemplateData)
@@ -589,8 +576,12 @@ def test_yaml_inlined_step_runs_the_op_wrapped(
 
 
 def test_an_sdk_callable_is_validated_before_wrapping() -> None:
-    sdk = lambda inputs: str(inputs[0]).lower()  # noqa: E731
-    assert lambda_runtime.callable_source(sdk, "f(lambda a: a)") == "lambda a: a"
+    assert (
+        lambda_runtime.callable_source(
+            lambda inputs: str(inputs[0]).lower(), "f(lambda a: a)"
+        )
+        == "lambda a: a"
+    )
     code = lambda_runtime.callable_source(_sdk_imports, inspect.getsource(_sdk_imports))
     with pytest.raises(ValueError, match="imports 'math'"):
         lambda_runtime.validate_inline_source(code, _sdk_imports.__name__)

@@ -24,6 +24,8 @@ from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.data_specs import runtime_op
 from tests.support.runtime_graphs import StubCompiledServer
 
+pytestmark = pytest.mark.usefixtures("clear_hook_state")
+
 _DEFAULT_TOKENS = {
     token: principal.model_copy(deep=True)
     for token, principal in simple_plugin_state.TOKENS.items()
@@ -89,6 +91,9 @@ class _FakeRuntimeServer(StubCompiledServer):
     ) -> list[WorkflowDispatch]:
         return []
 
+    def task_ids_for_request(self, request_id: str) -> dict[str, list[str]]:
+        return {}
+
     def release_request_workflows(self, job_id: str) -> None:
         self.runtime_manager.clear_dispatch_token(job_id)
 
@@ -110,21 +115,6 @@ class _FakeUsageWorkflows:
 
 class _FakeUsageWorkflow:
     completed_tasks: list[str] = []
-
-
-@pytest.fixture(autouse=True)
-def _reset_hook_state() -> Iterator[None]:
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-    yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
 
 
 @pytest.fixture
