@@ -26,7 +26,6 @@ from lumilake_server.ops.data_ops import (
 from lumilake_server.ops.embedding_ops import (
     EmbeddingArtifact,
     EmbeddingOp,
-    EmbeddingSpec,
     embedding,
 )
 from lumilake_server.ops.http_fetch_ops import (
@@ -38,7 +37,6 @@ from lumilake_server.ops.http_fetch_ops import (
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import (
     ImageGenerationOp,
-    ImageGenerationSpec,
     LLMChatOp,
     LLMChatSpec,
     LLMCompletionOp,
@@ -80,14 +78,12 @@ __all__ = [
     "DataSpec",
     "EmbeddingArtifact",
     "EmbeddingOp",
-    "EmbeddingSpec",
     "FormatOp",
     "FormatSpec",
     "HttpFetchConfig",
     "HttpFetchOp",
     "HttpFetchSpec",
     "ImageGenerationOp",
-    "ImageGenerationSpec",
     "InputOp",
     "InputSpec",
     "JoinOp",

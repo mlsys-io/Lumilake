@@ -165,10 +165,6 @@ class LLMVisionSpec(RowwiseChatSpec):
         return value
 
 
-class ImageGenerationSpec(LLMSpec):
-    """An image generation op's declared settings."""
-
-
 def _refuse_fields_beside_rowwise_messages(
     op_kind: str,
     producer: Op,
@@ -533,14 +529,14 @@ def llm_vision(
 class ImageGenerationOp(LLMOp):
     """Op for generating images from text content."""
 
-    spec: ImageGenerationSpec
+    spec: LLMSpec
 
     @property
     def samples(self) -> bool:
         """Every generation is a fresh draw of the diffusion sampler."""
         return True
 
-    def __init__(self, content: str | Op, spec: ImageGenerationSpec) -> None:
+    def __init__(self, content: str | Op, spec: LLMSpec) -> None:
         content_op = (
             content if isinstance(content, Op) else DataOp(DataSpec(data=[content]))
         )
@@ -560,7 +556,7 @@ class ImageGenerationOp(LLMOp):
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         where = f"ImageGenerationOp '{data['_id']}'"
-        spec = validate_fields(ImageGenerationSpec, data, where)
+        spec = validate_fields(LLMSpec, data, where)
         return cls(other_ops[data["content"]], spec)
 
 
@@ -570,14 +566,11 @@ def image_generation(
     cacheable: bool = False,
 ) -> ImageGenerationOp:
     """Build an image generation op from its settings."""
-    spec = ImageGenerationSpec(
-        config=config or GenerationConfig.from_env(), cacheable=cacheable
-    )
+    spec = LLMSpec(config=config or GenerationConfig.from_env(), cacheable=cacheable)
     return ImageGenerationOp(content, spec)
 
 
 __all__ = [
-    "ImageGenerationSpec",
     "LLMChatOp",
     "LLMChatSpec",
     "LLMCompletionOp",

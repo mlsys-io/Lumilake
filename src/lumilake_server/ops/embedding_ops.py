@@ -8,10 +8,6 @@ from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 
-class EmbeddingSpec(LLMSpec):
-    """An embedding op's declared settings."""
-
-
 @dataclass(frozen=True)
 class EmbeddingArtifact:
     """Reference to a FlowMesh embedding artifact plus its metadata.
@@ -49,9 +45,9 @@ class EmbeddingOp(LLMOp):
     ``tensor_parallel_size``).
     """
 
-    spec: EmbeddingSpec
+    spec: LLMSpec
 
-    def __init__(self, content: str | list[str] | Op, spec: EmbeddingSpec) -> None:
+    def __init__(self, content: str | list[str] | Op, spec: LLMSpec) -> None:
         content_op = (
             content
             if isinstance(content, Op)
@@ -72,7 +68,7 @@ class EmbeddingOp(LLMOp):
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = validate_fields(EmbeddingSpec, data, f"EmbeddingOp '{data['_id']}'")
+        spec = validate_fields(LLMSpec, data, f"EmbeddingOp '{data['_id']}'")
         return cls(other_ops[data["content"]], spec)
 
     @staticmethod
@@ -112,7 +108,5 @@ def embedding(
     cacheable: bool = False,
 ) -> EmbeddingOp:
     """Embed text through a FlowMesh embedding model."""
-    spec = EmbeddingSpec(
-        config=config or GenerationConfig.from_env(), cacheable=cacheable
-    )
+    spec = LLMSpec(config=config or GenerationConfig.from_env(), cacheable=cacheable)
     return EmbeddingOp(content, spec)
