@@ -21,10 +21,7 @@ from lumilake_server.ops import (
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
-pytestmark = [
-    pytest.mark.usefixtures("runtime_token"),
-    pytest.mark.usefixtures("lumid_envs"),
-]
+pytestmark = pytest.mark.usefixtures("runtime_and_lumid_env")
 
 
 def test_list_lambda_explodes_input_feeds_rowwise_llm() -> None:

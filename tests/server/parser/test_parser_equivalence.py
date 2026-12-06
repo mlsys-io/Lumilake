@@ -176,7 +176,6 @@ def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
     op set, wiring, model config, structural_outputs, system messages,
     template text — must match exactly.
     """
-
     workflow = json.loads(n8n_path.read_text())
     inputs = _build_inputs_from_n8n(workflow)
     n8n_specs = parse_n8n_payload(

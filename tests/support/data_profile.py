@@ -1,6 +1,7 @@
 """Stable data-profiling fixtures for tests that plan retrieval profiles."""
 
 from collections.abc import Iterator
+from types import ModuleType
 
 import pytest
 
@@ -8,8 +9,8 @@ from lumilake_hook import DataProfileCostEstimate
 from tests.support.lumid_envs import set_lumid_env
 
 
-def _offload():
-    """The offload module, imported lazily so the tests conftest stays acyclic."""
+def _offload() -> ModuleType:
+    """The offload module, imported lazily since it imports the runtime graph."""
     from lumilake_server.utils import data_profile_offload
 
     return data_profile_offload

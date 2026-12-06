@@ -1,4 +1,4 @@
-"""Runtime ops and minimal op entries for tests, parsed from their data_specs."""
+"""Runtime ops and minimal workflow entries for tests."""
 
 from typing import Any
 
@@ -30,7 +30,7 @@ def runtime_op(
     )
 
 
-def llm_config(op_id: str) -> dict:
+def llm_config(op_id: str) -> dict[str, Any]:
     """A minimal chat op entry for a forward-reference test."""
     return {
         "id": op_id,
@@ -40,7 +40,7 @@ def llm_config(op_id: str) -> dict:
     }
 
 
-def sql_config(op_id: str) -> dict:
+def sql_config(op_id: str) -> dict[str, Any]:
     """A minimal one-row SQL retrieval entry for a forward-reference test."""
     return {
         "id": op_id,

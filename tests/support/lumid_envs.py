@@ -6,7 +6,7 @@ from lumilake import envs
 
 LUMID_URL = "http://lumid-data"
 LUMID_TOKEN = "test-token"
-RUNTIME_TOKEN = "test" + "-pat"
+RUNTIME_TOKEN = "test-pat"
 
 
 def set_lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -16,18 +16,15 @@ def set_lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def set_runtime_token(
-    monkeypatch: pytest.MonkeyPatch,
-    token: str = RUNTIME_TOKEN,
-    **module_env: str,
+    monkeypatch: pytest.MonkeyPatch, token: str = RUNTIME_TOKEN
 ) -> None:
-    """Give the server a runtime bearer, plus any module-level settings."""
+    """Give the server a runtime bearer for the task it dispatches."""
     monkeypatch.setattr(envs, "RUNTIME_TOKEN", token)
-    for name, value in module_env.items():
-        monkeypatch.setattr(envs, name, value)
 
 
 @pytest.fixture
 def lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the lumid-data client at the test's fixture service."""
     set_lumid_env(monkeypatch)
 
 

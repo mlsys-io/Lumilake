@@ -54,11 +54,8 @@ _DEFAULT_API_URL = "https://lum.id/llm/v1/chat/completions"
 
 @pytest.fixture(autouse=True)
 def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_runtime_token(
-        monkeypatch,
-        _RUNTIME_TOKEN,
-        LUMILAKE_API_DEFAULT_URL=_DEFAULT_API_URL,
-    )
+    set_runtime_token(monkeypatch, _RUNTIME_TOKEN)
+    monkeypatch.setattr(envs, "LUMILAKE_API_DEFAULT_URL", _DEFAULT_API_URL)
 
 
 def _build_api_graph(**config_kwargs: Any) -> tuple[RuntimeGraph, str]:

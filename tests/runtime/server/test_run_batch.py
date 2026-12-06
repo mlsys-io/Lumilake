@@ -1,6 +1,7 @@
 import dataclasses
 import json
 import queue
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -33,7 +34,9 @@ from lumilake_server.utils.lumid_data_client import data_token_var
 from tests.support.data_specs import runtime_op
 
 
-def _fake_schedule_fn(observed: dict[str, list[DataProfileResultRow]] | None = None):
+def _schedule_on_first_worker(
+    observed: dict[str, list[DataProfileResultRow]] | None = None,
+) -> Callable[..., Awaitable[Schedule]]:
     """A schedule stub that puts the whole graph on the first selected worker."""
 
     async def _fake_schedule(
@@ -551,9 +554,7 @@ async def test_process_batch_uses_parent_workflow_grouping_and_relocates_artifac
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
     await server._run_batch(["worker-1"], batch)
 
@@ -658,7 +659,7 @@ async def test_process_batch_uses_server_data_profile_collection(
     observed_sources: dict[str, list[Any]] = {}
     observed_optimizer_profile: dict[str, list[DataProfileResultRow]] = {}
 
-    server._generate_schedule_in_subprocess = _fake_schedule_fn(
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker(
         observed_optimizer_profile
     )
 
@@ -730,9 +731,7 @@ async def test_run_batch_skips_data_profile_when_disabled(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
     collect_called = False
 
@@ -904,9 +903,7 @@ def _install_fake_build_and_schedule(server: Any, output_name: str) -> None:
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
 
 @pytest.mark.asyncio
@@ -1213,9 +1210,7 @@ def _install_rowwise_api_list_lambda_build_and_schedule(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
 
 def _install_rowwise_api_build_and_schedule(server: Any, output_name: str) -> None:
@@ -1248,9 +1243,7 @@ def _install_rowwise_api_build_and_schedule(server: Any, output_name: str) -> No
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
 
 def _install_list_lambda_build_and_schedule(server: Any, output_name: str) -> None:
@@ -1282,9 +1275,7 @@ def _install_list_lambda_build_and_schedule(server: Any, output_name: str) -> No
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
 
 def _install_list_lambda_downstream_build_and_schedule(
@@ -1333,9 +1324,7 @@ def _install_list_lambda_downstream_build_and_schedule(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
 
 def _install_rowwise_python_downstream_build_and_schedule(
@@ -1406,9 +1395,7 @@ def _install_rowwise_python_downstream_build_and_schedule(
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
 
 @pytest.mark.asyncio
@@ -1609,9 +1596,7 @@ def _install_aligned_build_and_schedule(server: Any, output_name: str) -> None:
 
     server._runtime_builder.build = _fake_build  # type: ignore[method-assign]
 
-    _fake_schedule = _fake_schedule_fn()
-
-    server._generate_schedule_in_subprocess = _fake_schedule  # type: ignore[method-assign]
+    server._generate_schedule_in_subprocess = _schedule_on_first_worker()  # type: ignore[method-assign]
 
 
 @pytest.mark.asyncio
