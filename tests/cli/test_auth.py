@@ -13,7 +13,7 @@ from lumilake.config import LumilakeConfig
 from lumilake_cli.commands.base import _redact_api_key, app
 from lumilake_cli.core import http
 
-pytestmark = pytest.mark.usefixtures("clear_client_env_fixture")
+pytestmark = pytest.mark.usefixtures("cleared_client_env")
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 BOX_RE = re.compile(r"[│─╭╮╰╯]")

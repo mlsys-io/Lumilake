@@ -31,14 +31,14 @@ def lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
     set_lumid_env(monkeypatch)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def runtime_and_lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give every test the runtime bearer and the lumid-data fixture service."""
+    """Give the test the runtime bearer and the lumid-data fixture service."""
     set_lumid_env(monkeypatch)
     set_runtime_token(monkeypatch)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def runtime_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give every test the runtime bearer."""
+    """Give the test the runtime bearer."""
     set_runtime_token(monkeypatch)

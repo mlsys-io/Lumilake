@@ -9,7 +9,7 @@ def clear_client_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LUMILAKE_BASE_URL", raising=False)
 
 
-@pytest.fixture(autouse=True)
-def clear_client_env_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test without a client setting exported from the shell."""
+@pytest.fixture
+def cleared_client_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the test without a client setting exported from the shell."""
     clear_client_env(monkeypatch)

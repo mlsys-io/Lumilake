@@ -15,7 +15,7 @@ for _key in ("LUMILAKE_REQUIRE_IDENTITY_PROVIDER",):
     os.environ[_key] = ""
 
 from support.data_profile import pinned_data_profile  # noqa: E402,F401
-from support.env import clear_client_env_fixture  # noqa: E402,F401
+from support.env import cleared_client_env  # noqa: E402,F401
 from support.hooks import clear_hook_state, reset_hooks  # noqa: E402,F401
 from support.lumid_envs import (  # noqa: E402,F401
     lumid_envs,

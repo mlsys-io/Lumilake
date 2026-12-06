@@ -9,7 +9,7 @@ import respx
 from lumilake import AsyncLumilakeClient, LumilakeClient
 from lumilake._base_client import BaseClient
 
-pytestmark = pytest.mark.usefixtures("clear_client_env_fixture")
+pytestmark = pytest.mark.usefixtures("cleared_client_env")
 
 
 @pytest.fixture

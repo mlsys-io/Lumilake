@@ -66,9 +66,9 @@ def reset_hooks() -> Iterator[None]:
     clear_hooks()
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def clear_hook_state() -> Iterator[None]:
-    """Start and end every test with no hook provider registered."""
+    """Start and end the test with no hook provider registered."""
     clear_hooks()
     yield
     clear_hooks()
