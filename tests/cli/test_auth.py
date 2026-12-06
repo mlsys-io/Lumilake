@@ -40,11 +40,6 @@ def captured_request() -> Iterator[MagicMock]:
         yield mock
 
 
-@pytest.fixture
-def runner() -> CliRunner:
-    return CliRunner()
-
-
 def test_http_client_attaches_bearer_when_key_set(
     captured_request: MagicMock,
 ) -> None:
