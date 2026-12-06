@@ -83,6 +83,11 @@ class RowwiseChatSpec(LLMSpec):
     rowwise_columns: ColumnTable | None = None
     system_messages: list[str] | None = None
 
+    @property
+    def column_tables(self) -> list[ColumnTable]:
+        """The node-column tables this spec declares, for input wiring."""
+        return [self.rowwise_columns] if self.rowwise_columns is not None else []
+
 
 class LLMChatSpec(RowwiseChatSpec):
     """A text chat's declared settings."""
@@ -99,21 +104,20 @@ class LLMChatSpec(RowwiseChatSpec):
     @field_validator("rowwise_seed", mode="before")
     @classmethod
     def _seed_reads_the_whole_output(cls, value: Any) -> Any:
-        """A null seed path reads the producer's whole output, and the node it
-        names holds text."""
-        if isinstance(value, dict):
-            node = value.get("node")
-            if isinstance(node, str) and not node.strip():
-                raise ValueError("node must be a non-empty string")
-            return {
-                key: item for key, item in value.items() if key in ("node", "path")
-            } | {"path": value.get("path") or ""}
-        return value
+        """A null seed path reads the producer's whole output."""
+        if not isinstance(value, dict):
+            return value
+        try:
+            seed = NodeRead(node=value["node"], path=value.get("path") or "")
+        except KeyError as exc:
+            raise ValueError("needs a node") from exc
+        if not seed.node.strip():
+            raise ValueError("node must be a non-empty string")
+        return seed
 
     @model_validator(mode="after")
     def _seed_fits_a_rowwise_chat(self) -> Self:
-        """A per-row seed column ref only fits a rowwise chat op on a backend
-        that accepts one seed per prompt."""
+        """A per-row seed column ref fits only a rowwise chat that takes one seed."""
         seed = self.rowwise_seed
         if seed is None:
             return self
@@ -137,11 +141,8 @@ class LLMChatSpec(RowwiseChatSpec):
 
     @property
     def column_tables(self) -> list[ColumnTable]:
-        return [
-            table
-            for table in (self.aggregate_table, self.rowwise_columns)
-            if table is not None
-        ]
+        tables = [] if self.aggregate_table is None else [self.aggregate_table]
+        return tables + super().column_tables
 
     @property
     def reads_whole_conversations(self) -> bool:
@@ -155,8 +156,7 @@ class LLMCompletionSpec(LLMSpec):
 
     @model_validator(mode="after")
     def _local_only(self) -> Self:
-        """Completion renders raw prompts, so it takes neither the API route
-        nor the chat template."""
+        """Completion renders raw prompts, so it takes no API or chat template."""
         if self.config.api is not None:
             raise ValueError("LLMCompletionOp does not support API mode")
         if self.config.chat_template_kwargs is not None:
@@ -172,14 +172,8 @@ class LLMVisionSpec(RowwiseChatSpec):
 
     op_name: ClassVar[str] = "LLMVisionOp"
 
-    validates_output: ClassVar[bool] = False
-
     image_source: str
     image_path: str = "images"
-
-    @property
-    def column_tables(self) -> list[ColumnTable]:
-        return [self.rowwise_columns] if self.rowwise_columns is not None else []
 
     @field_validator("image_source")
     @classmethod
@@ -260,8 +254,7 @@ class RowwiseChatOp(LLMOp):
 
     @property
     def row_shape(self) -> RowShape:
-        """A row template groups a table's rows into one item; any other chat
-        emits one value per row."""
+        """A row template groups a table's rows; any other chat emits one per row."""
         return RowShape.GROUPED if self.spec.rowwise_template else RowShape.PER_ROW
 
     def _add_column_producers(self, other_ops: dict[str, Op]) -> None:
