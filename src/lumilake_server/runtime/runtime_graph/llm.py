@@ -998,7 +998,12 @@ class _LLMBuilder(_EmbeddingBuilder):
 
         columns: dict[str, Column] = {}
         steps: dict[
-            str, tuple[str, Sequence[str | dict[str, str] | list[dict[str, str]]], bool]
+            str,
+            tuple[
+                str,
+                Sequence[FormatArgument | str | list[Message]],
+                bool,
+            ],
         ] = {}
 
         ancestor_buffer: dict[str, list[str | tuple[Roles, str]]] = {}
@@ -1186,10 +1191,12 @@ class _LLMBuilder(_EmbeddingBuilder):
                             )
                             if node_rows is not None and node_rows > 1:
                                 ancestor_row_counts[label] = node_rows
-                        format_kwargs.append({"label": k, "value": label})
+                        format_kwargs.append(FormatArgument(label=k, value=label))
                     else:
                         format_kwargs.append(
-                            {"label": k, "value": _unwrap_msg(message_labels[v.id][0])}
+                            FormatArgument(
+                                label=k, value=_unwrap_msg(message_labels[v.id][0])
+                            )
                         )
                 label = f"format_{op.id}"
                 steps[label] = (template, format_kwargs, False)
@@ -1234,12 +1241,12 @@ class _LLMBuilder(_EmbeddingBuilder):
                         return None
                     resolved_kwargs: dict[str, str] = {}
                     for kwarg in kwargs:
-                        if not isinstance(kwarg, dict):
+                        if not isinstance(kwarg, FormatArgument):
                             return None
-                        value = _resolve_literal_label(kwarg["value"])
+                        value = _resolve_literal_label(kwarg.value)
                         if value is None:
                             return None
-                        resolved_kwargs[kwarg["label"]] = value
+                        resolved_kwargs[kwarg.label] = value
                     return template.format(**resolved_kwargs)
 
                 literal_args: list[str] = []
@@ -1280,16 +1287,16 @@ class _LLMBuilder(_EmbeddingBuilder):
                     fn_args = [
                         [
                             (
-                                {"role": message[0].value, "content": message[1]}
+                                Message(role=message[0].value, content=message[1])
                                 if isinstance(message, tuple)
-                                else {"content": message}
+                                else Message(content=message)
                             )
                             for message in message_labels[inp_op.id]
                         ]
                         for inp_op in op.inputs
                     ]
                     fn_args_serialized = [
-                        fn_arg if len(fn_arg) > 1 else fn_arg[0]["content"]
+                        fn_arg if len(fn_arg) > 1 else fn_arg[0].content
                         for fn_arg in fn_args
                     ]
                     code = lambda_runtime.callable_source(op.fn, op.spec.code)
@@ -1365,19 +1372,19 @@ class _LLMBuilder(_EmbeddingBuilder):
             )
             for label, column in columns.items()
         ]
-        steps_spec = [
-            {
-                "label": label,
-                ("function" if is_function else "template"): step_spec_string,
-                "arguments": kwargs,
-            }
+        format_steps = [
+            FormatStep(
+                label=label,
+                arguments=list(kwargs),
+                **({("function" if is_function else "template"): step_spec_string}),
+            )
             for label, (step_spec_string, kwargs, is_function) in steps.items()
         ]
-        messages_spec = [
+        format_messages = [
             (
-                {"role": message[0].value, "content": message[1]}
+                Message(role=message[0].value, content=message[1])
                 if isinstance(message, tuple)
-                else {"content": message}
+                else Message(content=message)
             )
             for message in message_order
         ]
@@ -1386,12 +1393,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             name="format",
             columns=columns_spec,
             options=TemplateOptions(
-                format=FormatConfig(
-                    steps=[FormatStep.model_validate(step) for step in steps_spec],
-                    messages=[
-                        Message.model_validate(message) for message in messages_spec
-                    ],
-                )
+                format=FormatConfig(steps=format_steps, messages=format_messages)
             ),
         )
 
