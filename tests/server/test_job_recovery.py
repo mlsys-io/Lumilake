@@ -197,8 +197,8 @@ async def test_startup_recovery_failure_schedules_background_retry(
     monkeypatch.setattr(
         main_module.jobs, "recover_in_flight_jobs_until_done", _noop_until_done
     )
-    monkeypatch.setattr(main_module, "_load_plugins", _noop_load_plugins)
-    monkeypatch.setattr(main_module, "reconcile_registrars", _noop_reconcile)
+    monkeypatch.setattr(main_module, "_load_plugins", _noop)
+    monkeypatch.setattr(main_module, "reconcile_registrars", _noop)
     monkeypatch.setattr(
         main_module.LumilakeServer, "serve_instance", _noop_serve_instance
     )
@@ -224,11 +224,7 @@ async def _noop_until_done(submitted_before: dt.datetime, **kwargs: Any) -> bool
     return True
 
 
-async def _noop_load_plugins(stack: Any, logger: Any) -> None:
-    return None
-
-
-async def _noop_reconcile(logger: Any) -> None:
+async def _noop(*args: Any, **kwargs: Any) -> None:
     return None
 
 
