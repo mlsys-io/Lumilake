@@ -215,8 +215,8 @@ class _VisionBuilder(_RetrievalBuilder):
         image_dotted = paths.DotPath(image_path)
         if not image_dotted.is_relative_to(paths.ITEMS):
             raise ValueError(
-                f"Per-row VLM '{llm_op_id}' image path '{image_path}' must"
-                f" start with '{paths.ITEMS}.'"
+                f"Per-row VLM '{llm_op_id}' image path '{image_path}' must start with "
+                f"'{paths.ITEMS}.'"
             )
         image_entry = ColumnPlanEntry(
             kind=PlanKind.STAGE,
@@ -266,9 +266,9 @@ class _VisionBuilder(_RetrievalBuilder):
                 or column_path == paths.ITEMS
             ):
                 raise ValueError(
-                    f"Column '{c.label}' of consumer '{llm_op_id}' reads"
-                    f" '{c.path}' from '{c.node}'; only '{paths.ITEMS}.*' paths"
-                    " are supported in a flattened per-row VLM."
+                    f"Column '{c.label}' of consumer '{llm_op_id}' reads the value "
+                    f"'{c.path}' from '{c.node}', and a flattened per-row VLM reads "
+                    f"only '{paths.ITEMS}.*' paths."
                 )
             plan.append(
                 ColumnPlanEntry(

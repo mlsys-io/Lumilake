@@ -504,15 +504,15 @@ def forward_refs(
             walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
             if any(isinstance(v, list) for v in walked):
                 if not all(isinstance(v, list) for v in walked):
+                    here = paths.ITEMS + _dot(parts)
                     raise DriverProtocolError(
-                        f"op {consumer!r} references {ref!r}: some rows hold a "
-                        "list and some a scalar at "
-                        f"{paths.ITEMS + _dot(parts)!r}, which cannot be forwarded"
+                        f"op {consumer!r} references {ref!r}: some rows hold a list, "
+                        f"some a scalar, at {here}; cannot be forwarded"
                     )
                 if image_source:
                     raise DriverProtocolError(
-                        f"op {consumer!r} image_source {ref!r} holds a list per "
-                        "row and cannot be forwarded as JSON"
+                        f"op {consumer!r} image_source {ref!r} holds a list per row; "
+                        "cannot be forwarded as JSON"
                     )
                 return add_materializer(ref, default_path, walked)
             bind_input(ref, walked)
@@ -536,10 +536,10 @@ def forward_refs(
                 walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
                 if any(isinstance(v, list) for v in walked):
                     if not all(isinstance(v, list) for v in walked):
+                        here = paths.ITEMS + _dot(parts)
                         raise DriverProtocolError(
-                            f"op {consumer!r} references {ref!r}: some rows hold "
-                            "a list and some a scalar at "
-                            f"{paths.ITEMS + _dot(parts)!r}, which cannot be forwarded"
+                            f"op {consumer!r} references {ref!r}: some rows hold a "
+                            f"list, some a scalar, at {here}; cannot be forwarded"
                         )
                     materializer = add_materializer(ref, path, walked)
                     return materializer, paths.WHOLE_OUTPUT.as_dotted()

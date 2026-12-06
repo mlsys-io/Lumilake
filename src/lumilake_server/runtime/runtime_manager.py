@@ -206,17 +206,19 @@ def _walk_output_path(
             try:
                 value = json.loads(value)
             except json.JSONDecodeError as exc:
+                here = paths.ITEMS + _dot_path(walked)
                 raise RuntimeError(
-                    f"output node {output_op_id} cannot descend into non-JSON "
-                    f"string at path '{paths.ITEMS + _dot_path(walked)}': {value!r}"
+                    f"output node {output_op_id} cannot descend into non-JSON string "
+                    f"'{here}': {value!r}"
                 ) from exc
         if isinstance(part, int):
             if isinstance(value, list) and all(isinstance(v, list) for v in value):
                 value = [_walk_output_path(v, (part,), output_op_id) for v in value]
             elif not isinstance(value, list) or not -len(value) <= part < len(value):
+                here = paths.ITEMS + _dot_path(walked)
                 raise RuntimeError(
-                    f"output node {output_op_id} item missing index at path "
-                    f"'{paths.ITEMS + _dot_path(walked)}': {item}"
+                    f"output node {output_op_id} item missing index in the path "
+                    f"'{here}' read from {item}"
                 )
             else:
                 value = value[part]
@@ -228,13 +230,14 @@ def _walk_output_path(
         if column is not None:
             value = column
         elif isinstance(value, Mapping) and part not in value and (value.get("error")):
-            # A failed row carries its failure instead of a body, so a read of
-            # the absent field yields null rather than failing.
+            # A failed row carries its failure instead of a body, so a read of the
+            # absent field yields null rather than failing.
             value = None
         elif not isinstance(value, Mapping) or part not in value:
+            here = paths.ITEMS + _dot_path(walked)
             raise RuntimeError(
-                f"output node {output_op_id} item missing field at path "
-                f"'{paths.ITEMS + _dot_path(walked)}': {item}"
+                f"output node {output_op_id} item missing field at path '{here}': "
+                f"{item}"
             )
         else:
             value = value[part]
@@ -298,13 +301,13 @@ def _walk_parts(parts: Sequence[str | int]) -> list[str | int]:
             if part == "":
                 raise RuntimeError(f"malformed output path part {part!r}")
             walked.append(part)
-        else:
-            try:
-                walked.extend(paths.DotPath(part).parts)
-            except ValueError:
-                if not part.split("[")[-1].rstrip("]").isdigit():
-                    raise
+            continue
+        try:
+            walked.extend(paths.DotPath(part).parts)
+        except ValueError:
+            if part.endswith("]") and "[" in part:
                 raise RuntimeError(f"malformed output path index in {part!r}") from None
+            raise RuntimeError(f"malformed output path part {part!r}") from None
     return walked
 
 

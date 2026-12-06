@@ -123,8 +123,8 @@ class OpOutput:
         head = f"{consumer} reads '{declared}' from"
         if self.kind is OutputKind.FLATTENED:
             return (
-                f"{head} per-row VLM '{self.node}'; only"
-                f" '{paths.WHOLE_OUTPUT}' is supported."
+                f"{head} per-row VLM '{self.node}'; only '{paths.WHOLE_OUTPUT}' is "
+                "supported."
             )
         noun = (
             "join"
@@ -132,8 +132,8 @@ class OpOutput:
             else "Lambda" if self.kind in _LAMBDA_KINDS else "API upstream"
         )
         return (
-            f"{head} {noun} '{self.node}';"
-            f" only '{paths.WHOLE_OUTPUT}' (the whole output) is supported."
+            f"{head} {noun} '{self.node}'; only '{paths.WHOLE_OUTPUT}' (the whole "
+            "output) is supported."
         )
 
 
