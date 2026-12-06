@@ -87,7 +87,7 @@ class HttpFetchSpec(BaseModel):
     method: str = "GET"
     params: dict[str, Any] | None = None
     body: dict[str, Any] | None = None
-    config: dict[str, Any] = Field(default_factory=dict)
+    config: HttpFetchConfig = Field(default_factory=HttpFetchConfig)
 
 
 def build_http_fetch_spec(fields: dict[str, Any], where: str) -> HttpFetchSpec:
@@ -116,10 +116,6 @@ class HttpFetchOp(Op):
     spec: HttpFetchSpec
 
     def __init__(self, query: str | list[str] | Op, spec: HttpFetchSpec) -> None:
-        try:
-            config = HttpFetchConfig(**spec.config)
-        except ValidationError as exc:
-            raise ValueError(f"HttpFetchOp config: {_config_error(exc)}") from exc
         url = spec.url.strip()
         method = spec.method.upper()
         validate_fetch_request(url, method, spec.params, spec.body)
@@ -128,7 +124,6 @@ class HttpFetchOp(Op):
         )
         super().__init__([query_op])
         self.spec = spec
-        self.config = config
         self._url = url
         self._method = method
 
@@ -148,7 +143,7 @@ class HttpFetchOp(Op):
             "url": self._url,
             "method": self._method,
             "query": self.query.id,
-            "config": self.config.to_dict(),
+            "config": self.spec.config.to_dict(),
         }
         if spec.params is not None:
             payload["params"] = spec.params
@@ -164,7 +159,7 @@ class HttpFetchOp(Op):
                 "method": data["method"],
                 "params": data.get("params"),
                 "body": data.get("body"),
-                "config": data["config"],
+                "config": HttpFetchConfig(**data["config"]),
             },
             f"HttpFetchOp '{data['_id']}'",
         )
@@ -230,6 +225,6 @@ def http_fetch(
         method=method,
         params=params,
         body=body,
-        config=(config or HttpFetchConfig()).to_dict(),
+        config=config or HttpFetchConfig(),
     )
     return HttpFetchOp(query, spec)

@@ -154,16 +154,16 @@ class _DerivedBuilder(_VisionBuilder):
         api_spec: dict[str, Any] = {
             "method": op.spec.method.upper(),
             "url": op.spec.url.strip().replace("{query}", "{{prompt}}"),
-            "headers": op.config.headers,
-            "timeout_sec": op.config.timeout_sec,
-            "retries": op.config.retries,
-            "concurrency": op.config.max_concurrency,
-            "request_delay_sec": op.config.request_delay_sec,
+            "headers": op.spec.config.headers,
+            "timeout_sec": op.spec.config.timeout_sec,
+            "retries": op.spec.config.retries,
+            "concurrency": op.spec.config.max_concurrency,
+            "request_delay_sec": op.spec.config.request_delay_sec,
             "response": {
                 "parse_json": True,
                 "return_body": True,
                 "raise_for_status": True,
-                "fail_open": op.config.fail_open,
+                "fail_open": op.spec.config.fail_open,
             },
         }
         if op.spec.params is not None:
