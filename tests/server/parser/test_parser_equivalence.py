@@ -6,18 +6,14 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 TEMPLATE_ROOT = Path(__file__).resolve().parents[3] / "examples" / "templates"
 N8N_DIR = TEMPLATE_ROOT / "n8n"
 YAML_DIR = TEMPLATE_ROOT / "yaml"
-
-
-def _ensure_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
 def _collect_pairs() -> list[tuple[Path, Path]]:
@@ -169,7 +165,7 @@ _PAIRS = _collect_pairs()
     ids=[n.stem for n, _ in _PAIRS],
 )
 def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
-    n8n_path: Path, yaml_path: Path, monkeypatch: pytest.MonkeyPatch
+    n8n_path: Path, yaml_path: Path
 ) -> None:
     """For each (n8n, yaml) pair, assert the compiled graphs are semantically
     equivalent.
@@ -180,8 +176,6 @@ def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
     op set, wiring, model config, structural_outputs, system messages,
     template text — must match exactly.
     """
-    _ensure_envs(monkeypatch)
-
     workflow = json.loads(n8n_path.read_text())
     inputs = _build_inputs_from_n8n(workflow)
     n8n_specs = parse_n8n_payload(

@@ -20,8 +20,8 @@ def observe(args):
             and isinstance(value["df"], str)
         ):
             try:
-                return json.loads(value["df"])  # fmt: skip  # noqa: E501, F821  # type: ignore[name-defined]
-            except json.JSONDecodeError:  # noqa: F821  # type: ignore[name-defined]
+                return json.loads(value["df"])
+            except json.JSONDecodeError:
                 return value
         return value
 
@@ -49,16 +49,16 @@ def observe(args):
     for entry in args:
         if isinstance(entry, str):
             try:
-                entry = json.loads(entry)  # noqa: F821  # type: ignore[name-defined]
-            except json.JSONDecodeError:  # noqa: F821  # type: ignore[name-defined]
+                entry = json.loads(entry)
+            except json.JSONDecodeError:
                 rows.append(entry)
                 continue
         if isinstance(entry, list):
             for item in entry:
                 if isinstance(item, str):
                     try:
-                        item = json.loads(item)  # fmt: skip  # noqa: E501, F821  # type: ignore[name-defined]
-                    except json.JSONDecodeError:  # fmt: skip  # noqa: E501, F821  # type: ignore[name-defined]
+                        item = json.loads(item)
+                    except json.JSONDecodeError:
                         pass
                 rows.extend(records(item))
         else:
@@ -98,8 +98,8 @@ def observe(args):
                 f"{k}: n={cnt} sum={sums[k]:.4g} min={mins[k]:.4g} "
                 f"max={maxs[k]:.4g} avg={sums[k] / max(1, cnt):.4g}"
             )
-    preview = json.dumps(rows[:3], ensure_ascii=False)  # fmt: skip  # noqa: E501, F821  # type: ignore[name-defined]
-    if len(preview) > {width}:  # noqa: F821  # type: ignore[name-defined]
-        preview = preview[:{width}] + "..."  # noqa: F821  # type: ignore[name-defined]
+    preview = json.dumps(rows[:3], ensure_ascii=False)
+    if len(preview) > {width}:
+        preview = preview[:{width}] + "..."
     lines.append("preview=" + preview)
     return "\n".join(lines)

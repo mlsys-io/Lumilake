@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 from lumilake import envs
+from lumilake_server import paths
 from lumilake_server.common import ApiConfig
 from lumilake_server.data_specs import (
     Column,
@@ -1060,7 +1061,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                             )
                         else:
                             columns[f"{op.id}_context"] = Column(
-                                node=op.id, path="items.metadata.prompt"
+                                node=op.id, path=paths.ITEMS.metadata.prompt.as_dotted()
                             )
                     columns[f"{op.id}_output"] = Column(node=op.id, path=output.path)
 
