@@ -13,8 +13,8 @@ from lumilake_server.utils.utils import check_and_cast_list
 class DataSpec(BaseModel):
     """A literal row list an op emits as input."""
 
-    # A serialized payload also carries the parser's wiring keys (_id, _op,
-    # _inputs and the rest), which the op resolves itself.
+    # A serialized payload also carries the parser's wiring keys (_id, _op, _inputs
+    # and the rest), which the op resolves itself.
     model_config = ConfigDict(extra="ignore")
 
     data: list[StrictStr]
@@ -24,8 +24,8 @@ class MessageEntry(BaseModel):
     """One serialized chat message: its role and literal content, or the input
     that supplies the content."""
 
-    # A serialized payload also carries the parser's wiring keys (_id, _op,
-    # _inputs and the rest), which the op resolves itself.
+    # A serialized payload also carries the parser's wiring keys (_id, _op, _inputs
+    # and the rest), which the op resolves itself.
     model_config = ConfigDict(extra="ignore")
 
     role: StrictStr
@@ -35,8 +35,8 @@ class MessageEntry(BaseModel):
 class MessageSpec(BaseModel):
     """A chat op's message list, in order."""
 
-    # A serialized payload also carries the parser's wiring keys (_id, _op,
-    # _inputs and the rest), which the op resolves itself.
+    # A serialized payload also carries the parser's wiring keys (_id, _op, _inputs
+    # and the rest), which the op resolves itself.
     model_config = ConfigDict(extra="ignore")
 
     messages: list[MessageEntry] = Field(default_factory=list)
@@ -45,8 +45,8 @@ class MessageSpec(BaseModel):
 class InputSpec(BaseModel):
     """A workflow input placeholder by name."""
 
-    # A serialized payload also carries the parser's wiring keys (_id, _op,
-    # _inputs and the rest), which the op resolves itself.
+    # A serialized payload also carries the parser's wiring keys (_id, _op, _inputs
+    # and the rest), which the op resolves itself.
     model_config = ConfigDict(extra="ignore")
 
     name: StrictStr
@@ -55,8 +55,8 @@ class InputSpec(BaseModel):
 class OutputSpec(BaseModel):
     """A workflow output: its name and the result path it reads."""
 
-    # A serialized payload also carries the parser's wiring keys (_id, _op,
-    # _inputs and the rest), which the op resolves itself.
+    # A serialized payload also carries the parser's wiring keys (_id, _op, _inputs
+    # and the rest), which the op resolves itself.
     model_config = ConfigDict(extra="ignore")
 
     name: StrictStr

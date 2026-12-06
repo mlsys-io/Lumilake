@@ -193,8 +193,8 @@ class _RetrievalBuilder(_LLMBuilder):
                             f" references InputOp {upstream.spec.name!r} with drill"
                             f" path {path!r}; InputOp-derived params cannot be drilled"
                             " — wrap record-shaped inputs in an upstream op that"
-                            " exposes the target field, or drop the ``path`` for"
-                            " scalar inputs."
+                            " exposes the target field, or drop the ``path`` for scalar"
+                            " inputs."
                         )
                     literal_param = RetrievalParam(
                         label=param.label, data=ListData(items=list(values))
