@@ -142,12 +142,12 @@ def message_data(data: Sequence[Message | OpMessage]) -> MessageOp:
     inputs: list[Op] = []
     for msg in data:
         role = msg.role if isinstance(msg, OpMessage) else "user"
-        content = msg.content if isinstance(msg, OpMessage) else msg.content
+        content = msg.content
         if isinstance(content, Op):
             entries.append(MessageEntry(role=role, content=content.id))
             inputs.append(content)
         else:
-            entries.append(MessageEntry(role=role, content=str(content)))
+            entries.append(MessageEntry(role=role, content=content))
     return MessageOp(MessageSpec(messages=entries), inputs)
 
 
