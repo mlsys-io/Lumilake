@@ -7,6 +7,7 @@ from lumid_hooks import BaseBindings, PrincipalContext, ResourceRef
 from lumilake_hook import ResourceAction, ResourceKind, UsageRow
 from lumilake_server import hooks
 from lumilake_server.hooks.security import emit_usage, resolve_accessible_ids
+from tests.support.hooks import clear_hooks
 
 
 class _Checker:
@@ -53,17 +54,9 @@ class _RecordingSink:
 
 @pytest.fixture(autouse=True)
 def _clear_hooks():
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
+    clear_hooks()
     yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
+    clear_hooks()
 
 
 def _principal() -> PrincipalContext:

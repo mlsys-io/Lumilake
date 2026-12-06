@@ -22,6 +22,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.data_specs import runtime_op
+from tests.support.hooks import clear_hooks
 from tests.support.runtime_graphs import StubCompiledServer
 
 _DEFAULT_TOKENS = {
@@ -114,17 +115,9 @@ class _FakeUsageWorkflow:
 
 @pytest.fixture(autouse=True)
 def _reset_hook_state() -> Iterator[None]:
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
+    clear_hooks()
     yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
+    clear_hooks()
 
 
 @pytest.fixture
