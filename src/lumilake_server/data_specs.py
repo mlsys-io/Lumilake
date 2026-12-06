@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 from lumilake_server.common import InputRef
+from lumilake_server.paths import DotPath
 from lumilake_server.runtime.lambda_task_helpers import (
     ExpandOnEmpty,
     JoinHow,
@@ -36,7 +37,6 @@ RETRIEVAL_TASK_TYPE = "data_retrieval"
 PROFILE_TASK_TYPE = "data_profiling"
 GPU_TYPE_WILDCARDS = frozenset({"any", "auto", "*"})
 """``GpuRequest.type`` values that place no type constraint."""
-JOIN_KEY_PATH_RE = re.compile(r"^\w+(\.\w+)*$")
 """A join key: a dotted path of word segments."""
 
 MODEL_TASK_TYPES = frozenset(
@@ -422,6 +422,9 @@ class ColumnPlanEntry(DataSpecModel):
         return value
 
 
+_KEY_PART = re.compile(r"^\w+$")
+
+
 class JoinFields(DataSpecModel):
     """The join options a `JoinOp` entry and its lowered description share."""
 
@@ -434,9 +437,17 @@ class JoinFields(DataSpecModel):
     @classmethod
     def _dotted_path(cls, value: Any) -> Any:
         """Take the key path as parts, from one dotted name or a list of them."""
-        parts = value.split(".") if isinstance(value, str) else value
-        if not isinstance(parts, list) or not JOIN_KEY_PATH_RE.fullmatch(
-            ".".join(parts)
+        if isinstance(value, str):
+            try:
+                parts = list(DotPath(value).parts)
+            except ValueError:
+                raise ValueError("must be a dotted field name") from None
+        elif isinstance(value, list):
+            parts = value
+        else:
+            raise ValueError("must be a dotted field name")
+        if not parts or not all(
+            isinstance(part, str) and _KEY_PART.fullmatch(part) for part in parts
         ):
             raise ValueError("must be a dotted field name")
         return parts

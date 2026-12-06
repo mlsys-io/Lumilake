@@ -7,9 +7,7 @@ from typing import Any
 
 import pytest
 import yaml
-from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import PythonData, build_column_table
 from lumilake_server.graphs import Graph
@@ -27,13 +25,10 @@ from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.retrieval import retrieval_op
+from tests.support.workflows import build_runtime_graph_from_yaml
 
-
-@pytest.fixture(autouse=True)
-def _envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test" + "-pat")
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test" + "-token")
+pytestmark = pytest.mark.usefixtures("runtime_and_lumid_env")
 
 
 def _fetch_yaml(fields: dict) -> str:
@@ -84,10 +79,7 @@ def test_http_fetch_op_yaml_lowers_to_an_api_node() -> None:
                       headers: {Accept: application/json, x-api-key: s3cret-key}}}
         outputs: [{name: candidates, ref: Search}]
         """)
-    spec = parse_yaml_payload(yaml_text)["fetch_candidates"]
-    runtime_graph = RuntimeGraphBuilder().build(
-        Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    )
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
     [node] = [node for node in runtime_graph.nodes.values() if node.task_type == "api"]
 
     assert node.data_spec.model_dump(exclude_none=True) == {

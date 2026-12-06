@@ -153,7 +153,7 @@ async def _fetch_profile(
     """Forward to FlowMesh's analyzer; return ``(payload, error)``."""
     try:
         return await flowmesh_for(request).traces.analyze(workflow_id), None
-    except Exception as exc:  # noqa: BLE001 — surface remote failures as "error"
+    except Exception as exc:
         return None, f"trace fetch failed: {exc}"
 
 

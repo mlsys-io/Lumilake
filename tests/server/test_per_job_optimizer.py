@@ -8,18 +8,14 @@ Covers:
 """
 
 import logging
-from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import Mock
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
-from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
-from lumilake_server import hooks
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes.jobs import (
@@ -29,19 +25,14 @@ from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS
 from lumilake_server.runtime.protocol import HardwareRequirements, LumilakeRequestConfig
 from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_graphs import StubCompiledServer
+
+pytestmark = pytest.mark.usefixtures("reset_hooks", "clean_providers")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _clean_providers():
-    snapshot = list(OPTIMIZER_PROVIDERS)
-    OPTIMIZER_PROVIDERS.clear()
-    yield
-    OPTIMIZER_PROVIDERS.clear()
-    OPTIMIZER_PROVIDERS.extend(snapshot)
 
 
 # ---------------------------------------------------------------------------
@@ -84,45 +75,6 @@ def test_validate_optimizer_type_unknown_raises_http_422() -> None:
 # bug and fail these tests.
 # ---------------------------------------------------------------------------
 
-_DEMO_PRINCIPAL = PrincipalContext(
-    principal_id="alice",
-    org_id="demo",
-    external_id="alice@example.com",
-    principal_type="user",
-    scopes=["admin"],
-)
-
-
-class _AllowAllIdentity:
-    name = "test.identity"
-
-    async def resolve(
-        self, token: str, logger: logging.Logger
-    ) -> PrincipalContext | None:
-        return _DEMO_PRINCIPAL.model_copy(deep=True) if token == "token" else None
-
-
-class _AllowAllPermissions:
-    name = "test.permissions"
-
-    async def accessible_ids(
-        self,
-        principal: PrincipalContext,
-        kind: str,
-        action: str,
-        logger: logging.Logger,
-    ) -> frozenset[str] | None:
-        return None
-
-    async def require(
-        self,
-        principal: PrincipalContext,
-        resource: ResourceRef,
-        action: str,
-        logger: logging.Logger,
-    ) -> None:
-        return None
-
 
 @dataclass
 class _PreviewCapture:
@@ -131,17 +83,13 @@ class _PreviewCapture:
     config: LumilakeRequestConfig | None = None
 
 
-class _FakePreviewServer:
+class _FakePreviewServer(StubCompiledServer):
     """Minimal fake server for preview-path normalization tests."""
 
     is_started = True
 
     def __init__(self, capture: _PreviewCapture) -> None:
         self._capture = capture
-        self._runtime_builder = Mock()
-
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        return graph_specs
 
     async def preview_schedule(
         self,
@@ -163,23 +111,6 @@ class _FakePreviewServer:
             clustering_seconds=0.0,
             optimization_seconds=0.0,
         )
-
-
-@pytest.fixture(autouse=True)
-def _reset_hook_state_normalization() -> Iterator[None]:
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-    hooks.IDENTITY_PROVIDERS.append(_AllowAllIdentity())
-    hooks.PERMISSION_CHECKERS.append(_AllowAllPermissions())
-    yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
 
 
 def _make_normalization_app(

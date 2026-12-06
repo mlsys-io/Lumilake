@@ -109,7 +109,7 @@ def _reset_stack(project_root: Path) -> None:
         info("Cleaning FlowMesh stack...")
         try:
             fm_mod.stack_clean(env_fm)
-        except Exception as exc:  # noqa: BLE001 - best effort cleanup
+        except Exception as exc:
             info(f"FlowMesh cleanup failed (continuing): {exc}")
 
     info("Resetting: stopping the lumilake server container...")

@@ -102,7 +102,7 @@ git rebase --signoff HEAD~N   # N = number of commits to sign off
 
 - **Title format** (enforced by CI): `type(scope): description`. Allowed types: `feat, fix, refactor, chore, test, perf, build, ci, docs`. Scope is optional. Prefix with `[BREAKING]` for breaking changes.
 - Keep PRs focused. Split unrelated changes into separate PRs.
-- Fill in the PR template's Purpose / Changes / Design / Test Plan sections.
+- Fill in the PR template's Purpose / Changes / Design / Test Plan sections. Purpose states the existing issue with a short snippet that shows it, then how the PR addresses it.
 - Run `uv run pre-commit run --all-files` and `uv run pytest tests/` locally before opening the PR.
 - If you changed a dependency, update `uv.lock`.
 

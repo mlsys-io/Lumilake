@@ -16,6 +16,8 @@ from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS
 
 
 class _FakeIdentityProvider:
+    name = "fake.identity"
+
     async def resolve(
         self, raw_token: str, logger: logging.Logger
     ) -> lumid_hooks.PrincipalContext | None:
@@ -38,7 +40,7 @@ def _clean_registries():
 def test_shared_only_bindings_registers_identity_provider() -> None:
     """A plugin returning lumid_hooks.BaseBindings (no optimizer_providers) must
     have its identity_providers registered by register()."""
-    fake_idp: lumid_hooks.IdentityProvider = _FakeIdentityProvider()  # type: ignore[assignment]
+    fake_idp = _FakeIdentityProvider()
     bindings = lumid_hooks.BaseBindings(identity_providers=(fake_idp,))
 
     assert isinstance(bindings, lumid_hooks.HookBindings)
