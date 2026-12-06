@@ -21,12 +21,10 @@ class DataSpec(BaseModel):
 
 
 class MessageEntry(BaseModel):
-    """One serialized chat message: its role and literal content, or the input
-    that supplies the content."""
+    """One message: its role and its content, which is literal text or the id of
+    the input op that supplies it."""
 
-    # A payload also carries the parser's wiring keys (_id, _op, _inputs, etc.), which
-    # the op resolves itself.
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     role: StrictStr
     content: StrictStr
@@ -35,8 +33,6 @@ class MessageEntry(BaseModel):
 class MessageSpec(BaseModel):
     """A chat op's message list, in order."""
 
-    # A payload also carries the parser's wiring keys (_id, _op, _inputs, etc.), which
-    # the op resolves itself.
     model_config = ConfigDict(extra="ignore")
 
     messages: list[MessageEntry] = Field(default_factory=list)
@@ -139,80 +135,42 @@ class DataRetrievalOp(Op):
 class MessageOp(Op):
     spec: MessageSpec
 
-    def __init__(self, messages: list[OpMessage]) -> None:
-        inputs: list[Op] = []
-        message_refs: list[int | str] = []
-        for msg in messages:
-            if isinstance(msg.content, str):
-                message_refs.append(msg.content)
-            else:
-                try:
-                    i = inputs.index(msg.content)
-                    message_refs.append(i)
-                except ValueError:
-                    message_refs.append(len(inputs))
-                    inputs.append(msg.content)
-        super().__init__(inputs)
-        self.spec = MessageSpec(
-            messages=[
-                MessageEntry(role=msg.role, content=str(msg.content))
-                for msg in messages
-                if isinstance(msg.content, str)
-            ]
-        )
-        self._message_refs = message_refs
-        self._roles = [msg.role for msg in messages]
+    def __init__(self, spec: MessageSpec, inputs: list[Op] | None = None) -> None:
+        super().__init__(inputs or [])
+        self.spec = spec
 
-    @property
-    def messages(self) -> list[OpMessage]:
+    def resolved(self, other_ops: dict[str, Op]) -> list[OpMessage]:
+        """The messages as values, each content that names an input op resolved
+        to the op itself."""
         return [
             OpMessage(
-                role=role, content=self.inputs[ref] if isinstance(ref, int) else ref
+                role=entry.role, content=other_ops.get(entry.content, entry.content)
             )
-            for role, ref in zip(self._roles, self._message_refs)
+            for entry in self.spec.messages
         ]
 
-    @property
-    def roles(self) -> list[str]:
-        return self._roles
-
-    @property
-    def message_refs(self) -> list[int | str]:
-        return self._message_refs
-
     def _serialize(self) -> dict[str, Any]:
-        return dict(
-            messages=[
-                {"role": message.role, "content": message.content_or_id()}
-                for message in self.messages
-            ]
-        )
+        return {"messages": [entry.model_dump() for entry in self.spec.messages]}
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        def get_content(content_or_id: str) -> str | Op:
-            if content_or_id in other_ops:
-                return other_ops[content_or_id]
-            return content_or_id
-
-        messages = [
-            OpMessage(role=message["role"], content=get_content(message["content"]))
-            for message in data["messages"]
-        ]
-        return cls(messages)
+        spec = validate_fields(MessageSpec, data, f"MessageOp '{data['_id']}'")
+        inputs = [other_ops[node] for node in data.get("_inputs", [])]
+        return cls(spec, inputs)
 
 
 def message_data(data: Sequence[Message | OpMessage]) -> MessageOp:
-    return MessageOp(
-        [
-            (
-                msg
-                if isinstance(msg, OpMessage)
-                else OpMessage(role="user", content=msg.content)
-            )
-            for msg in data
-        ]
-    )
+    entries: list[MessageEntry] = []
+    inputs: list[Op] = []
+    for msg in data:
+        role = msg.role if isinstance(msg, OpMessage) else "user"
+        content = msg.content if isinstance(msg, OpMessage) else msg.content
+        if isinstance(content, Op):
+            entries.append(MessageEntry(role=role, content=content.id))
+            inputs.append(content)
+        else:
+            entries.append(MessageEntry(role=role, content=str(content)))
+    return MessageOp(MessageSpec(messages=entries), inputs)
 
 
 @Op.registry.register("InputOp")

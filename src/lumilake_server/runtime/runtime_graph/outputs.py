@@ -274,7 +274,9 @@ def _llm_row_count(
                 for column in op.spec.rowwise_columns
             ]
         )
-    messages = op.messages.messages if isinstance(op.messages, MessageOp) else []
+    messages = (
+        op.messages.resolved(graph_dict) if isinstance(op.messages, MessageOp) else []
+    )
     return _max_known(
         [
             output_row_count(message.content, inputs_dict, graph_dict)

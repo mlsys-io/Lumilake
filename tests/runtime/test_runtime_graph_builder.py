@@ -17,7 +17,6 @@ from lumilake_server.ops import (
     LambdaSpec,
     LLMChatOp,
     LLMVisionOp,
-    MessageOp,
     Op,
     OpMessage,
     RowwiseMessages,
@@ -29,6 +28,7 @@ from lumilake_server.ops import (
     llm_chat,
     llm_completion,
     llm_vision,
+    message_data,
     serialize_fn,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
@@ -595,7 +595,7 @@ def test_row_lambda_message_step_keeps_multi_message_arguments() -> None:
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         return_history=True,
     )
-    chat = MessageOp([OpMessage(role="user", content=returner)])
+    chat = message_data([OpMessage(role="user", content=returner)])
 
     def join_contents(messages):
         return "|".join(message["content"] for message in messages)

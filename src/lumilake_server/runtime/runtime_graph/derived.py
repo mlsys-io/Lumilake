@@ -152,8 +152,8 @@ class _DerivedBuilder(_VisionBuilder):
         op_id = op.id
         data_spec, dependencies, extra_ops = self._fetch_data_spec(op_id, op.query, ctx)
         api_spec: dict[str, Any] = {
-            "method": op.spec.method.upper(),
-            "url": op.spec.url.strip().replace("{query}", "{{prompt}}"),
+            "method": op.spec.method,
+            "url": op.spec.url.replace("{query}", "{{prompt}}"),
             "headers": op.spec.config.headers,
             "timeout_sec": op.spec.config.timeout_sec,
             "retries": op.spec.config.retries,

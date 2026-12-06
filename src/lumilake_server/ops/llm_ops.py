@@ -14,7 +14,7 @@ from lumilake_server.data_specs import (
     NodeColumn,
     NodeRead,
 )
-from lumilake_server.ops.data_ops import DataOp, MessageOp, OpMessage
+from lumilake_server.ops.data_ops import DataOp, MessageOp, OpMessage, message_data
 from lumilake_server.ops.ops import Op, RowShape
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -236,7 +236,7 @@ class LLMChatOp(LLMOp):
         rowwise_messages_op: Op | None = None,
         rowwise_seed_op: Op | None = None,
     ) -> None:
-        messages = messages if isinstance(messages, Op) else MessageOp(messages)
+        messages = messages if isinstance(messages, Op) else message_data(messages)
         inputs: list[Op] = [messages]
         if spec.rowwise_messages is not None:
             if rowwise_messages_op is None:
@@ -246,7 +246,7 @@ class LLMChatOp(LLMOp):
             _refuse_fields_beside_rowwise_messages(
                 type(self).__name__, rowwise_messages_op, spec
             )
-            if not isinstance(messages, MessageOp) or messages.messages:
+            if not isinstance(messages, MessageOp) or messages.spec.messages:
                 raise ValueError(
                     f"{type(self).__name__} combines rowwise_messages with"
                     " messages; the column supplies each row's whole"

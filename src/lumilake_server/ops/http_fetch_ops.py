@@ -88,6 +88,16 @@ class HttpFetchSpec(BaseModel):
     body: dict[str, Any] | None = None
     config: HttpFetchConfig = Field(default_factory=HttpFetchConfig)
 
+    @field_validator("url")
+    @classmethod
+    def _stripped_url(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("method")
+    @classmethod
+    def _upper_method(cls, value: str) -> str:
+        return value.upper()
+
 
 def build_http_fetch_spec(fields: dict[str, Any], where: str) -> HttpFetchSpec:
     """Validate one `HttpFetchOp` entry, naming the op and field in the error."""
@@ -115,14 +125,10 @@ class HttpFetchOp(Op):
     spec: HttpFetchSpec
 
     def __init__(self, query: str | list[str] | Op, spec: HttpFetchSpec) -> None:
-        url = spec.url.strip()
-        method = spec.method.upper()
-        validate_fetch_request(url, method, spec.params, spec.body)
+        validate_fetch_request(spec.url, spec.method, spec.params, spec.body)
         query_op = query if isinstance(query, Op) else DataOp(_as_query_list(query))
         super().__init__([query_op])
         self.spec = spec
-        self._url = url
-        self._method = method
 
     @property
     def query(self) -> Op:
@@ -137,10 +143,10 @@ class HttpFetchOp(Op):
     def _serialize(self) -> dict[str, Any]:
         spec = self.spec
         payload: dict[str, Any] = {
-            "url": self._url,
-            "method": self._method,
+            "url": spec.url,
+            "method": spec.method,
             "query": self.query.id,
-            "config": self.spec.config.to_dict(),
+            "config": spec.config.to_dict(),
         }
         if spec.params is not None:
             payload["params"] = spec.params
