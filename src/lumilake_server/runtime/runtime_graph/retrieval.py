@@ -191,9 +191,9 @@ class _RetrievalBuilder(_LLMBuilder):
                         raise ValueError(
                             f"DataRetrievalOp '{op_id}' template param {param.label!r}"
                             f" references InputOp {upstream.spec.name!r} with drill"
-                            f" path {path!r}; InputOp-derived params cannot be"
-                            " drilled — wrap record-shaped inputs in an upstream op"
-                            " that exposes the target field, or drop the ``path`` for"
+                            f" path {path!r}; InputOp-derived params cannot be drilled"
+                            " — wrap record-shaped inputs in an upstream op that"
+                            " exposes the target field, or drop the ``path`` for"
                             " scalar inputs."
                         )
                     literal_param = RetrievalParam(

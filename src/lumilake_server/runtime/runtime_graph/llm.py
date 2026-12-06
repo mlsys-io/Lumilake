@@ -226,8 +226,8 @@ class _LLMBuilder(_EmbeddingBuilder):
                 items = inputs_dict.get(content_op.spec.name)
                 if items is None:
                     raise ValueError(
-                        f"ImageGenerationOp '{llm_op_id}' content references"
-                        f" InputOp {content_op.spec.name!r} with no values supplied."
+                        f"ImageGenerationOp '{llm_op_id}' content references InputOp"
+                        f" {content_op.spec.name!r} with no values supplied."
                     )
                 content_data_spec = ListData(items=list(items))
                 content_dependencies: list[str] = []
@@ -1165,8 +1165,8 @@ class _LLMBuilder(_EmbeddingBuilder):
                                 raise ValueError(
                                     f"FormatOp '{op.id}' references InputOp"
                                     f" '{upstream.spec.name}' with field path"
-                                    f" '{field_path}' but no values were supplied"
-                                    " for that input."
+                                    f" '{field_path}' but no values were supplied for"
+                                    " that input."
                                 )
                             label = f"ref_{op.id}_{k}"
                             projected = self._project_input_field(
