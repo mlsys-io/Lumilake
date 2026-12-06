@@ -327,7 +327,7 @@ def sample_source(
 ) -> str:
     """The source of a fan-out function: one row becomes one row per sample."""
     parts = key_parts(key_path)
-    key_at = ".".join(parts) or "<the value itself>"
+    key_at = paths.DotPath(*parts).as_dotted() or "<the value itself>"
     return render(
         program("sample_task"),
         {
@@ -542,9 +542,9 @@ def rewrite_native_keys(
         )
         if target.node not in native.inputs:
             raise ValueError(
-                f"{native.op} '{op_id}' seed reads '{target.node}', which is not"
-                " listed in the op's inputs; add it there so the seed's producer is"
-                " built before it"
+                f"{native.op} '{op_id}' seed reads '{target.node}', which is not listed"
+                "in the op's inputs; add it there so the seed's producer is built"
+                " before it"
             )
         if target.samples > 1:
             bound = {**op}

@@ -1127,8 +1127,8 @@ def _validate_row_count_slice_span(
                 continue
             if _reads_a_sample_fan_out(graph, node_id, list_lambda_dependent):
                 produced = (
-                    "by the per-sample fan-out the parser generates for a keyed chat"
-                    " op whose config.n is greater than one, which emits one item per"
+                    "by the per-sample fan-out the parser generates for a keyed chat op"
+                    " whose config.n is greater than one, which emits one item per"
                     " (row, sample) over the whole input set"
                 )
             raise HTTPException(

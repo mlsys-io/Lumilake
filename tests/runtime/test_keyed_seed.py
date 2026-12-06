@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
     ExpandOnEmpty,
@@ -327,7 +328,7 @@ def test_a_sample_chat_reads_every_column_from_the_fan_out() -> None:
     )
     assert answer["rowwise_seed"] == {
         "node": fan_out,
-        "path": f"items.output.{SAMPLE_SEED_LABEL}",
+        "path": (paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted(),
     }
     assert {column["node"] for column in answer["rowwise_columns"]} == {fan_out}
     assert "n" not in answer["config"]
@@ -353,7 +354,7 @@ def test_a_native_sample_count_keys_each_sample() -> None:
     assert out[chat_id]["config"] == {"model": "m"}
     assert out[chat_id]["rowwise_seed"] == {
         "node": f"{chat_id}{SAMPLE_SUFFIX}",
-        "path": f"items.output.{SAMPLE_SEED_LABEL}",
+        "path": (paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted(),
     }
     assert {column["node"] for column in out[chat_id]["rowwise_columns"]} == {
         f"{chat_id}{SAMPLE_SUFFIX}"

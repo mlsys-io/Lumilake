@@ -278,8 +278,8 @@ def test_a_sampled_chat_spanning_multiple_slices_names_its_generated_fan_out() -
     detail = exc_info.value.detail
     assert "per-sample fan-out" in detail
     assert "list-mode Lambda" not in detail
-    # A row-mode step over the samples ends the class, so a list Lambda above it
-    # is the cause: the message names that Lambda.
+    # A row-mode step over the samples ends the class, so a list Lambda above it is the
+    # cause: the message names that Lambda.
     ops = payload["ops"]
     ops.extend(
         [
