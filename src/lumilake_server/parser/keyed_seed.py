@@ -151,7 +151,7 @@ def seed_source(
 ) -> str:
     """The source of a keyed-seed row function, which returns one row's seed."""
     named = f"{op_kind} '{template_id}'"
-    columns = ".".join(parts) or "<the value itself>"
+    columns = paths.DotPath(*parts).as_dotted() or "<the value itself>"
     source = _template_source()
     source = source.replace("def seed_for_row(", f"def {fn_name}(", 1)
     for placeholder, value in (
