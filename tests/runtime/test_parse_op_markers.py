@@ -6,21 +6,19 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
-from lumilake_server.graphs import Graph
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils.lambda_runtime import materialize
+from tests.support.workflows import build_runtime_graph_from_yaml
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _RUNTIME_NAME = "lumilake-runtime.py"
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+def _runtime_files(tmp_path: Path) -> None:
     (tmp_path / _RUNTIME_NAME).write_bytes(python_step.runtime_blob().body)
 
 
@@ -31,9 +29,7 @@ def _build(ops: list[dict[str, Any]], values: dict[str, list[str]]) -> Any:
         "ops": ops,
         "outputs": [{"name": "out", "ref": ops[-1]["id"]}],
     }
-    spec = parse_yaml_payload(json.dumps(payload))["p"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    return RuntimeGraphBuilder().build(compiled)
+    return build_runtime_graph_from_yaml(json.dumps(payload))
 
 
 def _run(

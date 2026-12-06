@@ -5,7 +5,7 @@ import io
 import json
 import logging
 import tarfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -13,11 +13,9 @@ import pytest
 from fastapi import FastAPI
 from flowmesh.exceptions import APIError, FlowMeshConnectionError, NotFoundError
 from flowmesh.models.result import ResultEnvelope
-from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import LogEvent
-from lumilake_server import hooks
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
@@ -27,44 +25,10 @@ from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.schemas.progress import ProgressStep, RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
-_DEMO_PRINCIPAL = PrincipalContext(
-    principal_id="alice",
-    org_id="demo",
-    external_id="alice@example.com",
-    principal_type="user",
-    scopes=["admin"],
-)
-
-
-class _AllowAllIdentity:
-    name = "test.identity"
-
-    async def resolve(
-        self, token: str, logger: logging.Logger
-    ) -> PrincipalContext | None:
-        return _DEMO_PRINCIPAL.model_copy(deep=True) if token == "token" else None
-
-
-class _AllowAllPermissions:
-    name = "test.permissions"
-
-    async def accessible_ids(
-        self,
-        principal: PrincipalContext,
-        kind: str,
-        action: str,
-        logger: logging.Logger,
-    ) -> frozenset[str] | None:
-        return None
-
-    async def require(
-        self,
-        principal: PrincipalContext,
-        resource: ResourceRef,
-        action: str,
-        logger: logging.Logger,
-    ) -> None:
-        return None
+pytestmark = [
+    pytest.mark.usefixtures("reset_hooks"),
+    pytest.mark.usefixtures("anyio_backend"),
+]
 
 
 class _FakeWorkflow:
@@ -319,23 +283,6 @@ def _gen_usage(
         "num_requests": num_requests,
         "latency_sec": latency,
     }
-
-
-@pytest.fixture(autouse=True)
-def _reset_hook_state() -> Iterator[None]:
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-    hooks.IDENTITY_PROVIDERS.append(_AllowAllIdentity())
-    hooks.PERMISSION_CHECKERS.append(_AllowAllPermissions())
-    yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
 
 
 @pytest.fixture
@@ -1954,8 +1901,12 @@ async def test_download_logs_returns_tar_with_task_files(
     with tarfile.open(fileobj=buf, mode="r") as tf:
         names = tf.getnames()
         assert sorted(names) == ["tsk-00000001-logs.jsonl", "tsk-00000002-logs.jsonl"]
-        assert tf.extractfile("tsk-00000001-logs.jsonl").read() == content_t1  # type: ignore[union-attr]
-        assert tf.extractfile("tsk-00000002-logs.jsonl").read() == content_t2  # type: ignore[union-attr]
+        member = tf.extractfile("tsk-00000001-logs.jsonl")
+        assert member is not None
+        assert member.read() == content_t1
+        member = tf.extractfile("tsk-00000002-logs.jsonl")
+        assert member is not None
+        assert member.read() == content_t2
 
 
 @pytest.mark.anyio
@@ -2231,12 +2182,9 @@ async def test_download_logs_spool_spills_to_disk(
     # Verify the content round-trips correctly despite spilling
     buf.seek(0)
     with tarfile.open(fileobj=buf, mode="r") as tf:
-        assert tf.extractfile("tsk-aa000001-logs.jsonl").read() == member_bytes  # type: ignore[union-attr]
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
+        member = tf.extractfile("tsk-aa000001-logs.jsonl")
+        assert member is not None
+        assert member.read() == member_bytes
 
 
 @pytest.mark.anyio

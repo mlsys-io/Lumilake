@@ -137,11 +137,13 @@ from lumilake_server.runtime.protocol import (
     Priority,
     RequestCancelledError,
 )
+from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     RuntimeGraph,
 )
+from lumilake_server.runtime.runtime_graph.outputs import output_row_count
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -169,6 +171,11 @@ from lumilake_server.utils.lumid_data_client import (
 from lumilake_server.utils.parsing import split_bucket_prefix
 from lumilake_server.utils.utils import unique_id
 
+_SLICE_REMEDY = (
+    "{message}, or set input_batch_size to at least {total_length} so the job runs in"
+    " one slice"
+)
+
 
 def _chunk_inputs(
     inputs: dict[str, list[str]],
@@ -176,13 +183,14 @@ def _chunk_inputs(
 ) -> list[dict[str, list[str]]]:
     lengths = [len(v) for v in inputs.values()]
     max_len = max(lengths) if lengths else 0
+    if max_len <= input_batch_size:
+        # One slice, so each column keeps its own length.
+        return [inputs]
     for vals in inputs.values():
         if len(vals) not in {1, max_len}:
             raise ValueError(
                 "workflow inputs list lengths must match or be a single value"
             )
-    if max_len <= input_batch_size:
-        return [inputs]
     batches: list[dict[str, list[str]]] = []
     for start in range(0, max_len, input_batch_size):
         batch_inputs: dict[str, list[str]] = {}
@@ -198,11 +206,6 @@ def _chunk_inputs(
 def _input_shape(inputs: dict[str, list[str]]) -> tuple[int, tuple[str, ...]]:
     lengths = [len(v) for v in inputs.values()]
     max_len = max(lengths) if lengths else 0
-    for vals in inputs.values():
-        if len(vals) not in {1, max_len}:
-            raise ValueError(
-                "workflow inputs list lengths must match or be a single value"
-            )
     varying = tuple(sorted(key for key, vals in inputs.items() if len(vals) > 1))
     return max_len, varying
 
@@ -633,8 +636,8 @@ def _dispatch_workflow_to_graph_specs(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
                     f"native op '{op_id}' of the graph at index {idx} declares"
-                    f" '{SEED_STEP_KEY}', which a key form's lowering sets and is not"
-                    " a workflow field"
+                    f"'{SEED_STEP_KEY}', which a key form's lowering sets and is not a"
+                    " workflow field"
                 ),
             )
         if CLEARS_KEY not in op:
@@ -1067,19 +1070,24 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat()
 
 
-def _validate_runtime_graphs(
-    server: LumilakeServer, graphs: dict[str, CompiledGraph]
-) -> None:
-    """Reject compiled graphs that cannot be transformed into runtime graphs."""
+def _build_runtime_graphs(
+    server: LumilakeServer,
+    graphs: dict[str, CompiledGraph],
+    workflow_slices: dict[str, WorkflowSliceMeta],
+) -> dict[str, RuntimeGraph]:
+    """Build each graph's runtime graph, refusing one unbuildable or short of rows."""
     builder = server._runtime_builder
+    runtime_graphs: dict[str, RuntimeGraph] = {}
     for name, compiled in graphs.items():
         try:
-            builder.build(compiled, node_prefix=name)
+            runtime_graphs[name] = builder.build(compiled, node_prefix=name)
         except (ValueError, KeyError, AssertionError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Workflow is not runnable: {exc}",
             ) from exc
+    _validate_output_row_counts(graphs, workflow_slices, runtime_graphs)
+    return runtime_graphs
 
 
 def _validate_row_count_slice_span(
@@ -1099,8 +1107,8 @@ def _validate_row_count_slice_span(
         for node_id, output_name in graph.output_node_map.items():
             if node_id in list_lambda_dependent:
                 produced = (
-                    "by a list-mode Lambda, which runs once over the whole input "
-                    "lists of one run"
+                    f"by {WHOLE_RESULT_LAMBDA_WORDS}, which yields one whole-list"
+                    " result per run"
                 )
             elif node_id in join_row_count:
                 produced = (
@@ -1108,7 +1116,10 @@ def _validate_row_count_slice_span(
                     " set its rows"
                 )
             elif node_id in own_row_count:
-                produced = "below a list-mode Lambda whose fan-out sets its row count"
+                produced = (
+                    f"below {WHOLE_RESULT_LAMBDA_WORDS} whose fan-out sets its row"
+                    " count"
+                )
             else:
                 continue
             raise HTTPException(
@@ -1120,6 +1131,43 @@ def _validate_row_count_slice_span(
                     "larger input_batch_size so the whole input set runs in one slice."
                 ),
             )
+
+
+def _validate_output_row_counts(
+    compiled_graphs: dict[str, CompiledGraph],
+    workflow_slices: dict[str, WorkflowSliceMeta],
+    runtime_graphs: dict[str, RuntimeGraph],
+) -> None:
+    """Reject at submit a declared output whose row count follows a column
+    shorter than its slice's, which the output remap would refuse after the run."""
+    for graph_name, compiled in compiled_graphs.items():
+        slice_meta = workflow_slices[graph_name]
+        runtime_graph = runtime_graphs[graph_name]
+        whole_run = (
+            runtime_graph.list_lambda_cardinality_nodes()
+            | runtime_graph.own_row_count_nodes()
+        )
+        whole_outputs = {
+            output_name
+            for node_id, output_name in runtime_graph.output_node_map.items()
+            if node_id in whole_run
+        }
+        graph_dict = compiled.graph.as_dict()
+        for name, output in compiled.graph.output_ops.items():
+            if name in whole_outputs:
+                continue
+            row_count = output_row_count(output.op, compiled.inputs, graph_dict)
+            if row_count is not None and row_count < slice_meta.slice_length:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"Workflow '{slice_meta.public_graph_name}' output '{name}'"
+                        f" carries {row_count} row(s) but the slice has"
+                        f" {slice_meta.slice_length} rows; an output shorter than the"
+                        " widest input must be returned whole (a `list` Lambda or an"
+                        " `inner`/`full` join) or read a full-length column."
+                    ),
+                )
 
 
 _GPU_ZERO_CONFLICT = (
@@ -2403,7 +2451,7 @@ async def _run_dynamic_job(
                 }
             )
         await asyncio.to_thread(_job_storage.save, record)
-    except Exception as exc:  # noqa: BLE001 - any escape must fail the parent
+    except Exception as exc:
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
@@ -2412,7 +2460,7 @@ async def _run_dynamic_job(
             record.finished_at = _now()
         try:
             await asyncio.to_thread(_job_storage.save, record)
-        except Exception as save_exc:  # noqa: BLE001 - persistence is best-effort
+        except Exception as save_exc:
             logger.error(
                 "failed to persist failed dynamic parent %s: %s",
                 parent_job_id,
@@ -2664,7 +2712,7 @@ async def _run_template_job(
                 outputs={"round": {"plan": plans, "results": round_results}}
             )
         await asyncio.to_thread(_job_storage.save, record)
-    except Exception as exc:  # noqa: BLE001 - any escape must fail the parent
+    except Exception as exc:
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
@@ -2673,7 +2721,7 @@ async def _run_template_job(
             record.finished_at = _now()
         try:
             await asyncio.to_thread(_job_storage.save, record)
-        except Exception as save_exc:  # noqa: BLE001 - persistence is best-effort
+        except Exception as save_exc:
             logger.error(
                 "failed to persist failed dynamic parent %s: %s",
                 parent_job_id,
@@ -2710,6 +2758,15 @@ def _collect_api_credential(graph_specs: dict[str, dict[str, Any]]) -> str | Non
                 )
             credential = op_credential
     return credential
+
+
+def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -> None:
+    """Copy the job's task ids and dispatch rows onto ``record``."""
+    record.workflow_dispatches = server.workflow_dispatches_for_request(record.job_id)
+    try:
+        record.job_task_ids = server.task_ids_for_request(record.job_id)
+    except Exception:
+        logger.exception("Failed to resolve task ids for job %s", record.job_id)
 
 
 async def _run_job(
@@ -2837,6 +2894,7 @@ async def _run_job(
                 if clustering_seconds is not None:
                     record.clustering_seconds = clustering_seconds
                 record.finished_at = _now()
+                _attach_dispatches_and_task_ids(record, server)
                 if validated_result.error_info:
                     record.status = JobStatus.FAILED
                     summary = _summarize_error_info(validated_result.error_info)
@@ -2890,6 +2948,7 @@ async def _run_job(
         logger.info("Job %s cancelled", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
+                _attach_dispatches_and_task_ids(record, server)
                 record.status = JobStatus.CANCELLED
                 record.finished_at = _now()
         return
@@ -2897,6 +2956,7 @@ async def _run_job(
         logger.exception("Job %s failed with exception", job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
+                _attach_dispatches_and_task_ids(record, server)
                 record.status = JobStatus.FAILED
                 if not record.error:
                     record.error = str(exc)
@@ -2915,16 +2975,8 @@ async def _run_job(
                 record.trace_ids = list(
                     dict.fromkeys([*record.trace_ids, *final_trace_ids])
                 )
-        job_task_ids: dict[str, list[str]] = {}
-        try:
-            job_task_ids = server.task_ids_for_request(job_id)
-        except Exception:
-            logger.exception("Failed to resolve task ids for job %s", job_id)
         async with jobs_lock:
-            record.job_task_ids = job_task_ids
-        workflow_dispatches = server.workflow_dispatches_for_request(job_id)
-        async with jobs_lock:
-            record.workflow_dispatches = list(workflow_dispatches)
+            _attach_dispatches_and_task_ids(record, server)
         if record.status in TERMINAL_JOB_STATUSES:
             await _persist_terminal_usage(
                 record, flowmesh_for_token(runtime_token), logger
@@ -3183,13 +3235,7 @@ async def preview_job(
                 hook_logger=hook_logger,
             )
 
-        try:
-            total_length, varying_input_keys = _input_shape(inputs)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
+        total_length, varying_input_keys = _input_shape(inputs)
 
         if is_dynamic:
             _validate_dynamic_submission({name: inputs})
@@ -3210,7 +3256,7 @@ async def preview_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
+                detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
         first_batch = input_batches[0]
@@ -3247,7 +3293,7 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Graph compilation failed: {exc}",
         ) from exc
-    _validate_runtime_graphs(server, graphs)
+    _build_runtime_graphs(server, graphs, workflow_slices)
     if (
         preview_hardware is not None
         and preview_hardware.gpu == 0
@@ -3552,13 +3598,7 @@ async def submit_job(
                 principal=principal,
                 hook_logger=hook_logger,
             )
-        try:
-            total_length, varying_input_keys = _input_shape(inputs)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
+        total_length, varying_input_keys = _input_shape(inputs)
 
         _refuse_repeated_seed_keys(workflow_format, workflow_payload, inputs)
 
@@ -3574,7 +3614,7 @@ async def submit_job(
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
+                detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
         resolved_inputs[name] = inputs
@@ -3637,7 +3677,7 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Graph compilation failed: {exc}",
             ) from exc
-        _validate_runtime_graphs(server, graphs)
+        runtime_graphs = _build_runtime_graphs(server, graphs, workflow_slices)
         if (
             hardware is not None
             and hardware.gpu == 0
@@ -3648,10 +3688,7 @@ async def submit_job(
                 detail=_GPU_ZERO_CONFLICT,
             )
         _validate_row_count_slice_span(
-            {
-                name: server._runtime_builder.build(compiled, node_prefix=name)
-                for name, compiled in graphs.items()
-            },
+            runtime_graphs,
             {
                 name: [
                     meta
@@ -3861,6 +3898,7 @@ async def cancel_job(
         hook_logger,
     )
 
+    server = LumilakeServer.get_instance()
     async with jobs_lock:
         if record.status in TERMINAL_JOB_STATUSES:
             raise HTTPException(
@@ -3871,6 +3909,7 @@ async def cancel_job(
                     job_id=job_id,
                 ).model_dump(),
             )
+        _attach_dispatches_and_task_ids(record, server)
         record.status = JobStatus.CANCELLED
         if not record.error:
             record.error = "cancelled by user"
@@ -3879,7 +3918,6 @@ async def cancel_job(
 
     _release_output_locations(record)
 
-    server = LumilakeServer.get_instance()
     if server.is_started:
         try:
             await server.cancel_request(job_id)
@@ -3893,6 +3931,7 @@ async def cancel_job(
             child = jobs.get(child_id)
             if child is None or child.status in TERMINAL_JOB_STATUSES:
                 continue
+            _attach_dispatches_and_task_ids(child, server)
             child.status = JobStatus.CANCELLED
             if not child.error:
                 child.error = "cancelled by parent"

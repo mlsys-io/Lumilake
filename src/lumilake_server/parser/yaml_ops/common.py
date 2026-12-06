@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from lumilake_server import paths
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.parser import keyed_seed
@@ -186,6 +187,6 @@ def emit_keyed_seed(
         pairing=pairing,
     )
     op_dict.setdefault("__implicit_ops__", []).append(seed_dict)
-    op_dict[field] = {"node": seed_dict["_id"], "path": "items.output"}
+    op_dict[field] = {"node": seed_dict["_id"], "path": paths.WHOLE_OUTPUT.as_dotted()}
     if seed_dict["_id"] not in op_dict["_inputs"]:
         op_dict["_inputs"].append(seed_dict["_id"])

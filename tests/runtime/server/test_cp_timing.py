@@ -1,10 +1,9 @@
 from typing import cast
 
-from support.runtime_server import FakeHandler
-
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
 from lumilake_server.runtime.request import RequestHandler
 from lumilake_server.runtime.server import RequestState
+from tests.support.runtime_server import FakeHandler
 
 
 def _state() -> RequestState:

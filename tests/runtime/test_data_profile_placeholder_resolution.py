@@ -4,7 +4,6 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from support.retrieval import retrieval_op
 
 from lumilake import envs
 from lumilake.envs import _positive_float
@@ -25,6 +24,8 @@ from lumilake_server.utils.data_profile_offload import (
     _build_sample_data_profile_queries,
     _collect_data_profile_param_candidates,
 )
+from tests.support.lumid_envs import set_lumid_env
+from tests.support.retrieval import retrieval_op
 
 
 def _build_profile_node(compiled: Any, op_id: str) -> Any:
@@ -234,8 +235,7 @@ class TestLiveSqlSampler:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
 
         calls: list[str] = []
 
@@ -288,8 +288,7 @@ class TestLiveSqlSampler:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
         monkeypatch.setattr(
             rg._RuntimeProfileSamplers,
             "sql",
@@ -381,8 +380,7 @@ class TestDefaultDenyLiveSampling:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
 
         sample_calls: list[str] = []
 
@@ -840,8 +838,7 @@ class TestSqlSamplerTimeouts:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
 
         def failing_sampler(query: str) -> list[Any]:
             raise RuntimeError("HTTP 504: Gateway Timeout")
