@@ -1172,10 +1172,10 @@ async def test_dynamic_proposer_first_emitted_subgraph_is_round_one(
     generated = next(
         op
         for op in dispatched.iter_ops(LambdaOp)
-        if op.code.startswith("import hashlib")
+        if op.spec.code.startswith("import hashlib")
     )
     draws = documented_seed(["NVDA"], seed=0, op_id="Sample", round_number=1)
-    assert lambda_runtime.materialize(generated.code)(("NVDA",)) == draws[0]
+    assert lambda_runtime.materialize(generated.spec.code)(("NVDA",)) == draws[0]
 
 
 @pytest.mark.anyio
