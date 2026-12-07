@@ -1,10 +1,10 @@
 import re
 from collections.abc import Callable, Sequence
-from enum import StrEnum
 from typing import Any, Self
 
 import dill
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -16,11 +16,18 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import ExpandOnEmpty, GpuRequest, ReduceOnFail
-from lumilake_server.ops.data_ops import DataOp
-from lumilake_server.ops.ops import FunctionalOp, Op, SingleDtype
-from lumilake_server.ops.seed_spec import ColumnSeed
+from lumilake_server.data_specs import (
+    ExpandOnEmpty,
+    GpuRequest,
+    KeySeed,
+    NodeRead,
+    PythonMode,
+    ReduceOnFail,
+)
+from lumilake_server.ops.data_ops import DataOp, DataSpec
+from lumilake_server.ops.ops import Op, SingleDtype
 from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.paths import DotPath
 from lumilake_server.utils.lambda_runtime import validate_source
 
 MAX_TIMEOUT_S = 600.0
@@ -31,14 +38,16 @@ MIN_MEMORY_MB = 128
 MAX_MEMORY_MB = 8192
 
 
-class LambdaMode(StrEnum):
-    """The modes a LambdaOp accepts: the row and whole-result python modes."""
-
-    ROW = "row"
-    LIST = "list"
-    ALIGNED = "aligned"
-    EXPAND = "expand"
-    REDUCE = "reduce"
+LAMBDA_MODES = frozenset(
+    {
+        PythonMode.ROW,
+        PythonMode.LIST,
+        PythonMode.ALIGNED,
+        PythonMode.EXPAND,
+        PythonMode.REDUCE,
+    }
+)
+_LAMBDA_MODE_WORDS = frozenset(mode.value for mode in LAMBDA_MODES)
 
 
 RowLambdaFn = Callable[[tuple[SingleDtype, ...]], str]
@@ -47,21 +56,30 @@ ExpandLambdaFn = Callable[[tuple[Any, ...]], list[Any]]
 ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
 # A seeded function takes each row's seed as its second argument, so only a mode that
 # calls it once per row carries one.
-SEED_MODES = ("row", "expand")
+SEED_MODES = frozenset({PythonMode.ROW, PythonMode.EXPAND})
 CLEARS_KEY = "_clears_markers"
-"""The private serialized key for ``LambdaOp.clears_markers``."""
+"""The private serialized key for ``LambdaSpec.clears_markers``."""
 UNDECODED_COLUMN_KEY = "_undecoded_columns"
 """The private serialized key for the inputs a fan-out reads undecoded."""
+SEED_STEP_KEY = "_seed_step"
+"""The private serialized key marking the row function a key form generates."""
 
 
-class LambdaSpec(BaseModel):
-    """The YAML `LambdaOp` entry fields, built by every source of the op."""
+class LambdaEntry(BaseModel):
+    """The fields a user writes on a `LambdaOp` entry.
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    ``extra="forbid"`` closes the entry: a user key this model does not name is
+    a validation error rather than a silently dropped field, and the
+    parser-owned ``clears_markers`` is not one of them.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     fn_name: StrictStr
-    code: StrictStr = Field(alias="_code")
-    mode: LambdaMode = LambdaMode.ROW
+    code: StrictStr = Field(
+        validation_alias=AliasChoices("_code", "code"), serialization_alias="_code"
+    )
+    mode: PythonMode = PythonMode.ROW
     by: StrictStr | None = None
     timeout_s: StrictFloat | None = Field(default=None, gt=0)
     memory_mb: StrictInt | None = Field(
@@ -71,13 +89,24 @@ class LambdaSpec(BaseModel):
     gpu: GpuRequest | None = None
     expected_runtime_s: StrictFloat | None = Field(default=None, gt=0)
     cache: StrictBool | None = None
-    on_fail: ReduceOnFail | None = None
-    on_empty: ExpandOnEmpty | None = None
-    seed: ColumnSeed | None = None
-    clears_markers: StrictBool | None = Field(default=None, alias="_clears_markers")
-    undecoded_columns: list[StrictStr] | None = Field(
-        default=None, alias="_undecoded_columns"
+    on_fail: ReduceOnFail = Field(
+        default=ReduceOnFail.FAIL_GROUP,
+        exclude_if=lambda policy: policy is ReduceOnFail.FAIL_GROUP,
     )
+    on_empty: ExpandOnEmpty = Field(
+        default=ExpandOnEmpty.DROP,
+        exclude_if=lambda policy: policy is ExpandOnEmpty.DROP,
+    )
+    seed: KeySeed | NodeRead | None = None
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _lambda_mode(cls, value: object) -> object:
+        """Refuse a word no Lambda mode names before the enum lists every
+        python mode it holds."""
+        if isinstance(value, str) and value not in _LAMBDA_MODE_WORDS:
+            raise ValueError(f"must be one of {sorted(_LAMBDA_MODE_WORDS)}")
+        return value
 
     @field_validator("image")
     @classmethod
@@ -88,14 +117,16 @@ class LambdaSpec(BaseModel):
 
     @model_validator(mode="after")
     def _by_needs_reduce(self) -> Self:
-        if self.mode is not LambdaMode.REDUCE:
+        if self.mode is not PythonMode.REDUCE:
             if self.by is not None:
                 raise ValueError(
                     f"'by' is only valid in reduce mode (got mode {self.mode.value!r})"
                 )
             return self
-        parts = self.by.split(".") if self.by is not None else []
-        if not parts or any(not part or part != part.strip() for part in parts):
+        parts = list(DotPath(self.by).parts) if self.by is not None else []
+        if not parts or any(
+            not isinstance(part, str) or part != part.strip() for part in parts
+        ):
             raise ValueError(
                 "reduce mode requires 'by' to be a dotted path of non-empty segments"
                 f" (got {self.by!r})"
@@ -104,13 +135,14 @@ class LambdaSpec(BaseModel):
 
     @model_validator(mode="after")
     def _policy_needs_its_mode(self) -> Self:
-        if self.on_fail is not None and self.mode != "reduce":
+        if "on_fail" in self.model_fields_set and self.mode is not PythonMode.REDUCE:
             raise ValueError(
-                f"'on_fail' is only valid in reduce mode (got mode {self.mode!r})"
+                f"'on_fail' is only valid in reduce mode (got mode {self.mode.value!r})"
             )
-        if self.on_empty is not None and self.mode != "expand":
+        if "on_empty" in self.model_fields_set and self.mode is not PythonMode.EXPAND:
             raise ValueError(
-                f"'on_empty' is only valid in expand mode (got mode {self.mode!r})"
+                "'on_empty' is only valid in expand mode "
+                f"(got mode {self.mode.value!r})"
             )
         return self
 
@@ -139,6 +171,26 @@ class LambdaSpec(BaseModel):
         return self
 
 
+class LambdaSpec(LambdaEntry):
+    """A serialized `LambdaOp`, with the parser-owned marker flag and the op's own
+    serialized keys, which a user entry cannot carry."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    clears_markers: StrictBool = Field(
+        default=False,
+        validation_alias=AliasChoices("_clears_markers", "clears_markers"),
+        serialization_alias="_clears_markers",
+        exclude_if=lambda flag: not flag,
+    )
+    seed_step: StrictBool = Field(
+        default=False, alias="_seed_step", exclude_if=lambda flag: not flag
+    )
+    undecoded_columns: list[StrictStr] | None = Field(
+        default=None, alias="_undecoded_columns"
+    )
+
+
 def build_lambda_spec(
     fields: dict[str, Any], where: str, names: dict[str, str] | None = None
 ) -> LambdaSpec:
@@ -146,18 +198,18 @@ def build_lambda_spec(
     return validate_fields(LambdaSpec, fields, where, names)
 
 
-def check_seed_mode(mode: LambdaMode, where: str = "") -> None:
+def check_seed_mode(mode: PythonMode, where: str = "") -> None:
     """Refuse a seed on a mode whose function does not run once per row."""
-    if mode in SEED_MODES:
-        return
-    detail = (
-        f"seed is available in modes {SEED_MODES}, where the function runs once per row"
-        f" (got mode {mode!r})"
-    )
-    raise ValueError(f"{where}: {detail}" if where else detail)
+    if mode not in SEED_MODES:
+        modes = ", ".join(seeded.value for seeded in PythonMode if seeded in SEED_MODES)
+        detail = (
+            f"seed is available in modes ({modes}), where the function runs once per"
+            f" row (got mode {mode.value!r})"
+        )
+        raise ValueError(f"{where}: {detail}" if where else detail)
 
 
-def _serialize_fn(fn: Callable[..., Any]) -> str:
+def serialize_fn(fn: Callable[..., Any]) -> str:
     """The source of a Python-authored Lambda, with its closure values inlined."""
     fn_serialized = (
         dill.source.getsource(fn)
@@ -196,8 +248,8 @@ class SubmittedFunction:
     (``runtime/python_step.py``).
     """
 
-    def __init__(self, code: str, fn_name: str, params: int = 1) -> None:
-        validate_source(code, fn_name, params)
+    def __init__(self, code: str, fn_name: str, seeded: bool = False) -> None:
+        validate_source(code, fn_name, seeded)
         self.code = code
         self.__name__ = fn_name
 
@@ -208,20 +260,28 @@ class SubmittedFunction:
         )
 
 
-@Op.registry.register("FormatOp")
-class FormatOp(FunctionalOp):
+class FormatSpec(BaseModel):
+    """A format op's declared settings."""
+
+    model_config = ConfigDict(extra="ignore")
+
     template: str
-    format_paths: dict[str, str]
+    format_paths: dict[str, str] = Field(default_factory=dict)
+
+
+@Op.registry.register("FormatOp")
+class FormatOp(Op):
+    spec: FormatSpec
 
     def __init__(
-        self, template: str, *args: list[str] | Op, **kwargs: list[str] | Op
+        self, spec: FormatSpec, *args: list[str] | Op, **kwargs: list[str] | Op
     ) -> None:
         format_args: list[int] = []
         format_kwargs: dict[str, int] = {}
         inputs: list[Op] = []
 
         for arg in args:
-            arg = arg if isinstance(arg, Op) else DataOp(arg)
+            arg = arg if isinstance(arg, Op) else DataOp(DataSpec(data=arg))
             try:
                 i = inputs.index(arg)
                 format_args.append(i)
@@ -230,7 +290,7 @@ class FormatOp(FunctionalOp):
                 inputs.append(arg)
 
         for k, v in kwargs.items():
-            v = v if isinstance(v, Op) else DataOp(v)
+            v = v if isinstance(v, Op) else DataOp(DataSpec(data=v))
             try:
                 i = inputs.index(v)
                 format_kwargs[k] = i
@@ -239,8 +299,7 @@ class FormatOp(FunctionalOp):
                 inputs.append(v)
 
         super().__init__(inputs)
-        self.template = template
-        self.format_paths = {}
+        self.spec = spec
         self._format_args = format_args
         self._format_kwargs = format_kwargs
 
@@ -256,143 +315,50 @@ class FormatOp(FunctionalOp):
         format_args = [arg.id for arg in self.format_args]
         format_kwargs = {k: v.id for k, v in self.format_kwargs.items()}
         serialized = dict(
-            template=self.template,
+            template=self.spec.template,
             format_args=format_args,
             format_kwargs=format_kwargs,
         )
-        if self.format_paths:
-            serialized["format_paths"] = self.format_paths
+        if self.spec.format_paths:
+            serialized["format_paths"] = self.spec.format_paths
         return serialized
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         format_args = [other_ops[arg] for arg in data["format_args"]]
         format_kwargs = {k: other_ops[v] for k, v in data["format_kwargs"].items()}
-        op = cls(data["template"], *format_args, **format_kwargs)
-        op.format_paths = data.get("format_paths", {})
-        return op
+        spec = validate_fields(FormatSpec, data, f"FormatOp '{data['_id']}'")
+        return cls(spec, *format_args, **format_kwargs)
 
 
 def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) -> Op:
-    return FormatOp(template, *args, **kwargs)
+    return FormatOp(FormatSpec(template=template), *args, **kwargs)
 
 
 @Op.registry.register("LambdaOp")
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
-
-    ON_EMPTY_DROP: ExpandOnEmpty = "drop"
+    spec: LambdaSpec
 
     def __init__(
         self,
         inputs: Sequence[list[str] | Op],
         fn: Callable[..., Any],
-        code: str | None = None,
-        mode: LambdaMode = LambdaMode.ROW,
-        timeout_s: float | None = None,
-        memory_mb: int | None = None,
-        image: str | None = None,
-        gpu: GpuRequest | None = None,
-        expected_runtime_s: float | None = None,
-        cache: bool | None = None,
+        spec: LambdaSpec,
         sample_value: Any | None = None,
-        by: str | None = None,
-        on_fail: ReduceOnFail | None = None,
-        on_empty: ExpandOnEmpty | None = None,
-        seed: ColumnSeed | None = None,
-        clears_markers: bool = False,
-        undecoded_columns: list[str] | None = None,
     ) -> None:
         input_ops: list[Op] = [
-            inp if isinstance(inp, Op) else DataOp(inp) for inp in inputs
+            inp if isinstance(inp, Op) else DataOp(DataSpec(data=inp)) for inp in inputs
         ]
         super().__init__(input_ops)
         self.fn = fn
+        self.spec = spec
         self.sample_value = sample_value
-        self.code = code or _serialize_fn(fn)
-        self.spec = build_lambda_spec(
-            {
-                "fn_name": fn.__name__,
-                "_code": self.code,
-                "mode": mode,
-                "by": by,
-                "timeout_s": timeout_s,
-                "memory_mb": memory_mb,
-                "image": image,
-                "gpu": gpu,
-                "expected_runtime_s": expected_runtime_s,
-                "cache": cache,
-                "on_fail": on_fail,
-                "on_empty": on_empty,
-                "seed": seed,
-                CLEARS_KEY: clears_markers or None,
-                UNDECODED_COLUMN_KEY: undecoded_columns,
-            },
-            "LambdaOp",
-        )
-
-    @property
-    def mode(self) -> LambdaMode:
-        return self.spec.mode
-
-    @property
-    def by(self) -> str | None:
-        return self.spec.by
-
-    @property
-    def timeout_s(self) -> float | None:
-        return self.spec.timeout_s
-
-    @property
-    def memory_mb(self) -> int | None:
-        return self.spec.memory_mb
-
-    @property
-    def image(self) -> str | None:
-        return self.spec.image
-
-    @property
-    def gpu(self) -> GpuRequest | None:
-        return self.spec.gpu
-
-    @property
-    def expected_runtime_s(self) -> float | None:
-        return self.spec.expected_runtime_s
-
-    @property
-    def cache(self) -> bool | None:
-        """Opt-in task caching; passed to FlowMesh only when set."""
-        return self.spec.cache
-
-    @property
-    def on_fail(self) -> ReduceOnFail:
-        """What a reduce group holding a failed record does."""
-        return self.spec.on_fail or "fail_group"
-
-    @property
-    def on_empty(self) -> ExpandOnEmpty:
-        """What a parent expanding to no children does."""
-        return self.spec.on_empty or self.ON_EMPTY_DROP
-
-    @property
-    def seed(self) -> ColumnSeed | None:
-        """The column a row or expand step draws each row's seed from."""
-        return self.spec.seed
-
-    @property
-    def clears_markers(self) -> bool:
-        """Parser-owned: set on generated router branches, never a workflow field."""
-        return bool(self.spec.clears_markers)
-
-    @property
-    def undecoded_columns(self) -> Sequence[str]:
-        """Parser-owned: the inputs a generated fan-out reads as they stand."""
-        return self.spec.undecoded_columns or ()
 
     @property
     def takes_whole_columns(self) -> bool:
         """List and aligned Lambdas receive whole columns and return a list."""
-        return self.mode in (LambdaMode.LIST, LambdaMode.ALIGNED)
+        return self.spec.mode in (PythonMode.LIST, PythonMode.ALIGNED)
 
     def _serialize(self) -> dict[str, Any]:
         data = self.spec.model_dump(by_alias=True, exclude_none=True)
@@ -406,33 +372,28 @@ class LambdaOp(Op):
         spec = build_lambda_spec(data, f"LambdaOp '{data['_id']}'")
         try:
             fn: Callable[..., Any] = SubmittedFunction(
-                spec.code, spec.fn_name, 1 if spec.seed is None else 2
+                spec.code, spec.fn_name, seeded=spec.seed is not None
             )
         except ValueError as exc:
             raise ValueError(
                 f"Invalid LambdaOp function '{spec.fn_name}': {exc}"
             ) from exc
-        op = cls(
+        return cls(
             inputs=[other_ops[inp] for inp in data["_inputs"]],
             fn=fn,
-            code=spec.code,
-            mode=spec.mode,
-            by=spec.by,
-            timeout_s=spec.timeout_s,
-            memory_mb=spec.memory_mb,
-            image=spec.image,
-            gpu=spec.gpu,
-            expected_runtime_s=spec.expected_runtime_s,
-            cache=spec.cache,
+            spec=spec,
             sample_value=data.get("sample_value"),
-            on_fail=spec.on_fail,
-            on_empty=spec.on_empty,
-            seed=spec.seed,
-            clears_markers=bool(spec.clears_markers),
-            undecoded_columns=spec.undecoded_columns,
         )
-        return op
 
 
-def lambda_op(inputs: list[list[str] | Op], fn: RowLambdaFn) -> LambdaOp:
-    return LambdaOp(inputs, fn)
+def lambda_op(
+    inputs: list[list[str] | Op],
+    fn: Callable[..., Any],
+    mode: PythonMode = PythonMode.ROW,
+    by: str | None = None,
+) -> LambdaOp:
+    return LambdaOp(
+        inputs,
+        fn,
+        spec=LambdaSpec(fn_name=fn.__name__, code=serialize_fn(fn), mode=mode, by=by),
+    )

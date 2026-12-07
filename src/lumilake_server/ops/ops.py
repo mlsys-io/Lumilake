@@ -6,7 +6,7 @@ from typing import Annotated, Any, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
-from lumilake_server.common import Message
+from lumilake_server.data_specs import Message
 from lumilake_server.utils.utils import unique_id
 
 T = TypeVar("T")
@@ -195,7 +195,3 @@ class Op(ABC):
 
     def __hash__(self) -> int:
         return hash(self.id)
-
-
-class FunctionalOp(Op):
-    pass

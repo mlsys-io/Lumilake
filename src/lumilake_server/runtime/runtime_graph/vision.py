@@ -1,7 +1,9 @@
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     Column,
     ColumnPlanEntry,
+    DataType,
     FormatConfig,
     GraphTemplate,
     GraphTemplateData,
@@ -9,6 +11,7 @@ from lumilake_server.data_specs import (
     LiteralColumn,
     Message,
     NodeRead,
+    PlanKind,
     PythonData,
     PythonMode,
     TemplateOptions,
@@ -38,8 +41,8 @@ class _VisionBuilder(_RetrievalBuilder):
             op_id
             for op_id, op in graph_dict.items()
             if isinstance(op, LLMVisionOp)
-            and op.rowwise_template
-            and isinstance(graph_dict.get(op.image_source), DataRetrievalOp)
+            and op.spec.rowwise_template
+            and isinstance(graph_dict.get(op.spec.image_source), DataRetrievalOp)
         }
 
     @register(LLMVisionOp, Phase.LLM)
@@ -49,8 +52,10 @@ class _VisionBuilder(_RetrievalBuilder):
         """Lower a VLM to its embedding node and inference node, or to the four
         nodes a flattened per-row VLM runs as."""
         ctx.visited.add(op.id)
-        ctx.visited.add(op.image_source)
-        self._mark_literal_column_producers_visited(op.rowwise_columns, ctx.visited)
+        ctx.visited.add(op.spec.image_source)
+        self._mark_literal_column_producers_visited(
+            op.spec.rowwise_columns, ctx.visited
+        )
         runtime_ops = self._build_vlm_nodes_from_image_op(
             op.id,
             op,
@@ -72,7 +77,7 @@ class _VisionBuilder(_RetrievalBuilder):
         dsl_to_runtime: dict[str, list[str]] | None = None,
         runtime_nodes: dict[str, RuntimeOp] | None = None,
     ) -> list[RuntimeOp]:
-        if llm_op.rowwise_template:
+        if llm_op.spec.rowwise_template:
             upstream_llm_ids, _ = self._infer_structural_messages(
                 llm_op_id,
                 graph_dict,
@@ -82,7 +87,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 runtime_nodes=runtime_nodes,
             )
             columns: list[Column] = []
-            for column in llm_op.rowwise_columns or []:
+            for column in llm_op.spec.rowwise_columns or []:
                 if isinstance(column, LiteralColumn):
                     columns.append(Column(label=column.label, data=column.data))
                     continue
@@ -116,9 +121,9 @@ class _VisionBuilder(_RetrievalBuilder):
                     format=FormatConfig(
                         messages=[
                             Message(role="system", content=system_msg)
-                            for system_msg in llm_op.system_messages or []
+                            for system_msg in llm_op.spec.system_messages or []
                         ]
-                        + [Message(role="user", content=llm_op.rowwise_template)]
+                        + [Message(role="user", content=llm_op.spec.rowwise_template)]
                     )
                 ),
             )
@@ -132,7 +137,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 runtime_nodes=runtime_nodes,
             )
 
-        image_source_id = llm_op.image_source
+        image_source_id = llm_op.spec.image_source
         visited_node_ids.add(image_source_id)
         (
             embedding_data_spec,
@@ -145,7 +150,7 @@ class _VisionBuilder(_RetrievalBuilder):
         )
 
         embedding_node_id = f"{llm_op_id}_embedding"
-        model_spec = self._build_model_spec(llm_op.config, "transformers")
+        model_spec = self._build_model_spec(llm_op.spec.config, "transformers")
         embedding_node = self._create_runtime_op(
             name=embedding_node_id,
             task_type="embedding",
@@ -153,7 +158,7 @@ class _VisionBuilder(_RetrievalBuilder):
             model_spec=model_spec,
             inference_spec={},
             backend="transformers",
-            model=llm_op.config.model,
+            model=llm_op.spec.config.model,
             dependencies=source_dependencies,
             output_spec={
                 "destination": _default_output_destination(),
@@ -161,7 +166,7 @@ class _VisionBuilder(_RetrievalBuilder):
             },
         )
 
-        inference_spec = llm_op.config.inference_spec()
+        inference_spec = llm_op.spec.config.inference_spec()
         backend_config = self._build_default_vllm_backend_config(enable_mm_embeds=True)
 
         if llm_op_id not in self._flattened_vlm_ids:
@@ -184,18 +189,18 @@ class _VisionBuilder(_RetrievalBuilder):
                 name=llm_op_id,
                 task_type="inference",
                 data_spec=GraphTemplateData(
-                    type="graph_template",
+                    type=DataType.GRAPH_TEMPLATE,
                     template=template_spec,
                     image_embedding=NodeRead(
                         node=embedding_node_id, path="embedding_file"
                     ),
                 ),
                 model_spec=self._build_model_spec(
-                    llm_op.config, "vllm", backend_config
+                    llm_op.spec.config, "vllm", backend_config
                 ),
                 inference_spec=inference_spec,
                 backend="vllm",
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=deduped_deps,
                 source_op=llm_op,
             )
@@ -209,15 +214,16 @@ class _VisionBuilder(_RetrievalBuilder):
         image_node = embedding_data_spec.node
         image_path = embedding_data_spec.path
         assert image_node is not None and image_path is not None
-        if not image_path.startswith("items."):
+        image_dotted = paths.DotPath(image_path)
+        if not image_dotted.is_relative_to(paths.ITEMS):
             raise ValueError(
-                f"Per-row VLM '{llm_op_id}' image path '{image_path}' must"
-                " start with 'items.'"
+                f"Per-row VLM '{llm_op_id}' image path '{image_path}' must start with "
+                f"'{paths.ITEMS}.'"
             )
         image_entry = ColumnPlanEntry(
-            kind="stage",
+            kind=PlanKind.STAGE,
             node=image_node,
-            path=image_path[len("items.") :],
+            path=str(image_dotted.relative_to(paths.ITEMS)),
             label=batch_column.label,
             grouped=True,
         )
@@ -232,7 +238,7 @@ class _VisionBuilder(_RetrievalBuilder):
                     )
                 plan.append(
                     ColumnPlanEntry(
-                        kind="literal",
+                        kind=PlanKind.LITERAL,
                         values=c.data.items,
                         label=c.label,
                         grouped=False,
@@ -255,17 +261,22 @@ class _VisionBuilder(_RetrievalBuilder):
                     f" list-mode Lambda '{c.node}'; a flattened per-row VLM"
                     " cannot read a whole-column Lambda."
                 )
-            if c.path is None or not c.path.startswith("items."):
+            column_path = None if c.path is None else paths.DotPath(c.path)
+            if (
+                column_path is None
+                or not column_path.is_relative_to(paths.ITEMS)
+                or column_path == paths.ITEMS
+            ):
                 raise ValueError(
-                    f"Column '{c.label}' of consumer '{llm_op_id}' reads"
-                    f" '{c.path}' from '{c.node}'; only 'items.*' paths"
-                    " are supported in a flattened per-row VLM."
+                    f"Column '{c.label}' of consumer '{llm_op_id}' reads the value "
+                    f"'{c.path}' from '{c.node}', and a flattened per-row VLM reads "
+                    f"only '{paths.ITEMS}.*' paths."
                 )
             plan.append(
                 ColumnPlanEntry(
-                    kind="stage",
+                    kind=PlanKind.STAGE,
                     node=c.node,
-                    path=c.path[len("items.") :],
+                    path=str(column_path.relative_to(paths.ITEMS)),
                     label=c.label,
                     grouped=isinstance(up, DataRetrievalOp),
                 )
@@ -279,7 +290,7 @@ class _VisionBuilder(_RetrievalBuilder):
             data_spec=PythonData(
                 mode=PythonMode.FLATTEN,
                 plan=plan,
-                template=llm_op.rowwise_template,
+                template=llm_op.spec.rowwise_template,
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
             ),
             model_spec={},
@@ -297,11 +308,15 @@ class _VisionBuilder(_RetrievalBuilder):
         infer_template = GraphTemplate(
             name="format",
             columns=[
-                Column(label="prompt", node=flatten_id, path="value.items.output"),
+                Column(
+                    label="prompt",
+                    node=flatten_id,
+                    path=paths.VALUE_WHOLE_OUTPUT.as_dotted(),
+                ),
                 Column(
                     label=batch_column.label,
                     node=flatten_id,
-                    path="value.items.output",
+                    path=paths.VALUE_WHOLE_OUTPUT.as_dotted(),
                 ),
             ],
             options=TemplateOptions(format=FormatConfig(messages=infer_messages)),
@@ -310,14 +325,16 @@ class _VisionBuilder(_RetrievalBuilder):
             name=infer_id,
             task_type="inference",
             data_spec=GraphTemplateData(
-                type="graph_template",
+                type=DataType.GRAPH_TEMPLATE,
                 template=infer_template,
                 image_embedding=NodeRead(node=embedding_node_id, path="embedding_file"),
             ),
-            model_spec=self._build_model_spec(llm_op.config, "vllm", backend_config),
+            model_spec=self._build_model_spec(
+                llm_op.spec.config, "vllm", backend_config
+            ),
             inference_spec=inference_spec,
             backend="vllm",
-            model=llm_op.config.model,
+            model=llm_op.spec.config.model,
             dependencies=[flatten_id, embedding_node_id],
             source_op=llm_op,
         )
@@ -329,9 +346,11 @@ class _VisionBuilder(_RetrievalBuilder):
             data_spec=PythonData(
                 mode=PythonMode.REGROUP,
                 plan=[
-                    ColumnPlanEntry(kind="stage", node=infer_id, label="outputs"),
                     ColumnPlanEntry(
-                        kind="stage", node=flatten_id, path="row", label="rows"
+                        kind=PlanKind.STAGE, node=infer_id, label="outputs"
+                    ),
+                    ColumnPlanEntry(
+                        kind=PlanKind.STAGE, node=flatten_id, path="row", label="rows"
                     ),
                     image_entry.model_copy(update={"label": "groups"}),
                 ],
@@ -352,7 +371,7 @@ class _VisionBuilder(_RetrievalBuilder):
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
     ) -> tuple[ListData, Column, list[str]]:
-        image_source_id = llm_op.image_source
+        image_source_id = llm_op.spec.image_source
         if image_source_id not in graph_dict:
             raise ValueError(
                 f"LLMVisionOp {llm_op.id} references unknown image source"
@@ -360,14 +379,14 @@ class _VisionBuilder(_RetrievalBuilder):
             )
         image_source_op = graph_dict[image_source_id]
         if isinstance(image_source_op, InputOp):
-            if image_source_op.name not in inputs_dict:
+            if image_source_op.spec.name not in inputs_dict:
                 raise ValueError(
-                    f"Missing inputs for image source '{image_source_op.name}'."
+                    f"Missing inputs for image source '{image_source_op.spec.name}'."
                 )
-            image_items = inputs_dict[image_source_op.name]
+            image_items = inputs_dict[image_source_op.spec.name]
             if not isinstance(image_items, list):
                 raise ValueError(
-                    f"Image inputs for '{image_source_op.name}' must be a list."
+                    f"Image inputs for '{image_source_op.spec.name}' must be a list."
                 )
             embedding_data_spec = ListData(items=image_items)
             batch_column = Column(
@@ -378,7 +397,9 @@ class _VisionBuilder(_RetrievalBuilder):
 
         if isinstance(image_source_op, ImageGenerationOp):
             resolved_path = (
-                "items.image" if llm_op.image_path == "images" else llm_op.image_path
+                paths.ITEMS.image.as_dotted()
+                if llm_op.spec.image_path == "images"
+                else llm_op.spec.image_path
             )
             embedding_data_spec = ListData(node=image_source_id, path=resolved_path)
             batch_column = Column(
@@ -390,8 +411,8 @@ class _VisionBuilder(_RetrievalBuilder):
 
         if isinstance(image_source_op, DataRetrievalOp):
             image_path = (
-                llm_op.image_path
-                if llm_op.image_path != "images"
+                llm_op.spec.image_path
+                if llm_op.spec.image_path != "images"
                 else self._op_output(image_source_op).path
             )
             embedding_data_spec = ListData(node=image_source_id, path=image_path)

@@ -2,7 +2,6 @@
 advertises its task type; every other node is placed by engine alone."""
 
 import pytest
-from support.worker_profiles import worker_profile
 
 from lumilake_hook import GpuDevice
 from lumilake_server.runtime.optimizer.topological_sort import (
@@ -11,6 +10,7 @@ from lumilake_server.runtime.optimizer.topological_sort import (
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _op(node_id: str, task_type: str, backend: str) -> RuntimeOp:

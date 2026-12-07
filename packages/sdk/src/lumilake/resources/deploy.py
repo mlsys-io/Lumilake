@@ -26,6 +26,15 @@ logger = logging.getLogger(__name__)
 # misreported as "install the deploy extra".
 _BACKEND_AVAILABLE = find_spec("lumilake_deploy") is not None
 
+_containers: Any
+docker_client: Any
+purge_mod: Any
+setup_mod: Any
+stop_mod: Any
+update_fm_mod: Any
+_BackendDeployError: type[Exception]
+SetupOptions: Any
+
 if _BACKEND_AVAILABLE:
     from lumilake_deploy import containers as _containers
     from lumilake_deploy import docker_client
@@ -38,14 +47,6 @@ if _BACKEND_AVAILABLE:
 
     SERVICE_NAMES: tuple[str, ...] = _containers.SERVICE_NAMES
 else:
-    _containers = None  # type: ignore[assignment]
-    docker_client = None  # type: ignore[assignment]
-    purge_mod = None  # type: ignore[assignment]
-    setup_mod = None  # type: ignore[assignment]
-    stop_mod = None  # type: ignore[assignment]
-    update_fm_mod = None  # type: ignore[assignment]
-    _BackendDeployError = Exception  # type: ignore[misc, assignment]
-    SetupOptions = None  # type: ignore[assignment, misc]
     SERVICE_NAMES = (
         "server",
         "flowmesh",

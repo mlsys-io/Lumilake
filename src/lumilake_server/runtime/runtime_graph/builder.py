@@ -3,6 +3,7 @@ from lumilake_server.ops import Op, OutputOp, RecordKey
 from lumilake_server.runtime.runtime_graph.graph import (
     RuntimeGraph,
     make_node_prefix,
+    topological_node_order,
 )
 from lumilake_server.runtime.runtime_graph.join import _JoinBuilder
 from lumilake_server.runtime.runtime_graph.lowering import (
@@ -79,7 +80,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
 
         runtime_graph = RuntimeGraph(
             nodes=nodes,
-            node_order=node_order,
+            node_order=topological_node_order(nodes, node_order),
             output_node_map=output_node_map,
             output_paths=output_paths,
             dsl_to_runtime=dsl_to_runtime,
@@ -88,7 +89,6 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             ),
             op_names=op_names if store_records else {},
         )
-        runtime_graph.node_order = runtime_graph.topological_order()
         if node_prefix:
             runtime_graph = runtime_graph.with_node_prefix(
                 make_node_prefix(node_prefix)
@@ -126,11 +126,13 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             source = op.inputs[0]
             if not has_lowering(source):
                 raise ValueError(
-                    f"OutputOp '{op.name}' input must be an LLMOp, DataRetrievalOp,"
-                    f" LambdaOp or JoinOp (got {type(source).__name__})"
+                    f"OutputOp '{op.spec.name}' input must be an LLMOp, a retrieval, a"
+                    f" Lambda or a join (got {type(source).__name__})"
                 )
             visited_node_ids.add(op.id)
-            outputs_by_source.setdefault(source.id, []).append((op.name, op.path))
+            outputs_by_source.setdefault(source.id, []).append(
+                (op.spec.name, op.spec.path)
+            )
 
         for source_id, outputs in outputs_by_source.items():
             if len(outputs) > 1:

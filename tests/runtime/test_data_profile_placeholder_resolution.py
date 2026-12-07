@@ -4,7 +4,6 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from support.retrieval import retrieval_op
 
 from lumilake import envs
 from lumilake.envs import _positive_float
@@ -13,11 +12,13 @@ from lumilake_server.data_specs import RetrievalParam
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
+    FormatSpec,
     LambdaOp,
-    LLMChatOp,
     OpMessage,
     as_output,
     input_placeholder,
+    lambda_op,
+    llm_chat,
 )
 from lumilake_server.runtime import runtime_graph as rg
 from lumilake_server.runtime.runtime_graph import _default_sql_sampler
@@ -25,6 +26,8 @@ from lumilake_server.utils.data_profile_offload import (
     _build_sample_data_profile_queries,
     _collect_data_profile_param_candidates,
 )
+from tests.support.lumid_envs import set_lumid_env
+from tests.support.retrieval import retrieval_op
 
 
 def _build_profile_node(compiled: Any, op_id: str) -> Any:
@@ -36,7 +39,7 @@ def _build_profile_node(compiled: Any, op_id: str) -> Any:
 class TestStructuralOutputTypeDefault:
     def test_string_field_without_constraints_synthesizes_empty_string(self) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[{"name": "code", "type": "string"}],
@@ -59,7 +62,7 @@ class TestStructuralOutputTypeDefault:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -76,7 +79,7 @@ class TestStructuralOutputTypeDefault:
 
     def test_int_field_defaults_to_zero(self) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[{"name": "n", "type": "int"}],
@@ -96,7 +99,7 @@ class TestStructuralOutputTypeDefault:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -113,7 +116,7 @@ class TestStructuralOutputTypeDefault:
 
     def test_candidates_take_precedence(self) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[
@@ -139,7 +142,7 @@ class TestStructuralOutputTypeDefault:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -179,7 +182,7 @@ class TestSampleValueShortCircuit:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -217,7 +220,7 @@ class TestSampleValueShortCircuit:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -234,8 +237,7 @@ class TestLiveSqlSampler:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
 
         calls: list[str] = []
 
@@ -270,7 +272,7 @@ class TestLiveSqlSampler:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -288,8 +290,7 @@ class TestLiveSqlSampler:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
         monkeypatch.setattr(
             rg._RuntimeProfileSamplers,
             "sql",
@@ -321,7 +322,7 @@ class TestLiveSqlSampler:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -366,7 +367,7 @@ class TestDefaultDenyLiveSampling:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", False)
 
         stock, upstream, downstream = self._make_upstream_downstream()
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -381,8 +382,7 @@ class TestDefaultDenyLiveSampling:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
 
         sample_calls: list[str] = []
 
@@ -393,7 +393,7 @@ class TestDefaultDenyLiveSampling:
         monkeypatch.setattr(rg._RuntimeProfileSamplers, "sql", fake_sampler)
 
         stock, upstream, downstream = self._make_upstream_downstream()
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -437,7 +437,7 @@ class TestDefaultDenyLiveSampling:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -484,7 +484,7 @@ class TestRecursiveResolverAndCycleGuard:
             },
             inputs=[hop2],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )
@@ -533,7 +533,7 @@ class TestRecursiveResolverAndCycleGuard:
                 owner_node_id=op_a.id,
                 param=RetrievalParam(label="k", node="OP_B", path="items.table.x"),
                 graph_dict=graph_dict,
-                inputs_dict={stock.name: ["NVDA"]},
+                inputs_dict={stock.spec.name: ["NVDA"]},
                 input_ops_by_id={},
                 visited={op_a.id, "OP_B"},
             )
@@ -544,7 +544,7 @@ class TestUnsupportedUpstreamRejection:
         self,
     ) -> None:
         stock = input_placeholder("Stock")
-        fmt = FormatOp("prefix-{s}", s=stock)
+        fmt = FormatOp(FormatSpec(template="prefix-{s}"), s=stock)
         retrieval = retrieval_op(
             data_spec={
                 "type": "lumid",
@@ -554,7 +554,7 @@ class TestUnsupportedUpstreamRejection:
             },
             inputs=[fmt],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -584,7 +584,7 @@ class TestLambdaOpUpstreamSampleValue:
             },
             inputs=[lambda_op],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -593,7 +593,7 @@ class TestLambdaOpUpstreamSampleValue:
 
     def test_lambda_upstream_without_sample_value_is_rejected(self) -> None:
         stock = input_placeholder("Stock")
-        terms = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
+        terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
         with pytest.raises(ValueError) as excinfo:
             self._build(terms)
         message = str(excinfo.value)
@@ -603,11 +603,8 @@ class TestLambdaOpUpstreamSampleValue:
 
     def test_lambda_upstream_sample_value_is_used_directly(self) -> None:
         stock = input_placeholder("Stock")
-        terms = LambdaOp(
-            [stock],
-            fn=lambda inputs: str(inputs[0]).upper(),
-            sample_value="K-123",
-        )
+        terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+        terms.sample_value = "K-123"
         node = self._build(terms)
         sample = node.data_spec.model_dump(exclude_none=True)["params"][0]["data"][
             "items"
@@ -616,11 +613,8 @@ class TestLambdaOpUpstreamSampleValue:
 
     def test_lambda_upstream_sample_value_projects_by_path(self) -> None:
         stock = input_placeholder("Stock")
-        terms = LambdaOp(
-            [stock],
-            fn=lambda inputs: str(inputs[0]).upper(),
-            sample_value={"key": "K-7", "label": "alpha"},
-        )
+        terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+        terms.sample_value = {"key": "K-7", "label": "alpha"}
         node = self._build(terms, path="items.output.key")
         sample = node.data_spec.model_dump(exclude_none=True)["params"][0]["data"][
             "items"
@@ -749,7 +743,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
         self,
     ) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
         )
@@ -768,7 +762,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -784,7 +778,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
         self,
     ) -> None:
         stock = input_placeholder("Stock")
-        planner = LLMChatOp(
+        planner = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(model="x"),
             structural_outputs=[{"name": "foo", "type": "string"}],
@@ -804,7 +798,7 @@ class TestStructuralOutputsMissingOrFieldAbsent:
             },
             inputs=[stock, planner],
         )
-        report = LLMChatOp(
+        report = llm_chat(
             [OpMessage(role="user", content=retrieval)],
             config=GenerationConfig(model="x"),
         )
@@ -840,8 +834,7 @@ class TestSqlSamplerTimeouts:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(envs, "LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING", True)
-        monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data-test")
-        monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+        set_lumid_env(monkeypatch)
 
         def failing_sampler(query: str) -> list[Any]:
             raise RuntimeError("HTTP 504: Gateway Timeout")
@@ -873,7 +866,7 @@ class TestSqlSamplerTimeouts:
             },
             inputs=[upstream],
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=downstream)],
             config=GenerationConfig(model="x"),
         )

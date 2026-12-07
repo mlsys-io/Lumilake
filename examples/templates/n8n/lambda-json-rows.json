@@ -1,0 +1,69 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "position": [
+        -720,
+        -80
+      ],
+      "name": "Orders",
+      "id": "6f8f2c02-5c1e-4f5b-9a37-1b0d0e5a7c11",
+      "typeVersion": 1.4,
+      "webhookId": "lambda-json-rows-orders"
+    },
+    {
+      "parameters": {
+        "pythonCode": "def SummaryLine(row):\n    order = row[0]\n    return f\"{order['id']}: {order['customer']} paid {order['total']:.2f}\""
+      },
+      "type": "n8n-nodes-base.code",
+      "position": [
+        -400,
+        -144
+      ],
+      "name": "SummaryLine",
+      "id": "0a1c3b64-2d7e-4c98-8f24-5d1a9b3c6e20",
+      "typeVersion": 2,
+      "notes": "{\n  \"is-output\": true,\n  \"output-field\": \"summary\"\n}"
+    },
+    {
+      "parameters": {
+        "pythonCode": "def OrderLine(row):\n    order = row[0]\n    return [{\"id\": order[\"id\"], \"item\": item} for item in order[\"lines\"]]"
+      },
+      "type": "n8n-nodes-base.code",
+      "position": [
+        -400,
+        16
+      ],
+      "name": "OrderLine",
+      "id": "3b9d5e17-8a2c-4f60-b1d8-7e4c2a9f0b53",
+      "typeVersion": 2,
+      "notes": "{\n  \"mode\": \"expand\",\n  \"is-output\": true,\n  \"output-field\": \"line_items\"\n}"
+    }
+  ],
+  "connections": {
+    "Orders": {
+      "main": [
+        [
+          {
+            "node": "SummaryLine",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "OrderLine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "8d2f4b6c0e1a3c5d7f9b2e4a6c8d0f1357924680ace1b3d5f7a9c2e4b6d8f01"
+  }
+}
