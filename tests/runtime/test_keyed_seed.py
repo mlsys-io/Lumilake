@@ -188,7 +188,7 @@ def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     assert out[f"{chat_id}__seed"]["mode"] == "row"
     # The graph is built in insertion order, so the seed op comes first.
     assert list(out).index(f"{chat_id}__seed") < list(out).index(chat_id)
-    with pytest.raises(ValueError, match="rowwise_seed: node: Field required"):
+    with pytest.raises(ValueError, match="rowwise_seed.node: Field required"):
         Graph.from_json({**native, chat_id: {**keyed, "rowwise_seed": {"path": "p"}}})
     for entry, match in [
         ({**keyed, "config": {"model": "m", "nonsense": 1}}, "config is not valid"),

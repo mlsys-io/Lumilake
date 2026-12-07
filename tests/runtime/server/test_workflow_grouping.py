@@ -110,7 +110,7 @@ def _find_sql_symbol_items(compiled_graph: Graph) -> list[str]:
     for op in compiled_graph.as_dict().values():
         if not isinstance(op, DataRetrievalOp):
             continue
-        spec = op.data_spec
+        spec = op.spec
         if spec.mode != "sql":
             continue
         for param in spec.params:
@@ -263,12 +263,12 @@ def test_merge_group_compiled_graph_image_generation_rewrites_stock_everywhere()
     assert isinstance(merged_compiled.graph, Graph)
     assert any(
         isinstance(op, LLMChatOp)
-        and op.rowwise_columns is not None
+        and op.spec.rowwise_columns is not None
         and any(
             isinstance(column, NodeColumn)
             and column.label == "symbol"
             and column.path == "items.table.symbol"
-            for column in op.rowwise_columns
+            for column in op.spec.rowwise_columns
         )
         for op in merged_compiled.graph.as_dict().values()
     )
@@ -371,8 +371,8 @@ def _rowwise_columns(compiled_graph: Graph) -> ColumnTable:
     for op in compiled_graph.as_dict().values():
         if not isinstance(op, LLMChatOp):
             continue
-        if op.rowwise_columns:
-            return op.rowwise_columns
+        if op.spec.rowwise_columns:
+            return op.spec.rowwise_columns
     raise AssertionError("No rowwise LLM found")
 
 

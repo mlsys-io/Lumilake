@@ -24,7 +24,7 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
-from lumilake_server.ops.util_ops import SEED_MODES, LambdaOp
+from lumilake_server.ops.util_ops import SEED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
@@ -310,8 +310,8 @@ def flowmesh_spec(
             _required(data_spec.fn_name, "fn_name", mode),
             _required(data_spec.code, "code", mode),
             plan,
-            data_spec.on_fail or LambdaOp.ON_FAIL_DEFAULT,
-            data_spec.on_empty or LambdaOp.ON_EMPTY_DEFAULT,
+            data_spec.on_fail,
+            data_spec.on_empty,
             mode,
             data_spec.by,
         )

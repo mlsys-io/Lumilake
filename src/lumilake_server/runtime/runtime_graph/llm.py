@@ -40,7 +40,7 @@ from lumilake_server.ops.llm_ops import (
     ImageGenerationOp,
     LLMChatOp,
     LLMCompletionOp,
-    LLMVisionOp,
+    RowwiseChatOp,
 )
 from lumilake_server.ops.util_ops import RowLambdaFn, SubmittedFunction
 from lumilake_server.runtime import lambda_task_helpers
@@ -86,8 +86,7 @@ def _emits_one_seed_per_row(op: Op) -> bool:
         return True
     return (
         isinstance(op, LLMChatOp)
-        and op.structural_outputs is not None
-        and not isinstance(op, LLMVisionOp)
+        and op.spec.structural_outputs is not None
         and emits_one_item_per_row(op)
     )
 
@@ -116,7 +115,7 @@ class _LLMBuilder(_EmbeddingBuilder):
     ) -> int | None:
         """The rows a column pairs by position, or ``None`` when its upstream is
         an inner or full join, which sets its own row count from its keys."""
-        if isinstance(upstream, JoinOp) and upstream.how is not JoinHow.LEFT:
+        if isinstance(upstream, JoinOp) and upstream.spec.how is not JoinHow.LEFT:
             return None
         return column_row_count(column, inputs_dict, graph_dict)
 
@@ -153,7 +152,9 @@ class _LLMBuilder(_EmbeddingBuilder):
         return condition
 
     def _api_prior_prompt(
-        self, op: LLMChatOp, inputs_dict: dict[str, list[str]]
+        self,
+        op: RowwiseChatOp,
+        inputs_dict: dict[str, list[str]],
     ) -> list[str] | None:
         """Resolve an API-backed op's user message to a literal prior prompt
         (an API result carries no ``metadata.prompt``, so inline the message
@@ -161,7 +162,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         when the prompt is runtime-derived; the caller fails closed in that
         case, because API mode cannot reconstruct the history at dispatch
         time."""
-        messages = op.messages.messages if isinstance(op.messages, MessageOp) else []
+        messages = op.messages.resolved() if isinstance(op.messages, MessageOp) else []
         if len(messages) != 1 or messages[0].role != "user":
             raise ValueError(
                 f"LLMChatOp '{op.id}' return_history prior prompt must be a"
@@ -173,15 +174,15 @@ class _LLMBuilder(_EmbeddingBuilder):
         if isinstance(content, str):
             return [content]
         if isinstance(content, InputOp):
-            values = inputs_dict.get(content.name)
+            values = inputs_dict.get(content.spec.name)
             if not values:
                 raise ValueError(
                     f"LLMChatOp '{op.id}' return_history references InputOp"
-                    f" '{content.name}' with no values supplied."
+                    f" '{content.spec.name}' with no values supplied."
                 )
             return list(values)
         if isinstance(content, DataOp):
-            return list(content.data)
+            return list(content.spec.data)
         return None
 
     def _build_node_from_llm_op(
@@ -213,22 +214,22 @@ class _LLMBuilder(_EmbeddingBuilder):
                 "guidance_scale": 1.0,
                 "height": 1024,
                 "width": 1024,
-                **llm_op.config.inference_spec(),
+                **llm_op.spec.config.inference_spec(),
             }
             content_op = llm_op.content
             if (
                 isinstance(content_op, FormatOp)
-                and content_op.template == "{ref0}"
+                and content_op.spec.template == "{ref0}"
                 and len(content_op.inputs) == 1
             ):
                 visited_node_ids.add(content_op.id)
                 content_op = content_op.inputs[0]
             if isinstance(content_op, InputOp):
-                items = inputs_dict.get(content_op.name)
+                items = inputs_dict.get(content_op.spec.name)
                 if items is None:
                     raise ValueError(
-                        f"ImageGenerationOp '{llm_op_id}' content references"
-                        f" InputOp {content_op.name!r} with no values supplied."
+                        f"ImageGenerationOp '{llm_op_id}' content references InputOp"
+                        f" {content_op.spec.name!r} with no values supplied."
                     )
                 content_data_spec = ListData(items=list(items))
                 content_dependencies: list[str] = []
@@ -246,10 +247,10 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type="omni_text2image",
                 data_spec=content_data_spec,
-                model_spec=self._build_model_spec(llm_op.config, "omni"),
+                model_spec=self._build_model_spec(llm_op.spec.config, "omni"),
                 inference_spec=inference_spec,
                 backend="omni",
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=content_dependencies or None,
                 output_spec=self._build_output_spec(
                     _default_output_destination(),
@@ -279,27 +280,27 @@ class _LLMBuilder(_EmbeddingBuilder):
             task_type = task_type_override or "inference"
             backend = "vllm"
 
-        inference_spec = llm_op.config.inference_spec()
+        inference_spec = llm_op.spec.config.inference_spec()
         output_spec = None
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.structural_outputs:
-            inference_spec["templates"] = llm_op.structural_outputs
-        output_enforcement = llm_op.config.output_enforcement_spec()
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs:
+            inference_spec["templates"] = llm_op.spec.structural_outputs
+        output_enforcement = llm_op.spec.config.output_enforcement_spec()
 
         if isinstance(llm_op, LLMCompletionOp):
             prompt_op = llm_op.prompt
             visited_node_ids.add(prompt_op.id)
             if isinstance(prompt_op, InputOp):
-                prompt_values = inputs_dict.get(prompt_op.name)
+                prompt_values = inputs_dict.get(prompt_op.spec.name)
                 if prompt_values is None:
                     raise ValueError(
                         f"LLMCompletionOp '{llm_op_id}' prompt input "
-                        f"{prompt_op.name!r} has no values supplied"
+                        f"{prompt_op.spec.name!r} has no values supplied"
                     )
                 data_spec = ListData(items=list(prompt_values))
                 row_dependencies: list[str] = []
             elif isinstance(prompt_op, DataOp):
-                data_spec = ListData(items=list(prompt_op.data))
+                data_spec = ListData(items=list(prompt_op.spec.data))
                 row_dependencies = []
             else:
                 if not (
@@ -318,11 +319,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=data_spec,
-                model_spec=self._build_model_spec(llm_op.config, backend),
+                model_spec=self._build_model_spec(llm_op.spec.config, backend),
                 inference_spec={**inference_spec, "apply_chat_template": False},
                 output_enforcement=output_enforcement,
                 backend=backend,
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
                 condition=None,
@@ -330,7 +331,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 source_op=llm_op,
             )
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.rowwise_template:
+        if isinstance(llm_op, RowwiseChatOp) and llm_op.spec.rowwise_template:
             rowwise_spec, row_dependencies = self._rowwise_data_spec(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -339,28 +340,29 @@ class _LLMBuilder(_EmbeddingBuilder):
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
             )
-            self._attach_rowwise_seed(
-                rowwise_spec,
-                llm_op_id=llm_op_id,
-                llm_op=llm_op,
-                dependencies=row_dependencies,
-                graph_dict=graph_dict,
-                inputs_dict=inputs_dict,
-                visited_node_ids=visited_node_ids,
-            )
+            if isinstance(llm_op, LLMChatOp):
+                self._attach_rowwise_seed(
+                    rowwise_spec,
+                    llm_op_id=llm_op_id,
+                    llm_op=llm_op,
+                    dependencies=row_dependencies,
+                    graph_dict=graph_dict,
+                    inputs_dict=inputs_dict,
+                    visited_node_ids=visited_node_ids,
+                )
             return self._create_runtime_op(
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=rowwise_spec,
-                model_spec=self._build_model_spec(llm_op.config, backend),
+                model_spec=self._build_model_spec(llm_op.spec.config, backend),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
                 backend=backend,
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
                 condition=self._row_condition(
-                    llm_op.condition,
+                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
                     output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                     graph_dict,
                     inputs_dict,
@@ -370,7 +372,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 source_op=llm_op,
             )
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.aggregate_table:
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.aggregate_table:
             aggregate_spec, aggregate_dependencies = self._aggregate_data_spec(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -384,15 +386,15 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=aggregate_spec,
-                model_spec=self._build_model_spec(llm_op.config, backend),
+                model_spec=self._build_model_spec(llm_op.spec.config, backend),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
                 backend=backend,
-                model=llm_op.config.model,
+                model=llm_op.spec.config.model,
                 dependencies=aggregate_dependencies if aggregate_dependencies else None,
                 output_spec=output_spec,
                 condition=self._row_condition(
-                    llm_op.condition,
+                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
                     output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                     graph_dict,
                     inputs_dict,
@@ -420,15 +422,15 @@ class _LLMBuilder(_EmbeddingBuilder):
             data_spec=GraphTemplateData(
                 type=DataType.GRAPH_TEMPLATE, template=template_spec
             ),
-            model_spec=self._build_model_spec(llm_op.config, backend),
+            model_spec=self._build_model_spec(llm_op.spec.config, backend),
             inference_spec=inference_spec,
             output_enforcement=output_enforcement,
             backend=backend,
-            model=llm_op.config.model,
+            model=llm_op.spec.config.model,
             dependencies=default_dependencies,
             output_spec=output_spec,
             condition=self._row_condition(
-                llm_op.condition if isinstance(llm_op, LLMChatOp) else None,
+                llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
                 output_row_count(llm_op, inputs_dict, graph_dict) or 1,
                 graph_dict,
                 inputs_dict,
@@ -474,7 +476,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         dsl_to_runtime: dict[str, list[str]] | None = None,
     ) -> list[RuntimeOp]:
         """Dispatch an API LLM op to its row-wise, aggregate or plain builder."""
-        if isinstance(llm_op, LLMChatOp) and llm_op.rowwise_template:
+        if isinstance(llm_op, RowwiseChatOp) and llm_op.spec.rowwise_template:
             return self._build_api_rowwise_op(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -486,7 +488,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
             )
-        if isinstance(llm_op, LLMChatOp) and llm_op.aggregate_table:
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.aggregate_table:
             return self._build_api_aggregate_op(
                 llm_op_id=llm_op_id,
                 llm_op=llm_op,
@@ -542,32 +544,32 @@ class _LLMBuilder(_EmbeddingBuilder):
         """Build the single FlowMesh ``api`` task for an externally-hosted LLM:
         the data_spec matches the local path, and the executor substitutes each
         row's rendered messages into the ``{{prompt}}`` body placeholder."""
-        model = llm_op.config.resolved_model()
+        model = llm_op.spec.config.resolved_model()
         url = api_config.url or envs.LUMILAKE_API_DEFAULT_URL
-        if llm_op.config.num_beams is not None:
+        if llm_op.spec.config.num_beams is not None:
             raise ValueError(
                 f"LLMChatOp '{llm_op_id}' num_beams is available only for local "
                 "vLLM generation, not API mode."
             )
         headers = self._api_request_headers(llm_op_id, api_config, url)
         body: dict[str, Any] = {"model": model, "messages": "{{prompt}}"}
-        body.update(llm_op.config.inference_spec())
-        if isinstance(llm_op, LLMChatOp) and llm_op.structural_outputs is not None:
-            if isinstance(llm_op.structural_outputs, dict):
+        body.update(llm_op.spec.config.inference_spec())
+        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs is not None:
+            if isinstance(llm_op.spec.structural_outputs, dict):
                 body["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
                         "name": "structural_outputs",
-                        "schema": llm_op.structural_outputs,
+                        "schema": llm_op.spec.structural_outputs,
                         "strict": True,
                     },
                 }
             else:
                 raise ValueError(
-                    "api mode takes structural_outputs as a JSON-schema object; "
-                    f"got {type(llm_op.structural_outputs).__name__}"
+                    "api mode takes structural_outputs as a JSON-schema object; got"
+                    f" {type(llm_op.spec.structural_outputs).__name__}"
                 )
-        api_output_enforcement = llm_op.config.output_enforcement_spec()
+        api_output_enforcement = llm_op.spec.config.output_enforcement_spec()
         api_spec: dict[str, Any] = {
             "method": "POST",
             "url": url,
@@ -614,7 +616,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         self,
         *,
         llm_op_id: str,
-        llm_op: LLMChatOp,
+        llm_op: RowwiseChatOp,
         upstream_llm_ids: list[str],
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
@@ -622,12 +624,12 @@ class _LLMBuilder(_EmbeddingBuilder):
     ) -> tuple[DataFrame, list[str]]:
         """Build the dataframe data_spec for a rowwise LLMChatOp, shared by the
         local and API paths."""
-        if llm_op.rowwise_template is None:
+        if llm_op.spec.rowwise_template is None:
             raise ValueError(f"LLMChatOp {llm_op_id} has no rowwise_template")
         columns: list[Column] = []
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
         row_counts: dict[str, int] = {}
-        for column in llm_op.rowwise_columns or []:
+        for column in llm_op.spec.rowwise_columns or []:
             upstream = (
                 None
                 if isinstance(column, LiteralColumn)
@@ -673,9 +675,9 @@ class _LLMBuilder(_EmbeddingBuilder):
             )
         messages = [
             Message(role="system", content=system_msg)
-            for system_msg in llm_op.system_messages or []
+            for system_msg in llm_op.spec.system_messages or []
         ]
-        messages.append(Message(role="user", content=llm_op.rowwise_template))
+        messages.append(Message(role="user", content=llm_op.spec.rowwise_template))
         return (
             DataFrame(type=DataType.DATAFRAME, columns=columns, messages=messages),
             dependencies,
@@ -693,10 +695,10 @@ class _LLMBuilder(_EmbeddingBuilder):
         visited_node_ids: set[str],
     ) -> None:
         """Bind a rowwise op's per-row seed column as the task's ``seeds``."""
-        if llm_op.rowwise_seed is None:
+        if llm_op.spec.rowwise_seed is None:
             return
-        node_ref = llm_op.rowwise_seed.node
-        path = llm_op.rowwise_seed.path
+        node_ref = llm_op.spec.rowwise_seed.node
+        path = llm_op.spec.rowwise_seed.path
         upstream = graph_dict.get(node_ref)
         if upstream is None:
             raise ValueError(
@@ -715,13 +717,13 @@ class _LLMBuilder(_EmbeddingBuilder):
             self._inline_seed_values(
                 data_spec,
                 llm_op_id=llm_op_id,
-                values=inputs_dict.get(upstream.name),
+                values=inputs_dict.get(upstream.spec.name),
                 path=path,
             )
             return
         if isinstance(upstream, DataOp):
             self._inline_seed_values(
-                data_spec, llm_op_id=llm_op_id, values=upstream.data, path=path
+                data_spec, llm_op_id=llm_op_id, values=upstream.spec.data, path=path
             )
             return
         if not _emits_one_seed_per_row(upstream):
@@ -780,7 +782,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         base_steps = template_spec.options.format.steps or []
         table_columns: list[Column] = []
         dependencies = list(upstream_llm_ids) if upstream_llm_ids else []
-        for column in llm_op.aggregate_table or []:
+        for column in llm_op.spec.aggregate_table or []:
             if not isinstance(column, NodeColumn):
                 continue
             upstream = graph_dict.get(column.node)
@@ -862,7 +864,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         self,
         *,
         llm_op_id: str,
-        llm_op: LLMChatOp,
+        llm_op: RowwiseChatOp,
         api_config: ApiConfig,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
@@ -939,10 +941,15 @@ class _LLMBuilder(_EmbeddingBuilder):
     def _lower_llm(self, op: LLMOp, ctx: LoweringContext) -> LoweringResult | None:
         """Lower an LLM op, through the API task when it targets an external
         endpoint and through the local inference task otherwise."""
+        if isinstance(op, RowwiseChatOp):
+            self._mark_literal_column_producers_visited(
+                op.spec.rowwise_columns, ctx.visited
+            )
         if isinstance(op, LLMChatOp):
-            self._mark_literal_column_producers_visited(op.rowwise_columns, ctx.visited)
-            self._mark_literal_column_producers_visited(op.aggregate_table, ctx.visited)
-        if op.config.api is not None:
+            self._mark_literal_column_producers_visited(
+                op.spec.aggregate_table, ctx.visited
+            )
+        if op.spec.config.api is not None:
             upstream_llm_ids, template_spec = self._infer_structural_messages(
                 op.id,
                 ctx.graph_dict,
@@ -955,11 +962,11 @@ class _LLMBuilder(_EmbeddingBuilder):
             runtime_ops = self._build_api_llm_op(
                 llm_op_id=op.id,
                 llm_op=op,
-                api_config=op.config.api,
+                api_config=op.spec.config.api,
                 template_spec=template_spec,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=None,
-                condition=op.condition if isinstance(op, LLMChatOp) else None,
+                condition=op.spec.condition if isinstance(op, LLMChatOp) else None,
                 graph_dict=ctx.graph_dict,
                 inputs_dict=ctx.inputs_dict,
                 dsl_to_runtime=ctx.dsl_to_runtime,
@@ -995,7 +1002,12 @@ class _LLMBuilder(_EmbeddingBuilder):
 
         columns: dict[str, Column] = {}
         steps: dict[
-            str, tuple[str, Sequence[str | dict[str, str] | list[dict[str, str]]], bool]
+            str,
+            tuple[
+                str,
+                Sequence[FormatArgument | str | list[Message]],
+                bool,
+            ],
         ] = {}
 
         ancestor_buffer: dict[str, list[str | tuple[Roles, str]]] = {}
@@ -1030,7 +1042,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                                     " would silently drop every row but the first."
                                 )
                             ancestor_row_counts[op.id] = row_count
-                    if isinstance(op, LLMChatOp) and op.return_history:
+                    if isinstance(op, RowwiseChatOp) and op.spec.return_history:
                         if is_api_ancestor:
                             prior = self._api_prior_prompt(op, inputs_dict)
                             if prior is None:
@@ -1052,7 +1064,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                             )
                     columns[f"{op.id}_output"] = Column(node=op.id, path=output.path)
 
-                if isinstance(op, LLMChatOp) and op.return_history:
+                if isinstance(op, RowwiseChatOp) and op.spec.return_history:
                     ancestor_buffer[op.id] = [
                         f"{op.id}_context",
                         (Roles.ASSISTANT, f"{op.id}_output"),
@@ -1062,24 +1074,26 @@ class _LLMBuilder(_EmbeddingBuilder):
 
             elif isinstance(op, InputOp):
                 if op.id not in columns:
-                    columns[op.id] = Column(data=ListData(items=inputs_dict[op.name]))
-                    if len(inputs_dict[op.name]) > 1:
-                        ancestor_row_counts[op.id] = len(inputs_dict[op.name])
+                    columns[op.id] = Column(
+                        data=ListData(items=inputs_dict[op.spec.name])
+                    )
+                    if len(inputs_dict[op.spec.name]) > 1:
+                        ancestor_row_counts[op.id] = len(inputs_dict[op.spec.name])
                 self._guard_marked_column(
                     consumer_id=llm_op_id,
-                    label=op.name,
+                    label=op.spec.name,
                     upstream=op,
                 )
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
             elif isinstance(op, DataOp):
                 if op.id not in columns:
-                    columns[op.id] = Column(data=ListData(items=op.data))
+                    columns[op.id] = Column(data=ListData(items=op.spec.data))
                 ancestor_buffer[op.id] = [(Roles.USER, op.id)]
 
             elif isinstance(op, MessageOp):
                 ancestor_buffer[op.id] = []
-                for message in op.messages:
+                for message in op.resolved():
                     if isinstance(message.content, str):
                         ancestor_buffer[op.id].append(
                             (Roles(message.role), message.content)
@@ -1087,8 +1101,8 @@ class _LLMBuilder(_EmbeddingBuilder):
                     else:
                         input_messages = _trace_ancestors(message.content)
                         preserve_roles = (
-                            isinstance(message.content, LLMChatOp)
-                            and message.content.return_history
+                            isinstance(message.content, RowwiseChatOp)
+                            and message.content.spec.return_history
                         )
                         for packed_msg in input_messages:
                             if isinstance(packed_msg, str):
@@ -1116,11 +1130,11 @@ class _LLMBuilder(_EmbeddingBuilder):
                 # the message chain as an inline function step. But an input read
                 # both by field and as a whole item still needs tracing for the
                 # whole-item kwarg, so only skip it when every reference is a field.
-                field_ref_ids = {op.format_kwargs[k].id for k in op.format_paths}
+                field_ref_ids = {op.format_kwargs[k].id for k in op.spec.format_paths}
                 whole_ref_ids = {
                     op.format_kwargs[k].id
                     for k in op.format_kwargs
-                    if k not in op.format_paths
+                    if k not in op.spec.format_paths
                 }
                 skip_trace_ids = field_ref_ids - whole_ref_ids
                 message_labels = {
@@ -1143,24 +1157,24 @@ class _LLMBuilder(_EmbeddingBuilder):
                     "FormatOp inputs should each resolve to a single message, but got"
                     f" multiple in {op.id}: {multi}"
                 )
-                template = op.template
+                template = op.spec.template
                 format_kwargs = []
                 for k, v in op.format_kwargs.items():
-                    field_path = op.format_paths.get(k)
+                    field_path = op.spec.format_paths.get(k)
                     if field_path:
                         upstream = graph_dict.get(v.id)
                         if isinstance(upstream, InputOp):
-                            values = inputs_dict.get(upstream.name)
+                            values = inputs_dict.get(upstream.spec.name)
                             if values is None:
                                 raise ValueError(
                                     f"FormatOp '{op.id}' references InputOp"
-                                    f" '{upstream.name}' with field path"
-                                    f" '{field_path}' but no values were supplied"
-                                    " for that input."
+                                    f" '{upstream.spec.name}' with field path"
+                                    f" '{field_path}' but no values were supplied for"
+                                    " that input."
                                 )
                             label = f"ref_{op.id}_{k}"
                             projected = self._project_input_field(
-                                values, field_path, upstream.name
+                                values, field_path, upstream.spec.name
                             )
                             columns[label] = Column(
                                 label=label, data=ListData(items=projected)
@@ -1183,17 +1197,19 @@ class _LLMBuilder(_EmbeddingBuilder):
                             )
                             if node_rows is not None and node_rows > 1:
                                 ancestor_row_counts[label] = node_rows
-                        format_kwargs.append({"label": k, "value": label})
+                        format_kwargs.append(FormatArgument(label=k, value=label))
                     else:
                         format_kwargs.append(
-                            {"label": k, "value": _unwrap_msg(message_labels[v.id][0])}
+                            FormatArgument(
+                                label=k, value=_unwrap_msg(message_labels[v.id][0])
+                            )
                         )
                 label = f"format_{op.id}"
                 steps[label] = (template, format_kwargs, False)
                 ancestor_buffer[op.id] = [(Roles.USER, label)]
 
             elif isinstance(op, LambdaOp):
-                if op.image is not None or op.gpu is not None:
+                if op.spec.image is not None or op.spec.gpu is not None:
                     raise ValueError(
                         f"LLMOp '{llm_op_id}' consumes LambdaOp '{op.id}' that asks for"
                         " an image or GPUs through its message chain; such a LambdaOp"
@@ -1201,12 +1217,12 @@ class _LLMBuilder(_EmbeddingBuilder):
                         " through a node column (rowwise_columns / aggregate_table)"
                         " instead."
                     )
-                if op.mode is not PythonMode.ROW:
+                if op.spec.mode is not PythonMode.ROW:
                     raise ValueError(
-                        f"LLMOp '{llm_op_id}' consumes the {op.mode.value}-mode"
-                        f" LambdaOp '{op.id}' through its message chain; a list,"
-                        " aligned, expand or reduce Lambda must be read through a"
-                        " node column (rowwise_columns / aggregate_table)."
+                        f"LLMOp '{llm_op_id}' consumes the {op.spec.mode.value}-mode"
+                        f" LambdaOp '{op.id}' through its message chain; a list, "
+                        "aligned, expand or reduce Lambda must be read through a node"
+                        " column (rowwise_columns / aggregate_table)."
                     )
                 message_labels = {
                     inp_op.id: _trace_ancestors(inp_op) for inp_op in op.inputs
@@ -1231,12 +1247,12 @@ class _LLMBuilder(_EmbeddingBuilder):
                         return None
                     resolved_kwargs: dict[str, str] = {}
                     for kwarg in kwargs:
-                        if not isinstance(kwarg, dict):
+                        if not isinstance(kwarg, FormatArgument):
                             return None
-                        value = _resolve_literal_label(kwarg["value"])
+                        value = _resolve_literal_label(kwarg.value)
                         if value is None:
                             return None
-                        resolved_kwargs[kwarg["label"]] = value
+                        resolved_kwargs[kwarg.label] = value
                     return template.format(**resolved_kwargs)
 
                 literal_args: list[str] = []
@@ -1277,19 +1293,19 @@ class _LLMBuilder(_EmbeddingBuilder):
                     fn_args = [
                         [
                             (
-                                {"role": message[0].value, "content": message[1]}
+                                Message(role=message[0].value, content=message[1])
                                 if isinstance(message, tuple)
-                                else {"content": message}
+                                else Message(content=message)
                             )
                             for message in message_labels[inp_op.id]
                         ]
                         for inp_op in op.inputs
                     ]
                     fn_args_serialized = [
-                        fn_arg if len(fn_arg) > 1 else fn_arg[0]["content"]
+                        fn_arg if len(fn_arg) > 1 else fn_arg[0].content
                         for fn_arg in fn_args
                     ]
-                    code = lambda_runtime.callable_source(op.fn, op.code)
+                    code = lambda_runtime.callable_source(op.fn, op.spec.code)
                     if not code:
                         raise ValueError(
                             f"LambdaOp '{op.id}': the source of its function cannot be"
@@ -1362,19 +1378,19 @@ class _LLMBuilder(_EmbeddingBuilder):
             )
             for label, column in columns.items()
         ]
-        steps_spec = [
-            {
-                "label": label,
-                ("function" if is_function else "template"): step_spec_string,
-                "arguments": kwargs,
-            }
+        format_steps = [
+            FormatStep(
+                label=label,
+                arguments=list(kwargs),
+                **({("function" if is_function else "template"): step_spec_string}),
+            )
             for label, (step_spec_string, kwargs, is_function) in steps.items()
         ]
-        messages_spec = [
+        format_messages = [
             (
-                {"role": message[0].value, "content": message[1]}
+                Message(role=message[0].value, content=message[1])
                 if isinstance(message, tuple)
-                else {"content": message}
+                else Message(content=message)
             )
             for message in message_order
         ]
@@ -1383,12 +1399,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             name="format",
             columns=columns_spec,
             options=TemplateOptions(
-                format=FormatConfig(
-                    steps=[FormatStep.model_validate(step) for step in steps_spec],
-                    messages=[
-                        Message.model_validate(message) for message in messages_spec
-                    ],
-                )
+                format=FormatConfig(steps=format_steps, messages=format_messages)
             ),
         )
 
