@@ -37,7 +37,7 @@ outputs:
 
 `inputs` declares workflow-level input names. `ops` declares user-facing operation IDs, operation types, dependencies, and op-specific fields. `outputs` exposes selected op values as named workflow outputs.
 
-`seed` is the job seed, an integer that defaults to 0 and is recorded with the job; a keyed `rowwise_seed` derives each row's seed from it. A native graph payload takes the same top-level field, and workflows submitted together must share one seed. A bare native payload reserves the key `seed` for it, so an op there cannot carry that id. A static submission also names the round its records are stored at, as the entry's `round` field (default 0); a keyed row draws its seed at that round's index, `round + 1`, so one job's records and draws move together. A dynamic workflow's rounds name their own records and seeds, and it refuses an entry `round`.
+`seed` is the job seed, an integer that defaults to 0 and is recorded with the job; a keyed `rowwise_seed` derives each row's seed from it. A native graph payload takes the same top-level field, and workflows submitted together must share one seed. A bare native payload reserves the key `seed` for it, so an op there cannot carry that id. A static submission may also name the round its records are stored at, as the submission's `round` field; omitted, records sit at round 0 and keyed seeds draw with no round, as before, and set to `r`, records sit at `round + 1` and keyed rows draw at `round + 1`, the round a dynamic run's round `r` uses. A dynamic workflow names its own rounds and refuses `round`.
 
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
