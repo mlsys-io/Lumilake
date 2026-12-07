@@ -6,7 +6,7 @@ graph, and its readers carry the stored values in their column-plan entries.
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -18,6 +18,7 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     DataFrame,
     NodeRead,
+    PlanKind,
     PlanRole,
     PythonData,
     PythonMode,
@@ -81,7 +82,7 @@ it back as the position of a computed row."""
 def _served_entry(values: list[Any]) -> ColumnPlanEntry:
     """The slot list a partial run reads back: one entry, its own literal, so no
     plan entry clones a stage reference into a data column."""
-    return ColumnPlanEntry(kind="literal", role=PlanRole.SERVED, values=values)
+    return ColumnPlanEntry(kind=PlanKind.LITERAL, role=PlanRole.SERVED, values=values)
 
 
 def _partially_servable(plan: RecordPlan) -> bool:
@@ -891,10 +892,13 @@ def _rewritten(
         return op
     spec = op.data_spec
     if isinstance(spec, PythonData) and spec.plan:
-        return replace(op, data_spec=_rewritten_plan(op, spec, plan, runtime_graph))
+        rewritten = _rewritten_plan(op, spec, plan, runtime_graph)
+        return op.model_copy(update={"data_spec": rewritten})
     if _reads_literal_lists(op):
         literals = _replace_with_literals(data_spec_dict(op), plan, runtime_graph)
-        return replace(op, data_spec=parse_data_spec(op.task_type, literals))
+        return op.model_copy(
+            update={"data_spec": parse_data_spec(op.task_type, literals)}
+        )
     raise ValueError(f"op '{op.node_id}' cannot read a served record")
 
 
@@ -933,8 +937,10 @@ def _rewritten_slots(
         raise ValueError(f"op '{op.node_id}' cannot rewrite a partial run")
     rewritten = _rewritten_plan(op, spec, plan, runtime_graph)
     slots = _partial_slots(partial)
-    return replace(
-        op, data_spec=rewritten.model_copy(update={"plan": [*rewritten.plan, slots]})
+    return op.model_copy(
+        update={
+            "data_spec": rewritten.model_copy(update={"plan": [*rewritten.plan, slots]})
+        }
     )
 
 

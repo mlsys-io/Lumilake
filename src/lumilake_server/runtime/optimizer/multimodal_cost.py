@@ -3,8 +3,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field
 
 from lumilake_server.data_specs import GraphTemplateData
-
-from .schedule.models import Node
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
 class NodeCostType(StrEnum):
@@ -31,8 +30,8 @@ class DiffusionInferenceConfig(BaseModel):
     width: float = Field(default=768.0, gt=0)
 
 
-def classify_multimodal_node(node: Node) -> NodeCostType:
-    node_type = (node.type or "").strip().lower()
+def classify_multimodal_node(node: RuntimeOp) -> NodeCostType:
+    node_type = (node.task_type or "").strip().lower()
     if node_type == "diffusion":
         return NodeCostType.IMAGE_GENERATION
     if node_type == "embedding":
@@ -48,7 +47,7 @@ def classify_multimodal_node(node: Node) -> NodeCostType:
 
 def compute_gpu_exec_cost(
     *,
-    node: Node,
+    node: RuntimeOp,
     model_size_b: float,
     input_query_count: int,
     coeffs: MultimodalCostCoefficients,
@@ -70,7 +69,7 @@ def compute_gpu_exec_cost(
     return base * step_scale * pixel_scale
 
 
-def _diffusion_inference_config(node: Node) -> DiffusionInferenceConfig:
+def _diffusion_inference_config(node: RuntimeOp) -> DiffusionInferenceConfig:
     return DiffusionInferenceConfig.model_validate(node.inference_spec)
 
 

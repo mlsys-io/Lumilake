@@ -1,7 +1,6 @@
 import json
 import struct
 import textwrap
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,31 +11,29 @@ from flowmesh.models.result import (
 )
 
 import lumilake_server.runtime.runtime_manager as fm_mod
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     EmbeddingArtifact,
     EmbeddingOp,
     as_output,
+    embedding,
     input_placeholder,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from tests.support.runtime_server import StubFm
+from tests.support.workflows import build_runtime_graph_from_yaml
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _MODEL = "BAAI/bge-small-en-v1.5"
 
 
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
-
-
 def _build_literal_graph(**config_kwargs):
     cfg = GenerationConfig(model=_MODEL, **config_kwargs)
-    emb = EmbeddingOp(content=["hello world", "second doc"], config=cfg)
+    emb = embedding(content=["hello world", "second doc"], config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile()
     return RuntimeGraphBuilder().build(compiled), emb.id
@@ -94,7 +91,7 @@ def test_embedding_op_passes_vllm_engine_kwargs() -> None:
 
 def test_embedding_op_from_input_placeholder() -> None:
     cfg = GenerationConfig(model=_MODEL)
-    emb = EmbeddingOp(content=input_placeholder("Docs"), config=cfg)
+    emb = embedding(content=input_placeholder("Docs"), config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile(Docs=["a", "b", "c"])
     node = RuntimeGraphBuilder().build(compiled).nodes[emb.id]
@@ -107,17 +104,17 @@ def test_embedding_op_from_input_placeholder() -> None:
 
 def test_embedding_op_rejects_empty_input() -> None:
     with pytest.raises(ValueError):
-        EmbeddingOp(content=[], config=GenerationConfig(model=_MODEL))
+        embedding(content=[], config=GenerationConfig(model=_MODEL))
     with pytest.raises(ValueError):
-        EmbeddingOp(content="", config=GenerationConfig(model=_MODEL))
+        embedding(content="", config=GenerationConfig(model=_MODEL))
     with pytest.raises(ValueError):
-        EmbeddingOp(content=["ok", "  "], config=GenerationConfig(model=_MODEL))
+        embedding(content=["ok", "  "], config=GenerationConfig(model=_MODEL))
 
 
 @pytest.mark.parametrize("docs", [[""], ["ok", ""], ["  "]])
 def test_embedding_op_rejects_blank_input_values_at_build(docs: list[str]) -> None:
     cfg = GenerationConfig(model=_MODEL)
-    emb = EmbeddingOp(content=input_placeholder("Docs"), config=cfg)
+    emb = embedding(content=input_placeholder("Docs"), config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile(Docs=docs)
     with pytest.raises(ValueError, match="must be a non-empty string"):
@@ -126,7 +123,7 @@ def test_embedding_op_rejects_blank_input_values_at_build(docs: list[str]) -> No
 
 def test_embedding_op_builds_from_valid_input_values() -> None:
     cfg = GenerationConfig(model=_MODEL)
-    emb = EmbeddingOp(content=input_placeholder("Docs"), config=cfg)
+    emb = embedding(content=input_placeholder("Docs"), config=cfg)
     output = as_output("vectors", emb)
     compiled = Graph.from_ops([output]).compile(Docs=["ok", "second"])
     node = RuntimeGraphBuilder().build(compiled).nodes[emb.id]
@@ -217,9 +214,7 @@ def test_embedding_op_yaml_end_to_end() -> None:
           - name: vectors
             ref: Embed
         """)
-    spec = parse_yaml_payload(yaml_text)["embed_docs"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
     embedding_nodes = [
         node for node in runtime_graph.nodes.values() if node.task_type == "embedding"
     ]
@@ -252,23 +247,6 @@ def test_embedding_op_yaml_requires_model() -> None:
         parse_yaml_payload(yaml_text)
 
 
-class _StubResults:
-    def __init__(self, payload: bytes) -> None:
-        self._payload = payload
-        self.downloaded: list[tuple[str, str]] = []
-
-    async def download_file(
-        self, task_id: str, remote_path: str, local_path: Path
-    ) -> None:
-        self.downloaded.append((task_id, remote_path))
-        Path(local_path).write_bytes(self._payload)
-
-
-class _StubFm:
-    def __init__(self, payload: bytes) -> None:
-        self.results = _StubResults(payload)
-
-
 class _StubStorage:
     def __init__(self) -> None:
         self.saved: list[tuple[str, str, bytes, str]] = []
@@ -298,8 +276,8 @@ def _embedding_items() -> list[dict]:
 
 
 @pytest.fixture
-def _archive_env(monkeypatch: pytest.MonkeyPatch) -> tuple[_StubFm, _StubStorage]:
-    stub_fm = _StubFm(b"safetensors-bytes")
+def _archive_env(monkeypatch: pytest.MonkeyPatch) -> tuple[StubFm, _StubStorage]:
+    stub_fm = StubFm(b"safetensors-bytes")
     stub_storage = _StubStorage()
     monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: stub_fm)
     monkeypatch.setattr(fm_mod, "get_job_storage", lambda: stub_storage)
@@ -309,7 +287,7 @@ def _archive_env(monkeypatch: pytest.MonkeyPatch) -> tuple[_StubFm, _StubStorage
 
 @pytest.mark.asyncio
 async def test_aggregation_surfaces_artifact_uri_and_metadata(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     stub_fm, stub_storage = _archive_env
     manager = FlowmeshRuntimeManager()
@@ -346,7 +324,7 @@ async def test_aggregation_surfaces_artifact_uri_and_metadata(
 async def test_aggregation_fails_fast_without_archive_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: _StubFm(b"x"))
+    monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: StubFm(b"x"))
     monkeypatch.setattr(fm_mod, "get_job_storage", lambda: _StubStorage())
     monkeypatch.setattr(fm_mod.envs, "S3_ARCHIVE_PREFIX", "")
     manager = FlowmeshRuntimeManager()
@@ -366,7 +344,7 @@ async def test_aggregation_fails_fast_without_archive_prefix(
 
 @pytest.mark.asyncio
 async def test_aggregation_fails_fast_on_missing_embedding_path(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     manager = FlowmeshRuntimeManager()
     bad_items = [
@@ -458,7 +436,7 @@ def test_resolve_output_items_fails_fast_without_items_or_embedding_file() -> No
 
 @pytest.mark.asyncio
 async def test_flat_embedding_result_aggregates_to_artifact_ref(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     """End-to-end regression: a flat embedding result covering a slice of 3
     input rows (no `items`, `usage.num_requests=3`) must resolve to 3
@@ -490,7 +468,7 @@ async def test_flat_embedding_result_aggregates_to_artifact_ref(
 
 @pytest.mark.asyncio
 async def test_embedding_row_count_mismatch_fails_fast(
-    _archive_env: tuple[_StubFm, _StubStorage],
+    _archive_env: tuple[StubFm, _StubStorage],
 ) -> None:
     """If the artifact's vector count doesn't match the expected slice
     length, fail fast instead of silently padding/truncating the output."""
@@ -562,7 +540,7 @@ async def test_embedding_artifact_is_fetchable_and_loads_real_vectors(
     shape (docs/OPS.md), proving a consumer can actually load `vectors`."""
     rows = [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]
     payload = _pack_safetensors("embeddings", (2, 4), [v for row in rows for v in row])
-    stub_fm = _StubFm(payload)
+    stub_fm = StubFm(payload)
     stub_storage = _StubStorage()
     monkeypatch.setattr(fm_mod, "flowmesh_for_context", lambda: stub_fm)
     monkeypatch.setattr(fm_mod, "get_job_storage", lambda: stub_storage)

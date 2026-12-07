@@ -9,22 +9,18 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
+from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LambdaOp, as_output
+from lumilake_server.ops import LambdaOp, LambdaSpec, as_output
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.lambda_task_helpers import decode
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import lambda_runtime
+from tests.support.workflows import build_runtime_graph_from_yaml
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _SHOUT = "def shout(inputs):\n    (text,) = inputs\n    return text.upper()"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
 def test_materialized_function_keeps_the_contract() -> None:
@@ -261,7 +257,7 @@ def test_deserialized_lambda_op_never_runs_its_code() -> None:
         {"_id": "f", "fn_name": "f", "_code": code, "_inputs": [], "timeout_s": 5}, {}
     )
     assert isinstance(op.fn, SubmittedFunction)
-    assert op.timeout_s == 5
+    assert op.spec.timeout_s == 5
     assert op._serialize()["timeout_s"] == 5
     with pytest.raises(RuntimeError, match="does not execute submitted code"):
         op.fn(("x",))
@@ -282,7 +278,7 @@ def test_deserialize_rejects_a_fn_name_the_code_does_not_define() -> None:
 def test_yaml_fn_name_that_the_code_does_not_define_is_rejected() -> None:
     payload = _CHAIN.replace("fn_name: shout", "fn_name: whisper")
     with pytest.raises(ValueError, match="no top-level function named 'whisper'"):
-        _build(payload)
+        build_runtime_graph_from_yaml(payload)
 
 
 def test_deserialize_rejects_bad_source_and_limits() -> None:
@@ -340,12 +336,6 @@ outputs:
 """
 
 
-def _build(payload: str) -> Any:
-    spec = parse_yaml_payload(payload)["chain"]
-    graph = Graph.from_json(spec["graph"])
-    return RuntimeGraphBuilder().build(graph.compile(**spec["inputs"]))
-
-
 def test_yaml_limits_reach_the_op() -> None:
     spec = parse_yaml_payload(_CHAIN)["chain"]
     (lambda_dict,) = [d for d in spec["graph"].values() if d["_op"] == "LambdaOp"]
@@ -353,11 +343,11 @@ def test_yaml_limits_reach_the_op() -> None:
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
     assert isinstance(op.fn, SubmittedFunction)
-    assert (op.timeout_s, op.memory_mb) == (10, 256)
+    assert (op.spec.timeout_s, op.spec.memory_mb) == (10, 256)
 
 
 def test_submitted_literal_lambda_is_not_folded_by_the_server() -> None:
-    runtime = _build(_CHAIN)
+    runtime = build_runtime_graph_from_yaml(_CHAIN)
     rendered = json.dumps(
         [
             node.data_spec.model_dump(exclude_none=True)
@@ -374,7 +364,7 @@ def test_submitted_lambda_in_api_mode_fails_closed() -> None:
         "config: {model: meta-llama/Llama-3.1-8B-Instruct, api: {timeout_sec: 60}}",
     )
     with pytest.raises(ValueError, match="Lambda message transform"):
-        _build(payload)
+        build_runtime_graph_from_yaml(payload)
 
 
 def test_yaml_rejects_a_non_numeric_limit() -> None:
@@ -390,7 +380,7 @@ def test_yaml_image_reaches_the_op() -> None:
     assert lambda_dict["image"] == "my/lambda:1"
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.image == "my/lambda:1"
+    assert op.spec.image == "my/lambda:1"
 
 
 def test_yaml_rejects_an_empty_image() -> None:
@@ -401,27 +391,20 @@ def test_yaml_rejects_an_empty_image() -> None:
 
 
 def test_native_graph_image_round_trip() -> None:
-    graph = Graph.from_ops(
-        [
-            as_output(
-                "out",
-                LambdaOp(
-                    [["x"]],
-                    fn=SubmittedFunction("def f(a):\n    return a[0]", "f"),
-                    code="def f(a):\n    return a[0]",
-                    image="my/lambda:1",
-                ),
-            )
-        ]
+    code = "def f(a):\n    return a[0]"
+    fn = SubmittedFunction(code, "f")
+    op = LambdaOp(
+        [["x"]], fn, spec=LambdaSpec(fn_name="f", code=code, image="my/lambda:1")
     )
+    graph = Graph.from_ops([as_output("out", op)])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.image == "my/lambda:1"
+    assert op.spec.image == "my/lambda:1"
     (round_tripped,) = [
         o
         for o in Graph.from_json(graph.serialize()).iter_ops()
         if isinstance(o, LambdaOp)
     ]
-    assert round_tripped.image == "my/lambda:1"
+    assert round_tripped.spec.image == "my/lambda:1"
 
 
 def test_yaml_expected_runtime_reaches_the_op() -> None:
@@ -434,7 +417,7 @@ def test_yaml_expected_runtime_reaches_the_op() -> None:
     assert lambda_dict["expected_runtime_s"] == 5
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.expected_runtime_s == 5
+    assert op.spec.expected_runtime_s == 5
     assert op._serialize()["expected_runtime_s"] == 5
 
 
@@ -444,6 +427,15 @@ def test_yaml_rejects_a_bad_expected_runtime() -> None:
             _CHAIN.replace(
                 "    memory_mb: 256\n",
                 "    memory_mb: 256\n    expected_runtime_s: true\n",
+            )
+        )
+
+
+def test_yaml_rejects_a_policy_outside_its_mode() -> None:
+    with pytest.raises(ValueError, match="'on_fail' is only valid in reduce mode"):
+        parse_yaml_payload(
+            _CHAIN.replace(
+                "    memory_mb: 256\n", "    memory_mb: 256\n    on_fail: fail_group\n"
             )
         )
 
@@ -460,7 +452,7 @@ def test_native_graph_expected_runtime_round_trip() -> None:
         },
         {},
     )
-    assert op.expected_runtime_s == 3
+    assert op.spec.expected_runtime_s == 3
     assert op._serialize()["expected_runtime_s"] == 3
 
 
@@ -474,7 +466,7 @@ def test_yaml_cache_reaches_the_op() -> None:
     assert lambda_dict["cache"] is True
     graph = Graph.from_json(spec["graph"])
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
-    assert op.cache is True
+    assert op.spec.cache is True
     assert op._serialize()["cache"] is True
 
 
@@ -500,7 +492,7 @@ def test_native_graph_cache_round_trip() -> None:
         },
         {},
     )
-    assert op.cache is False
+    assert op.spec.cache is False
     assert op._serialize()["cache"] is False
 
 
@@ -526,9 +518,7 @@ ops:
 
 def test_yaml_standalone_lambda_with_imports_compiles() -> None:
     """Imports before and inside ``main`` compile to a python task."""
-    spec = parse_yaml_payload(_STANDALONE)["lambda-import-test"]
-    graph = Graph.from_json(spec["graph"])
-    runtime = RuntimeGraphBuilder().build(graph.compile(**spec["inputs"]))
+    runtime = build_runtime_graph_from_yaml(_STANDALONE)
     (node,) = [n for n in runtime.nodes.values() if n.task_type == "python"]
     assert "import math" in node.data_spec.model_dump(exclude_none=True)["code"]
 
@@ -544,37 +534,56 @@ def _run_inlined(body: str, row: str) -> str:
     payload = _CHAIN.replace('Name: ["world"]', f"Name: [{json.dumps(row)}]")
     body = "\n".join("      " + s for s in body.splitlines())
     payload = payload.replace(shout + "          return greeting.upper()", body)
-    nodes = _build(payload).nodes.values()
+    nodes = build_runtime_graph_from_yaml(payload).nodes.values()
     reply = next(n for n in nodes if n.task_type == "inference")
-    steps = reply.data_spec.model_dump(exclude_none=True)["template"]["options"][
-        "format"
-    ]["steps"]
-    function = next(s["function"] for s in steps if s.get("function"))
+    data = reply.data_spec
+    assert isinstance(data, GraphTemplateData)
+    options = data.template.options.format
+    step = next(step for step in options.steps or [] if step.function is not None)
+    function = step.function
+    assert function is not None
     local: dict[str, Any] = {}
     safe = {n: getattr(builtins, n) for n in lambda_runtime._SAFE_BUILTIN_BASE_NAMES}
-    exec(function, {"__builtins__": safe, "json": json, "re": re, "math": math}, local)
+    exec(
+        function,
+        {"__builtins__": safe, "json": json, "re": re, "math": math},
+        local,
+    )
     assert list(local) == ["adapt"]
     assert isinstance(result := local["adapt"]((row,)), str)
     return result
 
 
 @pytest.mark.parametrize(
-    "body, expected",
+    "body, row, expected",
     [
-        ('def shout(a):\n    return f"""Q\n  {a[0][\'name\']}\nA:"""', "Q\n  q\nA:"),
-        ("lambda a: a[0]['name']  # first", "q"),
-        ('def shout(a):\n    return {"k": a[0]}', '{"k": {"name": "q"}}'),
-        ("lambda a: a[0].upper()", "HI"),
+        (
+            'def shout(a):\n    return f"""Q\n  {a[0][\'name\']}\nA:"""',
+            '{"name": "q"}',
+            "Q\n  q\nA:",
+        ),
+        ("lambda a: a[0]['name']  # first", '{"name": "q"}', "q"),
+        (
+            'def shout(a):\n    return {"k": a[0]}',
+            '{"name": "q"}',
+            '{"k": {"name": "q"}}',
+        ),
+        ("lambda a: a[0].upper()", "hi", "HI"),
     ],
 )
-def test_yaml_inlined_step_runs_the_op_wrapped(body: str, expected: str) -> None:
-    row = "hi" if expected == "HI" else '{"name": "q"}'
+def test_yaml_inlined_step_runs_the_op_wrapped(
+    body: str, row: str, expected: str
+) -> None:
     assert _run_inlined(body, row) == expected
 
 
 def test_an_sdk_callable_is_validated_before_wrapping() -> None:
-    sdk = lambda inputs: str(inputs[0]).lower()  # noqa: E731
-    assert lambda_runtime.callable_source(sdk, "f(lambda a: a)") == "lambda a: a"
+    assert (
+        lambda_runtime.callable_source(
+            lambda inputs: str(inputs[0]).lower(), "f(lambda a: a)"
+        )
+        == "lambda a: a"
+    )
     code = lambda_runtime.callable_source(_sdk_imports, inspect.getsource(_sdk_imports))
     with pytest.raises(ValueError, match="imports 'math'"):
         lambda_runtime.validate_inline_source(code, _sdk_imports.__name__)
@@ -590,5 +599,5 @@ _VALUES += [{"table": "not json"}, {"df": json.dumps({"n": {"a": 1, "b": 2}})}]
 @pytest.mark.parametrize("value", _VALUES)
 def test_inline_wrapper_and_shared_decoder_agree(value: Any) -> None:
     namespace: dict[str, Any] = {"json": json}
-    exec(lambda_runtime.DECODER_SOURCE, namespace)
+    exec(lambda_runtime.decoder_source(), namespace)
     assert namespace["_decode"](value) == decode(value)

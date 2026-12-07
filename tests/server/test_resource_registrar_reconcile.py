@@ -10,7 +10,7 @@ from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server import hooks
-from lumilake_server.records import JobSummary
+from lumilake_server.records import JobStatus, JobSummary
 from lumilake_server.startup import reconcile_registrars
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
@@ -22,7 +22,7 @@ def _make_storage_with_jobs(job_ids: list[str]) -> InMemoryJobStorage:
             job_id=job_id,
             org_id="org",
             user_id="user",
-            status="completed",
+            status=JobStatus.COMPLETED,
             submitted_at=dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
         )
     return storage

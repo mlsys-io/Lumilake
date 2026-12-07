@@ -15,17 +15,15 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    ImageGenerationOp,
-    LLMChatOp,
     OpMessage,
     as_output,
+    image_generation,
     input_placeholder,
+    llm_chat,
 )
 from lumilake_server.routes.jobs import _any_graph_requires_gpu
 from lumilake_server.runtime.job_manager.priority_queue import (
@@ -39,6 +37,8 @@ from lumilake_server.runtime.runtime_manager import (
     resolve_cpu,
     resolve_memory,
 )
+from tests.support.lumid_envs import set_lumid_env
+from tests.support.retrieval import retrieval_op
 
 # ---------------------------------------------------------------------------
 # HardwareRequirements validation
@@ -259,7 +259,7 @@ def _gpu_compiled() -> Any:
     """CompiledGraph containing an LLMChatOp — RuntimeGraphBuilder assigns the
     ``vllm`` backend, which ``_runtime_op_requires_gpu`` classifies as GPU."""
     prompt = input_placeholder("Prompt")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=prompt)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -272,7 +272,7 @@ def _image_gen_compiled() -> Any:
     assigns the ``omni`` backend, which ``_runtime_op_requires_gpu``
     classifies as GPU."""
     prompt = input_placeholder("Prompt")
-    image = ImageGenerationOp(
+    image = image_generation(
         content=prompt, config=GenerationConfig(model="black-forest-labs/FLUX.1-dev")
     )
     output = as_output("result", image)
@@ -288,8 +288,7 @@ def test_any_graph_requires_gpu_detects_vllm_backend_in_real_compiled_graph(
 ) -> None:
     """The guard must build a RuntimeGraph from each CompiledGraph before
     classifying ops so it sees the ``vllm`` backend on ``LLMChatOp``."""
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
     assert _any_graph_requires_gpu(_make_server_stub(), {"g": _gpu_compiled()}) is True
 
@@ -299,8 +298,7 @@ def test_any_graph_requires_gpu_detects_omni_backend_in_real_compiled_graph(
 ) -> None:
     """An ImageGenerationOp graph must claim a GPU group through the ``omni``
     backend its lowering sets."""
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
     assert (
         _any_graph_requires_gpu(_make_server_stub(), {"g": _image_gen_compiled()})
@@ -311,8 +309,7 @@ def test_any_graph_requires_gpu_detects_omni_backend_in_real_compiled_graph(
 def test_any_graph_requires_gpu_false_for_cpu_only_real_compiled_graph(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
     assert (
         _any_graph_requires_gpu(_make_server_stub(), {"g": _cpu_only_compiled()})
@@ -323,8 +320,7 @@ def test_any_graph_requires_gpu_false_for_cpu_only_real_compiled_graph(
 def test_any_graph_requires_gpu_scans_multiple_real_graphs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
 
     graphs = {"cpu_only": _cpu_only_compiled(), "has_gpu": _gpu_compiled()}
     assert _any_graph_requires_gpu(_make_server_stub(), graphs) is True

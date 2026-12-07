@@ -8,6 +8,8 @@ edges to preserve ordering, but the returned list must only contain
 real node ids.
 """
 
+import pytest
+
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
@@ -93,3 +95,14 @@ class TestFlowmeshDepsFilter:
         payloads = graph.to_flowmesh_nodes()
         b_payload = next(n for n in payloads if n["name"] == "b")
         assert b_payload["dependsOn"] == ["a"]
+
+
+def test_model_validation_refuses_an_order_that_names_a_missing_node() -> None:
+    """The missing-node check lives on the model, so validating a payload
+    refuses it before any optimizer reads the graph."""
+    payload = {
+        "nodes": {"n1": _make_op("n1").serialize()},
+        "node_order": ["n1", "phantom"],
+    }
+    with pytest.raises(ValueError, match="phantom"):
+        RuntimeGraph.model_validate(payload)

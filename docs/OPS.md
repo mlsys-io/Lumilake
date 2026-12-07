@@ -142,6 +142,8 @@ The `vectors` output is a per-row list — one entry per input text, not an inli
 
 Literal queries and candidates lower to a non-empty `data.items` list of `{text, text_pair}` mappings, the query as `text`. A single literal query broadcasts across the candidates; otherwise the two lists must have equal lengths. When either side comes from an upstream op, Lumilake first runs the internal `pairs` Python step, which broadcasts a single query or rejects unequal lengths, then passes its `value.items` list to the classification task. Empty query or candidate inputs, empty candidate lists, and mismatched literal pair counts of a graph built from YAML raise with the `ClassificationOp` id in the message; the Python constructor raises before an id exists.
 
+An `LLMChatOp` message may reference the classification, and the chat renders one `items[]` entry per pair as that message's content.
+
 ```yaml
 inputs:
   Query: ["How does retrieval augmentation work?"]
@@ -167,6 +169,8 @@ outputs:
 `HttpFetchOp` dispatches one FlowMesh `api` request per row of its `query` input. The `{query}` placeholder must appear in `url`, `params`, or a POST `body`; the runtime converts it to FlowMesh's `{{prompt}}` placeholder. The API executor URL-encodes a `{{prompt}}` in a URL and passes `params` to `httpx`, so query values in `params` use the same form encoding as `requests`. `config.headers` carries the request headers, including credentials such as an API key: keep credentials there rather than in `url`, `params`, or `body`, which are archived as written. `config.timeout_sec`, `config.retries` (at most 10), and `config.max_concurrency` bound the request. Headers are sent as written, and every header value is redacted in the archived graph. Each input row produces one output row. `config.request_delay_sec` spaces actual request starts, including retries.
 
 With `config.fail_open: true`, a failed fetch yields an error row whose content is null and whose error carries the failure text, instead of failing the task.
+
+An `LLMChatOp` message may reference the fetch; the chat renders each row's JSON response as that message's content.
 
 ### LLMChatOp output enforcement and beam search
 
@@ -211,9 +215,13 @@ ops:
 
 `config.api.url` is optional and defaults to `LUMILAKE_API_DEFAULT_URL`, whose own default is the serving endpoint `https://lum.id/llm/v1/chat/completions`. An operator can point every API-mode op that leaves the URL unset at a local OpenAI-compatible endpoint by setting `LUMILAKE_API_DEFAULT_URL`; an explicit `config.api.url` always wins over it. `config.model` is required in both local and API mode — `config.api` is a backend switch and does not relax the model requirement, so the workflow spec reads the same either way. The request model resolves from `config.api.model`, then the top-level `config.model`. Sampler fields on `config` (e.g. `max_tokens`, `temperature`) are merged into the request body.
 
-`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds. When set, it is emitted into the FlowMesh `api` task spec and overrides the executor's default; when unset, no timeout key is emitted and the executor's own default applies. Use it for long-running extractions over large documents, which can exceed the executor's default.
+`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds; it must be a number greater than 0. When set, it is emitted into the FlowMesh `api` task spec and overrides the executor's default; when unset, no timeout key is emitted and the executor's own default applies. Use it for long-running extractions over large documents, which can exceed the executor's default.
+
+`config.api.retries` sets the number of extra attempts after a failed request; it must be an integer of at least 0, and when unset the executor makes one attempt.
 
 `config.api.concurrency` sets the number of in-flight requests for the API task. It must be a positive integer no greater than 8, the cap FlowMesh sets; when unset, FlowMesh uses 8.
+
+Every `config.api` field is typed and checked at parse time: `url`, `model` and `authorization` are strings, `timeout_sec` is a number, and `retries` and `concurrency` are integers as stated above. A key `config.api` does not name is refused. In a YAML workflow the error names the op and the field.
 
 The credential is resolved server-side, not supplied by the caller. If `config.api.url`'s origin is on the trusted-origin allowlist (the default `https://lum.id`, the origin of `LUMILAKE_API_DEFAULT_URL`, and everything listed in `LUMILAKE_API_TRUSTED_ORIGINS`), the server attaches `Authorization: Bearer <LUMILAKE_RUNTIME_TOKEN>` itself; for any other origin the caller must set `config.api.authorization` explicitly, or the request is rejected before dispatch. This header does become part of the FlowMesh task spec that is actually submitted for execution — it is not kept out of the spec — but it is redacted (replaced with `***REDACTED***`) before the job is archived or an error body is logged.
 
@@ -225,7 +233,7 @@ This guarantee holds per FlowMesh workflow request, not per job. A job's input r
 
 A local `LLMChatOp` with a `rowwise_template` runs one generation per input row. When it is the workflow output, its per-row results are returned as one output value per input row (FlowMesh groups them back into one item per table internally; the runtime flattens that back to per-row values at aggregation).
 
-An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{node, path}` shape as a rowwise column and must resolve to one integer (or null) per row; the runtime passes the column to FlowMesh as `spec.data.seeds`, so each row's generation carries its own seed on a vLLM worker. A null entry keeps the op's own `seed` for that row. `rowwise_seed` requires `rowwise_template`, is rejected with `num_beams > 1` and in API mode, and its producer must emit one integer per row: a `LambdaOp`, a local per-row `LLMChatOp` with `structural_outputs` that holds an integer field, or a literal input. A retrieval, an API LLM, or any op that groups rows emits one list per group instead, a completion op emits text, and a chat op without `structural_outputs` emits text, so all of them are refused at build time. The seed's producer must be listed in the op's `inputs:`; a literal input's values are inlined as the seed list and take no `path`.
+An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{node, path}` shape as a rowwise column and must resolve to one integer (or null) per row; the runtime passes the column to FlowMesh as `spec.data.seeds`, so each row's generation carries its own seed on a vLLM worker. A per-row seed needs a FlowMesh vLLM worker from v0.1.15-rc.1 on; an older worker ignores `spec.data.seeds`, and every row keeps the op's own `seed`. A null entry keeps the op's own `seed` for that row. `rowwise_seed` requires `rowwise_template`, is rejected with `num_beams > 1` and in API mode, and its producer must emit one integer per row: a `LambdaOp`, a local per-row `LLMChatOp` with `structural_outputs` that holds an integer field, or a literal input. A retrieval, an API LLM, or any op that groups rows emits one list per group instead, a completion op emits text, and a chat op without `structural_outputs` emits text, so all of them are refused at build time. The seed's producer must be listed in the op's `inputs:`; a literal input's values are inlined as the seed list and take no `path`.
 
 ```yaml
 - id: Answer
@@ -238,15 +246,26 @@ An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{no
   rowwise_seed: {node: Seeds, path: items.output.seed}
 ```
 
-`rowwise_seed` also takes a key form, `{key: {node, path}}`, which derives each row's seed from its key: the first 8 bytes of SHA-256 over `[seed, op id, round, key]` as canonical JSON, reduced mod 2^31. The path names dict fields only and a key read under it keeps its JSON type, so `"123"` and `123` differ and a null key fails the job. A key that is the whole cell is read as its text, so an object or array cell is parsed back and a null one is the text `null`, which draws like any other string. The job's top-level `seed` (default 0), the op id as written and the dynamic round number are the other inputs, so two rows with the same key draw the same seed, and the parser generates a row-mode `LambdaOp` whose id a user op cannot hold. The key form needs `rowwise_template`, takes no other `rowwise_seed` field beside `key` and the optional `pairing`, and fails the job naming the op and row on a missing key.
+`rowwise_seed` also takes a key form, `{key: {node, path}}`, which derives each row's seed from its key: the first 8 bytes of SHA-256 over `[seed, op id, round, key]` as canonical JSON, reduced mod 2^31. The job's top-level `seed` (default 0), the op id as written and the dynamic round number are the other inputs, so two rows with the same key draw the same seed. The path names dict fields only, and a key read under it keeps its JSON type, so `"123"` and `123` differ; a key that is the whole cell is read as its text, so an object or array cell is parsed back and a null one is the text `null`, which draws like any other string. The parser generates a row-mode `LambdaOp` whose id a user op cannot hold. The key form needs `rowwise_template`, takes no other `rowwise_seed` field beside `key` and the optional `pairing`, and fails the job naming the op and row on a missing key.
 
 Two rows of one op that carry the same key draw the same seed, so the key form refuses a repeat, naming the op and both row indices; add `pairing: shared` to the key form to allow it. At submit the check covers a key column the submission can see in full, over the whole input set before the job is split into slices, and a dynamic round checks its own key columns the same way when it is built, over the run input and the values it forwards. The generated seed step repeats the check over the rows one task sees, so a column an upstream op produces still fails when that task holds the repeating rows. The round is the round a subgraph runs in, counted from one; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing.
 
-A key-form chat op that also sets `config.n` (greater than one) draws n samples per row, each addressed by its own key pair `[key, j]` for `j` from 0 to n-1, so sample j of key k draws `PRF(seed, op id, round, [k, j])`. The parser generates an expand-mode `LambdaOp` over the op's rowwise columns that emits one item per (row, sample), in row then sample order, each carrying that row's column values and that sample's seed; the chat op reads its prompts and its seed back from it and runs one generation per item, so no request sets `n`. This needs `rowwise_columns` whose entries all read a node and one of which reads the key's node, and it is local-only, like the rest of the key form. A rerun reproduces every sample, and raising n keeps the seeds of samples `0` to `n-2` unchanged. The chat op's result is one list per run holding one value per (row, sample) in row then sample order, so sample j of row i sits at `i * n + j` in that list, and a job whose inputs split into several slices is refused at submit because the whole input set must run in one slice. A column-form `rowwise_seed` with `n > 1` gets one completion per row, because FlowMesh keeps the first of the n completions a request returns; draw several samples per row with the key form.
+A key-form chat op that also sets `config.n` (greater than one) draws n samples per row, each addressed by its own key pair `[key, j]` for `j` from 0 to n-1, so sample j of key k draws `PRF(seed, op id, round, [k, j])`. The parser generates an expand-mode `LambdaOp` over the op's rowwise columns that emits one item per (row, sample), in row then sample order, each carrying that row's column values and that sample's seed; the chat op reads its prompts and its seed back from it and runs one generation per item, so no request sets `n`.
+
+This needs `rowwise_columns` whose entries all read a node, one of which reads the key's node, and it is local-only, like the rest of the key form. A rerun reproduces every sample, and raising n keeps the seeds of samples `0` to `n-2` unchanged.
+
+The chat op's result is one list per run holding one value per (row, sample) in row then sample order, so sample j of row i sits at `i * n + j` in that list. A job whose inputs split into several slices is refused at submit, because the whole input set must run in one slice. A column-form `rowwise_seed` with `n > 1` gets one completion per row, because FlowMesh keeps the first of the n completions a request returns; draw several samples per row with the key form.
 
 ```yaml
-- {id: Answer, op: LLMChatOp, inputs: [Cases], rowwise_template: "{question}",
-   rowwise_seed: {key: {node: Cases, path: items.output.case_id}}}
+- id: Answer
+  op: LLMChatOp
+  inputs:
+    - Cases
+  rowwise_template: "{question}"
+  rowwise_seed:
+    key:
+      node: Cases
+      path: items.output.case_id
 ```
 
 Draw three samples per case:
@@ -331,10 +350,10 @@ outputs:
 `list`, `expand` and `reduce` produce a whole-list result per run, read at `value.items.output`:
 
 - Another op reads it through a node column (`rowwise_columns` / `aggregate_table`); an LLM message chain cannot read it.
-- It cannot be split across input slices. Submit refuses an `input_batch_size` that would split such an output, or a row-mode step below one (which keeps one value per element), and names the output and the fix: one input value per job, or an `input_batch_size` that keeps the whole input set in one slice. `aligned` output is one value per row, so it splits like `row` output.
+- It cannot be split across input slices. Submit refuses an `input_batch_size` that would split such an output, or a row-mode step below one (which keeps one value per element or group), and names the output and the fix: one input value per job, or an `input_batch_size` that keeps the whole input set in one slice. `aligned` output is one value per row, so it splits like `row` output.
 - Only these modes can be a driver template's `stop_when_empty` export, since only their output reads as an empty list.
 - An `LLMCompletionOp` prompt, `EmbeddingOp` content or `ImageGenerationOp` content whose list column binds one directly runs once per element and yields one whole-list value; an `aggregate_table` chat answers once per run as usual. A per-element node two or more hops below is not folded, and its several values fail the slice merge.
-- A list-mode function that reads a local row-wise `LLMChatOp` receives one value per input row.
+- A `list`, `expand` or `reduce` function that reads a local row-wise `LLMChatOp` receives one value per input row.
 
 #### Failed records in expand and reduce
 
@@ -371,21 +390,25 @@ A `row` or `expand` `LambdaOp` takes an optional keyed `seed`, shaped and checke
 
 ```yaml
 ops:
-  - id: "Sample"
+  - id: Sample
     op: LambdaOp
-    inputs: [Cases]
+    inputs:
+      - Cases
     fn_name: sample
     code: |
       def sample(row, seed):
           rng = random.Random(seed)
           return rng.choice(["positive", "negative"])
-    seed: {key: {node: Cases, path: items.output.case_id}}
+    seed:
+      key:
+        node: Cases
+        path: items.output.case_id
 ```
 
 #### Where the function runs
 
 - **Standalone `python` task**: every Lambda except the inlined case below, and always a Lambda with an `image` or `gpu`. The code runs in its own container, without network access, as an unprivileged user, on a CPU worker that advertises the `python` task type (a Docker-backed worker on a FlowMesh version that supports it), or, when the op sets `gpu`, on a GPU worker that advertises it. While every such worker is busy the batch waits; with none in the cluster the schedule fails before dispatch. The code may import any module the image provides (the default image has the standard library, numpy and pandas); relative imports are refused at submit. A raised exception fails the job naming the step, for example `Output task <id> failed (node <op>): python task failed: ValueError: ...`.
-- **Inlined into an LLM task**: a row-mode Lambda that an LLM op reads as message content runs as a template step of that LLM's FlowMesh task, on the worker that runs it. This is not an isolation boundary. The worker's namespace has no `import`, so the code imports nothing; Lumilake wraps each row so it arrives decoded, and submit refuses code that binds a wrapper name, annotates a top-level assignment or uses a `Message`/`ops` type. If a non-LLM node also reads the Lambda, it also runs as a standalone task, so the function runs once per reader.
+- **Inlined into an LLM task**: a row-mode Lambda that an LLM op reads as message content runs as a template step of that LLM's FlowMesh task, on the worker that runs it. This is not an isolation boundary. The worker's namespace has no `import`, so the code imports nothing; Lumilake wraps each row so it arrives decoded, and submit refuses code that binds a name the wrapper uses (`adapt`, `_op`, `_decode`, `_serialized_table`, `_table_rows`), annotates a top-level assignment or uses a `Message`/`ops` type. If a non-LLM node also reads the Lambda, it also runs as a standalone task, so the function runs once per reader.
 - **API-mode `LLMChatOp`**: cannot read a `LambdaOp`, since the request body carries no function step; the build fails naming the step. Make the Lambda a workflow output, or use a non-API chat.
 
 The Lumilake server never runs submitted code: it only parses the source, and a Lambda whose inputs are all literal is not folded into a constant. A function passed as a Python callable through the SDK (`LambdaOp(fn=...)`) is the caller's own code and may run in process; its source is serialized with `dill.source.getsource`, with captured closure values written in.
@@ -436,6 +459,8 @@ The key is checked when each retrieval task's result arrives. A row whose column
 
 `RouterOp` partitions one source op's rows into named branches, one ordinary node per branch named `<id>.<branch>` that a consumer lists in `inputs:`. The first rule that matches wins; `match` is `contains`, `equals` or `empty`, optional `path` selects the field tested, and `default_branch` keeps unmatched rows. `error_branch: true` adds an `error` branch that receives the [failed records](#failed-records); every other branch skips them. Each branch is a list-mode `LambdaOp`, so a `path` walks its decoded row.
 
+`match: empty` takes no `value` and matches `null`, `""`, `[]` or `{}`.
+
 ```yaml
 ops:
   - {id: route, op: RouterOp, inputs: [norm], default_branch: patient,
@@ -448,15 +473,29 @@ ops:
 
 ### JoinOp
 
-`JoinOp` merges row columns back by a key. A row column is any op with a runtime node, or a workflow input or `DataOp`, whose literal values are the column's rows. `how: left` (the default) keeps the first input's rows and their order, `how: inner` keeps only the keys every input carries, and `how: full` also appends a key only a later input carries, in first-seen order, as that input's own rows. `how: inner` and `how: full` set the join's row count themselves rather than taking one row per input row, and so does `cardinality: many_to_many`, which emits one row per pair of a key's rows; such a join, or a step below one, cannot be split across input slices, so submit refuses an `input_batch_size` that would and names the output. `require_match: true` fails the job unless every input carries the same keys. `cardinality` names how often a key repeats: `one_to_one` (the default) in no input, `one_to_many` in the first input, which also names the `row_key` that tells a key's rows apart, with every row of a key taking the key's further row, and `many_to_many` in every input, emitting one row per pair of a key's rows, first-input row first, with a key's pairs together at the position of that key's first row in the first input. `many_to_many` reads no `row_key` and takes no `attach`, since a key's product rows have no one row for an attach value to belong to. Each `attach` field joins one node's per-row output to the row it was computed from, under any `how`, and the node is resolved at submit, so no user code positions values. An attach target must be 1:1 over rows: a rowwise `LLMChatOp` (including one with a `rowwise_messages` column), a `LLMCompletionOp` or `EmbeddingOp` whose columns read one node, a row-mode or aligned `LambdaOp` over one non-broadcast input, an `HttpFetchOp`, a `ClassificationOp`, another `JoinOp`, or a chain of these that reaches one. A `FormatOp` counts only as a hop on such a chain: it has no runtime node of its own, so a format op named directly as an attach target is refused at submit, naming the op, the attach field and that reason. List every attach target in `inputs:` too, so its producer is built before the join. Router branches are disjoint, so a case lands in one branch and the other branch's fields are left out of the output row.
+`JoinOp` merges row columns back by a key. A row column is any op with a runtime node, or a workflow input or `DataOp`, whose literal values are the column's rows.
+
+`how: left` (the default) keeps the first input's rows and their order, `how: inner` keeps only the keys every input carries, and `how: full` also appends a key only a later input carries, in first-seen order, as that input's own rows. `how: inner` and `how: full` set the join's own row count, and so does `cardinality: many_to_many`, which emits one row per pair of a key's rows; such a join, or a step below one, cannot be split across input slices, so submit refuses an `input_batch_size` that would and names the output. `require_match: true` fails the job unless every input carries the same keys.
+
+`cardinality` names how often a key repeats: `one_to_one` (the default) in no input, `one_to_many` in the first input, and `many_to_many` in every input. `one_to_many` also names the `row_key` that tells a key's rows apart, so the first input holds several rows per `by` key, each unique by its `row_key` value; every one of those rows keeps its own output row, and every further input's row for that key reaches all of them. `many_to_many` emits one row per pair of a key's rows, first-input row first, with a key's pairs together at the position of that key's first row, and reads no `row_key` and takes no `attach`, since a key's product rows have no one row for an attach value to belong to.
+
+Each `attach` field joins one node's per-row output to the row it was computed from, under any `how`, and the node is resolved at submit, so no user code positions values. An attach target must be 1:1 over rows:
+
+- a rowwise `LLMChatOp` (including one with a `rowwise_messages` column);
+- a `LLMCompletionOp` or `EmbeddingOp` whose columns read one node;
+- a row-mode or aligned `LambdaOp` over one non-broadcast input;
+- an `HttpFetchOp`, a `ClassificationOp` or another `JoinOp`;
+- a chain of these that reaches one.
+
+A `FormatOp` counts only as a hop on such a chain: it has no runtime node of its own, so a format op named directly as an attach target is refused at submit, naming the op, the attach field and that reason. List every attach target in `inputs:` too, so its producer is built before the join. An attach over the first input fills its own row; any other attach value reaches every row of its key.
+
+Router branches are disjoint, so a case lands in one branch and the other branch's fields are left out of the output row.
 
 `by` is one dotted field path, or a list of them for a composite key; a live row whose key path is missing or null fails the job.
 
 A first-input row carrying a failed record makes its output row that marker, and a marked further or attach row turns its key's output row into its marker; a marked further-input row whose key cannot be read fails the job.
 
-`on_missing` governs an attach source only and defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key the declared `cardinality` does not allow, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
-
-`row_key` (one dotted path or a list, naming every `by` path) goes with `cardinality: one_to_many` and lets the first input hold several rows per `by` key, each unique by its `row_key` value. Each keeps its own output row, and every further input's row for that key reaches all of them, under every `how`. An attach over the first input fills its own row; any other attach value reaches every row of its key. A duplicate `row_key` fails the job, and a marked first-input row passes through as its marker.
+`on_missing` governs the keys an attach source lacks, and under `how: left` or `full` the keys a further input lacks; it defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key the declared `cardinality` does not allow, a duplicate `row_key`, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
 
 - `null_fill` leaves out fields a further input or attach source does not carry and fails the job on a further-input key the first input lacks, an unpaired attach column, or a field two inputs disagree on.
 - `fail_row` marks the rows lacking a key instead of failing the job.
@@ -492,7 +531,7 @@ A record that fails becomes a marker instead of an error, so one bad row costs n
 - A row `LambdaOp` does not call the function for a row with a marked cell; it emits the first such marker for that row. An aligned `LambdaOp` calls the function on the live columns and merges the marked rows back by position. A list `LambdaOp` receives markers as ordinary values, so a whole-list function sees every row and passes them on. A seeded row or expand `LambdaOp` draws no seed for a marked row, so a seed step that passes the marker on in that row's seed cell leaves the row marked instead of failing the task.
 - An expand `LambdaOp` emits one tombstone item carrying the marker for a marked parent, and a parent that expands to no children emits its own marker under `on_empty: fail`.
 - A reduce `LambdaOp` reads each row's key first: a marked row whose key reads joins its group, and `on_fail` decides that group. A row whose key cannot be read is its own group and emits its marker. See [`LambdaOp`](#lambdaop).
-- A `JoinOp` keeps one output row per row the join keeps, in its order: a marked first-input row is that row's marker, and a marked further input or attach row turns its key's output into the marker. No other row is affected. Its `on_missing: fail_row` marks the rows an attach source lacks, and an attach length mismatch fails the job under either policy. See [`JoinOp`](#joinop).
+- A `JoinOp` keeps one output row per row the join keeps, in its order: a marked first-input row is that row's marker, and a marked further input or attach row turns its key's output into the marker. No other row is affected. Its `on_missing: fail_row` marks the rows an attach source lacks, and under `how: left` or `full` the rows a further input lacks, and an attach length mismatch fails the job under either policy. See [`JoinOp`](#joinop).
 - Downstream reads of an expand or join output see the marker under each item's `output`, so a row Lambda or a parse step treats such an item as a marked row.
 - A user function that raises fails the task; only a parse or a pass-through produces a marker.
 - `RouterOp` sends failed rows to an `error` branch when the op declares `error_branch: true`; otherwise a failed row goes to no branch. See [`RouterOp`](#routerop).

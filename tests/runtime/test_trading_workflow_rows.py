@@ -5,12 +5,13 @@ from typing import Any
 import pytest
 import yaml
 
-from lumilake import envs
 from lumilake_server.data_specs import PythonData
-from lumilake_server.graphs import Graph
-from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from tests.support.lumid_envs import set_runtime_token
+from tests.support.workflows import build_runtime_graph_from_yaml
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _WORKFLOW = """\
 name: trading-news
@@ -137,19 +138,14 @@ outputs:
 
 
 @pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-runtime")
+def _runtime_envs(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_runtime_token(monkeypatch, "test-runtime")
 
 
 def _build(symbols: list[str]) -> RuntimeGraph:
     payload = yaml.safe_load(_WORKFLOW)
     payload["inputs"] = {"Symbols": symbols}
-    specs = parse_yaml_payload(payload)
-    spec = next(iter(specs.values()))
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    return RuntimeGraphBuilder().build(compiled)
+    return build_runtime_graph_from_yaml(payload)
 
 
 def _node(runtime_graph: RuntimeGraph, name: str) -> Any:

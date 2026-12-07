@@ -49,10 +49,12 @@ from pydantic import BaseModel
 from lumilake import envs
 from lumilake.log import Logger, LogLevel, init_child_logger
 from lumilake_hook import WorkerProfile
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     DataFrame,
     ListData,
+    NodeRead,
     PythonData,
     RetrievalData,
 )
@@ -215,59 +217,54 @@ def _select_dataframe_column(value: Any, attr: str) -> Any:
 
 
 def _walk_output_path(
-    item: Mapping[str, Any], parts: Sequence[str], output_op_id: str
+    item: Mapping[str, Any], parts: Sequence[str | int], output_op_id: str
 ) -> Any:
-    """Walk a dotted ``items.<a>.<b>.<c>`` path through a result item;
-    JSON-decode intermediate string fields so DataFrame-serialized columns
-    (e.g. ``items.table.symbol``) traverse cleanly. A part may carry a list
-    index (``choices[0]``)."""
+    """Walk a dot path through a result item; JSON-decode intermediate string
+    fields so DataFrame-serialized columns (e.g. ``items.table.symbol``)
+    traverse cleanly."""
     value: Any = item
-    walked: list[str] = []
-    for part in parts:
+    walked: list[str | int] = []
+    for part in _walk_parts(parts):
         walked.append(part)
         if isinstance(value, str):
             try:
                 value = json.loads(value)
             except json.JSONDecodeError as exc:
+                here = paths.ITEMS + _dot_path(walked)
                 raise RuntimeError(
-                    f"output node {output_op_id} cannot descend into non-JSON "
-                    f"string at path 'items.{'.'.join(walked)}': {value!r}"
+                    f"output node {output_op_id} cannot descend into non-JSON string "
+                    f"'{here}': {value!r}"
                 ) from exc
-        attr, index = _split_walk_part(part)
-        if attr:
-            if isinstance(value, list) and all(isinstance(v, Mapping) for v in value):
-                value = [_walk_output_path(v, (attr,), output_op_id) for v in value]
-            else:
-                column = _select_dataframe_column(value, attr)
-                if column is not None:
-                    value = column
-                elif (
-                    isinstance(value, Mapping)
-                    and attr not in value
-                    and (value.get("error"))
-                ):
-                    # A failed row carries its failure instead of a body, so a
-                    # read of the absent field yields null rather than failing.
-                    value = None
-                elif not isinstance(value, Mapping) or attr not in value:
-                    raise RuntimeError(
-                        f"output node {output_op_id} item missing field at path "
-                        f"'items.{'.'.join(walked)}': {item}"
-                    )
-                else:
-                    value = value[attr]
-        if index is not None:
+        if isinstance(part, int):
             if isinstance(value, list) and all(isinstance(v, list) for v in value):
-                value = [
-                    _walk_output_path(v, (f"[{index}]",), output_op_id) for v in value
-                ]
-            elif not isinstance(value, list) or not -len(value) <= index < len(value):
+                value = [_walk_output_path(v, (part,), output_op_id) for v in value]
+            elif not isinstance(value, list) or not -len(value) <= part < len(value):
+                here = paths.ITEMS + _dot_path(walked)
                 raise RuntimeError(
-                    f"output node {output_op_id} item missing index at path "
-                    f"'items.{'.'.join(walked)}': {item}"
+                    f"output node {output_op_id} item missing index in the path "
+                    f"'{here}' read from {item}"
                 )
             else:
-                value = value[index]
+                value = value[part]
+            continue
+        if isinstance(value, list) and all(isinstance(v, Mapping) for v in value):
+            value = [_walk_output_path(v, (part,), output_op_id) for v in value]
+            continue
+        column = _select_dataframe_column(value, part)
+        if column is not None:
+            value = column
+        elif isinstance(value, Mapping) and part not in value and (value.get("error")):
+            # A failed row carries its failure instead of a body, so a read of the
+            # absent field yields null rather than failing.
+            value = None
+        elif not isinstance(value, Mapping) or part not in value:
+            here = paths.ITEMS + _dot_path(walked)
+            raise RuntimeError(
+                f"output node {output_op_id} item missing field at path '{here}': "
+                f"{item}"
+            )
+        else:
+            value = value[part]
     return value
 
 
@@ -320,19 +317,27 @@ def _submit_id_of(task_info: TaskInfo) -> str | None:
     return _SubmitAnnotation.model_validate(custom).lumilake_submit_id
 
 
-def _split_walk_part(part: str) -> tuple[str, int | None]:
-    """Split a walk part like ``choices[0]`` into its attribute and index."""
-    if "[" not in part:
-        if not part:
-            raise RuntimeError(f"malformed output path part {part!r}")
-        return part, None
-    if not part.endswith("]"):
-        raise RuntimeError(f"malformed output path part {part!r}")
-    attr, _, rest = part.partition("[")
-    suffix = rest[:-1]
-    if not suffix.isdigit():
-        raise RuntimeError(f"malformed output path index in {part!r}")
-    return attr, int(suffix)
+def _walk_parts(parts: Sequence[str | int]) -> list[str | int]:
+    """Each walk part as a name or an index, a part like ``choices[0]`` split."""
+    walked: list[str | int] = []
+    for part in parts:
+        if isinstance(part, int) or "[" not in part:
+            if part == "":
+                raise RuntimeError(f"malformed output path part {part!r}")
+            walked.append(part)
+            continue
+        try:
+            walked.extend(paths.DotPath(part).parts)
+        except ValueError:
+            if part.endswith("]") and "[" in part:
+                raise RuntimeError(f"malformed output path index in {part!r}") from None
+            raise RuntimeError(f"malformed output path part {part!r}") from None
+    return walked
+
+
+def _dot_path(parts: Sequence[str | int]) -> paths.DotPath:
+    """The dot path holding every walk part in order."""
+    return paths.DotPath(*parts)
 
 
 def _coerce_output_value(value: Any) -> str:
@@ -922,7 +927,7 @@ class FlowmeshRuntimeManager:
                 if row.task_id not in pending_task_ids or row.status is None:
                     continue
                 task_status[row.task_id] = row.status
-                if row.status == "FAILED":
+                if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
             cursor = page.next_cursor
             if not page.has_more:
@@ -972,7 +977,7 @@ class FlowmeshRuntimeManager:
     ) -> None:
         """Mark a batch as pending (not yet started)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "PENDING"
+        self._batch_status[batch_key] = BatchStatus.PENDING
         self._batch_metadata[batch_key] = {
             "total_nodes": total_nodes,
             "output_nodes": output_nodes,
@@ -985,7 +990,7 @@ class FlowmeshRuntimeManager:
     def mark_batch_running(self, request_id: str, batch_id: str) -> None:
         """Mark a batch as running (started processing)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "RUNNING"
+        self._batch_status[batch_key] = BatchStatus.RUNNING
         metadata = self._batch_metadata.setdefault(
             batch_key,
             {
@@ -1004,7 +1009,7 @@ class FlowmeshRuntimeManager:
     def mark_batch_completed(self, request_id: str, batch_id: str) -> None:
         """Mark a batch as completed (all tasks finished successfully)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "COMPLETED"
+        self._batch_status[batch_key] = BatchStatus.COMPLETED
         metadata = self._batch_metadata.setdefault(
             batch_key,
             {
@@ -1024,7 +1029,7 @@ class FlowmeshRuntimeManager:
     def mark_batch_failed(self, request_id: str, batch_id: str) -> None:
         """Mark a batch as failed (one or more tasks failed)."""
         batch_key = (request_id, batch_id)
-        self._batch_status[batch_key] = "FAILED"
+        self._batch_status[batch_key] = BatchStatus.FAILED
         metadata = self._batch_metadata.setdefault(
             batch_key,
             {
@@ -1075,7 +1080,7 @@ class FlowmeshRuntimeManager:
         completed_batches_elapsed = 0.0
 
         for batch_key in batch_keys:
-            status = self._batch_status.get(batch_key, "PENDING")
+            status = self._batch_status.get(batch_key, BatchStatus.PENDING)
             metadata = self._batch_metadata.get(batch_key, {})
 
             flowmesh_nodes = _as_non_negative_int(metadata.get("flowmesh_nodes"))
@@ -1086,11 +1091,11 @@ class FlowmeshRuntimeManager:
             flowmesh_nodes_overall += flowmesh_nodes
 
             # Count batch statuses
-            if status == "COMPLETED":
+            if status is BatchStatus.COMPLETED:
                 completed_count += 1
-            elif status == "RUNNING":
+            elif status is BatchStatus.RUNNING:
                 running_count += 1
-            elif status == "FAILED":
+            elif status is BatchStatus.FAILED:
                 failed_count += 1
             else:  # PENDING
                 pending_count += 1
@@ -1099,8 +1104,8 @@ class FlowmeshRuntimeManager:
             # Add elapsed time if batch has started
             if start_time is not None:
                 if isinstance(end_time, (int, float)) and status in {
-                    "COMPLETED",
-                    "FAILED",
+                    BatchStatus.COMPLETED,
+                    BatchStatus.FAILED,
                 }:
                     elapsed = end_time - start_time
                 else:
@@ -1108,7 +1113,7 @@ class FlowmeshRuntimeManager:
                 if elapsed < 0:
                     elapsed = 0.0
                 elapsed_time = round(elapsed, 1)
-                if status == "COMPLETED":
+                if status is BatchStatus.COMPLETED:
                     completed_batches_elapsed += elapsed
 
             # Add detailed node stats for execution tasks
@@ -1346,7 +1351,9 @@ class FlowmeshRuntimeManager:
             if not path:
                 raise RuntimeError(f"item missing {ref_key}.path: {it}")
             if path in error_by_path:
-                archived.append({"output": "", "error": error_by_path[path]})
+                archived.append(
+                    {paths.WHOLE_OUTPUT.name: "", "error": error_by_path[path]}
+                )
                 continue
             if path not in uri_by_path:
                 raw_name = ref.get("filename") or Path(path).name
@@ -1385,9 +1392,11 @@ class FlowmeshRuntimeManager:
                         f"Failed to archive artifact for {output_op_id}: {sanitized}"
                     )
                     error_by_path[path] = str(sanitized)
-                    archived.append({"output": "", "error": str(sanitized)})
+                    archived.append(
+                        {paths.WHOLE_OUTPUT.name: "", "error": str(sanitized)}
+                    )
                     continue
-            entry: dict[str, Any] = {"output": uri_by_path[path]}
+            entry: dict[str, Any] = {paths.WHOLE_OUTPUT.name: uri_by_path[path]}
             for field_name in extra_fields:
                 entry[field_name] = it.get(field_name)
             archived.append(entry)
@@ -1408,7 +1417,9 @@ class FlowmeshRuntimeManager:
             # A python step returns {"items": [...]} as its value
             # (runtime/python_step.py); PythonResult carries it under "value".
             value = result.value
-            value_items = value.get("items") if isinstance(value, dict) else None
+            value_items = (
+                value.get(paths.ITEMS.name) if isinstance(value, dict) else None
+            )
             if isinstance(value_items, list):
                 return value_items
             raise RuntimeError(f"python step {output_op_id} returned no items")
@@ -1495,7 +1506,7 @@ class FlowmeshRuntimeManager:
                 artifact_label="image",
             )
             # Archived image items expose only the artifact ``output`` uri.
-            output_field_parts: tuple[str, ...] = ("output",)
+            output_field_parts: tuple[str | int, ...] = (paths.WHOLE_OUTPUT.name,)
         elif any(isinstance(it.get("embedding_file"), dict) for it in items):
             # One artifact covers a whole slice of embedded rows; fan out
             # to one row-indexed item per row before archiving.
@@ -1511,31 +1522,30 @@ class FlowmeshRuntimeManager:
             )
             output_field_parts = ()
         else:
-            output_field_parts = ("output",)
+            output_field_parts = (paths.WHOLE_OUTPUT.name,)
             if output_path is not None:
-                if not isinstance(output_path, str) or output_path == "items.":
+                if not isinstance(output_path, str):
                     raise RuntimeError(
                         f"OutputOp {output_op_id!r} has malformed path "
                         f"{output_path!r}"
                     )
-                if output_path == "items":
+                try:
+                    dotted = paths.DotPath(output_path)
+                except ValueError:
+                    raise RuntimeError(
+                        f"OutputOp {output_op_id!r} has malformed path {output_path!r}"
+                    ) from None
+                if not dotted.is_relative_to(paths.ITEMS) or any(
+                    str(part).startswith("[") for part in dotted.parts
+                ):
+                    raise RuntimeError(
+                        f"OutputOp {output_op_id!r} has malformed path {output_path!r}"
+                    )
+                if dotted == paths.ITEMS:
                     # Select the whole result item.
                     output_field_parts = ()
                 else:
-                    if not output_path.startswith("items."):
-                        raise RuntimeError(
-                            f"OutputOp {output_op_id!r} has malformed path "
-                            f"{output_path!r}"
-                        )
-                    parts = tuple(output_path[len("items.") :].split("."))
-                    if not parts or any(
-                        not part or part.startswith("[") for part in parts
-                    ):
-                        raise RuntimeError(
-                            f"OutputOp {output_op_id!r} has malformed path "
-                            f"{output_path!r}"
-                        )
-                    output_field_parts = parts
+                    output_field_parts = dotted.relative_to(paths.ITEMS).parts
         if list_lambda:
             return [
                 _coerce_output_value(
@@ -1545,9 +1555,10 @@ class FlowmeshRuntimeManager:
                     ]
                 )
             ]
-        if (output_path is not None and output_path.startswith("items.rows")) or (
-            rowwise_llm
-        ):
+        if (
+            output_path is not None
+            and paths.DotPath(output_path).is_relative_to(paths.ITEMS.rows)
+        ) or (rowwise_llm):
             # One group per input table: an API rowwise task's ``items.rows``
             # path, or a local rowwise LLM whose ``dataframe`` data_spec makes
             # FlowMesh group its per-row outputs back into one item per table
@@ -3118,7 +3129,11 @@ class FlowmeshRuntimeManager:
             start, end = partitions[shard_idx]
             if end <= start:
                 continue
-            merge_items.append({"node": shard_name, "path": "items.output"})
+            merge_items.append(
+                NodeRead(
+                    node=shard_name, path=paths.WHOLE_OUTPUT.as_dotted()
+                ).model_dump()
+            )
 
         merge_spec: dict[str, Any] = {
             "taskType": "echo",
@@ -3340,7 +3355,7 @@ class FlowmeshRuntimeManager:
         lengths: list[int] = []
         if isinstance(value, Mapping):
             value_type = value.get("type")
-            items = value.get("items")
+            items = value.get(paths.ITEMS.name)
             if value_type == "list" and isinstance(items, list):
                 lengths.append(len(items))
             for item in value.values():
@@ -3402,15 +3417,18 @@ class FlowmeshRuntimeManager:
                     f" match shard source cardinality {total}"
                 )
             suffix = self._extract_unindexed_items_suffix(path)
-            prefix = "value." if path.strip().startswith("value.") else ""
+            value_rooted = paths.DotPath(path.strip()).is_relative_to(paths.VALUE_FIELD)
+            prefix = paths.VALUE_FIELD if value_rooted else paths.DotPath()
             items: list[dict[str, str]] = []
             for source_idx in range(start, end):
                 resolved_idx = 0 if dep_total == 1 else source_idx
                 items.append(
-                    {
-                        "node": dep_id,
-                        "path": f"{prefix}items[{resolved_idx}]{suffix}",
-                    }
+                    NodeRead(
+                        node=dep_id,
+                        path=(
+                            (prefix + paths.ITEMS)[resolved_idx] + suffix
+                        ).as_dotted(),
+                    ).model_dump()
                 )
             column.pop("node", None)
             column.pop("path", None)
@@ -3447,22 +3465,28 @@ class FlowmeshRuntimeManager:
         visit(spec)
 
     @staticmethod
-    def _extract_unindexed_items_suffix(path: str) -> str:
-        normalized = path.strip()
-        prefix = "value.items" if normalized.startswith("value.items") else "items"
-        if not normalized.startswith(prefix):
+    def _extract_unindexed_items_suffix(path: str) -> paths.DotPath:
+        dotted = paths.DotPath(path.strip())
+        root = (
+            paths.VALUE_ITEMS
+            if dotted.is_relative_to(paths.VALUE_ITEMS)
+            else paths.ITEMS
+        )
+        if not dotted.is_relative_to(root):
             raise ValueError(
-                "Invalid shard boundary rewrite path: "
-                f"expected '{prefix}*', got '{path}'"
+                f"Invalid shard boundary rewrite path: expected '{root}*', got '{path}'"
             )
-        return normalized[len(prefix) :]
+        return dotted.relative_to(root)
 
     @staticmethod
     def _is_unindexed_items_path(path: str) -> bool:
-        normalized = path.strip()
-        if normalized.startswith("value.items"):
-            normalized = normalized[len("value.") :]
-        return normalized.startswith("items") and not normalized.startswith("items[")
+        dotted = paths.DotPath(path.strip())
+        if dotted.is_relative_to(paths.VALUE_ITEMS):
+            dotted = dotted.relative_to(paths.VALUE_FIELD)
+        indexed = len(dotted.parts) > len(paths.ITEMS.parts) and isinstance(
+            dotted.parts[len(paths.ITEMS.parts)], int
+        )
+        return dotted.is_relative_to(paths.ITEMS) and not indexed
 
     @staticmethod
     def _build_index_partitions(total: int, shard_count: int) -> list[tuple[int, int]]:
@@ -3490,10 +3514,12 @@ class FlowmeshRuntimeManager:
     ) -> Any:
         if isinstance(value, dict):
             cloned = copy.deepcopy(value)
-            if cloned.get("type") == "list" and isinstance(cloned.get("items"), list):
-                items = list(cloned.get("items", []))
+            if cloned.get("type") == "list" and isinstance(
+                cloned.get(paths.ITEMS.name), list
+            ):
+                items = list(cloned.get(paths.ITEMS.name, []))
                 if len(items) == total:
-                    cloned["items"] = items[start:end]
+                    cloned[paths.ITEMS.name] = items[start:end]
                 elif len(items) != 1:
                     raise ValueError(
                         f"Unsupported shard boundary for raw node '{raw_node_id}':"
@@ -3501,7 +3527,7 @@ class FlowmeshRuntimeManager:
                         f" total {total}"
                     )
             for key, item in list(cloned.items()):
-                if key == "items" and isinstance(cloned.get("type"), str):
+                if key == paths.ITEMS.name and isinstance(cloned.get("type"), str):
                     continue
                 cloned[key] = self._slice_static_lists(
                     value=item,

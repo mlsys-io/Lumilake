@@ -3,25 +3,42 @@
 import re
 from collections.abc import Mapping
 from enum import Enum, StrEnum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Self
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
+    StrictStr,
     TypeAdapter,
     ValidationError,
     field_serializer,
+    field_validator,
+    model_validator,
 )
 
 from lumilake_server.common import InputRef
+from lumilake_server.paths import DotPath
+from lumilake_server.runtime.lambda_task_helpers import (
+    ExpandOnEmpty,
+    JoinCardinality,
+    JoinHow,
+    OnMissing,
+    ParseFormat,
+    ParseOnFail,
+    ReduceOnFail,
+)
 from lumilake_server.utils.utils import parse_memory_to_bytes
+
+PARSE_FLAGS = "ism"
 
 PYTHON_TASK_TYPE = "python"
 RETRIEVAL_TASK_TYPE = "data_retrieval"
 PROFILE_TASK_TYPE = "data_profiling"
 GPU_TYPE_WILDCARDS = frozenset({"any", "auto", "*"})
 """``GpuRequest.type`` values that place no type constraint."""
+"""A join key: a dotted path of word segments."""
 
 MODEL_TASK_TYPES = frozenset(
     {"inference", "diffusion", "embedding", "classification", "omni_text2image", "api"}
@@ -49,37 +66,46 @@ class PythonMode(StrEnum):
     PARSE = "parse"
 
 
-class JoinHow(StrEnum):
-    """Which keys a lowered join keeps."""
+class DataType(StrEnum):
+    """The wire ``type`` of a data spec."""
 
-    INNER = "inner"
-    LEFT = "left"
-    FULL = "full"
-
-
-class JoinCardinality(StrEnum):
-    """How many rows of one key each input may carry."""
-
-    ONE_TO_ONE = "one_to_one"
-    ONE_TO_MANY = "one_to_many"
-    MANY_TO_MANY = "many_to_many"
+    LIST = "list"
+    DATAFRAME = "dataframe"
+    GRAPH_TEMPLATE = "graph_template"
+    LUMID = "lumid"
+    SQL = "sql"
+    S3 = "s3"
 
 
-ReduceOnFail = Literal["drop_failed", "fail_group"]
-ExpandOnEmpty = Literal["drop", "fail"]
+class PlanKind(StrEnum):
+    """Whether a python plan entry reads an upstream stage or holds literals."""
+
+    STAGE = "stage"
+    LITERAL = "literal"
 
 
-class _StrictModel(BaseModel):
-    """Base model that refuses unknown keys."""
+class RetrievalMode(StrEnum):
+    """How a retrieval reads lumid-data-app."""
 
-    model_config = ConfigDict(extra="forbid")
+    SQL = "sql"
+    S3 = "s3"
+    AGENT = "agent"
 
 
-class GpuRequest(_StrictModel):
+class RetrievalRows(StrEnum):
+    """Whether a retrieval returns one row per parameter row or its whole table."""
+
+    ONE = "one"
+    TABLE = "table"
+
+
+class GpuRequest(BaseModel):
     """GPUs a standalone python step asks FlowMesh for.
 
     ``type`` and ``memory`` narrow which device FlowMesh may pick.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     count: int = Field(default=1, ge=1, le=8)
     type: str | None = Field(default=None, max_length=128)
@@ -105,8 +131,22 @@ class GpuRequest(_StrictModel):
         return memory_total_bytes >= floor
 
 
-class DataSpecModel(_StrictModel):
+class DataSpecModel(BaseModel):
     """Base model of every runtime task's data spec."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    _discriminator: ClassVar[DataType | None] = None
+    """The one ``type`` member this model carries, so a union tells its members
+    apart by value rather than accepting whichever parses first."""
+
+    @field_validator("type", check_fields=False)
+    @classmethod
+    def _pin_discriminator(cls, value: DataType) -> DataType:
+        expected = cls._discriminator
+        if expected is not None and value is not expected:
+            raise ValueError(f"expected {expected.value!r}, got {value.value!r}")
+        return value
 
     @property
     def gpu_request(self) -> GpuRequest | None:
@@ -121,11 +161,106 @@ class NodeRead(DataSpecModel):
     path: str = ""
 
 
+class RefTableEntry(NodeRead):
+    """A column-table entry that reads an upstream result at a named path."""
+
+    model_config = ConfigDict(extra="allow")
+
+    path: str
+
+
+_ColumnEntry = Annotated[
+    RefTableEntry | dict[str, Any],
+    Field(union_mode="left_to_right"),
+]
+
+
+class DataSpecRefs(BaseModel):
+    """The part of an op's ``data_spec`` that can hold explicit refs."""
+
+    model_config = ConfigDict(extra="allow")
+
+    params: list[_ColumnEntry] = []
+
+
+class Pairing(StrEnum):
+    """Whether rows sharing a key share the seed it draws."""
+
+    UNIQUE = "unique"
+    SHARED = "shared"
+
+
+class SeedKey(NodeRead):
+    """The column a key form reads each row's key from, at a named path."""
+
+    path: str
+
+
+class KeySeed(BaseModel):
+    """A seed derived from each row's key, one per key or shared across them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: SeedKey
+    pairing: Pairing = Pairing.UNIQUE
+
+
+_SeedEntry = Annotated[
+    KeySeed | RefTableEntry | dict[str, Any],
+    Field(union_mode="left_to_right"),
+]
+"""A seed in any form: a key form first, then a plain ``{node, path}`` read."""
+
+
+class SubgraphOpRefs(BaseModel):
+    """The ref-bearing fields of one op entry, read once.
+
+    A table entry or seed that names both ``node`` and ``path`` is a reference;
+    the left-to-right union picks it over a plain dict. A seed without a ``path``
+    reads a whole upstream list, so it stays a plain entry. A ``seed`` or
+    ``rowwise_seed`` that carries a ``key`` is a key form. Every other op key
+    rides along through ``extra="allow"`` and is dumped back unchanged.
+    """
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    aggregate_table: list[_ColumnEntry] | None = None
+    rowwise_columns: list[_ColumnEntry] | None = None
+    rowwise_seed: _SeedEntry | None = None
+    seed: _SeedEntry | None = None
+    data_spec: DataSpecRefs | None = None
+
+    def ref_entries(self) -> list[RefTableEntry]:
+        """Every table entry and data-spec param that carries a reference."""
+        tables = [self.aggregate_table, self.rowwise_columns]
+        if self.data_spec is not None:
+            tables.append(self.data_spec.params)
+        return [
+            entry
+            for table in tables
+            if table is not None
+            for entry in table
+            if isinstance(entry, RefTableEntry)
+        ]
+
+    def seed_refs(self) -> list[NodeRead]:
+        """Every seed a plain ``{node, path}`` carries, and every key form's key."""
+        refs: list[NodeRead] = []
+        for seed in (self.rowwise_seed, self.seed):
+            if isinstance(seed, KeySeed):
+                refs.append(seed.key)
+            elif isinstance(seed, RefTableEntry):
+                refs.append(seed)
+        return refs
+
+
 class ListData(DataSpecModel):
     """A list-fed task reading literal items, an upstream node, or a
     placeholder that resolves to a whole upstream list."""
 
-    type: Literal["list"] = "list"
+    _discriminator: ClassVar[DataType | None] = DataType.LIST
+
+    type: DataType = DataType.LIST
     items: list[Any] | str | None = None
     node: str | None = None
     path: str | None = None
@@ -175,7 +310,9 @@ type ColumnList = list[Column]
 class DataFrame(DataSpecModel):
     """A rowwise table with one column per value and the messages its rows render."""
 
-    type: Literal["dataframe"]
+    _discriminator: ClassVar[DataType | None] = DataType.DATAFRAME
+
+    type: DataType
     columns: ColumnList = Field(default_factory=list)
     messages: list[Message] | None = None
     seeds: list[int | None] | NodeRead | None = None
@@ -250,7 +387,9 @@ class GraphTemplate(DataSpecModel):
 class GraphTemplateData(DataSpecModel):
     """A message-chain task over a rendered graph template."""
 
-    type: Literal["graph_template"]
+    _discriminator: ClassVar[DataType | None] = DataType.GRAPH_TEMPLATE
+
+    type: DataType
     template: GraphTemplate
     image_embedding: NodeRead | None = None
 
@@ -265,10 +404,12 @@ class PlanRole(StrEnum):
 class ColumnPlanEntry(DataSpecModel):
     """One python plan entry: an upstream stage read or literal values."""
 
-    kind: Literal["stage", "literal"]
+    kind: PlanKind
     node: str | None = None
     path: str | None = None
-    flatten: Literal[True] | None = None
+    flatten: bool | None = None
+    """Set only when the entry's grouped column is expanded; never ``False``."""
+
     role: PlanRole | None = None
     values: list[Any] | None = None
     label: str | None = None
@@ -276,29 +417,100 @@ class ColumnPlanEntry(DataSpecModel):
     file: str | None = None
     whole: bool | None = None
 
+    @field_validator("flatten")
+    @classmethod
+    def _flatten_is_true(cls, value: bool | None) -> bool | None:
+        if value is False:
+            raise ValueError("must be true when set")
+        return value
 
-class JoinDescription(DataSpecModel):
+
+_KEY_PART = re.compile(r"^\w+$")
+
+
+class JoinFields(DataSpecModel):
+    """The join options a `JoinOp` entry and its lowered description share."""
+
+    by: list[StrictStr]
+    row_key: list[StrictStr] | None = None
+    how: JoinHow = JoinHow.LEFT
+    require_match: StrictBool = False
+    cardinality: JoinCardinality = JoinCardinality.ONE_TO_ONE
+    on_missing: OnMissing = OnMissing.NULL_FILL
+
+    @field_validator("by", "row_key", mode="before")
+    @classmethod
+    def _dotted_path(cls, value: Any) -> Any:
+        """Take the key path as parts, from one dotted name or a list of them."""
+        if value is None:
+            return value
+        entries = [value] if isinstance(value, str) else value
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("must be a dotted field name")
+        paths: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, str):
+                raise ValueError("must be a dotted field name")
+            try:
+                paths.append(DotPath(entry).as_dotted())
+            except ValueError:
+                raise ValueError("must be a dotted field name") from None
+        return paths
+
+
+class JoinDescription(JoinFields):
     """A lowered join: key paths, row-column plan indexes, attach values and sources."""
 
     node: str
-    by: list[str]
-    row_key: list[str] | None = None
     inputs: list[int]
     attach: list[tuple[str, int, int, bool]]
-    how: JoinHow
-    require_match: bool
-    cardinality: JoinCardinality = JoinCardinality.ONE_TO_ONE
-    on_missing: Literal["null_fill", "fail_row"]
 
 
-class ParseDescription(DataSpecModel):
-    """A parse step's format, pattern, required keys, flags and failure policy."""
+class ParseSpec(DataSpecModel):
+    """A `ParseOp` entry: the format, its pattern or required keys, and the
+    failure policy. Every source of the op builds this one model."""
 
-    format: Literal["json", "regex"]
-    on_fail: Literal["marker", "raw"]
-    pattern: str | None = None
-    require: list[str] | None = None
-    flags: str | None = None
+    format: ParseFormat = ParseFormat.JSON
+    on_fail: ParseOnFail = ParseOnFail.MARKER
+    pattern: StrictStr | None = None
+    require: list[StrictStr] | None = None
+    flags: StrictStr | None = None
+
+    @field_validator("require")
+    @classmethod
+    def _field_names(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and (not value or not all(value)):
+            raise ValueError("must be a non-empty list of field names")
+        return value
+
+    @field_validator("flags")
+    @classmethod
+    def _flag_letters(cls, value: str | None) -> str | None:
+        if value is not None and set(value) - set(PARSE_FLAGS):
+            raise ValueError(f"must be a string of {list(PARSE_FLAGS)}")
+        return value
+
+    @model_validator(mode="after")
+    def _format_fields(self) -> Self:
+        if self.format is ParseFormat.JSON:
+            if self.pattern is not None:
+                raise ValueError("takes 'pattern' only with format: regex")
+            if self.flags:
+                raise ValueError("takes 'flags' only with format: regex")
+            return self
+        if self.require is not None:
+            raise ValueError("takes 'require' only with format: json")
+        if not self.pattern:
+            raise ValueError("format: regex requires a non-empty 'pattern'")
+        try:
+            compiled = re.compile(self.pattern)
+        except re.error as exc:
+            raise ValueError(f"pattern does not compile: {exc}") from exc
+        if not compiled.groupindex:
+            raise ValueError(
+                "pattern must name at least one group, such as (?P<name>...)"
+            )
+        return self
 
 
 class PythonData(DataSpecModel):
@@ -309,10 +521,16 @@ class PythonData(DataSpecModel):
     plan: list[ColumnPlanEntry] = Field(default_factory=list)
     mode: PythonMode | None = None
     by: str | None = None
-    on_fail: ReduceOnFail | None = None
-    on_empty: ExpandOnEmpty | None = None
+    on_fail: ReduceOnFail = Field(
+        default=ReduceOnFail.FAIL_GROUP,
+        exclude_if=lambda policy: policy is ReduceOnFail.FAIL_GROUP,
+    )
+    on_empty: ExpandOnEmpty = Field(
+        default=ExpandOnEmpty.DROP,
+        exclude_if=lambda policy: policy is ExpandOnEmpty.DROP,
+    )
     join: JoinDescription | None = None
-    parse: ParseDescription | None = None
+    parse: ParseSpec | None = None
     template: str | None = None
     timeout_s: int | float = 600
     memory_mb: int | None = None
@@ -328,22 +546,13 @@ class PythonData(DataSpecModel):
         return self.gpu
 
 
-class RetrievalParam(DataSpecModel):
+class RetrievalParam(Column):
     """One retrieval placeholder bound to a literal list or an upstream read,
     carrying any other key the user wrote for the worker."""
 
     model_config = ConfigDict(extra="allow")
 
-    label: str | None = None
     data: ListData | None = None
-    node: str | None = None
-    path: str | None = None
-    input_ref: InputRef | None = None
-
-    @field_serializer("input_ref")
-    def _keep_ref_path(self, value: InputRef | None) -> Any:
-        """Serialize the ref whole: a dump would drop its null path."""
-        return value
 
 
 class RetrievalKey(DataSpecModel):
@@ -355,9 +564,11 @@ class RetrievalKey(DataSpecModel):
 class RetrievalData(DataSpecModel):
     """A lumid-data backend retrieval."""
 
-    type: Literal["lumid"]
-    mode: Literal["sql", "s3", "agent"]
-    rows: Literal["one", "table"] | None = None
+    _discriminator: ClassVar[DataType | None] = DataType.LUMID
+
+    type: DataType
+    mode: RetrievalMode
+    rows: RetrievalRows | None = None
     require_non_empty_rows: bool | None = None
     lumid_data_url: str | None = None
     lumid_data_token: str | None = None
@@ -377,7 +588,9 @@ class RetrievalData(DataSpecModel):
 class SqlProfileData(DataSpecModel):
     """A SQL data-profile task."""
 
-    type: Literal["sql"]
+    _discriminator: ClassVar[DataType | None] = DataType.SQL
+
+    type: DataType
     template: str
     params: list[RetrievalParam] = Field(default_factory=list)
     constraints: list[dict[str, Any]] | None = None
@@ -388,14 +601,12 @@ class SqlProfileData(DataSpecModel):
 class S3ProfileData(DataSpecModel):
     """An S3 data-profile task."""
 
-    type: Literal["s3"]
+    _discriminator: ClassVar[DataType | None] = DataType.S3
+
+    type: DataType
     template: str
     params: list[RetrievalParam] = Field(default_factory=list)
     encoding: str | None = None
-
-
-class EmptyData(DataSpecModel):
-    """A task that carries no data spec."""
 
 
 ModelTaskData = Annotated[
@@ -412,7 +623,7 @@ _PROFILE_DATA: TypeAdapter[SqlProfileData | S3ProfileData] = TypeAdapter(
 def parse_data_spec(task_type: str, value: dict[str, Any]) -> DataSpecModel:
     """The model a serialized ``data_spec`` dict of ``task_type`` carries."""
     if not value:
-        return EmptyData()
+        return DataSpecModel()
     if task_type not in ALL_TASK_TYPES:
         raise ValueError(f"data_spec of unknown task type {task_type!r}")
     try:

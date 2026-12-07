@@ -3,7 +3,6 @@
 import pytest
 from flowmesh.models.result import DataRetrievalResult
 
-from lumilake import envs
 from lumilake_server.dynamic.driver import DriverProtocolError, validate_library
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
@@ -11,11 +10,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuil
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 
 def _graph(template: str, extra: str = "") -> Graph:

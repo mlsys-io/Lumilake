@@ -4,14 +4,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-from support.runtime_graphs import build_dummy_runtime_graph
-
 from lumilake_hook import WorkerProfile
-from lumilake_server.data_specs import EmptyData
-from lumilake_server.runtime.job_manager.base import BatchSelection, WorkflowItem
+from lumilake_server.data_specs import DataSpecModel
+from lumilake_server.runtime.capacity import FreeCapacity
+from lumilake_server.runtime.job_manager.base import (
+    BatchSelection,
+    Job,
+    WorkflowItem,
+)
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
-from lumilake_server.runtime.request import RequestHandler
+from lumilake_server.runtime.request import RequestHandler, WorkflowSliceMeta
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.server import (
     LumilakeServer,
@@ -20,6 +23,7 @@ from lumilake_server.runtime.server import (
 )
 from lumilake_server.schemas.progress import JobProgress, RuntimeStatus
 from lumilake_server.utils.job_storage import get_job_storage
+from tests.support.runtime_graphs import build_dummy_runtime_graph
 
 
 class FakeHandler:
@@ -292,7 +296,80 @@ def make_runtime_op(node_id: str) -> RuntimeOp:
         task_type="inference",
         backend="dummy",
         model="dummy-model",
-        data_spec=EmptyData(),
+        data_spec=DataSpecModel(),
         model_spec={},
         inference_spec={},
     )
+
+
+def patch_capacity(server: Any, cpu_ids: list[str], gpu_ids: list[str]) -> None:
+    """Feed the scheduler a fixed worker pool.
+
+    Free capacity is the pool minus whatever is busy; total capacity is the
+    whole pool, so the loop never reaches the runtime manager over HTTP.
+    """
+
+    async def _snapshot() -> FreeCapacity:
+        reservations = server._worker_reservations
+        limit = server.config.dispatch_queue_depth
+        return FreeCapacity(
+            cpu_worker_ids=tuple(w for w in cpu_ids if reservations.get(w, 0) < limit),
+            gpu_worker_ids=tuple(w for w in gpu_ids if reservations.get(w, 0) < limit),
+        )
+
+    async def _total_snapshot() -> FreeCapacity:
+        return FreeCapacity(
+            cpu_worker_ids=tuple(cpu_ids),
+            gpu_worker_ids=tuple(gpu_ids),
+        )
+
+    server._snapshot_free_capacity = _snapshot
+    server._snapshot_total_capacity = _total_snapshot
+
+
+async def enqueue_job(server: LumilakeServer, workflow: WorkflowItem) -> Any:
+    """Enqueue one workflow item as a job and return the admitted job."""
+    job = Job(
+        request_id=workflow.request_id,
+        runtime_graphs={workflow.graph_name: workflow.runtime_graph},
+        data_profile_graphs={workflow.graph_name: workflow.data_profile_graph},
+        dsl_graphs={workflow.graph_name: workflow.dsl_graph},
+        workflow_slices={
+            workflow.graph_name: WorkflowSliceMeta(
+                public_graph_name=workflow.public_graph_name,
+                slice_index=workflow.slice_index,
+                slice_start=workflow.slice_start,
+                slice_length=workflow.slice_length,
+                total_length=workflow.total_length,
+                template_hash=workflow.template_hash,
+                varying_input_keys=workflow.varying_input_keys,
+            )
+        },
+        config=workflow.config,
+    )
+    enqueued = await server.job_manager.enqueue(job)
+    return enqueued[0]
+
+
+def explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
+    """A LambdaOp list-mode function that also carries the item's value."""
+    return [{"value": v} for v in items[0]]
+
+
+class StubResults:
+    """FlowMesh results seam whose download writes a fixed payload."""
+
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+        self.downloaded: list[tuple[str, str]] = []
+
+    async def download_file(
+        self, task_id: str, remote_path: str, local_path: Path
+    ) -> None:
+        self.downloaded.append((task_id, remote_path))
+        Path(local_path).write_bytes(self._payload)
+
+
+class StubFm:
+    def __init__(self, payload: bytes) -> None:
+        self.results = StubResults(payload)

@@ -13,6 +13,8 @@ from lumilake.config import LumilakeConfig
 from lumilake_cli.commands.base import _redact_api_key, app
 from lumilake_cli.core import http
 
+pytestmark = pytest.mark.usefixtures("cleared_client_env")
+
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 BOX_RE = re.compile(r"[│─╭╮╰╯]")
 
@@ -27,22 +29,11 @@ def _plain_output(output: str) -> str:
     return "".join(plain.split())
 
 
-@pytest.fixture(autouse=True)
-def _scrub_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LUMILAKE_API_KEY", raising=False)
-    monkeypatch.delenv("LUMILAKE_BASE_URL", raising=False)
-
-
 @pytest.fixture
 def captured_request() -> Iterator[MagicMock]:
     response = MagicMock(status_code=200, text="{}", json=MagicMock(return_value={}))
     with patch.object(http.requests, "request", return_value=response) as mock:
         yield mock
-
-
-@pytest.fixture
-def runner() -> CliRunner:
-    return CliRunner()
 
 
 def test_http_client_attaches_bearer_when_key_set(

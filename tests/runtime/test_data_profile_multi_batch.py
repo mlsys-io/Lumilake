@@ -10,10 +10,7 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
-from lumilake_hook import DataProfileCostEstimate
-from lumilake_server.graphs.graph import CompiledGraph, Graph
-from lumilake_server.parser.n8n import parse_n8n_payload
+from lumilake_server.graphs.graph import CompiledGraph
 from lumilake_server.runtime.data_profile_utils import (
     DataProfileSource,
     collect_data_profile,
@@ -22,6 +19,9 @@ from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.utils import data_profile_offload
+from tests.support.workflows import compile_n8n
+
+pytestmark = pytest.mark.usefixtures("pinned_data_profile")
 
 WORKFLOW = {
     "nodes": [
@@ -56,28 +56,6 @@ WORKFLOW = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _env(monkeypatch):
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
-    monkeypatch.setattr(
-        data_profile_offload,
-        "_estimate_plan_variants",
-        lambda **_kwargs: [
-            DataProfileCostEstimate(
-                plan_id="default",
-                description="planner default",
-                raw_cost=1.0,
-                estimated_rows=7,
-                footprints={},
-            )
-        ],
-    )
-    data_profile_offload.data_profile_registry.clear()
-    yield
-    data_profile_offload.data_profile_registry.clear()
-
-
 def _parse_slices(
     stocks: list[str],
 ) -> tuple[dict[str, CompiledGraph], dict[str, WorkflowSliceMeta]]:
@@ -97,8 +75,7 @@ def _parse_slices(
                 }
             ]
         }
-        spec = parse_n8n_payload(payload)[name]
-        graphs[name] = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+        graphs[name] = compile_n8n(payload, name)
         slices[name] = WorkflowSliceMeta(
             public_graph_name="g0",
             slice_index=idx,
@@ -116,7 +93,7 @@ def test_later_batch_projects_the_submit_time_profile() -> None:
     (task,) = data_profile_offload.build_request_data_profile_tasks(
         request_id="req-mb", graphs=graphs, workflow_slices=slices
     )
-    result = data_profile_offload.run_data_profile_task(task.payload)
+    result = data_profile_offload.run_data_profile_task(task)
     data_profile_offload.data_profile_registry[task.task_key] = result
 
     batch_2 = ("g0__slice_3", "g0__slice_4")
@@ -125,13 +102,13 @@ def test_later_batch_projects_the_submit_time_profile() -> None:
             data_profile_offload._MergeGroupWorkflow(
                 request_id="req-mb",
                 public_graph_name="g0",
-                template_hash="th-fixture",
                 slice_index=slices[name].slice_index,
                 slice_start=slices[name].slice_start,
                 slice_length=1,
                 total_length=4,
-                workflow_id=name,
+                template_hash="th-fixture",
                 varying_input_keys=("Stock",),
+                workflow_id=name,
                 dsl_graph=graphs[name],
             )
             for name in batch_2
