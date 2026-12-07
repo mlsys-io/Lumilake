@@ -53,16 +53,16 @@ class _DerivedBuilder(_VisionBuilder):
         """The literal values, or how an upstream op's values are read."""
         ctx.visited.add(op_ref.id)
         if isinstance(op_ref, InputOp):
-            values = ctx.inputs_dict.get(op_ref.name)
+            values = ctx.inputs_dict.get(op_ref.spec.name)
             if not values:
                 raise ValueError(
-                    f"{consumer} {op_ref.name!r} input has no values supplied"
+                    f"{consumer} {op_ref.spec.name!r} input has no values supplied"
                 )
             return values
         if isinstance(op_ref, DataOp):
-            if not op_ref.data:
+            if not op_ref.spec.data:
                 raise ValueError(f"{consumer} has empty input")
-            return op_ref.data
+            return op_ref.spec.data
         runtime_ids = ctx.dsl_to_runtime.get(op_ref.id)
         if not runtime_ids and isinstance(op_ref, LambdaOp):
             # A row-mode Lambda a derived op reads runs on its own; the derived
@@ -153,24 +153,24 @@ class _DerivedBuilder(_VisionBuilder):
         op_id = op.id
         data_spec, dependencies, extra_ops = self._fetch_data_spec(op_id, op.query, ctx)
         api_spec: dict[str, Any] = {
-            "method": op.method,
-            "url": op.url.replace("{query}", "{{prompt}}"),
-            "headers": op.config.headers,
-            "timeout_sec": op.config.timeout_sec,
-            "retries": op.config.retries,
-            "concurrency": op.config.max_concurrency,
-            "request_delay_sec": op.config.request_delay_sec,
+            "method": op.spec.method,
+            "url": op.spec.url.replace("{query}", "{{prompt}}"),
+            "headers": op.spec.config.headers,
+            "timeout_sec": op.spec.config.timeout_sec,
+            "retries": op.spec.config.retries,
+            "concurrency": op.spec.config.max_concurrency,
+            "request_delay_sec": op.spec.config.request_delay_sec,
             "response": {
                 "parse_json": True,
                 "return_body": True,
                 "raise_for_status": True,
-                "fail_open": op.config.fail_open,
+                "fail_open": op.spec.config.fail_open,
             },
         }
-        if op.params is not None:
-            api_spec["params"] = _replace_query_placeholder(op.params)
-        if op.body is not None:
-            api_spec["json"] = _replace_query_placeholder(op.body)
+        if op.spec.params is not None:
+            api_spec["params"] = _replace_query_placeholder(op.spec.params)
+        if op.spec.body is not None:
+            api_spec["json"] = _replace_query_placeholder(op.spec.body)
         node = self._create_runtime_op(
             name=op_id,
             task_type="api",
@@ -239,13 +239,13 @@ class _DerivedBuilder(_VisionBuilder):
             data_spec = ListData(items=f"${{{pairs_node_id}.{paths.VALUE_ITEMS}}}")
             dependencies = [pairs_node_id]
 
-        backend = op.config.backend
+        backend = op.spec.config.backend
         backend_config = (
-            {"convert": "classify", **op.config.vllm}
+            {"convert": "classify", **op.spec.config.vllm}
             if backend == "vllm"
             else {"device_map": "auto"}
         )
-        model_config = GenerationConfig(model=op.config.model, api=None)
+        model_config = GenerationConfig(model=op.spec.config.model, api=None)
         node = self._create_runtime_op(
             name=op_id,
             task_type="classification",
@@ -253,7 +253,7 @@ class _DerivedBuilder(_VisionBuilder):
             model_spec=self._build_model_spec(model_config, backend, backend_config),
             inference_spec={},
             backend=backend,
-            model=op.config.model,
+            model=op.spec.config.model,
             dependencies=dependencies or None,
             source_op=op,
         )

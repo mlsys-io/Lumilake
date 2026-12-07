@@ -113,7 +113,7 @@ def _draws(round_number: int | None, fn: str = "seed_for_row") -> list[str]:
     text = f"{_HEADER}ops:\n{_repeat('2', 'Start', 'Ask', keyed, rendered)}"
     seeded = parse_yaml_payload(text, round_number=round_number, template_ids=templates)
     return [
-        op.code
+        op.spec.code
         for op in Graph.from_json(seeded["repeat"]["graph"]).iter_ops(LambdaOp)
         if op.spec.fn_name == fn
     ]
@@ -147,7 +147,7 @@ def test_a_repeat_reads_a_router_branch_outside_it_beside_its_own_branch() -> No
     nodes = [
         column.node
         for op in chats
-        for column in (op.rowwise_columns or [])
+        for column in (op.spec.rowwise_columns or [])
         if isinstance(column, NodeColumn)
     ]
     assert nodes == [fail.id for fail in fails]

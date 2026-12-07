@@ -67,22 +67,22 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 plan.append(
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
-                        values=inputs_dict[inp.name],
+                        values=inputs_dict[inp.spec.name],
                         whole=inp.id in undecoded or None,
                     )
                 )
-                row_counts.append((inp.id, len(inputs_dict[inp.name])))
+                row_counts.append((inp.id, len(inputs_dict[inp.spec.name])))
                 continue
             elif isinstance(inp, DataOp):
                 ctx.visited.add(inp.id)
                 plan.append(
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
-                        values=list(inp.data),
+                        values=list(inp.spec.data),
                         whole=inp.id in undecoded or None,
                     )
                 )
-                row_counts.append((inp.id, len(inp.data)))
+                row_counts.append((inp.id, len(inp.spec.data)))
                 continue
             else:
                 raise ValueError(
@@ -185,26 +185,28 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
     ) -> RuntimeOp:
         """Build the python task for one LambdaOp from its resolved plan."""
         data_spec = PythonData(
-            code=op.code,
-            fn_name=op.fn.__name__,
+            code=op.spec.code,
+            fn_name=op.spec.fn_name,
             plan=self._tag_undecoded_columns(
                 op, self._tag_seed_entry(op, plan, ctx, dependencies), undecoded
             ),
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
-                if op.timeout_s is None
-                else op.timeout_s
+                if op.spec.timeout_s is None
+                else op.spec.timeout_s
             ),
-            mode=PythonMode(op.mode) if op.mode is not PythonMode.ROW else None,
-            by=op.by,
-            on_fail=op.on_fail if op.mode is PythonMode.REDUCE else None,
-            on_empty=op.on_empty if op.mode is PythonMode.EXPAND else None,
-            memory_mb=op.memory_mb,
-            image=op.image,
-            gpu=op.gpu,
-            expected_runtime_s=op.expected_runtime_s,
-            row_count=row_count if op.expected_runtime_s is not None else None,
-            cache=op.cache,
+            mode=(
+                PythonMode(op.spec.mode) if op.spec.mode is not PythonMode.ROW else None
+            ),
+            by=op.spec.by,
+            on_fail=op.spec.on_fail,
+            on_empty=op.spec.on_empty,
+            memory_mb=op.spec.memory_mb,
+            image=op.spec.image,
+            gpu=op.spec.gpu,
+            expected_runtime_s=op.spec.expected_runtime_s,
+            row_count=row_count if op.spec.expected_runtime_s is not None else None,
+            cache=op.spec.cache,
         )
         return self._create_runtime_op(
             name=op.id,
@@ -250,7 +252,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 plan.append(ColumnPlanEntry(kind=PlanKind.STAGE, node=inp.id))
                 dependencies.append(inp.id)
             elif isinstance(inp, InputOp):
-                values = inputs_dict.get(inp.name)
+                values = inputs_dict.get(inp.spec.name)
                 if values is None:
                     raise ValueError(
                         f"LambdaOp '{op_id}' input '{inp.id}' has no values supplied."
@@ -259,9 +261,9 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 row_counts.append((inp.id, len(values)))
             elif isinstance(inp, DataOp):
                 plan.append(
-                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.data))
+                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.spec.data))
                 )
-                row_counts.append((inp.id, len(inp.data)))
+                row_counts.append((inp.id, len(inp.spec.data)))
             else:
                 raise ValueError(
                     f"LambdaOp '{op_id}' list-mode input must be an op the graph"
@@ -276,24 +278,24 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                     )
                 )
         row_count = self._python_step_row_count(
-            op_id, row_counts, combines_rows=op.mode is PythonMode.ALIGNED
+            op_id, row_counts, combines_rows=op.spec.mode is PythonMode.ALIGNED
         )
         data_spec = PythonData(
-            code=op.code,
-            fn_name=op.fn.__name__,
+            code=op.spec.code,
+            fn_name=op.spec.fn_name,
             plan=plan,
-            mode=PythonMode(op.mode),
+            mode=PythonMode(op.spec.mode),
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
-                if op.timeout_s is None
-                else op.timeout_s
+                if op.spec.timeout_s is None
+                else op.spec.timeout_s
             ),
-            memory_mb=op.memory_mb,
-            image=op.image,
-            gpu=op.gpu,
-            expected_runtime_s=op.expected_runtime_s,
-            row_count=row_count if op.expected_runtime_s is not None else None,
-            cache=op.cache,
+            memory_mb=op.spec.memory_mb,
+            image=op.spec.image,
+            gpu=op.spec.gpu,
+            expected_runtime_s=op.spec.expected_runtime_s,
+            row_count=row_count if op.spec.expected_runtime_s is not None else None,
+            cache=op.spec.cache,
         )
         node = self._create_runtime_op(
             name=op_id,
@@ -320,11 +322,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             return None
         referenced = self._referenced_row_lambdas(ctx)
         if (
-            op.mode is PythonMode.ROW
+            op.spec.mode is PythonMode.ROW
             and op.id in ctx.visited
             and op.id not in ctx.outputs_by_source
-            and op.image is None
-            and op.gpu is None
+            and op.spec.image is None
+            and op.spec.gpu is None
             and op.id not in referenced
         ):
             return None
@@ -369,7 +371,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             task_type=PYTHON_TASK_TYPE,
             data_spec=PythonData(
                 mode=PythonMode.PARSE,
-                parse=op.parse_spec,
+                parse=op.spec,
                 plan=plan,
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
                 row_count=row_count,
@@ -389,11 +391,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         """The single-column plan a ParseOp reads: one value per input row."""
         source = op.inputs[0]
         if isinstance(source, InputOp):
-            values = list(ctx.inputs_dict[source.name])
+            values = list(ctx.inputs_dict[source.spec.name])
             return [ColumnPlanEntry(kind=PlanKind.LITERAL, values=values)], []
         if isinstance(source, DataOp):
             return [
-                ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(source.data))
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(source.spec.data))
             ], []
         if isinstance(source, LambdaOp) and not source.takes_whole_columns:
             nodes = self._build_python_step(source, ctx)

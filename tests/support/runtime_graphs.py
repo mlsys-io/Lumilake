@@ -6,7 +6,12 @@ from typing import Any
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import DataSpecModel
 from lumilake_server.graphs import CompiledGraph, Graph
-from lumilake_server.ops import LLMChatOp, OpMessage, as_output, input_placeholder
+from lumilake_server.ops import (
+    OpMessage,
+    as_output,
+    input_placeholder,
+    llm_chat,
+)
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -57,7 +62,7 @@ class StubCompiledServer:
 def chat_over_stock_graph() -> CompiledGraph:
     """One chat graph over a stock input."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -84,7 +89,7 @@ def walk(value: Any, parts: Sequence[str | int]) -> Any:
 def single_row_api_request() -> tuple[RequestInfo, str]:
     """One compiled API chat graph as a request whose single row is the chat node."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()

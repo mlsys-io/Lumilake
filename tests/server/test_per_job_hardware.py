@@ -19,11 +19,11 @@ from pydantic import ValidationError
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    ImageGenerationOp,
-    LLMChatOp,
     OpMessage,
     as_output,
+    image_generation,
     input_placeholder,
+    llm_chat,
 )
 from lumilake_server.routes.jobs import _any_graph_requires_gpu
 from lumilake_server.runtime.job_manager.priority_queue import (
@@ -259,7 +259,7 @@ def _gpu_compiled() -> Any:
     """CompiledGraph containing an LLMChatOp — RuntimeGraphBuilder assigns the
     ``vllm`` backend, which ``_runtime_op_requires_gpu`` classifies as GPU."""
     prompt = input_placeholder("Prompt")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=prompt)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -272,7 +272,7 @@ def _image_gen_compiled() -> Any:
     assigns the ``omni`` backend, which ``_runtime_op_requires_gpu``
     classifies as GPU."""
     prompt = input_placeholder("Prompt")
-    image = ImageGenerationOp(
+    image = image_generation(
         content=prompt, config=GenerationConfig(model="black-forest-labs/FLUX.1-dev")
     )
     output = as_output("result", image)

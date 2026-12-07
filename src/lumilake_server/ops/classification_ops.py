@@ -1,12 +1,12 @@
-from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from lumilake_server import paths
-from lumilake_server.ops.data_ops import DataOp
+from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op
+from lumilake_server.ops.spec_validation import validate_fields
 
 
 class ClassificationBackend(StrEnum):
@@ -40,18 +40,30 @@ class ClassificationConfig(BaseModel):
         }
 
 
-@dataclass(frozen=True)
-class ClassificationPair:
+class ClassificationPair(BaseModel):
     """One cross-encoder query/candidate pair."""
+
+    model_config = ConfigDict(frozen=True)
 
     query: str
     candidate: str
 
-    def __post_init__(self) -> None:
-        if not self.query.strip():
-            raise ValueError("ClassificationOp query must be a non-empty string")
-        if not self.candidate.strip():
-            raise ValueError("ClassificationOp candidate must be a non-empty string")
+    @field_validator("query", "candidate")
+    @classmethod
+    def _non_empty(cls, value: str, info: ValidationInfo) -> str:
+        if not value.strip():
+            raise ValueError(
+                f"ClassificationOp {info.field_name} must be a non-empty string"
+            )
+        return value
+
+
+class ClassificationSpec(BaseModel):
+    """A classification op's declared settings."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    config: ClassificationConfig
 
 
 def _as_values(value: str | list[str], name: str) -> list[str]:
@@ -64,8 +76,7 @@ def _as_values(value: str | list[str], name: str) -> list[str]:
 def literal_pairs(
     query: list[str], candidates: list[str], *, op_id: str | None = None
 ) -> list[ClassificationPair]:
-    """Validate and broadcast literal query and candidate lists. ``op_id``
-    names the op in the error once it has one; construction has no id yet."""
+    """Validate and broadcast literal query and candidate lists."""
     if len(query) == 1:
         queries = query * len(candidates)
     elif len(query) == len(candidates):
@@ -87,23 +98,27 @@ class ClassificationOp(Op):
     cross-encoder label probability unless ``config.vllm.apply_sigmoid`` is
     disabled."""
 
+    spec: ClassificationSpec
+
     def __init__(
         self,
         query: str | list[str] | Op,
         candidates: str | list[str] | Op,
-        config: ClassificationConfig,
+        spec: ClassificationSpec,
     ) -> None:
-        self.config = config
+        self.spec = spec
         query_op = (
-            query if isinstance(query, Op) else DataOp(data=_as_values(query, "query"))
+            query
+            if isinstance(query, Op)
+            else DataOp(DataSpec(data=_as_values(query, "query")))
         )
         candidates_op = (
             candidates
             if isinstance(candidates, Op)
-            else DataOp(data=_as_values(candidates, "candidate"))
+            else DataOp(DataSpec(data=_as_values(candidates, "candidate")))
         )
         if isinstance(query_op, DataOp) and isinstance(candidates_op, DataOp):
-            literal_pairs(query_op.data, candidates_op.data)
+            literal_pairs(query_op.spec.data, candidates_op.spec.data)
         super().__init__([query_op, candidates_op])
 
     @property
@@ -124,16 +139,15 @@ class ClassificationOp(Op):
         return {
             "query": self.query.id,
             "candidates": self.candidates.id,
-            "config": self.config.to_dict(),
+            "config": self.spec.config.to_dict(),
         }
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        return cls(
-            query=other_ops[data["query"]],
-            candidates=other_ops[data["candidates"]],
-            config=ClassificationConfig(**data["config"]),
+        spec = validate_fields(
+            ClassificationSpec, data, f"ClassificationOp '{data['_id']}'"
         )
+        return cls(other_ops[data["query"]], other_ops[data["candidates"]], spec)
 
 
 def classify(
@@ -141,4 +155,5 @@ def classify(
     candidates: str | list[str] | Op,
     config: ClassificationConfig,
 ) -> ClassificationOp:
-    return ClassificationOp(query, candidates, config)
+    """Classify query/candidate pairs with a FlowMesh classification task."""
+    return ClassificationOp(query, candidates, ClassificationSpec(config=config))
