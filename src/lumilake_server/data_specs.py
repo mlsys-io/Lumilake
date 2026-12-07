@@ -516,8 +516,14 @@ class PythonData(DataSpecModel):
     plan: list[ColumnPlanEntry] = Field(default_factory=list)
     mode: PythonMode | None = None
     by: str | None = None
-    on_fail: ReduceOnFail | None = None
-    on_empty: ExpandOnEmpty | None = None
+    on_fail: ReduceOnFail = Field(
+        default=ReduceOnFail.FAIL_GROUP,
+        exclude_if=lambda policy: policy is ReduceOnFail.FAIL_GROUP,
+    )
+    on_empty: ExpandOnEmpty = Field(
+        default=ExpandOnEmpty.DROP,
+        exclude_if=lambda policy: policy is ExpandOnEmpty.DROP,
+    )
     join: JoinDescription | None = None
     parse: ParseSpec | None = None
     template: str | None = None

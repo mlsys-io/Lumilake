@@ -7,14 +7,14 @@ from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     ClassificationConfig,
-    ClassificationOp,
-    HttpFetchOp,
-    LambdaOp,
-    LLMChatOp,
     OpMessage,
     PythonMode,
     as_output,
+    classify,
+    http_fetch,
     input_placeholder,
+    lambda_op,
+    llm_chat,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
@@ -83,9 +83,7 @@ def test_classification_op_rejects_bad_literal_inputs(
     query: list[str], candidates: list[str], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        ClassificationOp(
-            query, candidates, config=ClassificationConfig(model="org/reranker")
-        )
+        classify(query, candidates, config=ClassificationConfig(model="org/reranker"))
 
 
 def test_classification_yaml_errors_name_the_op() -> None:
@@ -106,17 +104,17 @@ def test_mixed_derived_chain_builds_in_dependency_order() -> None:
         return [str(doc) for doc in docs]
 
     query = input_placeholder("Query")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=query)], config=GenerationConfig(model="org/m")
     )
-    fetch = HttpFetchOp("https://search.example/api?q={query}", llm)
-    classification = ClassificationOp(
+    fetch = http_fetch("https://search.example/api?q={query}", llm)
+    classification = classify(
         query,
-        LambdaOp([fetch], first_line),
+        lambda_op([fetch], first_line),
         config=ClassificationConfig(model="org/reranker"),
     )
-    head = LambdaOp(
-        [LambdaOp([classification], titles, mode=PythonMode.LIST)],
+    head = lambda_op(
+        [lambda_op([classification], titles, mode=PythonMode.LIST)],
         titles,
         mode=PythonMode.LIST,
     )

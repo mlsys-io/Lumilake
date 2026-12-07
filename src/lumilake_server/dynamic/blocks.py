@@ -15,12 +15,17 @@ from lumilake_server import paths
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops import (
     DataOp,
+    DataSpec,
     FormatOp,
+    FormatSpec,
     LambdaOp,
-    LLMChatOp,
-    MessageOp,
+    LambdaSpec,
     OpMessage,
     OutputOp,
+    OutputSpec,
+    llm_chat,
+    message_data,
+    serialize_fn,
 )
 
 INPUT_NODE_ID = "Symbols"
@@ -83,18 +88,19 @@ def fused_round_graph(
 
     leaf_outputs: dict[str, dict[str, Any]] = {}
     for leaf_id in leaf_ids:
-        leaf_ref = DataOp(data=[])
+        leaf_ref = DataOp(DataSpec(data=[]))
         leaf_ref.id = leaf_id
         output = OutputOp(
-            name=f"leaf_{leaf_id}", output=leaf_ref, path=paths.ITEMS.as_dotted()
+            OutputSpec(name=f"leaf_{leaf_id}", path=paths.ITEMS.as_dotted()), leaf_ref
         )
         output.id = f"output_{leaf_id}"
         leaf_outputs[output.id] = output.serialize()
     for export_id in export_ids:
-        export_ref = DataOp(data=[])
+        export_ref = DataOp(DataSpec(data=[]))
         export_ref.id = export_id
         output = OutputOp(
-            name=f"export_{export_id}", output=export_ref, path=paths.ITEMS.as_dotted()
+            OutputSpec(name=f"export_{export_id}", path=paths.ITEMS.as_dotted()),
+            export_ref,
         )
         output.id = f"output_export_{export_id}"
         leaf_outputs[output.id] = output.serialize()
@@ -105,29 +111,37 @@ def fused_round_graph(
         return ordered
 
     if leaf_ids:
-        leaf_refs = [DataOp(data=[]) for _ in leaf_ids]
+        leaf_refs = [DataOp(DataSpec(data=[])) for _ in leaf_ids]
         for ref, leaf_id in zip(leaf_refs, leaf_ids):
             ref.id = leaf_id
 
         rendered_leaves = []
         for ref, leaf_id in zip(leaf_refs, leaf_ids):
-            render_op = FormatOp("{ref0}", ref0=ref)
+            render_op = FormatOp(FormatSpec(template="{ref0}"), ref0=ref)
             render_op.id = f"render_{leaf_id}"
             ordered[render_op.id] = render_op.serialize()
             rendered_leaves.append(render_op)
 
-        observation = LambdaOp(rendered_leaves, observe, code=lambda_code)
+        observation = LambdaOp(
+            rendered_leaves,
+            observe,
+            spec=LambdaSpec(
+                fn_name=observe.__name__, code=lambda_code or serialize_fn(observe)
+            ),
+        )
         observation.id = OBSERVATION_NODE_ID
         ordered[OBSERVATION_NODE_ID] = observation.serialize()
 
-        format_op = FormatOp(f"{proposer_user}\n\n{{ref0}}", ref0=observation)
+        format_op = FormatOp(
+            FormatSpec(template=f"{proposer_user}\n\n{{ref0}}"), ref0=observation
+        )
         format_op.id = FORMAT_NODE_ID
         ordered[FORMAT_NODE_ID] = format_op.serialize()
         user_content: Any = format_op
     else:
         user_content = _escape_braces(proposer_user)
 
-    message_op = MessageOp(
+    message_op = message_data(
         [
             OpMessage("system", _escape_braces(proposer_system)),
             OpMessage("user", user_content),
@@ -136,7 +150,7 @@ def fused_round_graph(
     message_op.id = MESSAGE_NODE_ID
     ordered[MESSAGE_NODE_ID] = message_op.serialize()
 
-    proposer = LLMChatOp(
+    proposer = llm_chat(
         message_op,
         config=GenerationConfig(
             model=model,
@@ -154,7 +168,9 @@ def fused_round_graph(
     proposer.id = PROPOSER_NODE_ID
     ordered[PROPOSER_NODE_ID] = proposer.serialize()
 
-    output = OutputOp(name="plan", output=proposer, path=paths.WHOLE_OUTPUT.as_dotted())
+    output = OutputOp(
+        OutputSpec(name="plan", path=paths.WHOLE_OUTPUT.as_dotted()), proposer
+    )
     output.id = OUTPUT_NODE_ID
     ordered[OUTPUT_NODE_ID] = output.serialize()
     return ordered

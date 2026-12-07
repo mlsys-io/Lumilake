@@ -5,20 +5,21 @@ import pytest
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import Message
 from lumilake_server.ops import (
-    EmbeddingOp,
-    ImageGenerationOp,
-    LambdaOp,
     LLMChatOp,
-    LLMCompletionOp,
     Op,
     OpMessage,
+    embedding,
+    image_generation,
+    lambda_op,
+    llm_chat,
+    llm_completion,
 )
 
 _MODEL = "model-a"
 
 
 def _chat(temperature: float | None = None, num_beams: int | None = None) -> LLMChatOp:
-    return LLMChatOp(
+    return llm_chat(
         [OpMessage(role="user", content="hi")],
         config=GenerationConfig(
             model=_MODEL, temperature=temperature, num_beams=num_beams
@@ -38,19 +39,19 @@ def _echo(rows: tuple[str | list[Message], ...]) -> str:
         pytest.param(_chat(temperature=0.7), True, id="sampled"),
         pytest.param(_chat(temperature=0.7, num_beams=4), False, id="beam"),
         pytest.param(
-            LLMCompletionOp("hi", GenerationConfig(model=_MODEL)),
+            llm_completion("hi", GenerationConfig(model=_MODEL)),
             True,
             id="completion",
         ),
         pytest.param(
-            ImageGenerationOp("a cat", GenerationConfig(model=_MODEL)),
+            image_generation("a cat", GenerationConfig(model=_MODEL)),
             True,
             id="image",
         ),
         pytest.param(
-            EmbeddingOp("text", GenerationConfig(model=_MODEL)), False, id="embedding"
+            embedding("text", GenerationConfig(model=_MODEL)), False, id="embedding"
         ),
-        pytest.param(LambdaOp([["a"]], _echo), False, id="lambda"),
+        pytest.param(lambda_op([["a"]], _echo), False, id="lambda"),
     ],
 )
 def test_samples_is_a_property_of_the_op(op: Op, samples: bool) -> None:

@@ -37,7 +37,7 @@ def _run(spec: dict[str, Any]) -> list[str]:
     parsed = next(iter(parse_yaml_payload(text).values()))
     graph = Graph.from_json(parsed["graph"])
     RuntimeGraphBuilder().build(graph.compile(**parsed["inputs"]))
-    return [op.code for op in graph.iter_ops() if isinstance(op, LambdaOp)]
+    return [op.spec.code for op in graph.iter_ops() if isinstance(op, LambdaOp)]
 
 
 def test_blocks_are_appended_in_use_order_and_each_using_op_runs_them() -> None:

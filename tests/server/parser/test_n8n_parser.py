@@ -5,7 +5,7 @@ import pytest
 
 from lumilake import envs
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LambdaOp, OutputOp
+from lumilake_server.ops import LambdaOp, LLMChatOp, OutputOp
 from lumilake_server.parser import parse_n8n_payload
 from lumilake_server.parser.n8n_nodes.constants import (
     N8N_AGENT_NODE,
@@ -82,14 +82,14 @@ def test_parse_n8n_templates(template_path: Path, monkeypatch: pytest.MonkeyPatc
     from lumilake_server.ops import DataRetrievalOp as _DROp
 
     for op in graph.iter_ops(_DROp):
-        retrieval = op.data_spec
+        retrieval = op.spec
         assert retrieval.type == "lumid", f"op {op.id} has type {retrieval.type!r}"
         assert retrieval.mode in {
             "sql",
             "s3",
             "agent",
         }, f"op {op.id} has unknown mode {retrieval.mode!r}"
-        assert "connection_string" not in (op.data_spec.model_extra or {})
+        assert "connection_string" not in (op.spec.model_extra or {})
 
 
 def test_rowwise_agent_reference_uses_table_path() -> None:
@@ -164,8 +164,8 @@ def test_rowwise_trigger_column_keeps_its_input_ref_through_the_graph() -> None:
     }
     spec = parse_n8n_payload(payload)["trigger_column"]
     graph = Graph.from_json(spec["graph"])
-    (llm_op,) = (op for op in graph.iter_ops() if hasattr(op, "rowwise_columns"))
-    (column,) = llm_op.rowwise_columns or []
+    (llm_op,) = (op for op in graph.iter_ops(LLMChatOp) if op.spec.rowwise_columns)
+    (column,) = llm_op.spec.rowwise_columns or []
     assert column.label == "Topic"
     assert column.input_ref == {"key": "Topic", "path": None}
 
@@ -391,7 +391,7 @@ def test_n8n_code_node_image_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.image == "my/lambda:1"
+    assert op.spec.image == "my/lambda:1"
 
 
 def test_n8n_code_node_expected_runtime_reaches_the_op() -> None:
@@ -406,7 +406,7 @@ def test_n8n_code_node_expected_runtime_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.expected_runtime_s == 5
+    assert op.spec.expected_runtime_s == 5
 
 
 def test_n8n_code_node_mode_reaches_the_op() -> None:
@@ -421,8 +421,8 @@ def test_n8n_code_node_mode_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.mode == "reduce"
-    assert op.by == "id"
+    assert op.spec.mode == "reduce"
+    assert op.spec.by == "id"
 
 
 def test_n8n_code_node_rejects_an_unknown_mode() -> None:
@@ -450,8 +450,8 @@ def test_n8n_code_node_limits_reach_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.timeout_s == 1800
-    assert op.memory_mb == 4096
+    assert op.spec.timeout_s == 1800
+    assert op.spec.memory_mb == 4096
 
 
 def test_n8n_code_node_rejects_a_bad_timeout() -> None:
@@ -499,7 +499,7 @@ def test_n8n_code_node_cache_reaches_the_op() -> None:
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
-    assert op.cache is True
+    assert op.spec.cache is True
 
 
 def test_n8n_code_node_rejects_a_non_bool_cache() -> None:
@@ -563,7 +563,7 @@ def test_n8n_code_node_is_output_emits_output_op() -> None:
     graph = Graph.from_json(spec["graph"])
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(output_ops) == 1
-    assert output_ops[0].name == "selected_papers"
+    assert output_ops[0].spec.name == "selected_papers"
 
 
 def test_n8n_code_node_is_output_maps_through_runtime_builder() -> None:
@@ -641,7 +641,7 @@ def test_n8n_code_node_is_output_defaults_to_node_name() -> None:
     graph = Graph.from_json(spec["graph"])
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(output_ops) == 1
-    assert output_ops[0].name == "Code"
+    assert output_ops[0].spec.name == "Code"
 
 
 def test_n8n_code_node_rejects_a_non_bool_is_output() -> None:

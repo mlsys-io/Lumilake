@@ -21,16 +21,21 @@ from lumilake_server.data_specs import (
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     FormatOp,
+    FormatSpec,
     LambdaOp,
-    LLMChatOp,
+    LambdaSpec,
     OpMessage,
     PythonMode,
     as_output,
     input_placeholder,
+    lambda_op,
+    llm_chat,
+    serialize_fn,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.paths import DotPath
 from lumilake_server.runtime import python_step
+from lumilake_server.runtime.lambda_task_helpers import ExpandOnEmpty, ReduceOnFail
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
@@ -44,6 +49,10 @@ from tests.support.workflows import build_runtime_graph_from_yaml
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
+
+
+def _shout(inputs: list[Any]) -> str:
+    return str(inputs[0]).upper()
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +89,7 @@ def _spec(node: Any) -> dict[str, Any]:
 
 def test_lambda_over_input_is_a_standalone_python_task() -> None:
     stock = input_placeholder("Stock")
-    lower = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).lower())
+    lower = lambda_op([stock], lambda inputs: str(inputs[0]).lower())
     compiled = Graph.from_ops([as_output("lowered", lower)]).compile(
         Stock=["NVDA", "AAPL"]
     )
@@ -96,11 +105,11 @@ def test_lambda_over_input_is_a_standalone_python_task() -> None:
 
 def test_lambda_over_llm_reads_the_llm_stage() -> None:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model=_MODEL),
     )
-    shout = LambdaOp([llm], fn=lambda inputs: str(inputs[0]).upper())
+    shout = lambda_op([llm], lambda inputs: str(inputs[0]).upper())
     compiled = Graph.from_ops([as_output("shouted", shout)]).compile(Stock=["NVDA"])
     graph = RuntimeGraphBuilder().build(compiled)
 
@@ -116,8 +125,8 @@ def test_standalone_lambda_over_rowwise_llm_flattens_plan_entry() -> None:
     entry ``flatten`` so the python step expands the grouped item back to one
     value per row."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
-    reply = LLMChatOp(
+    shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+    reply = llm_chat(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model=_MODEL),
         rowwise_template="Reply {r}",
@@ -127,7 +136,7 @@ def test_standalone_lambda_over_rowwise_llm_flattens_plan_entry() -> None:
         ),
     )
     reply.inputs.append(shout)
-    tally = LambdaOp([reply], fn=lambda inputs: str(len(inputs[0])))
+    tally = lambda_op([reply], lambda inputs: str(len(inputs[0])))
     compiled = Graph.from_ops([as_output("n", tally)]).compile(
         Stock=["NVDA", "AAPL", "MSFT"]
     )
@@ -143,12 +152,12 @@ def test_lambda_built_by_recursion_keeps_its_own_mapping() -> None:
     later Lambda reading it builds it by recursion; each step keeps its own
     runtime id, as it does when it lowers on its own."""
     stock = input_placeholder("Stock")
-    inlined = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).lower())
-    llm = LLMChatOp(
+    inlined = lambda_op([stock], lambda inputs: str(inputs[0]).lower())
+    llm = llm_chat(
         [OpMessage(role="user", content=inlined)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    reader = LambdaOp([inlined, llm], fn=lambda inputs: str(inputs[0]))
+    reader = lambda_op([inlined, llm], lambda inputs: str(inputs[0]))
     compiled = Graph.from_ops([as_output("out", reader)]).compile(Stock=["NVDA"])
 
     graph = RuntimeGraphBuilder().build(compiled)
@@ -164,8 +173,8 @@ def test_lambda_built_by_recursion_keeps_its_own_mapping() -> None:
 
 def test_lambda_chain_compiles_both_steps() -> None:
     stock = input_placeholder("Stock")
-    first = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).lower())
-    second = LambdaOp([first], fn=lambda inputs: str(inputs[0]) + "!")
+    first = lambda_op([stock], lambda inputs: str(inputs[0]).lower())
+    second = lambda_op([first], lambda inputs: str(inputs[0]) + "!")
     compiled = Graph.from_ops([as_output("out", second)]).compile(Stock=["NVDA"])
     graph = RuntimeGraphBuilder().build(compiled)
 
@@ -177,9 +186,9 @@ def test_lambda_chain_compiles_both_steps() -> None:
 
 def test_lambda_read_by_llm_stays_inlined() -> None:
     stock = input_placeholder("Stock")
-    greeting = FormatOp("Hello, {name}!", name=stock)
-    shout = LambdaOp([greeting], fn=lambda inputs: str(inputs[0]).upper())
-    llm = LLMChatOp(
+    greeting = FormatOp(FormatSpec(template="Hello, {name}!"), name=stock)
+    shout = lambda_op([greeting], lambda inputs: str(inputs[0]).upper())
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model=_MODEL),
     )
@@ -192,7 +201,7 @@ def test_lambda_fed_to_llm_and_retrieval_runs_as_python_step() -> None:
     """A row-mode LambdaOp feeding both an LLM and a DataRetrievalOp must
     materialize as a python step so the retrieval node can reference it."""
     stock = input_placeholder("Stock")
-    terms = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
+    terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
     retrieval = retrieval_op(
         data_spec={
             "type": "lumid",
@@ -202,7 +211,7 @@ def test_lambda_fed_to_llm_and_retrieval_runs_as_python_step() -> None:
         },
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),
@@ -222,7 +231,7 @@ def test_lambda_named_only_by_retrieval_dependency_materializes() -> None:
     still materialize as a python step, so no FlowMesh dependsOn points at an
     unemitted node."""
     stock = input_placeholder("Stock")
-    terms = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
+    terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
     retrieval = retrieval_op(
         data_spec={
             "type": "lumid",
@@ -231,7 +240,7 @@ def test_lambda_named_only_by_retrieval_dependency_materializes() -> None:
         },
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),
@@ -271,7 +280,7 @@ outputs:
 def test_row_mode_rejects_unequal_multi_row_inputs() -> None:
     a = input_placeholder("A")
     b = input_placeholder("B")
-    combine = LambdaOp([a, b], fn=lambda inputs: str(inputs[0]) + str(inputs[1]))
+    combine = lambda_op([a, b], lambda inputs: str(inputs[0]) + str(inputs[1]))
     compiled = Graph.from_ops([as_output("out", combine)]).compile(
         A=["a1", "a2"], B=["b1", "b2", "b3"]
     )
@@ -282,7 +291,7 @@ def test_row_mode_rejects_unequal_multi_row_inputs() -> None:
 def test_row_mode_accepts_one_and_multi_row_inputs() -> None:
     a = input_placeholder("A")
     b = input_placeholder("B")
-    combine = LambdaOp([a, b], fn=lambda inputs: str(inputs[0]) + str(inputs[1]))
+    combine = lambda_op([a, b], lambda inputs: str(inputs[0]) + str(inputs[1]))
     compiled = Graph.from_ops([as_output("out", combine)]).compile(
         A=["a1", "a2", "a3"], B=["b"]
     )
@@ -293,9 +302,9 @@ def test_row_mode_accepts_one_and_multi_row_inputs() -> None:
 def test_aligned_mode_rejects_unequal_multi_row_inputs() -> None:
     a = input_placeholder("A")
     b = input_placeholder("B")
-    combine = LambdaOp(
+    combine = lambda_op(
         [a, b],
-        fn=lambda inputs: [
+        lambda inputs: [
             str(inputs[0][i]) + str(inputs[1][i]) for i in range(len(inputs[0]))
         ],
         mode=PythonMode.ALIGNED,
@@ -310,9 +319,9 @@ def test_aligned_mode_rejects_unequal_multi_row_inputs() -> None:
 def test_list_mode_accepts_unequal_multi_row_inputs() -> None:
     a = input_placeholder("A")
     b = input_placeholder("B")
-    combine = LambdaOp(
+    combine = lambda_op(
         [a, b],
-        fn=lambda inputs: [
+        lambda inputs: [
             str(inputs[0][i]) + str(inputs[1][i]) for i in range(len(inputs[0]))
         ],
         mode=PythonMode.LIST,
@@ -330,8 +339,8 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
 ) -> None:
     """An expand or reduce LambdaOp compiles to its own python task with its mode."""
     stock = input_placeholder("Stock")
-    source = LambdaOp([stock], fn=lambda row: [row[0], row[0]])
-    llm = LLMChatOp(
+    source = lambda_op([stock], lambda row: [row[0], row[0]])
+    llm = llm_chat(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model=_MODEL),
         rowwise_template="Say {v}",
@@ -342,13 +351,22 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
     )
     llm.inputs.append(source)
     if mode is PythonMode.REDUCE:
+
+        def count_rows(rows: list[Any]) -> int:
+            return len(rows)
+
         reading = LambdaOp(
-            [llm], fn=lambda rows: len(rows), mode=PythonMode.REDUCE, by="v"
+            [llm],
+            count_rows,
+            spec=LambdaSpec(
+                fn_name="count_rows",
+                code=serialize_fn(count_rows),
+                mode=PythonMode.REDUCE,
+                by="v",
+            ),
         )
     else:
-        reading = LambdaOp(
-            [llm], fn=lambda row: [row[0], row[0]], mode=PythonMode.EXPAND
-        )
+        reading = lambda_op([llm], lambda row: [row[0], row[0]], mode=PythonMode.EXPAND)
     compiled = Graph.from_ops([as_output("out", reading)]).compile(Stock=["a", "b"])
     graph = RuntimeGraphBuilder().build(compiled)
 
@@ -364,18 +382,31 @@ def test_expand_and_reduce_build_standalone_steps_with_their_mode(
 def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
     a = input_placeholder("A")
     b = input_placeholder("B")
+
+    def concat(inputs: list[Any]) -> str:
+        return str(inputs[0]) + str(inputs[1])
+
+    def total(inputs: list[Any]) -> list[int]:
+        return [len(inputs[0]) + len(inputs[1])]
+
     row = LambdaOp(
         [a, b],
-        fn=lambda inputs: str(inputs[0]) + str(inputs[1]),
-        expected_runtime_s=2,
+        concat,
+        spec=LambdaSpec(
+            fn_name="concat", code=serialize_fn(concat), expected_runtime_s=2
+        ),
     )
     whole = LambdaOp(
         [a, b],
-        fn=lambda inputs: [len(inputs[0]) + len(inputs[1])],
-        mode=PythonMode.LIST,
-        expected_runtime_s=2,
+        total,
+        spec=LambdaSpec(
+            fn_name="total",
+            code=serialize_fn(total),
+            mode=PythonMode.LIST,
+            expected_runtime_s=2,
+        ),
     )
-    plain = LambdaOp([a, b], fn=lambda inputs: str(inputs[0]) + str(inputs[1]))
+    plain = lambda_op([a, b], lambda inputs: str(inputs[0]) + str(inputs[1]))
     compiled = Graph.from_ops(
         [as_output("row", row), as_output("whole", whole), as_output("plain", plain)]
     ).compile(A=["a1", "a2", "a3"], B=["b"])
@@ -393,12 +424,20 @@ def test_python_step_records_its_row_count_with_a_runtime_hint() -> None:
 
 def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
     a = input_placeholder("A")
-    inner = LambdaOp([a], fn=lambda inputs: list(inputs[0]), mode=PythonMode.LIST)
+    inner = lambda_op([a], lambda inputs: list(inputs[0]), mode=PythonMode.LIST)
+
+    def count(inputs: list[Any]) -> list[int]:
+        return [len(inputs[0])]
+
     outer = LambdaOp(
         [inner, a],
-        fn=lambda inputs: [len(inputs[0])],
-        mode=PythonMode.LIST,
-        expected_runtime_s=2,
+        count,
+        spec=LambdaSpec(
+            fn_name="count",
+            code=serialize_fn(count),
+            mode=PythonMode.LIST,
+            expected_runtime_s=2,
+        ),
     )
     compiled = Graph.from_ops([as_output("out", outer)]).compile(A=["a1", "a2"])
     graph = RuntimeGraphBuilder().build(compiled)
@@ -433,8 +472,8 @@ def _run_wrapper(
             declared,
             code,
             _entries(plan),
-            LambdaOp.ON_FAIL_DEFAULT,
-            LambdaOp.ON_EMPTY_DEFAULT,
+            ReduceOnFail.FAIL_GROUP,
+            ExpandOnEmpty.DROP,
             mode,
             by,
         ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),
@@ -1040,14 +1079,16 @@ def test_wrapper_imports_numpy_and_pandas_only_when_named(
 # ------------------------------------------------------------------ #
 
 
-def _llm_then_lambda(**lambda_kwargs: Any) -> Any:
+def _llm_then_lambda(**spec_fields: Any) -> Any:
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model=_MODEL),
     )
     shout = LambdaOp(
-        [llm, stock], fn=lambda inputs: str(inputs[0]).upper(), **lambda_kwargs
+        [llm, stock],
+        _shout,
+        spec=LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), **spec_fields),
     )
     compiled = Graph.from_ops([as_output("shouted", shout)]).compile(Stock=["NVDA"])
     return llm, shout, compiled
@@ -1073,7 +1114,7 @@ def test_python_step_carries_the_declared_fn_name(task_runtime_path: Path) -> No
         return str(inputs[0]).upper()
 
     stock = input_placeholder("Stock")
-    op = LambdaOp([stock], fn=shout)
+    op = lambda_op([stock], shout)
     compiled = Graph.from_ops([as_output("shouted", op)]).compile(Stock=["NVDA"])
     node = RuntimeGraphBuilder().build(compiled).nodes[op.id]
 
@@ -1114,16 +1155,16 @@ def test_python_step_defaults_carry_the_default_timeout() -> None:
     assert "resources" not in spec
 
 
-@pytest.mark.parametrize("kwargs", [{"timeout_s": 0}, {"timeout_s": 601}])
-def test_lambda_op_rejects_a_bad_timeout(kwargs: dict[str, Any]) -> None:
+@pytest.mark.parametrize("fields", [{"timeout_s": 0}, {"timeout_s": 601}])
+def test_lambda_spec_rejects_a_bad_timeout(fields: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="timeout_s"):
-        LambdaOp([["x"]], fn=lambda inputs: str(inputs[0]), **kwargs)
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), **fields)
 
 
 @pytest.mark.parametrize("value", [1, 10**9, True])
-def test_lambda_op_rejects_a_bad_memory_limit(value: Any) -> None:
+def test_lambda_spec_rejects_a_bad_memory_limit(value: Any) -> None:
     with pytest.raises(ValueError, match="memory_mb"):
-        LambdaOp([["x"]], fn=lambda inputs: str(inputs[0]), memory_mb=value)
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), memory_mb=value)
 
 
 def test_python_step_carries_image_when_set_and_omits_it_when_not() -> None:
@@ -1138,15 +1179,19 @@ def test_python_step_carries_image_when_set_and_omits_it_when_not() -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    "fields",
     [{"image": "ghcr.io/me/sim:latest"}, {"gpu": GpuRequest(count=1)}],
 )
 def test_lambda_needing_its_own_worker_read_by_an_llm_message_chain_is_rejected(
-    kwargs: dict[str, Any],
+    fields: dict[str, Any],
 ) -> None:
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper(), **kwargs)
-    llm = LLMChatOp(
+    shout = LambdaOp(
+        [stock],
+        _shout,
+        spec=LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), **fields),
+    )
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(model=_MODEL),
     )
@@ -1158,9 +1203,13 @@ def test_lambda_needing_its_own_worker_read_by_an_llm_message_chain_is_rejected(
 def test_image_lambda_read_by_llm_via_node_column_compiles() -> None:
     stock = input_placeholder("Stock")
     shout = LambdaOp(
-        [stock], fn=lambda inputs: str(inputs[0]).upper(), image="ghcr.io/me/sim:latest"
+        [stock],
+        _shout,
+        spec=LambdaSpec(
+            fn_name="_shout", code=serialize_fn(_shout), image="ghcr.io/me/sim:latest"
+        ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Result: {r}")],
         config=GenerationConfig(model=_MODEL),
         rowwise_template="Result: {r}",
@@ -1179,26 +1228,26 @@ def test_image_lambda_read_by_llm_via_node_column_compiles() -> None:
 
 def test_image_lambda_allows_a_larger_timeout_cap() -> None:
     with pytest.raises(ValueError, match="timeout_s"):
-        LambdaOp([["x"]], fn=lambda inputs: str(inputs[0]), timeout_s=601)
-    LambdaOp(
-        [["x"]],
-        fn=lambda inputs: str(inputs[0]),
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), timeout_s=601)
+    LambdaSpec(
+        fn_name="_shout",
+        code=serialize_fn(_shout),
         timeout_s=3600,
         image="ghcr.io/me/sim:latest",
     )
     with pytest.raises(ValueError, match="timeout_s"):
-        LambdaOp(
-            [["x"]],
-            fn=lambda inputs: str(inputs[0]),
+        LambdaSpec(
+            fn_name="_shout",
+            code=serialize_fn(_shout),
             timeout_s=3601,
             image="ghcr.io/me/sim:latest",
         )
 
 
 @pytest.mark.parametrize("image", ["", "   "])
-def test_lambda_op_rejects_an_empty_image(image: str) -> None:
+def test_lambda_spec_rejects_an_empty_image(image: str) -> None:
     with pytest.raises(ValueError, match="image"):
-        LambdaOp([["x"]], fn=lambda inputs: str(inputs[0]), image=image)
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), image=image)
 
 
 def test_python_step_carries_expected_runtime_when_set_and_omits_it_when_not() -> None:
@@ -1235,9 +1284,9 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     graph = RuntimeGraphBuilder().build(
         Graph.from_ops(
             [
-                as_output("first", LambdaOp([shared], fn=lambda inputs: inputs[0])),
-                as_output("second", LambdaOp([shared], fn=lambda inputs: inputs[0])),
-                as_output("third", LambdaOp([["x"]], fn=lambda inputs: inputs[0])),
+                as_output("first", lambda_op([shared], lambda inputs: inputs[0])),
+                as_output("second", lambda_op([shared], lambda inputs: inputs[0])),
+                as_output("third", lambda_op([["x"]], lambda inputs: inputs[0])),
             ]
         ).compile()
     )
@@ -1275,13 +1324,13 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
 
 
 @pytest.mark.parametrize("bad", [1, "yes", 0.0])
-def test_lambda_op_rejects_a_non_bool_cache(bad: Any) -> None:
+def test_lambda_spec_rejects_a_non_bool_cache(bad: Any) -> None:
     with pytest.raises(ValueError, match="cache"):
-        LambdaOp([["x"]], fn=lambda inputs: str(inputs[0]), cache=bad)
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), cache=bad)
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    "fields",
     [
         {"expected_runtime_s": 0},
         {"expected_runtime_s": -1},
@@ -1290,26 +1339,23 @@ def test_lambda_op_rejects_a_non_bool_cache(bad: Any) -> None:
         {"expected_runtime_s": 601},
     ],
 )
-def test_lambda_op_rejects_a_bad_expected_runtime(kwargs: dict[str, Any]) -> None:
+def test_lambda_spec_rejects_a_bad_expected_runtime(fields: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="expected_runtime_s"):
-        LambdaOp([["x"]], fn=lambda inputs: str(inputs[0]), **kwargs)
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), **fields)
 
 
-def test_lambda_op_expected_runtime_must_not_exceed_the_effective_timeout() -> None:
+def test_lambda_spec_expected_runtime_must_not_exceed_the_effective_timeout() -> None:
     with pytest.raises(ValueError, match="expected_runtime_s"):
-        LambdaOp([["x"]], fn=lambda inputs: str(inputs[0]), expected_runtime_s=601)
+        LambdaSpec(fn_name="_shout", code=serialize_fn(_shout), expected_runtime_s=601)
     with pytest.raises(ValueError, match="expected_runtime_s"):
-        LambdaOp(
-            [["x"]],
-            fn=lambda inputs: str(inputs[0]),
+        LambdaSpec(
+            fn_name="_shout",
+            code=serialize_fn(_shout),
             timeout_s=45,
             expected_runtime_s=46,
         )
-    LambdaOp(
-        [["x"]],
-        fn=lambda inputs: str(inputs[0]),
-        timeout_s=45,
-        expected_runtime_s=45,
+    LambdaSpec(
+        fn_name="_shout", code=serialize_fn(_shout), timeout_s=45, expected_runtime_s=45
     )
 
 
@@ -1652,7 +1698,7 @@ def test_retrieval_param_paths_resolve_against_python_result() -> None:
     PythonResult-shaped result (``{"value": {"items": [...]}}``), so a wrong
     path fails the way it fails in FlowMesh."""
     stock = input_placeholder("Stock")
-    terms = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
+    terms = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
     retrieval = retrieval_op(
         data_spec={
             "type": "lumid",
@@ -1664,7 +1710,7 @@ def test_retrieval_param_paths_resolve_against_python_result() -> None:
         },
         inputs=[terms],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [
             OpMessage(role="user", content=terms),
             OpMessage(role="user", content=retrieval),

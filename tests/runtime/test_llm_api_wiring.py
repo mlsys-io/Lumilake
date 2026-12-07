@@ -21,15 +21,19 @@ from lumilake_server.data_specs import (
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     DataRetrievalOp,
-    EmbeddingOp,
     FormatOp,
-    ImageGenerationOp,
+    FormatSpec,
     LambdaOp,
+    LambdaSpec,
     LLMChatOp,
-    LLMVisionOp,
     OpMessage,
     as_output,
+    embedding,
+    image_generation,
     input_placeholder,
+    lambda_op,
+    llm_chat,
+    llm_vision,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
@@ -70,7 +74,7 @@ def _build_api_graph(**config_kwargs: Any) -> tuple[RuntimeGraph, str]:
         api=api,
         **config_kwargs,
     )
-    llm = LLMChatOp([OpMessage(role="user", content=stock)], config=cfg)
+    llm = llm_chat([OpMessage(role="user", content=stock)], config=cfg)
     output = as_output("result", llm)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
     return RuntimeGraphBuilder().build(compiled), llm.id
@@ -169,7 +173,7 @@ def test_output_enforcement_rejected_on_vision_op() -> None:
     kwargs: dict = {"output_enforcement": {"text_regex": "x"}}
     config = GenerationConfig(model="m", **kwargs)
     with pytest.raises(ValueError, match="does not support"):
-        LLMVisionOp([OpMessage("user", "x")], "images", config=config)
+        llm_vision([OpMessage("user", "x")], "images", config=config)
 
 
 def test_api_key_redacted_on_serialization() -> None:
@@ -231,7 +235,7 @@ def test_api_dynamic_column_renders_as_dispatch_placeholder() -> None:
         },
         inputs=[stock],
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=retrieval)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -252,15 +256,15 @@ def test_api_node_downstream_of_api_node_receives_upstream_placeholder() -> None
     (relayed through a ``FormatOp``) renders ``{{prompt}}`` in the request body
     and declares the upstream node as a dependency."""
     stock = input_placeholder("Stock")
-    first = LLMChatOp(
+    first = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=first)
-    second = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=first)
+    second = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -283,15 +287,15 @@ def test_node_prefix_remaps_api_placeholder_stage_name() -> None:
     node emits for an upstream reference to the prefixed node name, or dispatch
     fails with ``Unknown stage reference``."""
     stock = input_placeholder("Stock")
-    first = LLMChatOp(
+    first = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=first)
-    second = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=first)
+    second = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -318,15 +322,15 @@ def test_node_prefix_preserves_literal_placeholder_in_user_content() -> None:
     dependency of the op; a ``${...}`` in message content that references a
     node outside the dependency set (here ``sibling``) is left untouched."""
     stock = input_placeholder("Stock")
-    first = LLMChatOp(
+    first = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=first)
-    sibling = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=first)
+    sibling = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -334,7 +338,7 @@ def test_node_prefix_preserves_literal_placeholder_in_user_content() -> None:
         ),
     )
     sibling_literal = f"${{{sibling.id}.text}}"
-    second = LLMChatOp(
+    second = llm_chat(
         [
             OpMessage(role="system", content=sibling_literal),
             OpMessage(role="user", content=relay),
@@ -365,15 +369,15 @@ def test_local_node_downstream_of_api_node_uses_text_path() -> None:
     (relayed through a ``FormatOp``) reads the API item path, not
     ``items.output``."""
     stock = input_placeholder("Stock")
-    api_node = LLMChatOp(
+    api_node = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=api_node)
-    local_node = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=api_node)
+    local_node = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -405,7 +409,7 @@ def test_api_structural_outputs_flow_into_request_body() -> None:
             "kind": {"type": "string", "enum": ["none", "observation", "claim"]}
         },
     }
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -433,7 +437,7 @@ def test_api_structural_outputs_list_form_fails_closed() -> None:
     """An API-backed LLMChatOp with the named-fields list form must fail at
     graph build, since api mode only accepts a raw JSON-schema object."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -451,14 +455,14 @@ def test_embedding_op_downstream_of_api_node_uses_text_path() -> None:
     """An EmbeddingOp consuming an API-backed ancestor's output must resolve
     the API item path, not ``items.output``."""
     stock = input_placeholder("Stock")
-    api_node = LLMChatOp(
+    api_node = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    embed = EmbeddingOp(api_node, config=GenerationConfig(model="embed-model"))
+    embed = embedding(api_node, config=GenerationConfig(model="embed-model"))
     output = as_output("result", embed)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
@@ -476,14 +480,14 @@ def test_image_generation_op_downstream_of_api_node_uses_text_path() -> None:
     """An ImageGenerationOp consuming an API-backed ancestor's output must
     resolve the API item path instead of ``items.output``."""
     stock = input_placeholder("Stock")
-    api_node = LLMChatOp(
+    api_node = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    image = ImageGenerationOp(api_node, config=GenerationConfig(model="img-model"))
+    image = image_generation(api_node, config=GenerationConfig(model="img-model"))
     output = as_output("result", image)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
@@ -500,15 +504,15 @@ def test_image_generation_op_downstream_of_api_node_uses_text_path() -> None:
 def test_api_lambda_op_message_input_renders_literal() -> None:
     """A LambdaOp message input renders in API mode over decoded literals."""
     stock = input_placeholder("Stock")
-    greeting = FormatOp('{{"name": "{name}"}}', name=stock)
+    greeting = FormatOp(FormatSpec(template='{{"name": "{name}"}}'), name=stock)
 
     def _shout(inputs: tuple[str | list[Message], ...]) -> Any:
         (greeting,) = inputs
         assert isinstance(greeting, dict)
         return {"name": greeting["name"].upper()}
 
-    shout = LambdaOp([greeting], fn=_shout)
-    llm = LLMChatOp(
+    shout = lambda_op([greeting], _shout)
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -533,16 +537,13 @@ def test_api_lambda_over_runtime_output_fails_closed() -> None:
     to render it. This pins the rejection so it cannot silently become a
     wrong-answer path."""
     stock = input_placeholder("Stock")
-    local = LLMChatOp(
+    local = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    relay = FormatOp("{prior}", prior=local)
-    shout = LambdaOp(
-        [relay],
-        fn=lambda inputs: str(inputs[0]).upper(),
-    )
-    llm = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=local)
+    shout = lambda_op([relay], lambda inputs: str(inputs[0]).upper())
+    llm = llm_chat(
         [OpMessage(role="user", content=shout)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -563,7 +564,7 @@ def test_api_rowwise_template_emits_single_task() -> None:
     The rowwise builder carries its own copy of the ``timeout_sec`` and
     ``resolved_model`` emission, so both are asserted."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -610,14 +611,14 @@ def test_api_aggregate_table_renders_df_column() -> None:
     carries its own copy of the ``timeout_sec`` and ``resolved_model``
     emission, so both are asserted here too."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -657,15 +658,15 @@ def test_api_aggregate_df_prompt_renders_into_request_body() -> None:
     ``{df}`` must mirror the local aggregate contract: the dataframe renders in
     the data_spec and the request body carries ``{{prompt}}``."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    digest = FormatOp("Summarize the table:\n{df}", df=upstream)
-    llm = LLMChatOp(
+    digest = FormatOp(FormatSpec(template="Summarize the table:\n{df}"), df=upstream)
+    llm = llm_chat(
         [OpMessage(role="user", content=digest)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -692,14 +693,14 @@ def test_api_aggregate_op_emits_condition() -> None:
     """An aggregate API LLMChatOp must emit ``condition`` on its runtime node,
     matching the local aggregate builder."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -728,7 +729,7 @@ def test_api_ancestor_with_return_history_feeds_local_downstream() -> None:
     inlined as a literal column and the assistant output resolves the API item
     path."""
     stock = input_placeholder("Stock")
-    api_node = LLMChatOp(
+    api_node = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -736,7 +737,7 @@ def test_api_ancestor_with_return_history_feeds_local_downstream() -> None:
         ),
         return_history=True,
     )
-    downstream = LLMChatOp(
+    downstream = llm_chat(
         [OpMessage(role="user", content=api_node)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -762,7 +763,7 @@ def test_api_ancestor_with_return_history_feeds_api_downstream() -> None:
     """The same history parity must hold for an API->API edge: the prior prompt
     inlines as a literal and the assistant output resolves the API item path."""
     stock = input_placeholder("Stock")
-    api_node = LLMChatOp(
+    api_node = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -770,7 +771,7 @@ def test_api_ancestor_with_return_history_feeds_api_downstream() -> None:
         ),
         return_history=True,
     )
-    downstream = LLMChatOp(
+    downstream = llm_chat(
         [OpMessage(role="user", content=api_node)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -801,12 +802,12 @@ def test_api_ancestor_return_history_runtime_prior_prompt_fails_closed() -> None
     and an API task result carries no ``metadata.prompt`` at dispatch time, so
     the history cannot be reconstructed."""
     stock = input_placeholder("Stock")
-    local = LLMChatOp(
+    local = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    relay = FormatOp("{prior}", prior=local)
-    api_node = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=local)
+    api_node = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -814,7 +815,7 @@ def test_api_ancestor_return_history_runtime_prior_prompt_fails_closed() -> None
         ),
         return_history=True,
     )
-    downstream = LLMChatOp(
+    downstream = llm_chat(
         [OpMessage(role="user", content=api_node)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -832,7 +833,7 @@ def test_api_ancestor_return_history_multi_message_prior_fails_closed() -> None:
     be reconstructed faithfully like the local ``metadata.prompt`` path."""
     sys_in = input_placeholder("Sys")
     stock = input_placeholder("Stock")
-    api_node = LLMChatOp(
+    api_node = llm_chat(
         [
             OpMessage(role="system", content=sys_in),
             OpMessage(role="user", content=stock),
@@ -843,7 +844,7 @@ def test_api_ancestor_return_history_multi_message_prior_fails_closed() -> None:
         ),
         return_history=True,
     )
-    downstream = LLMChatOp(
+    downstream = llm_chat(
         [OpMessage(role="user", content=api_node)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -1004,7 +1005,7 @@ def test_api_multi_row_input_emits_single_task() -> None:
     """A literal message column with N rows must emit one runtime task: rows are
     resolved by the executor from the upstream result."""
     stock = input_placeholder("Stock")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -1025,7 +1026,7 @@ def test_retrieval_param_referencing_single_row_node_builds() -> None:
     """A DataRetrievalOp template param referencing a single-row upstream must
     build: the retrieval param guard must not over-reject a single-row node."""
     stock = input_placeholder("Stock")
-    single = LLMChatOp(
+    single = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -1049,11 +1050,11 @@ def test_node_ref_to_single_row_producer_builds() -> None:
     """A node reference to a genuinely single-row producer must build: the
     multi-row node-ref guard must not over-reject a single-row upstream."""
     stock = input_placeholder("Stock")
-    single = LLMChatOp(
+    single = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    emb = EmbeddingOp(content=single, config=GenerationConfig(model="bge-m3"))
+    emb = embedding(content=single, config=GenerationConfig(model="bge-m3"))
     output = as_output("result", emb)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
@@ -1066,14 +1067,14 @@ def test_api_node_consuming_fanned_api_upstream_emits_single_task() -> None:
     runtime task: the upstream is a single node and the executor resolves rows
     at run time."""
     stock = input_placeholder("Stock")
-    draft = LLMChatOp(
+    draft = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    relay = FormatOp("{prior}", prior=draft)
-    polish = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=draft)
+    polish = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -1097,14 +1098,14 @@ def test_api_node_consuming_return_history_upstream_builds() -> None:
     upstream must build: the upstream is a single node and rows are resolved by
     the executor."""
     stock = input_placeholder("Stock")
-    draft = LLMChatOp(
+    draft = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
         return_history=True,
     )
-    polish = LLMChatOp(
+    polish = llm_chat(
         [OpMessage(role="user", content=draft)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -1323,11 +1324,11 @@ def test_api_aggregate_node_feeding_local_multi_row_upstream_builds() -> None:
     local upstream must build: the upstream is a single node and rows are
     resolved by the executor."""
     stock = input_placeholder("Stock")
-    local = LLMChatOp(
+    local = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1354,7 +1355,7 @@ def test_api_aggregate_node_feeding_fanned_api_upstream_builds() -> None:
     upstream must build: the upstream is a single node and rows are resolved by
     the executor."""
     stock = input_placeholder("Stock")
-    api_up = LLMChatOp(
+    api_up = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1366,7 +1367,7 @@ def test_api_aggregate_node_feeding_fanned_api_upstream_builds() -> None:
             "rowwise_columns",
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Summarize the table.")],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1400,7 +1401,7 @@ def test_api_rowwise_node_feeding_fanned_api_upstream_builds() -> None:
     """A rowwise API op whose node-ref column references a rowwise API upstream
     must build, reading the upstream at the row-wise API path."""
     stock = input_placeholder("Stock")
-    api_up = LLMChatOp(
+    api_up = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1412,7 +1413,7 @@ def test_api_rowwise_node_feeding_fanned_api_upstream_builds() -> None:
             "rowwise_columns",
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1443,7 +1444,7 @@ def test_api_rowwise_node_ref_source_mapping_is_authoritative() -> None:
     API source with a ``node:`` column must use the runtime mapping (one node),
     reading the source at the row-wise API path."""
     stock = input_placeholder("Stock")
-    src = LLMChatOp(
+    src = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1454,7 +1455,7 @@ def test_api_rowwise_node_ref_source_mapping_is_authoritative() -> None:
             [{"label": "Prior", "node": stock.id, "path": ""}], "rowwise_columns"
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1487,14 +1488,14 @@ def test_api_node_consuming_upstream_feeding_local_vlm_builds() -> None:
     """A local VLM consumer of an API upstream must build: the API upstream is a
     single node and the VLM reads its item path."""
     stock = input_placeholder("Stock")
-    draft = LLMChatOp(
+    draft = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    relay = FormatOp("{prior}", prior=draft)
-    vision = LLMVisionOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=draft)
+    vision = llm_vision(
         [OpMessage(role="user", content=relay)],
         image_source=stock.id,
         image_source_op=stock,
@@ -1518,7 +1519,7 @@ def test_api_node_consuming_local_rowwise_literal_upstream_fails_closed() -> Non
     """An API-mode consumer cannot reference a local rowwise LLMChatOp whose
     literal ``rowwise_columns`` produce multiple rows from one node."""
     stock = input_placeholder("Stock")
-    local_rw = LLMChatOp(
+    local_rw = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {S}.",
@@ -1527,8 +1528,8 @@ def test_api_node_consuming_local_rowwise_literal_upstream_fails_closed() -> Non
             "rowwise_columns",
         ),
     )
-    relay = FormatOp("{prior}", prior=local_rw)
-    api = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=local_rw)
+    api = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -1546,13 +1547,13 @@ def test_embedding_op_consuming_fanned_api_upstream_fails_closed() -> None:
     a single ``${node.path}`` reference to the unsuffixed row-0 node, silently
     dropping every row but the first."""
     stock = input_placeholder("Stock")
-    draft = LLMChatOp(
+    draft = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    emb = EmbeddingOp(content=draft, config=GenerationConfig(model="bge-m3"))
+    emb = embedding(content=draft, config=GenerationConfig(model="bge-m3"))
     output = as_output("result", emb)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL"])
 
@@ -1565,14 +1566,14 @@ def test_image_generation_op_consuming_fanned_api_upstream_fails_closed() -> Non
     binds a single ``${node.path}`` reference to the unsuffixed row-0 node,
     silently dropping every row but the first."""
     stock = input_placeholder("Stock")
-    draft = LLMChatOp(
+    draft = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    relay = FormatOp("{ref0}", draft)
-    img = ImageGenerationOp(content=relay, config=GenerationConfig(model="sdxl"))
+    relay = FormatOp(FormatSpec(template="{ref0}"), draft)
+    img = image_generation(content=relay, config=GenerationConfig(model="sdxl"))
     output = as_output("result", img)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL"])
 
@@ -1585,7 +1586,7 @@ def test_fanned_consumer_condition_fails_closed() -> None:
     when the consumer is also multi-row: a single gate cannot select which
     row's value to test."""
     stock = input_placeholder("Stock")
-    gate = LLMChatOp(
+    gate = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1597,8 +1598,8 @@ def test_fanned_consumer_condition_fails_closed() -> None:
             "rowwise_columns",
         ),
     )
-    relay = FormatOp("{prior}", prior=gate)
-    consumer = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=gate)
+    consumer = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1617,7 +1618,7 @@ def test_local_rowwise_node_feeding_fanned_api_upstream_builds() -> None:
     """A local rowwise LLMChatOp whose node-ref column references a rowwise API
     producer must build, reading the producer at the row-wise API path."""
     stock = input_placeholder("Stock")
-    api_up = LLMChatOp(
+    api_up = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1629,7 +1630,7 @@ def test_local_rowwise_node_feeding_fanned_api_upstream_builds() -> None:
             "rowwise_columns",
         ),
     )
-    local_rw = LLMChatOp(
+    local_rw = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {Prior}.",
@@ -1656,7 +1657,7 @@ def test_local_aggregate_node_feeding_fanned_api_upstream_builds() -> None:
     rowwise API producer must build, reading the producer at the row-wise API
     path."""
     stock = input_placeholder("Stock")
-    api_up = LLMChatOp(
+    api_up = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1668,7 +1669,7 @@ def test_local_aggregate_node_feeding_fanned_api_upstream_builds() -> None:
             "rowwise_columns",
         ),
     )
-    local_agg = LLMChatOp(
+    local_agg = llm_chat(
         [OpMessage(role="user", content="Summarize the table.")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         aggregate_table=build_column_table(
@@ -1698,7 +1699,7 @@ def test_vlm_rowwise_column_feeding_fanned_api_upstream_builds() -> None:
     """A VLM rowwise column referencing a rowwise API producer must build,
     reading the producer at the row-wise API path."""
     stock = input_placeholder("Stock")
-    api_up = LLMChatOp(
+    api_up = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1710,7 +1711,7 @@ def test_vlm_rowwise_column_feeding_fanned_api_upstream_builds() -> None:
             "rowwise_columns",
         ),
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=stock.id,
         image_source_op=stock,
@@ -1735,7 +1736,7 @@ def test_vlm_rowwise_column_feeding_fanned_api_upstream_builds() -> None:
 
 
 def _plain_llm(model: str, content: Any) -> LLMChatOp:
-    return LLMChatOp(
+    return llm_chat(
         [OpMessage(role="user", content=content)],
         config=GenerationConfig(model=model),
     )
@@ -1747,7 +1748,7 @@ def test_local_llm_consuming_multi_row_local_llm_binds_row_wise() -> None:
     upstream = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", stock)
     consumer = _plain_llm(
         "meta-llama/Llama-3.1-8B-Instruct",
-        FormatOp("{a} {b}", a=stock, b=upstream),
+        FormatOp(FormatSpec(template="{a} {b}"), a=stock, b=upstream),
     )
     output = as_output("result", consumer)
     compiled = Graph.from_ops([output]).compile(Stock=["A", "B", "C"])
@@ -1771,7 +1772,7 @@ def test_local_llm_message_columns_with_mismatched_rows_fail_closed() -> None:
     upstream = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", other)
     consumer = _plain_llm(
         "meta-llama/Llama-3.1-8B-Instruct",
-        FormatOp("{a} {b}", a=stock, b=upstream),
+        FormatOp(FormatSpec(template="{a} {b}"), a=stock, b=upstream),
     )
     output = as_output("result", consumer)
     compiled = Graph.from_ops([output]).compile(Stock=["A", "B"], Other=["x", "y", "z"])
@@ -1793,12 +1794,19 @@ def test_field_ref_over_a_join_pairs_nothing() -> None:
 
     def keyed(inp: Any) -> LambdaOp:
         return LambdaOp(
-            [inp], _row_key, code='def _row_key(row):\n    return {"k": row}'
+            [inp],
+            _row_key,
+            spec=LambdaSpec(
+                fn_name="_row_key", code='def _row_key(row):\n    return {"k": row}'
+            ),
         )
 
     join = JoinOp([keyed(left), keyed(right)], JoinSpec(by=["k"], how=JoinHow.INNER))
-    template = FormatOp("{a} {b}", a=join, b=keyed(two))
-    template.format_paths = {"a": "items.output.k"}
+    template = FormatOp(
+        FormatSpec(template="{a} {b}", format_paths={"a": "items.output.k"}),
+        a=join,
+        b=keyed(two),
+    )
     chat = _plain_llm("meta-llama/Llama-3.1-8B-Instruct", template)
     compiled = Graph.from_ops([as_output("result", chat)]).compile(
         left=["1", "2", "3"], right=["1", "2"], two=["1", "2"]
@@ -1812,7 +1820,7 @@ def test_retrieval_param_feeding_multi_row_upstream_fails_closed() -> None:
     fail closed: a retrieval param binds a single node reference, so wiring it
     to the unsuffixed output would silently drop every row but the first."""
     stock = input_placeholder("Stock")
-    local_rw = LLMChatOp(
+    local_rw = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {S}.",
@@ -1856,7 +1864,7 @@ def _retrieval_with_params(upstream: LLMChatOp, stock: Any) -> DataRetrievalOp:
 def test_retrieval_param_binds_row_wise_to_multi_row_local_llm() -> None:
     """A retrieval param bound to a multi-row local LLM stays a node reference."""
     stock = input_placeholder("Stock")
-    planner = LLMChatOp(
+    planner = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -1883,7 +1891,7 @@ def test_retrieval_params_with_mismatched_row_counts_fail_closed() -> None:
     """Row-wise params must carry the same number of rows; a mismatch fails."""
     stock = input_placeholder("Stock")
     other = input_placeholder("Other")
-    planner = LLMChatOp(
+    planner = llm_chat(
         [OpMessage(role="user", content=other)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -1898,7 +1906,7 @@ def test_retrieval_params_with_mismatched_row_counts_fail_closed() -> None:
 def test_retrieval_param_feeding_multi_row_api_llm_fails_closed() -> None:
     """An API-dispatched upstream does not expose one scalar item per row."""
     stock = input_placeholder("Stock")
-    planner = LLMChatOp(
+    planner = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -1918,7 +1926,7 @@ def test_retrieval_param_feeding_multi_row_embedding_fails_closed() -> None:
     input text, so a retrieval param binding only the unsuffixed node would
     silently drop every row but the first."""
     stock = input_placeholder("Stock")
-    emb = EmbeddingOp(
+    emb = embedding(
         content=stock,
         config=GenerationConfig(model="bge-m3", api=ApiConfig()),
     )
@@ -1945,7 +1953,7 @@ def test_fanned_condition_cardinality_mismatch_fails_closed() -> None:
     stock = input_placeholder("Stock")
 
     def build(source_rows: int, consumer_rows: int) -> None:
-        gate = LLMChatOp(
+        gate = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(
                 model="meta-llama/Llama-3.1-8B-Instruct",
@@ -1965,7 +1973,7 @@ def test_fanned_condition_cardinality_mismatch_fails_closed() -> None:
                 "rowwise_columns",
             ),
         )
-        consumer = LLMChatOp(
+        consumer = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(
                 model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2002,7 +2010,7 @@ def test_one_row_consumer_of_fanned_source_builds() -> None:
     a single-row consumer is not multi-row, so the fail-closed condition does
     not fire and the gate references the source's single node."""
     stock = input_placeholder("Stock")
-    gate = LLMChatOp(
+    gate = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2014,7 +2022,7 @@ def test_one_row_consumer_of_fanned_source_builds() -> None:
             "rowwise_columns",
         ),
     )
-    consumer = LLMChatOp(
+    consumer = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2040,7 +2048,7 @@ def test_condition_source_max_cardinality_across_messages_fails_closed() -> None
     a multi-row consumer must fail closed."""
     stock = input_placeholder("Stock")
     topic = input_placeholder("Topic")
-    consumer = LLMChatOp(
+    consumer = llm_chat(
         [OpMessage(role="user", content=topic)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2048,7 +2056,7 @@ def test_condition_source_max_cardinality_across_messages_fails_closed() -> None
         ),
         condition={"node": "gate", "expr": "gate == on"},
     )
-    gate = LLMChatOp(
+    gate = llm_chat(
         [
             OpMessage(role="user", content=stock),
             OpMessage(role="user", content=topic),
@@ -2058,7 +2066,7 @@ def test_condition_source_max_cardinality_across_messages_fails_closed() -> None
             api=ApiConfig(),
         ),
     )
-    consumer.condition = {"node": gate.id, "expr": "gate == on"}
+    consumer.spec.condition = {"node": gate.id, "expr": "gate == on"}
     compiled = Graph.from_ops(
         [as_output("gate_out", gate), as_output("result", consumer)]
     ).compile(Stock=["NVDA"], Topic=["x", "y"])
@@ -2072,7 +2080,7 @@ def test_condition_on_local_rowwise_source_fails_closed() -> None:
     fail closed: both produce multiple rows, so a single gate cannot select
     which row's value to test."""
     stock = input_placeholder("Stock")
-    local_rw = LLMChatOp(
+    local_rw = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {S}.",
@@ -2081,7 +2089,7 @@ def test_condition_on_local_rowwise_source_fails_closed() -> None:
             "rowwise_columns",
         ),
     )
-    consumer = LLMChatOp(
+    consumer = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2111,7 +2119,7 @@ def test_condition_source_rowwise_node_ref_fails_closed() -> None:
     """A condition on a rowwise API source whose ``node:`` column references a
     multi-row InputOp, feeding a multi-row consumer, must fail closed."""
     stock = input_placeholder("Stock")
-    gate = LLMChatOp(
+    gate = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2122,8 +2130,8 @@ def test_condition_source_rowwise_node_ref_fails_closed() -> None:
             [{"label": "Prior", "node": stock.id, "path": ""}], "rowwise_columns"
         ),
     )
-    relay = FormatOp("{prior}", prior=gate)
-    consumer = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=gate)
+    consumer = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2144,7 +2152,7 @@ def test_condition_source_rowwise_node_ref_consumer_first_builds() -> None:
     build: a single-row consumer is not multi-row, so the fail-closed condition
     does not fire and the gate references the source's single node."""
     stock = input_placeholder("Stock")
-    gate = LLMChatOp(
+    gate = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2155,7 +2163,7 @@ def test_condition_source_rowwise_node_ref_consumer_first_builds() -> None:
             [{"label": "Prior", "node": stock.id, "path": ""}], "rowwise_columns"
         ),
     )
-    consumer = LLMChatOp(
+    consumer = llm_chat(
         [OpMessage(role="user", content="hi")],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2184,7 +2192,7 @@ def test_local_consumer_of_fanned_source_builds() -> None:
     source must build: a single-row consumer is not multi-row, so the
     fail-closed condition does not fire."""
     stock = input_placeholder("Stock")
-    gate = LLMChatOp(
+    gate = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2196,7 +2204,7 @@ def test_local_consumer_of_fanned_source_builds() -> None:
             "rowwise_columns",
         ),
     )
-    local = LLMChatOp(
+    local = llm_chat(
         [OpMessage(role="user", content="hi")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         condition={"node": gate.id, "expr": "gate == on"},
@@ -2220,13 +2228,13 @@ def test_condition_on_unfanned_vlm_source_builds() -> None:
     logical op, not fanned rows — so it must not be treated as a two-row
     source. The consumer's condition references the VLM's logical node."""
     stock = input_placeholder("Stock")
-    vlm = LLMVisionOp(
+    vlm = llm_vision(
         [OpMessage(role="user", content="Describe.")],
         image_source=stock.id,
         image_source_op=stock,
         config=GenerationConfig(model="llava-hf/llava-1.5-7b-hf"),
     )
-    consumer = LLMChatOp(
+    consumer = llm_chat(
         [OpMessage(role="user", content="hi")],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2250,7 +2258,7 @@ def test_vlm_through_format_op_feeds_api_llm() -> None:
     """A VLM -> FormatOp -> API-LLM chain must build, referencing the VLM's
     local ``items.output`` path (the LLMVisionOp exclusion must hold)."""
     stock = input_placeholder("Stock")
-    vlm = LLMVisionOp(
+    vlm = llm_vision(
         [OpMessage(role="user", content="Describe.")],
         image_source=stock.id,
         image_source_op=stock,
@@ -2259,8 +2267,8 @@ def test_vlm_through_format_op_feeds_api_llm() -> None:
             api=ApiConfig(),
         ),
     )
-    relay = FormatOp("{prior}", prior=vlm)
-    api = LLMChatOp(
+    relay = FormatOp(FormatSpec(template="{prior}"), prior=vlm)
+    api = llm_chat(
         [OpMessage(role="user", content=relay)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2290,8 +2298,8 @@ def test_api_lambda_over_multi_row_input_fails_closed() -> None:
         (text,) = inputs
         return str(text)
 
-    lam = LambdaOp([stock], fn=_shout)
-    src = LLMChatOp(
+    lam = lambda_op([stock], _shout)
+    src = llm_chat(
         [OpMessage(role="user", content=lam)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2378,14 +2386,14 @@ def test_api_node_ref_column_accepts_items_output_path() -> None:
     """A node-ref column on an API upstream declaring ``items.output`` must map
     to the upstream's read path (the API item path for a plain API task)."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2414,14 +2422,14 @@ def test_api_node_ref_column_rejects_other_paths() -> None:
     ``items.output`` must fail closed, naming the consumer, the column label
     and the upstream."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2449,7 +2457,7 @@ def test_api_aggregate_upstream_read_at_item_path() -> None:
     """An aggregate API op feeding a row-wise API op and a list Lambda input
     must be read at the aggregate (plain item) path, not the row-wise path."""
     stock = input_placeholder("Stock")
-    aggregate = LLMChatOp(
+    aggregate = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2460,7 +2468,7 @@ def test_api_aggregate_upstream_read_at_item_path() -> None:
         ),
     )
     aggregate.inputs.append(stock)
-    rowwise = LLMChatOp(
+    rowwise = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2491,7 +2499,7 @@ def test_api_rowwise_fanout_aggregate_refanout() -> None:
     task per op, and the re-fanout column references the aggregate node at the
     aggregate (plain item) path."""
     stock = input_placeholder("Stock")
-    fanout = LLMChatOp(
+    fanout = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2503,7 +2511,7 @@ def test_api_rowwise_fanout_aggregate_refanout() -> None:
             "rowwise_columns",
         ),
     )
-    aggregate = LLMChatOp(
+    aggregate = llm_chat(
         [OpMessage(role="user", content="Summarize the table.")],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2515,7 +2523,7 @@ def test_api_rowwise_fanout_aggregate_refanout() -> None:
         ),
     )
     aggregate.inputs.append(fanout)
-    refanout = LLMChatOp(
+    refanout = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2577,7 +2585,7 @@ def test_api_rowwise_data_spec_matches_local_path() -> None:
     data_spec and dependencies: the API and local paths differ only in
     task_type, backend and api_spec."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
     )
@@ -2587,7 +2595,7 @@ def test_api_rowwise_data_spec_matches_local_path() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig() if api else None,
         )
-        llm = LLMChatOp(
+        llm = llm_chat(
             [OpMessage(role="user", content=stock)],
             config=cfg,
             rowwise_template="Summarize {Prior}.",
@@ -2620,7 +2628,7 @@ def test_api_retries_reaches_rowwise_and_aggregate_spec() -> None:
     """``ApiConfig.retries`` must reach the emitted api_spec for both a row-wise
     and an aggregate API op, next to ``timeout_sec``."""
     stock = input_placeholder("Stock")
-    upstream = LLMChatOp(
+    upstream = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2628,7 +2636,7 @@ def test_api_retries_reaches_rowwise_and_aggregate_spec() -> None:
         ),
     )
 
-    rowwise = LLMChatOp(
+    rowwise = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -2640,7 +2648,7 @@ def test_api_retries_reaches_rowwise_and_aggregate_spec() -> None:
             "rowwise_columns",
         ),
     )
-    aggregate = LLMChatOp(
+    aggregate = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
