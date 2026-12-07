@@ -63,7 +63,7 @@ async def test_real_path_different_credentials_split_partitions():
     await server.handle_request(_handler("req-b", "p"), None)
     parts = server.job_manager._rr_partition_members
     assert len(parts) == 2
-    digests = {p[2] for p in parts}
+    digests = {p.api_credential_digest for p in parts}
     assert len(digests) == 2
     assert None not in digests
 
@@ -77,7 +77,7 @@ async def test_real_path_same_credential_one_partition():
     await server.handle_request(_handler("req-b", "p"), None)
     parts = server.job_manager._rr_partition_members
     assert len(parts) == 1
-    digests = {p[2] for p in parts}
+    digests = {p.api_credential_digest for p in parts}
     assert len(digests) == 1
     assert None not in digests
 

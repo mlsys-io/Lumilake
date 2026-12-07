@@ -12,7 +12,7 @@ import tempfile
 import uuid
 from collections.abc import AsyncIterator, Collection
 from dataclasses import asdict
-from typing import Any, Self
+from typing import Any, NoReturn, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
 
@@ -711,7 +711,7 @@ def _submitted_job_seed(
     return seeds.pop() if seeds else 0
 
 
-def _refuse_dynamic_round(name: Any, idx: int) -> None:
+def _refuse_dynamic_round(name: str | None, idx: int) -> NoReturn:
     """Refuse ``round`` on a dynamic submission, whose chain round names its records."""
     raise HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
