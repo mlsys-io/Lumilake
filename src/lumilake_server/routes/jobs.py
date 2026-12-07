@@ -711,6 +711,17 @@ def _submitted_job_seed(
     return seeds.pop() if seeds else 0
 
 
+def _refuse_dynamic_round(name: Any, idx: int) -> None:
+    """Refuse ``round`` on a dynamic submission, whose chain round names its records."""
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=(
+            f"dynamic workflow '{name or idx}' sets round; a dynamic"
+            " run names its records by its chain round"
+        ),
+    )
+
+
 def _workflow_flags(workflow_payload: Any, graph_name: str) -> RecordFlags:
     """The record-store flags a workflow sets at its top level, off unless set.
 
@@ -1056,15 +1067,15 @@ class JobWorkflowRequest[ItemT](BaseModel):
         default=None,
         ge=0,
         description=(
-            "Zero-based round this job names for its stored records, known only"
-            " for a YAML workflow. Omitted, the job stores at round 0 and a keyed"
-            " row draws with no round. Set, the records are stored at `round + 1`"
-            " and a keyed row draws at `round + 1`, which is where a"
-            " template-driven dynamic round of that index stores and seeds; an"
-            " API- or proposer-driven dynamic round stores one round above its"
-            " seed, so `round` matches such a round's seed or its address, not"
-            " both. A native or n8n payload keeps no round here, so its records"
-            " move but its seeds do not. A dynamic workflow refuses it."
+            "Zero-based round this job names for its stored records. Omitted,"
+            " the job stores at round 0 and a keyed row draws with no round. Set,"
+            " the records are stored at `round + 1` and, for a YAML workflow, a"
+            " keyed row draws at `round + 1`, which is where a template-driven"
+            " dynamic round of that index stores and seeds; an API- or"
+            " proposer-driven dynamic round stores one round above its seed, so"
+            " `round` matches such a round's seed or its address, not both. A"
+            " native or n8n payload moves its records but not its seeds. A"
+            " dynamic workflow refuses it."
         ),
     )
 
@@ -3339,13 +3350,7 @@ async def preview_job(
             )
         if is_dynamic:
             if preview_request.round is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=(
-                        f"dynamic workflow '{entry.name or idx}' sets round; a dynamic"
-                        " run names its records by its chain round"
-                    ),
-                )
+                _refuse_dynamic_round(entry.name, idx)
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             if dynamic_spec.driver.api is not None:
                 raise HTTPException(
@@ -3726,13 +3731,7 @@ async def submit_job(
             )
         if is_dynamic:
             if submit_request.round is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=(
-                        f"dynamic workflow '{entry.name or idx}' sets round; a dynamic"
-                        " run names its records by its chain round"
-                    ),
-                )
+                _refuse_dynamic_round(entry.name, idx)
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             store_records = store_records or dynamic_spec.store
             reuse_records = reuse_records or dynamic_spec.reuse

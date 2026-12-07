@@ -196,10 +196,8 @@ async def test_select_batch_partitions_by_principal_id() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reuse_jobs_at_different_rounds_take_different_partitions() -> None:
-    """A batch plans reuse at one round, so two reusing jobs naming different
-    rounds must not share a partition — else the planner answers neither and
-    both silently run in full."""
+async def test_reuse_jobs_at_different_rounds_take_different_batches() -> None:
+    """Two reusing jobs at different rounds land in separate batches."""
     manager = PriorityJobManager(
         optimizer=MagicMock(spec=BaseOptimizer),
         quantums=_priority_quantums(8),
@@ -211,9 +209,14 @@ async def test_reuse_jobs_at_different_rounds_take_different_partitions() -> Non
     await manager.enqueue(
         _build_job("req-b", "graph-b", store=True, reuse=True, record_round=1)
     )
-    at_zero = manager._partition_of(_item_by_request_id(manager, "req-a"))
-    at_one = manager._partition_of(_item_by_request_id(manager, "req-b"))
-    assert at_zero != at_one
+
+    first = await manager.select_batch(2)
+    second = await manager.select_batch(2)
+    assert first is not None and second is not None
+    assert {item.workflow_id for item in first.workflows}.isdisjoint(
+        {item.workflow_id for item in second.workflows}
+    )
+    assert len(first.workflows) == 1 and len(second.workflows) == 1
 
 
 @pytest.mark.asyncio
@@ -1530,12 +1533,11 @@ async def test_capacity_aware_lever_changes_partition_key_shape() -> None:
     on_key = on_manager._partition_of(on_item)
     off_key = off_manager._partition_of(off_item)
 
-    # The on-mode key carries requires_gpu (8 elements); the off-mode key does not (7
-    # elements), so the two keys differ in shape.
-    assert len(on_key) == 8
-    assert len(off_key) == 7
-    assert on_key[:7] == off_key[:7]
-    assert on_key != off_key
+    # The on-mode key carries the GPU class; the off-mode key leaves it None, so
+    # the two keys differ.
+    assert on_key.requires_gpu is not None
+    assert off_key.requires_gpu is None
+    assert on_key._replace(requires_gpu=None) == off_key
 
 
 # Fixed scenario: one partition, six candidates across three users with

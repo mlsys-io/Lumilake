@@ -1834,9 +1834,9 @@ outputs: [{name: out, ref: Answer}]"""
 async def test_static_round_reaches_address_and_seed(
     app: FastAPI, job_routes: Any
 ) -> None:
-    """No round stores at 0 and seeds as before; round r stores and seeds at r + 1."""
+    """No round stores at 0 and draws none; round r stores and draws at r + 1."""
     server = job_routes._fake_runtime_server
-    for extra, address in (({}, 0), ({"round": 3}, 4)):
+    for extra, address, drawn in (({}, 0, None), ({"round": 3}, 4, 4)):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
@@ -1852,4 +1852,4 @@ async def test_static_round_reaches_address_and_seed(
             o for o in graph.values() if o.get("fn_name") == keyed_seed.SEED_FN_NAME
         )
         assert server.configs[-1].semantic_round == address
-        assert f"_ROUND: Any = {address if address else None}" in seed["_code"]
+        assert f"_ROUND: Any = {drawn}" in seed["_code"]
