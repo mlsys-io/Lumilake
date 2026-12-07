@@ -1796,3 +1796,23 @@ async def test_reuse_flag_requires_store_and_reaches_the_job(
     assert (record.store, record.reuse) == (True, True)
     assert all(job_routes.jobs[child].reuse for child in record.child_job_ids)
     assert refused.status_code == 422 and "reuse" in refused.text
+
+
+@pytest.mark.anyio
+async def test_a_dynamic_submission_refuses_a_named_round(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """A dynamic run names its records by its chain round, so a submission that
+    also names ``round`` is refused rather than silently ignored."""
+    body = _submit_body(_VALID_DYNAMIC_YAML)
+    body["round"] = 2
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 422
+    assert "round" in resp.text

@@ -928,15 +928,6 @@ class JobWorkflowItemFields(BaseModel):
         ),
     )
     name: str | None = Field(default=None, description="Optional workflow name.")
-    round: int = Field(
-        default=0,
-        ge=0,
-        description=(
-            "Zero-based round this entry's stored records are addressed at."
-            " Defaults to 0; ignored by a dynamic workflow, whose chain round"
-            " names its records."
-        ),
-    )
 
     @model_validator(mode="before")
     @classmethod
@@ -1060,6 +1051,17 @@ class JobWorkflowRequest[ItemT](BaseModel):
     lumid_job: LumidJobBinding | None = Field(
         default=None,
         description="Run this submission as a lum.id/data job (see LumidJobBinding).",
+    )
+    round: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Zero-based round this job names for its stored records. Omitted,"
+            " the job stores at round 0 and its keyed rows draw as a job that"
+            " names no round always has. Set, the records are stored and the"
+            " keyed rows drawn at `round + 1`, the same round a dynamic chain's"
+            " round of that index uses. A dynamic workflow refuses it."
+        ),
     )
 
 
@@ -2916,7 +2918,7 @@ async def _run_job(
     suppress_hooks: bool = False,
     chain_id: str | None = None,
     chain_round: int = 0,
-    record_round: int = 0,
+    record_round: int | None = None,
     store: bool = False,
     reuse: bool = False,
 ) -> None:
@@ -3693,9 +3695,7 @@ async def submit_job(
     dynamic_spec: DynamicSpec | None = None
     store_records = False
     reuse_records = False
-    record_rounds: set[int] = set()
     for idx, entry in enumerate(entries):
-        record_rounds.add(entry.round)
         dynamic_output_location: dict[str, Any] | None = None
         workflow_payload = _decode_workflow_body(entry.workflow, workflow_format, idx)
         is_dynamic = (
@@ -3709,7 +3709,7 @@ async def submit_job(
                 detail="dynamic workflow requires exactly one entry per submission",
             )
         if is_dynamic:
-            if entry.round != 0:
+            if submit_request.round is not None:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=(
@@ -3814,10 +3814,15 @@ async def submit_job(
                     graph_specs=graph_specs,
                     idx=idx,
                     parser_scope=name,
-                    # A static job's keyed seeds draw at its named round + 1,
-                    # the one-based round a dynamic subgraph seeds at; a
-                    # dynamic entry's graph is native and ignores it.
-                    round_number=None if is_dynamic else entry.round + 1,
+                    # A static job that names a round draws its keyed seeds at
+                    # round + 1, the round a dynamic subgraph seeds at; a job
+                    # that names none parses as it always has. A dynamic entry's
+                    # graph is native and ignores it.
+                    round_number=(
+                        None
+                        if is_dynamic or submit_request.round is None
+                        else submit_request.round + 1
+                    ),
                 )
                 slice_start += slice_length
 
@@ -3862,15 +3867,7 @@ async def submit_job(
 
     if is_dynamic and dynamic_spec is not None:
         _validate_dynamic_submission(resolved_inputs)
-    if len(record_rounds) > 1:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                "one job stores its records at one round; entries name"
-                f" rounds {sorted(record_rounds)}"
-            ),
-        )
-    record_round = record_rounds.pop() if record_rounds else 0
+    record_round = submit_request.round
 
     record = JobRecord(
         job_id=job_id,
