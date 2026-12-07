@@ -6,7 +6,7 @@ graph, and its readers carry the stored values in their column-plan entries.
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -19,6 +19,7 @@ from lumilake_server.data_specs import (
     DataFrame,
     ListData,
     NodeRead,
+    PlanKind,
     PlanRole,
     PythonData,
     PythonMode,
@@ -81,7 +82,7 @@ reaches this rule."""
 def _served_entry(values: list[Any]) -> ColumnPlanEntry:
     """The slot list a partial run reads back: one entry, its own literal, so no
     plan entry clones a stage reference into a data column."""
-    return ColumnPlanEntry(kind="literal", role=PlanRole.SERVED, values=values)
+    return ColumnPlanEntry(kind=PlanKind.LITERAL, role=PlanRole.SERVED, values=values)
 
 
 def _partially_servable(plan: RecordPlan) -> bool:
@@ -935,7 +936,8 @@ def _rewritten(
         return op
     spec = op.data_spec
     if isinstance(spec, PythonData) and spec.plan:
-        return replace(op, data_spec=_rewritten_plan(op, spec, plan, runtime_graph))
+        rewritten = _rewritten_plan(op, spec, plan, runtime_graph)
+        return op.model_copy(update={"data_spec": rewritten})
     raise ValueError(f"op '{op.node_id}' cannot read a served record")
 
 
@@ -974,8 +976,10 @@ def _rewritten_slots(
         raise ValueError(f"op '{op.node_id}' cannot rewrite a partial run")
     rewritten = _rewritten_plan(op, spec, plan, runtime_graph)
     slots = _partial_slots(partial)
-    return replace(
-        op, data_spec=rewritten.model_copy(update={"plan": [*rewritten.plan, slots]})
+    return op.model_copy(
+        update={
+            "data_spec": rewritten.model_copy(update={"plan": [*rewritten.plan, slots]})
+        }
     )
 
 
@@ -1001,7 +1005,7 @@ def _narrowed_model(op: RuntimeOp, partial: PartialRecords) -> RuntimeOp:
     run computes. A node reference keeps its whole list, and a pass-through step
     narrows the producer instead."""
     spec = cut_rows(data_spec_dict(op), partial.missed)
-    return replace(op, data_spec=parse_data_spec(op.task_type, spec))
+    return op.model_copy(update={"data_spec": parse_data_spec(op.task_type, spec)})
 
 
 def _list_refs(value: Any) -> list[Mapping[str, Any]] | None:
@@ -1376,12 +1380,13 @@ def _point_readers_at(nodes: dict[str, RuntimeOp], node_id: str, merge: str) -> 
             continue
         spec = data_spec_dict(reader)
         _rename_refs(spec, node_id, merge)
-        nodes[reader_id] = replace(
-            reader,
-            data_spec=parse_data_spec(reader.task_type, spec),
-            dependencies=tuple(
-                merge if node == node_id else node for node in reader.dependencies
-            ),
+        nodes[reader_id] = reader.model_copy(
+            update={
+                "data_spec": parse_data_spec(reader.task_type, spec),
+                "dependencies": tuple(
+                    merge if node == node_id else node for node in reader.dependencies
+                ),
+            }
         )
 
 
@@ -1396,8 +1401,8 @@ def _merge_op(merge: str, node_id: str, partial: PartialRecords) -> RuntimeOp:
         PythonData(
             mode=PythonMode.MERGE,
             plan=[
-                ColumnPlanEntry(kind="literal", values=slots),
-                ColumnPlanEntry(kind="stage", node=node_id, flatten=True),
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=slots),
+                ColumnPlanEntry(kind=PlanKind.STAGE, node=node_id, flatten=True),
             ],
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
         ),
@@ -1418,8 +1423,8 @@ def _pass_op(
         PythonData(
             mode=PythonMode.PASS_THROUGH,
             plan=[
-                ColumnPlanEntry(kind="literal", values=rows),
-                ColumnPlanEntry(kind="literal", values=list(positions)),
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=rows),
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(positions)),
             ],
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
         ),
@@ -1502,12 +1507,13 @@ def _reference(source: str, step_id: str, op: RuntimeOp) -> RuntimeOp:
     as they did."""
     spec = data_spec_dict(op)
     _rename_refs(spec, source, step_id)
-    return replace(
-        op,
-        data_spec=parse_data_spec(op.task_type, spec),
-        dependencies=tuple(
-            step_id if node == source else node for node in op.dependencies
-        ),
+    return op.model_copy(
+        update={
+            "data_spec": parse_data_spec(op.task_type, spec),
+            "dependencies": tuple(
+                step_id if node == source else node for node in op.dependencies
+            ),
+        }
     )
 
 

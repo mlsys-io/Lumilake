@@ -26,7 +26,7 @@ def build_server_image_purge_plan(project_root: Path, image_tag: str) -> PurgePl
     image_ref = server_image_ref(image_tag)
     try:
         exists = docker_client.image_exists(image_ref)
-    except Exception as exc:  # noqa: BLE001 - docker-py exposes several failures
+    except Exception as exc:
         raise DeployError(f"Failed to inspect image {image_ref}: {exc}") from exc
     return PurgePlan(image_ref=image_ref, exists=exists)
 

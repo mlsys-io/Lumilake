@@ -4,7 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from lumilake_server.common import Message
+from lumilake_server.data_specs import Message
 
 
 @dataclass(slots=True)

@@ -7,14 +7,14 @@ the parent has to read the result queue while the child runs.
 from typing import Any, cast
 
 import pytest
-from support.optimizer_bulk_schedule_plugin import OPTIMIZER_TYPE, PAYLOAD_BYTES
-from support.runtime_server import RecordingRuntimeManager
 
 from lumilake import envs
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from tests.support.data_specs import runtime_op
+from tests.support.optimizer_bulk_schedule_plugin import OPTIMIZER_TYPE, PAYLOAD_BYTES
+from tests.support.runtime_server import RecordingRuntimeManager
 
-_BULK_PLUGIN = "support.optimizer_bulk_schedule_plugin"
+_BULK_PLUGIN = "tests.support.optimizer_bulk_schedule_plugin"
 
 
 @pytest.mark.asyncio

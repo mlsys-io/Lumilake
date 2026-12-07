@@ -6,10 +6,10 @@ from typing import Any
 import pytest
 
 from lumilake import envs
-from lumilake_server.records import JobRecord
+from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as jobs_routes
 from lumilake_server.runtime.server import LumilakeServerConfig
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils import job_storage as job_storage_module
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
@@ -18,11 +18,11 @@ def _seed(storage: InMemoryJobStorage, job_id: str, status: str) -> None:
     storage.save(
         JobRecord(
             job_id=job_id,
-            status=status,  # type: ignore[arg-type]
+            status=JobStatus(status),
             submitted_at="2026-05-25T00:00:00+00:00",
             inputs={},
             output_location={
-                "graph": S3Location(type="s3", prefix=f"{job_id}/out.txt")
+                "graph": S3Location(type=LocationType.S3, prefix=f"{job_id}/out.txt")
             },
         )
     )
@@ -67,11 +67,11 @@ async def test_recover_in_flight_jobs_skips_in_memory_active_records(
     monkeypatch.setattr(job_storage_module, "_job_storage", storage)
     in_memory = JobRecord(
         job_id="still-running",
-        status="running",
+        status=JobStatus.RUNNING,
         submitted_at="2026-05-25T00:00:00+00:00",
         inputs={},
         output_location={
-            "graph": S3Location(type="s3", prefix="still-running/out.txt")
+            "graph": S3Location(type=LocationType.S3, prefix="still-running/out.txt")
         },
     )
     monkeypatch.setattr(jobs_routes, "jobs", {"still-running": in_memory})
@@ -197,8 +197,8 @@ async def test_startup_recovery_failure_schedules_background_retry(
     monkeypatch.setattr(
         main_module.jobs, "recover_in_flight_jobs_until_done", _noop_until_done
     )
-    monkeypatch.setattr(main_module, "_load_plugins", _noop_load_plugins)
-    monkeypatch.setattr(main_module, "reconcile_registrars", _noop_reconcile)
+    monkeypatch.setattr(main_module, "_load_plugins", _noop)
+    monkeypatch.setattr(main_module, "reconcile_registrars", _noop)
     monkeypatch.setattr(
         main_module.LumilakeServer, "serve_instance", _noop_serve_instance
     )
@@ -224,11 +224,7 @@ async def _noop_until_done(submitted_before: dt.datetime, **kwargs: Any) -> bool
     return True
 
 
-async def _noop_load_plugins(stack: Any, logger: Any) -> None:
-    return None
-
-
-async def _noop_reconcile(logger: Any) -> None:
+async def _noop(*args: Any, **kwargs: Any) -> None:
     return None
 
 

@@ -4,18 +4,22 @@ from typing import Any
 
 from lumilake import envs
 from lumilake.log import Logger, LogLevel, init_child_logger
+from lumilake_server import paths
 from lumilake_server.common import project_input_keys
 from lumilake_server.data_specs import (
     Column,
     ColumnTable,
     DataFrame,
     DataSpecModel,
+    ExpandOnEmpty,
     GraphTemplate,
     GraphTemplateData,
     ListData,
     NodeColumn,
     NodeRead,
+    PlanKind,
     PythonData,
+    PythonMode,
     RetrievalData,
     S3ProfileData,
     SqlProfileData,
@@ -28,7 +32,11 @@ from lumilake_server.ops import (
     Op,
     ParseOp,
 )
-from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY, failure_of
+from lumilake_server.runtime.lambda_task_helpers import (
+    FAIL_KEY,
+    ParseOnFail,
+    failure_of,
+)
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
@@ -55,21 +63,28 @@ def _carries_markers(
     op: Op, inputs_dict: dict[str, list[str]], cache: dict[str, bool]
 ) -> bool:
     """Whether an op's output can hold a failed-record marker."""
-    if op.id in cache:
-        return cache[op.id]
-    if isinstance(op, ParseOp) and op.emits_markers:
-        carries = True
-    elif isinstance(op, LambdaOp) and op.mode == "expand" and op.on_empty == "fail":
-        # Such an expand is a marker source whatever it reads.
-        carries = True
-    elif isinstance(op, InputOp):
-        carries = any(_holds_marker(value) for value in inputs_dict.get(op.name, []))
-    elif isinstance(op, LambdaOp) and op.clears_markers:
-        carries = False
-    else:
-        carries = any(_carries_markers(inp, inputs_dict, cache) for inp in op.inputs)
-    cache[op.id] = carries
-    return carries
+    if op.id not in cache:
+        if isinstance(op, ParseOp) and op.spec.on_fail is ParseOnFail.MARKER:
+            cache[op.id] = True
+        elif (
+            isinstance(op, LambdaOp)
+            and op.spec.mode is PythonMode.EXPAND
+            and op.spec.on_empty is ExpandOnEmpty.FAIL
+        ):
+            # An expand that fails an empty parent is a marker source whatever it reads;
+            # a drop-mode expand falls through and passes its parent's markers on.
+            cache[op.id] = True
+        elif isinstance(op, InputOp):
+            cache[op.id] = any(
+                _holds_marker(value) for value in inputs_dict.get(op.spec.name, [])
+            )
+        elif isinstance(op, LambdaOp) and op.spec.clears_markers:
+            cache[op.id] = False
+        else:
+            cache[op.id] = any(
+                _carries_markers(inp, inputs_dict, cache) for inp in op.inputs
+            )
+    return cache[op.id]
 
 
 def _default_output_destination() -> dict[str, Any]:
@@ -128,7 +143,7 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
                 yield from _iter_literal_item_refs(data.items)
     elif isinstance(spec, PythonData):
         for entry in spec.plan:
-            if entry.kind == "stage" and entry.node is not None:
+            if entry.kind is PlanKind.STAGE and entry.node is not None:
                 yield entry.node
 
 
@@ -299,7 +314,7 @@ class _RuntimeGraphBuilderBase:
         node_ref = column.node
         path = column.path or ""
         if isinstance(upstream, InputOp):
-            values = inputs_dict.get(upstream.name)
+            values = inputs_dict.get(upstream.spec.name)
             if values is None:
                 raise ValueError(
                     f"Column '{label}' of consumer '{consumer_id}' references"
@@ -328,7 +343,7 @@ class _RuntimeGraphBuilderBase:
                     f" '{node_ref}' with drill path {column.path!r}; a DataOp-derived"
                     " column carries the op's values whole, so it takes no path."
                 )
-            return Column(label=label, data=ListData(items=upstream.data.copy()))
+            return Column(label=label, data=ListData(items=upstream.spec.data.copy()))
         if upstream is not None:
             path = self._op_output(upstream).read(
                 path, f"Column '{label}' of consumer '{consumer_id}'"
@@ -350,14 +365,15 @@ class _RuntimeGraphBuilderBase:
     ) -> list[str]:
         """Project a field path out of literal input values (JSON object
         strings) server-side, so an InputOp field ref binds a literal list."""
-        if path != "items.output" and not path.startswith("items.output."):
+        dotted = paths.DotPath(path)
+        if not dotted.is_relative_to(paths.WHOLE_OUTPUT):
             raise ValueError(
                 f"InputOp '{input_name}' field path must start with"
-                f" 'items.output', got '{path}'"
+                f" '{paths.WHOLE_OUTPUT}', got '{path}'"
             )
-        if path == "items.output":
+        if dotted == paths.WHOLE_OUTPUT:
             return list(values)
-        keys = path[len("items.output.") :].split(".")
+        keys = [str(part) for part in dotted.relative_to(paths.WHOLE_OUTPUT).parts]
         projected = project_input_keys(values, keys, path, input_name)
         return [
             value if isinstance(value, str) else json.dumps(value)
@@ -424,16 +440,15 @@ class _RuntimeGraphBuilderBase:
         upstream: Op | None,
     ) -> None:
         """Refuse a model-op column that reads a marker source."""
-        if upstream is None or not _carries_markers(
+        if upstream is not None and _carries_markers(
             upstream, self._inputs_dict, self._marker_cache
         ):
-            return
-        raise ValueError(
-            f"Column '{label}' of model op '{consumer_id}' reads '{upstream.id}', which"
-            " carries failed-record markers; a model op would render a marker as an"
-            " ordinary value. Read a router's rule or default branch, so failed records"
-            " never reach the model."
-        )
+            raise ValueError(
+                f"Column '{label}' of model op '{consumer_id}' reads '{upstream.id}',"
+                " which carries failed-record markers; a model op would render a"
+                " marker as an ordinary value. Read a router's rule or default branch,"
+                " so failed records never reach the model."
+            )
 
     def _op_output(self, op: Op) -> OpOutput:
         """How a consumer reads the op's values."""

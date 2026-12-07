@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any
 
+from lumilake_server.data_specs import NodeRead
+
 from . import references
 from .constants import (
     QUERY_EXPR_PATTERN,
@@ -90,12 +92,12 @@ def encode_ref_token(node_id: str, path: str) -> str:
     return f"{REF_TOKEN_PREFIX}{node_id}:{path}"
 
 
-def decode_ref_token(token: str) -> tuple[str, str]:
+def decode_ref_token(token: str) -> NodeRead:
     payload = token[len(REF_TOKEN_PREFIX) :]
     node_id, _, path = payload.partition(":")
     if not node_id or not path:
         raise ValueError(f"Invalid reference token: {token}")
-    return node_id, path
+    return NodeRead(node=node_id, path=path)
 
 
 def resolve_value(value: Any, op_ids: dict[str, str]) -> Any:
@@ -221,10 +223,10 @@ def build_execute_query_template_and_params(
             raise ValueError("n8n postgres executeQuery contains empty expression")
         resolved = resolve_value(expr, op_ids)
         if isinstance(resolved, str) and resolved.startswith(REF_TOKEN_PREFIX):
-            node_id, path = decode_ref_token(resolved)
-            label = next_sql_label(f"ref_{node_id}", seen_labels)
-            add_param(label, {"node": node_id, "path": path})
-            dependencies.append(node_id)
+            read = decode_ref_token(resolved)
+            label = next_sql_label(f"ref_{read.node}", seen_labels)
+            add_param(label, read.model_dump())
+            dependencies.append(read.node)
             return f"{{{label}}}"
         if isinstance(resolved, str) and is_op_id(resolved):
             label = next_sql_label(f"ref_{resolved}", seen_labels)
@@ -234,15 +236,11 @@ def build_execute_query_template_and_params(
                     label, {"data": {"type": "list", "items": inputs[input_name]}}
                 )
             else:
-                add_param(
-                    label,
-                    {
-                        "node": resolved,
-                        "path": references.items_path(
-                            op_type_by_id.get(resolved), None
-                        ),
-                    },
+                read = NodeRead(
+                    node=resolved,
+                    path=references.items_path(op_type_by_id.get(resolved), None),
                 )
+                add_param(label, read.model_dump())
                 dependencies.append(resolved)
             return f"{{{label}}}"
         return sql_literal(resolved)

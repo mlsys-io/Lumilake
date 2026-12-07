@@ -5,12 +5,12 @@ from typing import Any
 
 from lumilake_server.data_specs import (
     ColumnTable,
+    KeySeed,
     NodeColumn,
     build_column_table,
 )
-from lumilake_server.ops.seed_spec import KeySeed
 from lumilake_server.parser.common import make_id
-from lumilake_server.parser.keyed_seed import read_seed_spec
+from lumilake_server.parser.keyed_seed import CHAT_OP, read_seed_spec
 
 from .common import (
     EmitContext,
@@ -262,11 +262,13 @@ def _queue_inline_message_op(
     """Queue the implicit MessageOp an inline-messages LLM depends on."""
     entry = ctx.entry
     user_id_to_internal = ctx.user_id_to_internal
-    msg_entry = OpEntry(
-        id=entry.id,
-        op="MessageOp",
-        inputs=[],
-        fields={"messages": prepared_messages},
+    msg_entry = OpEntry.model_validate(
+        {
+            "id": entry.id,
+            "op": "MessageOp",
+            "inputs": [],
+            "messages": prepared_messages,
+        }
     )
     msg_internal_id = make_id(ctx.scope, "message", entry.id)
     # `_inputs` on a MessageOp mirrors n8n: only ops whose ids appear in
@@ -327,11 +329,11 @@ def _emit_rowwise_seed(op_dict: dict[str, Any], ctx: EmitContext) -> None:
     field = entry.fields.get("rowwise_seed")
     if field is None:
         return
-    spec = read_seed_spec(entry.id, "LLMChatOp", "rowwise_seed", field)
+    spec = read_seed_spec(entry.id, CHAT_OP, "rowwise_seed", field)
     if isinstance(spec, KeySeed):
-        emit_keyed_seed(op_dict, ctx, spec, "rowwise_seed", "LLMChatOp")
+        emit_keyed_seed(op_dict, ctx, spec, "rowwise_seed", CHAT_OP)
         return
-    node_id = seed_input_id(entry.id, spec.node, ctx, "LLMChatOp")
+    node_id = seed_input_id(entry.id, spec.node, ctx, CHAT_OP)
     op_dict["rowwise_seed"] = {"node": node_id, "path": spec.path}
     if node_id not in op_dict["_inputs"]:
         op_dict["_inputs"].append(node_id)

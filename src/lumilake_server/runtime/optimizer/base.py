@@ -3,7 +3,6 @@
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import Any
 
 from lumilake.log import Logger, LogLevel, init_child_logger
@@ -261,24 +260,25 @@ def _dedupe_runtime_graph(
             continue
         op = graph.nodes[canonical]
         remapped_deps = [mapping.get(dep, dep) for dep in op.dependencies]
-        new_nodes[canonical] = replace(
-            op,
-            node_id=canonical,
-            data_spec=remap_model(op.data_spec, mapping),
-            model_spec=remap_node_dict(op.model_spec, mapping),
-            inference_spec=remap_node_dict(op.inference_spec, mapping),
-            api_spec=remap_node_dict(op.api_spec, mapping),
-            dependencies=tuple(_dedupe_ordered(remapped_deps)),
-            output_spec=(
-                remap_node_dict(op.output_spec, mapping)
-                if op.output_spec is not None
-                else None
-            ),
-            condition=(
-                remap_node_dict(op.condition, mapping)
-                if op.condition is not None
-                else None
-            ),
+        new_nodes[canonical] = op.model_copy(
+            update=dict(
+                node_id=canonical,
+                data_spec=remap_model(op.data_spec, mapping),
+                model_spec=remap_node_dict(op.model_spec, mapping),
+                inference_spec=remap_node_dict(op.inference_spec, mapping),
+                api_spec=remap_node_dict(op.api_spec, mapping),
+                dependencies=tuple(_dedupe_ordered(remapped_deps)),
+                output_spec=(
+                    remap_node_dict(op.output_spec, mapping)
+                    if op.output_spec is not None
+                    else None
+                ),
+                condition=(
+                    remap_node_dict(op.condition, mapping)
+                    if op.condition is not None
+                    else None
+                ),
+            )
         )
         new_order.append(canonical)
 

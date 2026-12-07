@@ -1,64 +1,31 @@
 """``JoinOp``: merge keyed row columns and 1:1 outputs onto the rows they came from."""
 
 import re
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
-    StrictBool,
     StrictStr,
     field_validator,
     model_validator,
 )
 
-from lumilake_server.data_specs import JoinCardinality, JoinHow
+from lumilake_server.data_specs import JoinCardinality, JoinFields
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
 JOIN_OP = "JoinOp"
 
 _FIELD_RE = re.compile(r"^\w+$")
-_PATH_RE = re.compile(r"^\w+(\.\w+)*$")
 
 
-class JoinSpec(BaseModel):
+class JoinSpec(JoinFields):
     """The YAML `JoinOp` entry fields, built by every source of the op."""
 
     model_config = ConfigDict(extra="ignore")
 
-    by: list[StrictStr]
-    row_key: list[StrictStr] | None = None
-    how: JoinHow = JoinHow.LEFT
-    require_match: StrictBool = False
-    cardinality: JoinCardinality = JoinCardinality.ONE_TO_ONE
     attach: dict[StrictStr, StrictStr] = Field(default_factory=dict)
-    on_missing: Literal["null_fill", "fail_row"] = "null_fill"
-
-    @model_validator(mode="before")
-    @classmethod
-    def _dotted_paths(cls, data: Any) -> Any:
-        """Take each key as its paths: one dotted field name, or several."""
-        if not isinstance(data, dict):
-            return data
-        paths_by_field = data.copy()
-        for field in ("by", "row_key"):
-            value = data.get(field)
-            if value is None and field == "row_key":
-                continue
-            paths = [value] if isinstance(value, str) else value
-            if not isinstance(paths, list) or not paths:
-                raise ValueError(
-                    f"requires '{field}', a dotted field name or a list of them"
-                )
-            for path in paths:
-                if not isinstance(path, str) or not _PATH_RE.match(path):
-                    raise ValueError(
-                        f"{field} must be dotted field names, got {path!r}"
-                    )
-            paths_by_field[field] = paths
-        return paths_by_field
 
     @field_validator("attach")
     @classmethod
@@ -149,31 +116,6 @@ class JoinOp(Op):
             raise ValueError("JoinOp needs a row column besides its attach targets")
 
     @property
-    def by(self) -> list[str]:
-        return self.spec.by
-
-    @property
-    def row_key(self) -> list[str] | None:
-        """The record key of the first input's rows, when several share a key."""
-        return self.spec.row_key
-
-    @property
-    def how(self) -> JoinHow:
-        return self.spec.how
-
-    @property
-    def require_match(self) -> bool:
-        return self.spec.require_match
-
-    @property
-    def cardinality(self) -> JoinCardinality:
-        return self.spec.cardinality
-
-    @property
-    def on_missing(self) -> Literal["null_fill", "fail_row"]:
-        return self.spec.on_missing
-
-    @property
     def columns(self) -> list[Op]:
         """The row columns, in declaration order."""
         return [self.inputs[index] for index in self.column_indices]
@@ -200,20 +142,13 @@ class JoinOp(Op):
         return True
 
     def _serialize(self) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "by": self.by,
+        return {
+            **self.spec.model_dump(exclude_none=True),
             "attach": {
                 field: self.inputs[index].id
                 for field, index in self.attach_indices.items()
             },
-            "how": self.how,
-            "require_match": self.require_match,
-            "cardinality": self.cardinality,
-            "on_missing": self.on_missing,
         }
-        if self.row_key is not None:
-            data["row_key"] = self.row_key
-        return data
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:

@@ -13,7 +13,9 @@ Scope (optional): deploy, server, cli, runtime, docker, ...
 
 ## Purpose
 
-<!-- What does this PR do? Reference related issues with "Fixes #123" or "Relates to #123". -->
+<!-- Required: the existing issue, with a short snippet that shows it (a workflow, a call, or the error it gives). Reference related issues with "Fixes #123" or "Relates to #123". -->
+
+<!-- Required: how this PR addresses the issue, starting "This PR ...". -->
 
 ## Changes
 
@@ -42,9 +44,7 @@ Scope (optional): deploy, server, cli, runtime, docker, ...
 <summary>Pre-submission Checklist</summary>
 
 - [ ] I have read `CONTRIBUTING.md`.
-- [ ] I have run `uv run pre-commit run --all-files` and fixed any issues.
 - [ ] I have added or updated tests covering my changes (if applicable).
-- [ ] I have verified that `uv run pytest tests/` passes locally.
 - [ ] If I changed the SDK or CLI, I have verified the affected interface works locally.
 - [ ] If this is a breaking change, I have prefixed the PR title with `[BREAKING]` and described migration steps above.
 - [ ] I have updated documentation or config examples if user-facing behavior changed.

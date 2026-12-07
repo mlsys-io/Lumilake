@@ -1,44 +1,52 @@
 """Deriving a per-row seed from a row key, through a generated row LambdaOp."""
 
-import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
-
-from lumilake_server.common import GenerationConfig
-from lumilake_server.ops.llm_ops import RowwiseSeed, check_rowwise_seed
-from lumilake_server.ops.seed_spec import (
-    PAIRINGS,
-    ColumnSeed,
-    KeySeed,
-    Pairing,
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    TypeAdapter,
+    ValidationError,
 )
-from lumilake_server.ops.spec_validation import validate_fields
-from lumilake_server.ops.util_ops import UNDECODED_COLUMN_KEY
+
+from lumilake_server import paths
+from lumilake_server.common import GenerationConfig
+from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode
+from lumilake_server.ops.llm_ops import check_rowwise_seed
+from lumilake_server.ops.spec_validation import validate_fields, validate_union
+from lumilake_server.ops.util_ops import SEED_STEP_KEY, UNDECODED_COLUMN_KEY
 from lumilake_server.parser.common import make_id
+from lumilake_server.runtime.scripts.render import program, render
+from lumilake_server.runtime.scripts.seed_helpers import seed_prf
 
 SEED_SUFFIX = "__seed"
 SEED_FN_NAME = "seed_for_row"
 SAMPLE_SUFFIX = "__sample"
 SAMPLE_FN_NAME = "samples_for_row"
 SAMPLE_SEED_LABEL = "__seed"
-_OUTPUT = "output"
 SEED_MODULUS = 2**31
+
+LAMBDA_OP = "LambdaOp"
+CHAT_OP = "LLMChatOp"
+SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
+"""The op kinds a key form fits, and the field each carries it in."""
+DATA_OP = "DataOp"
+INPUT_OP = "InputOp"
+
+_SEED_FORM: TypeAdapter[NodeRead | KeySeed] = TypeAdapter(NodeRead | KeySeed)
+"""A seed in either form: a column read, or a key that derives it per row."""
 
 
 def keyed_seed(
     job_seed: int, template_id: str, round_number: int | None, key: Any
 ) -> int:
     """The seed the generated row function draws for one ``(op, round, key)``."""
-    payload = json.dumps(
-        [job_seed, template_id, round_number, key],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % SEED_MODULUS
+    return seed_prf(job_seed, template_id, round_number, key, SEED_MODULUS)
 
 
 def read_key_seed(op_id: str, op_kind: str, field: str, entry: Any) -> KeySeed:
@@ -48,11 +56,9 @@ def read_key_seed(op_id: str, op_kind: str, field: str, entry: Any) -> KeySeed:
 
 def read_seed_spec(
     op_id: str, op_kind: str, field: str, entry: Any
-) -> ColumnSeed | KeySeed:
+) -> NodeRead | KeySeed:
     """One op entry's seed in either form, naming the op and field in the error."""
-    if isinstance(entry, dict) and "key" in entry:
-        return read_key_seed(op_id, op_kind, field, entry)
-    return validate_fields(ColumnSeed, entry, f"{op_kind} '{op_id}' {field}")
+    return validate_union(_SEED_FORM, entry, f"{op_kind} '{op_id}' {field}")
 
 
 class NodeColumn(BaseModel):
@@ -95,130 +101,20 @@ def read_sample_columns(op_id: str, columns: Any) -> list[NodeColumn]:
     return validated
 
 
-_PRELUDE = """\
-import hashlib
-import json
-
-_SEEN = {{}}
-"""
-
-
-_HELPERS = """
-
-def _drill(cell, parts, missing):
-    value = cell
-    if isinstance(value, str):
-        try:
-            decoded = json.loads(value)
-        except ValueError:
-            decoded = value
-        if isinstance(decoded, (dict, list)):
-            value = decoded
-    for part in parts:
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        else:
-            raise ValueError(missing % (cell,))
-    return value
-
-
-def _cell(cell, parts, missing):
-    if not parts:
-        return cell
-    return _drill(cell, parts, missing)
-
-
-def _unique(value, duplicate):
-    identity = json.dumps(value, sort_keys=True, separators=(",", ":"))
-    seen = _SEEN.get(identity)
-    if seen is not None:
-        raise ValueError(duplicate % (seen, len(_SEEN)))
-    _SEEN[identity] = len(_SEEN)
-
-
-def _prf(job_seed, template_id, round_number, value, modulus):
-    payload = json.dumps(
-        [job_seed, template_id, round_number, value],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % modulus
-"""
-
-
-_SEED_FN = _PRELUDE + """\
-_PARTS = {parts!r}
-_MISSING = {missing!r}
-_NULL = {null!r}
-_DUPLICATE = {duplicate!r}
-_UNIQUE = {unique!r}
-_JOB_SEED = {job_seed!r}
-_TEMPLATE_ID = {template_id!r}
-_ROUND = {round_number!r}
-_MODULUS = {modulus}
-
-
-def {fn_name}(row):
-    value = _drill(row[0], _PARTS, _MISSING)
-    if value is None:
-        raise ValueError(_NULL % (row[0],))
-    if _UNIQUE:
-        _unique(value, _DUPLICATE)
-    return _prf(_JOB_SEED, _TEMPLATE_ID, _ROUND, value, _MODULUS)
-""" + _HELPERS
-
-
-_SAMPLE_FN = _PRELUDE + """\
-_COLUMNS = {columns!r}
-_KEY_SLOT = {key_slot}
-_KEY_PARTS = {key_parts!r}
-_KEY_MISSING = {key_missing!r}
-_KEY_NULL = {key_null!r}
-_SEED_LABEL = {seed_label!r}
-_SAMPLES = {samples}
-_JOB_SEED = {job_seed!r}
-_TEMPLATE_ID = {template_id!r}
-_ROUND = {round_number!r}
-_SHARED = {shared!r}
-_DUPLICATE = {duplicate!r}
-_MODULUS = {modulus}
-
-
-def {fn_name}(row):
-    key = _drill(row[_KEY_SLOT], _KEY_PARTS, _KEY_MISSING)
-    if key is None:
-        raise ValueError(_KEY_NULL % (row[_KEY_SLOT],))
-    if not _SHARED:
-        _unique(key, _DUPLICATE)
-    values = {{
-        label: _cell(row[slot], parts, missing)
-        for label, slot, parts, missing in _COLUMNS
-    }}
-    items = []
-    for sample in range(_SAMPLES):
-        value = values.copy()
-        value[_SEED_LABEL] = _prf(
-            _JOB_SEED, _TEMPLATE_ID, _ROUND, [key, sample], _MODULUS
-        )
-        items.append(value)
-    return items
-""" + _HELPERS
-
-
 def key_parts(path: str) -> list[str]:
     """The field names a key path drills below ``items``."""
     if not path:
         return []
-    if not path.startswith("items."):
+    dotted = paths.DotPath(path)
+    if not dotted.is_relative_to(paths.ITEMS):
         raise ValueError(f"key path must start with 'items.', got '{path}'")
-    parts = [part for part in path[len("items.") :].split(".") if part]
-    if parts[:1] == [_OUTPUT]:
+    parts = [str(part) for part in dotted.relative_to(paths.ITEMS).parts]
+    if parts[:1] == [paths.WHOLE_OUTPUT.name]:
         parts = parts[1:]
     return parts
 
 
-def key_cells(values: list[str], parts: list[str]) -> list[Any]:
+def key_cells(values: list[Any], parts: list[str]) -> list[Any]:
     """The key each row of a literal or forwarded key column carries."""
     return [_decode_cell(value, parts) for value in values]
 
@@ -241,9 +137,9 @@ def _decode_cell(value: Any, parts: list[str]) -> Any:
     return value
 
 
-def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: str) -> None:
+def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: Pairing) -> None:
     """Refuse a repeated key unless the form declares shared pairing."""
-    if pairing == "shared":
+    if pairing is Pairing.SHARED:
         return
     seen: dict[str, int] = {}
     for index, key in enumerate(keys):
@@ -258,6 +154,33 @@ def check_unique(op_id: str, op_kind: str, keys: list[Any], pairing: str) -> Non
                 " same key should draw the same seed"
             )
         seen[identity] = index
+
+
+def check_native_key_duplicates(
+    graph: dict[str, dict[str, Any]], inputs: dict[str, list[str]]
+) -> None:
+    """Refuse a repeated key over a native graph's whole input set, before slicing."""
+    native_ops = {op_id: NativeSeedOp.model_validate(op) for op_id, op in graph.items()}
+    producers: dict[str, list[Any]] = {}
+    for op_id, native in native_ops.items():
+        if native.op == INPUT_OP and native.name is not None:
+            producers[op_id] = inputs.get(native.name, [])
+        elif native.op == DATA_OP and native.data is not None:
+            producers[op_id] = native.data
+    for op_id, native in native_ops.items():
+        keyed = native.key_seed()
+        if keyed is None or native.op is None:
+            continue
+        _field, spec = keyed
+        values = producers.get(spec.key.node)
+        if values is None:
+            continue
+        check_unique(
+            op_id,
+            native.op,
+            key_cells(values, key_parts(spec.key.path)),
+            spec.pairing,
+        )
 
 
 def seed_op_id(chat_op_id: str, scope: str | None = None) -> str:
@@ -275,7 +198,6 @@ def sample_op_id(chat_op_id: str, scope: str | None = None) -> str:
 
 
 def seed_source(
-    fn_name: str,
     job_seed: int,
     template_id: str,
     round_number: int | None,
@@ -285,25 +207,31 @@ def seed_source(
 ) -> str:
     """The source of a keyed-seed row function, which returns one row's seed."""
     named = f"{op_kind} '{template_id}'"
-    columns = ".".join(parts) or "<the value itself>"
-    return _SEED_FN.format(
-        fn_name=fn_name,
-        parts=parts,
-        missing=_seed_message(
-            f"{named} has no row key in the value with path {columns}:"
-        ),
-        null=_seed_message(f"{named} has a null row key in {columns}:"),
-        duplicate=_duplicate_message(named),
-        unique=not shared,
-        job_seed=job_seed,
-        template_id=template_id,
-        round_number=round_number,
-        modulus=SEED_MODULUS,
+    columns = paths.DotPath(*parts).as_dotted() or "<the value itself>"
+    return render(
+        program("seed_task"),
+        {
+            "__PARTS__": parts,
+            "__MISSING__": _seed_message(
+                f"{named} has no row key in the value with path {columns}:"
+            ),
+            "__NULL__": _seed_message(f"{named} has a null row key in {columns}:"),
+            "__DUPLICATE__": _duplicate_message(named),
+            "__UNIQUE__": not shared,
+            "__JOB_SEED__": job_seed,
+            "__TEMPLATE_ID__": template_id,
+            "__ROUND__": round_number,
+            "__MODULUS__": SEED_MODULUS,
+        },
     )
 
 
 def _seed_message(message: str) -> str:
-    """One runtime message with its value placeholder appended."""
+    """One runtime message with its value placeholder appended.
+
+    The rendered source interpolates it with ``%``, so a literal ``%`` in the
+    message is escaped for that interpolation.
+    """
     return message.replace("%", "%%") + " %s"
 
 
@@ -316,31 +244,43 @@ def _duplicate_message(named: str) -> str:
     )
 
 
+@dataclass(frozen=True)
+class KeyTarget:
+    """Where a key form reads each row's key, how it pairs, and its samples."""
+
+    node: str
+    path: str
+    pairing: Pairing
+    samples: int
+
+
 def key_target(
     op_id: str,
     spec: KeySeed,
     op_kind: str,
     rowwise_template: str | None,
-    config: Any,
-) -> tuple[str, str, Pairing, int]:
-    """The ``(node, path)`` a key form reads, its pairing, and its samples per row."""
+    config: dict[str, Any] | str | None,
+) -> KeyTarget:
+    """The key form's column, pairing and samples per row, checked for this op."""
     column = spec.key
     samples = 1
-    if op_kind != "LambdaOp":
-        if not isinstance(config, dict):
+    if op_kind == CHAT_OP:
+        if config is None:
+            config = {}
+        elif not isinstance(config, dict):
             raise ValueError(f"{op_kind} '{op_id}' config must be a mapping")
         try:
             generation_config = GenerationConfig(**config)
         except TypeError as exc:
             raise ValueError(f"{op_kind} '{op_id}' config is not valid: {exc}") from exc
         check_rowwise_seed(
-            RowwiseSeed(column.node, column.path),
+            column,
             rowwise_template,
             generation_config,
             op_id,
         )
         samples = generation_config.n or 1
-    return column.node, column.path, spec.pairing, samples
+    return KeyTarget(column.node, column.path, spec.pairing, samples)
 
 
 def seed_op(
@@ -352,30 +292,29 @@ def seed_op(
     op_kind: str,
     template_id: str | None = None,
     scope: str | None = None,
-    pairing: Pairing = PAIRINGS[0],
+    pairing: Pairing = Pairing.UNIQUE,
 ) -> dict[str, Any]:
     """The row-mode ``LambdaOp`` that returns each row's seed from its key."""
     return {
         "_id": seed_op_id(op_id, scope),
-        "_op": "LambdaOp",
+        "_op": LAMBDA_OP,
         "_max_iter": None,
         "_inputs": [key_node],
         "fn_name": SEED_FN_NAME,
         "_code": seed_source(
-            SEED_FN_NAME,
             job_seed,
             op_id if template_id is None else template_id,
             round_number,
             key_parts(key_path),
             op_kind,
-            pairing == "shared",
+            pairing is Pairing.SHARED,
         ),
-        "mode": "row",
+        "mode": PythonMode.ROW,
+        SEED_STEP_KEY: True,
     }
 
 
 def sample_source(
-    fn_name: str,
     columns: list[tuple[str, int, list[str]]],
     key_slot: int,
     key_path: str,
@@ -388,25 +327,32 @@ def sample_source(
 ) -> str:
     """The source of a fan-out function: one row becomes one row per sample."""
     parts = key_parts(key_path)
-    key_at = ".".join(parts) or "<the value itself>"
-    return _SAMPLE_FN.format(
-        fn_name=fn_name,
-        columns=[
-            (label, slot, path, _seed_message(f"{where} has no value for {label!r}:"))
-            for label, slot, path in columns
-        ],
-        key_slot=key_slot,
-        key_parts=parts,
-        key_missing=_seed_message(f"{where} has no row key at {key_at}:"),
-        key_null=_seed_message(f"{where} has a null row key at {key_at}:"),
-        seed_label=SAMPLE_SEED_LABEL,
-        samples=samples,
-        job_seed=job_seed,
-        template_id=template_id,
-        round_number=round_number,
-        shared=shared,
-        duplicate=_duplicate_message(where),
-        modulus=SEED_MODULUS,
+    key_at = paths.DotPath(*parts).as_dotted() or "<the value itself>"
+    return render(
+        program("sample_task"),
+        {
+            "__COLUMNS__": [
+                (
+                    label,
+                    slot,
+                    path,
+                    _seed_message(f"{where} has no value for {label!r}:"),
+                )
+                for label, slot, path in columns
+            ],
+            "__KEY_SLOT__": key_slot,
+            "__KEY_PARTS__": parts,
+            "__KEY_MISSING__": _seed_message(f"{where} has no row key at {key_at}:"),
+            "__KEY_NULL__": _seed_message(f"{where} has a null row key at {key_at}:"),
+            "__SEED_LABEL__": SAMPLE_SEED_LABEL,
+            "__SAMPLES__": samples,
+            "__JOB_SEED__": job_seed,
+            "__TEMPLATE_ID__": template_id,
+            "__ROUND__": round_number,
+            "__SHARED__": shared,
+            "__DUPLICATE__": _duplicate_message(where),
+            "__MODULUS__": SEED_MODULUS,
+        },
     )
 
 
@@ -439,7 +385,6 @@ def sample_op(
         "_inputs": [],
         "fn_name": SAMPLE_FN_NAME,
         "_code": sample_source(
-            SAMPLE_FN_NAME,
             columns,
             key_slot,
             spec.key_path,
@@ -447,10 +392,10 @@ def sample_op(
             spec.job_seed,
             spec.template_id,
             spec.round_number,
-            spec.pairing == "shared",
+            spec.pairing is Pairing.SHARED,
             f"{spec.op_kind} '{spec.op_id}'",
         ),
-        "mode": "expand",
+        "mode": PythonMode.EXPAND,
     }
 
 
@@ -459,7 +404,8 @@ def rewire_sample_fan_out(
 ) -> dict[str, Any]:
     """Point a chat op's columns and seed at a fan-out over its rows, one per sample."""
     op_id = spec.op_id
-    columns = read_sample_columns(op_id, op.get("rowwise_columns"))
+    bound = NativeSeedOp.model_validate(op)
+    columns = read_sample_columns(op_id, bound.rowwise_columns)
     fan_out_inputs = _fan_out_inputs(columns)
     whole_nodes = [column.node for column in columns if not _column_parts(column.path)]
     if spec.key_node not in fan_out_inputs:
@@ -482,18 +428,20 @@ def rewire_sample_fan_out(
     fan_out = seed_dict["_id"]
     op["rowwise_columns"] = [
         column.model_copy(
-            update={"path": f"items.output.{column.label}", "node": fan_out}
+            update={
+                "path": (paths.WHOLE_OUTPUT + column.label).as_dotted(),
+                "node": fan_out,
+            }
         ).model_dump(exclude_none=True)
         for column in columns
     ]
     # The fan-out already holds the n samples, so each request draws one.
-    config = op["config"].copy()
+    config = dict(bound.config) if isinstance(bound.config, dict) else {}
     config.pop("n", None)
     op["config"] = config
-    op["_inputs"] = [
-        node for node in op.get("_inputs", []) if node not in fan_out_inputs
-    ]
-    op[field] = {"node": fan_out, "path": f"items.output.{SAMPLE_SEED_LABEL}"}
+    op["_inputs"] = [node for node in bound.inputs if node not in fan_out_inputs]
+    label_path = (paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted()
+    op[field] = {"node": fan_out, "path": label_path}
     if fan_out not in op["_inputs"]:
         op["_inputs"].append(fan_out)
     return seed_dict
@@ -503,12 +451,13 @@ def _column_parts(path: str | None) -> list[str]:
     """The fields a rowwise column's declared read path drills into its value."""
     if not path:
         return []
-    parts = [part for part in path.split(".") if part]
-    if parts[:1] == ["items"]:
-        parts = parts[1:]
-    if parts[:1] == [_OUTPUT]:
-        parts = parts[1:]
-    return parts
+    dotted = paths.DotPath(path)
+    if dotted.is_relative_to(paths.ITEMS):
+        dotted = dotted.relative_to(paths.ITEMS)
+    field = paths.WHOLE_OUTPUT.relative_to(paths.ITEMS)
+    if dotted.is_relative_to(field):
+        dotted = dotted.relative_to(field)
+    return [str(part) for part in dotted.parts]
 
 
 def _fan_out_inputs(columns: list[NodeColumn]) -> list[str]:
@@ -520,75 +469,124 @@ def _fan_out_inputs(columns: list[NodeColumn]) -> list[str]:
     return node_ids
 
 
+class SeedEntry(BaseModel):
+    """The fields of one op entry a keyed-seed check and rewrite read.
+
+    A YAML entry writes ``id`` and ``op``; a native entry writes ``_op`` and
+    an InputOp its ``name``. The base reads every field a check or a rewrite
+    needs from either form; each door subclasses it to tighten the fields only
+    its own entries must satisfy (see ``YamlSeedOp`` and
+    ``NativeSeedOp``). ``config`` and ``rowwise_template`` stay as written:
+    ``key_target`` names the op in their errors, which a field-level
+    validation would not. A seed is the key form or a column read, which
+    Pydantic tells apart by its fields.
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: StrictStr | None = None
+    op: StrictStr | None = Field(
+        default=None, validation_alias=AliasChoices("op", "_op")
+    )
+    name: StrictStr | None = None
+    data: Any = None
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    rowwise_template: Any = None
+    rowwise_columns: list[Any] | None = None
+    config: Any = {}
+    seed: KeySeed | NodeRead | None = None
+    rowwise_seed: KeySeed | NodeRead | None = None
+
+    def key_seed(self) -> tuple[str, KeySeed] | None:
+        """This op's key form with the field it sits in, or ``None`` for none."""
+        field = SEED_FIELDS.get(self.op) if self.op is not None else None
+        if field is None:
+            return None
+        carried = self.seed if self.op == LAMBDA_OP else self.rowwise_seed
+        return (field, carried) if isinstance(carried, KeySeed) else None
+
+
+class YamlSeedOp(SeedEntry):
+    """A YAML op entry: it names itself and may hold literal rows."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: StrictStr
+    op: StrictStr
+
+
+class NativeSeedOp(SeedEntry):
+    """A native op entry: a ``DataOp``'s ``data`` is its list of rows."""
+
+    data: list[Any] | None = None
+
+
 def rewrite_native_keys(
     graph: dict[str, dict[str, Any]], *, job_seed: int
 ) -> dict[str, dict[str, Any]]:
     """Rewrite every key-form seed of a native graph in place."""
     rewritten: dict[str, dict[str, Any]] = {}
     for op_id, op in graph.items():
-        # Native payloads reach here unvalidated, so an op may name no kind.
-        op_kind = op.get("_op")
-        field = "seed" if op_kind == "LambdaOp" else "rowwise_seed"
-        seed = op.get(field)
-        if (
-            op_kind not in ("LLMChatOp", "LambdaOp")
-            or not isinstance(seed, dict)
-            or "key" not in seed
-        ):
+        native = NativeSeedOp.model_validate(op)
+        keyed = native.key_seed()
+        if keyed is None or native.op is None:
             rewritten[op_id] = op
             continue
-        spec = read_key_seed(op_id, op_kind, field, seed)
-        node_ref, path, pairing, samples = key_target(
+        field, spec = keyed
+        target = key_target(
             op_id,
             spec,
-            op_kind,
-            op.get("rowwise_template"),
-            op.get("config", {}),
+            native.op,
+            native.rowwise_template,
+            native.config,
         )
-        if node_ref not in op.get("_inputs", []):
+        if target.node not in native.inputs:
             raise ValueError(
-                f"{op_kind} '{op_id}' seed reads '{node_ref}', which is not listed in"
-                " the op's inputs; add it there so the seed's producer is built before"
-                " it"
+                f"{native.op} '{op_id}' seed reads '{target.node}', which is not listed"
+                "in the op's inputs; add it there so the seed's producer is built"
+                " before it"
             )
-        if samples > 1:
+        if target.samples > 1:
             bound = {**op}
             generated = rewire_sample_fan_out(
                 bound,
                 FanOut(
                     op_id=op_id,
-                    op_kind=op_kind,
-                    key_node=node_ref,
-                    key_path=path,
-                    samples=samples,
+                    op_kind=native.op,
+                    key_node=target.node,
+                    key_path=target.path,
+                    samples=target.samples,
                     job_seed=job_seed,
                     round_number=None,
                     template_id=op_id,
                     scope=None,
-                    pairing=pairing,
+                    pairing=target.pairing,
                 ),
                 field,
             )
         else:
             generated = seed_op(
                 op_id,
-                node_ref,
-                path,
+                target.node,
+                target.path,
                 job_seed,
                 None,
-                op_kind,
-                pairing=pairing,
+                native.op,
+                pairing=target.pairing,
             )
             bound = {
                 **op,
-                field: {"node": generated["_id"], "path": "items.output"},
-                "_inputs": [*op.get("_inputs", []), generated["_id"]],
+                field: {
+                    "node": generated["_id"],
+                    "path": paths.WHOLE_OUTPUT.as_dotted(),
+                },
+                "_inputs": [*native.inputs, generated["_id"]],
             }
         if generated["_id"] in graph:
             raise ValueError(
-                f"{op_kind} '{op_id}' keyed seed generates the id '{generated['_id']}',"
-                " which the graph already holds; rename that op so the generated row"
-                " function has its own id"
+                f"{native.op} '{op_id}' keyed seed generates the id"
+                f" '{generated['_id']}', which the graph already holds; rename that op"
+                " so the generated row function has its own id"
             )
         rewritten[generated["_id"]] = generated
         rewritten[op_id] = bound
