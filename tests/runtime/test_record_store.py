@@ -5,13 +5,12 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import replace
 from typing import Any
 
 import pytest
 import yaml
 
-from lumilake_server.data_specs import PythonData
+from lumilake_server.data_specs import PlanRole, PythonData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import RecordKey
 from lumilake_server.parser import parse_yaml_payload
@@ -384,11 +383,9 @@ async def test_a_parse_step_keys_from_its_chat_s_one_grouped_item() -> None:
     ]
     workflow["outputs"] = [{"name": "x", "ref": "P"}]
     graph = _runtime_graph(workflow)
-    graph.nodes[_node_id(graph, "AskX")] = replace(
-        graph.nodes[_node_id(graph, "AskX")],
-        task_type="inference",
-        model_spec={},
-        inference_spec={},
+    ask = _node_id(graph, "AskX")
+    graph.nodes[ask] = graph.nodes[ask].model_copy(
+        update={"task_type": "inference", "model_spec": {}, "inference_spec": {}}
     )
     graph.record_keys[_node_id(graph, "AskX")] = RecordKey(
         node=_node_id(graph, "Mark"), path="id"
@@ -462,7 +459,7 @@ def _paths_graph(**changes: Any) -> Any:
     graph = _runtime_graph(_PATHS_WORKFLOW)
     for field in ("AskX", "AskY"):
         node = _node_id(graph, field)
-        graph.nodes[node] = replace(graph.nodes[node], **changes)
+        graph.nodes[node] = graph.nodes[node].model_copy(update=changes)
     return graph
 
 
@@ -599,8 +596,10 @@ def test_a_seed_entry_digests_differently_from_a_data_entry() -> None:
     node = graph.nodes[_node_id(graph, "Join")]
     spec = node.data_spec
     assert isinstance(spec, PythonData)
-    seeded = spec.plan[0].model_copy(update={"role": "seed"})
-    drawn = replace(node, data_spec=spec.model_copy(update={"plan": [seeded]}))
+    seeded = spec.plan[0].model_copy(update={"role": PlanRole.SEED})
+    drawn = node.model_copy(
+        update={"data_spec": spec.model_copy(update={"plan": [seeded]})}
+    )
     assert op_spec_digest(drawn, graph.op_names) != op_spec_digest(node, graph.op_names)
 
 
@@ -612,7 +611,9 @@ def test_two_chat_ops_reading_different_prompts_differ() -> None:
     def asked(field: str, element: str = "none") -> str:
         node = graph.nodes[_node_id(graph, f"Ask{field}")]
         spec = {"json": {"schema": {"items": {"type": element}}}}
-        return op_spec_digest(replace(node, task_type="api", api_spec=spec), names)
+        return op_spec_digest(
+            node.model_copy(update={"task_type": "api", "api_spec": spec}), names
+        )
 
     assert asked("X") != asked("Y")
     assert asked("X", "string") != asked("X", "integer")
@@ -706,7 +707,7 @@ async def test_a_record_is_written_once(graph: Any) -> None:
     assert (written, read_index(off, "req-1")) == (0, None)
     mark = _node_id(graph, "Mark")
     retrieval = {"task_type": "data_retrieval", "model_spec": {}, "inference_spec": {}}
-    graph.nodes[mark] = replace(graph.nodes[mark], **retrieval)
+    graph.nodes[mark] = graph.nodes[mark].model_copy(update=retrieval)
     entries = await _store(graph, {"Mark": [{"id": "a", "text": "ONE"}]})
     assert all(e.versions.unversioned for e in entries)
     raw = {"id": "a", "body": {"Authorization": "Bearer sk-live"}}
@@ -735,7 +736,7 @@ async def test_two_batches_of_one_job_keep_each_other_s_index_lines(
 
 @pytest.mark.parametrize(
     ("key", "message"),
-    [("id", "field 'key' Input should"), ({"node": "nope"}, "unknown id")],
+    [("id", "key: Input should"), ({"node": "nope"}, "unknown id")],
 )
 def test_a_key_that_names_no_node_is_refused(key: Any, message: str) -> None:
     """A native graph's key is a model: a bare string or an unknown node id."""

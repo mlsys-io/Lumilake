@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from lumilake_server.paths import DotPath
+
 
 @dataclass(frozen=True, slots=True)
 class FlowmeshMockNode:
@@ -296,14 +298,16 @@ class FlowmeshJobMocker:
 
             value: Any = None
             if "expr" in raw and isinstance(raw["expr"], str) and raw["expr"].strip():
-                value = self._evaluate_expr(raw["expr"].strip(), context=context)
+                value = self._evaluate_expr(
+                    DotPath(raw["expr"].strip()), context=context
+                )
             elif (
                 "node" in raw
                 and isinstance(raw["node"], str)
                 and "path" in raw
                 and isinstance(raw["path"], str)
             ):
-                expr = f"{raw['node']}.{raw['path']}"
+                expr = DotPath(raw["node"]) + raw["path"]
                 value = self._evaluate_expr(expr, context=context)
             elif "data" in raw and isinstance(raw["data"], Mapping):
                 data_payload = raw["data"]
@@ -637,27 +641,24 @@ class FlowmeshJobMocker:
         path: str,
         context: Mapping[str, Mapping[str, Any]],
     ) -> Any:
-        expr = f"{node_id}.{path}"
+        expr = DotPath(node_id) + path
         return self._evaluate_expr(expr=expr, context=context)
 
     def _evaluate_expr(
         self,
-        expr: str,
+        expr: DotPath,
         *,
         context: Mapping[str, Mapping[str, Any]],
     ) -> Any:
-        parts = expr.split(".")
-        if not parts:
-            raise ValueError("Empty expression")
+        parts = expr.parts
         root = parts[0]
-        if root not in context:
+        if not isinstance(root, str) or root not in context:
             raise ValueError(f"Expression root not found in upstream context: {root}")
         value: Any = context[root]
 
-        for token in parts[1:]:
-            if not token:
-                continue
-            attr, indexes = self._split_indexes(token)
+        for part in parts[1:]:
+            attr = None if isinstance(part, int) else part
+            indexes = [part] if isinstance(part, int) else []
             if attr:
                 if isinstance(value, Mapping):
                     if attr not in value:
@@ -698,23 +699,6 @@ class FlowmeshJobMocker:
                         f"Expression index [{idx}] out of bounds for '{expr}'"
                     )
         return value
-
-    @staticmethod
-    def _split_indexes(token: str) -> tuple[str, list[int]]:
-        segments = token.split("[")
-        attr = segments[0]
-        indexes: list[int] = []
-        for segment in segments[1:]:
-            raw_idx = segment.rstrip("]").strip()
-            if not raw_idx:
-                continue
-            try:
-                indexes.append(int(raw_idx))
-            except ValueError as exc:
-                raise ValueError(
-                    f"Non-integer list index '{raw_idx}' in token '{token}'"
-                ) from exc
-        return attr, indexes
 
     @staticmethod
     def _render_inline_text(text: str, columns: Sequence[Mapping[str, Any]]) -> str:

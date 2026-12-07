@@ -16,8 +16,13 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from lumilake_server import ops as ops_pkg
+from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import PythonMode
+from lumilake_server.data_specs import (
+    NodeRead,
+    PythonMode,
+    SubgraphOpRefs,
+)
 from lumilake_server.dynamic.blocks import (
     INPUT_NODE_ID,
     OBSERVATION_NODE_ID,
@@ -42,13 +47,13 @@ from lumilake_server.runtime.runtime_manager import (
 from lumilake_server.schemas.io import IOLocation, S3Location
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
-_OBSERVATION_TEMPLATE_FILE = Path(__file__).with_name("observation_template.py")
+_OBSERVATION_TEMPLATE_FILE = Path(__file__).with_name("observation_template.py.tpl")
 
 
 def observation_lambda(*, preview_width: int = 900) -> str:
     """Load the observation LambdaOp source for ``preview_width`` chars.
 
-    Reads the standalone ``observation_template.py`` and substitutes the
+    Reads the standalone ``observation_template.py.tpl`` and substitutes the
     preview character budget into its ``{width}`` placeholder.
     """
     source = _OBSERVATION_TEMPLATE_FILE.read_text()
@@ -109,12 +114,6 @@ class DriverProtocolError(Exception):
     Distinct from :class:`RuntimeError` so callers can distinguish a malformed
     plan/config from a job that legitimately failed.
     """
-
-
-class StopPlan(BaseModel):
-    """Validated plan indicating the loop should halt with ``STOP``."""
-
-    model_config = ConfigDict(extra="forbid")
 
 
 class SubgraphPlan(BaseModel):
@@ -329,19 +328,28 @@ def _default_forward_path(op_type: str, op: dict[str, Any]) -> str:
             if isinstance(op.get("data_spec"), dict)
             else None
         )
-        return retrieval_items_path(mode) if isinstance(mode, str) else "items.output"
-    return "items.output"
+        return (
+            retrieval_items_path(mode).as_dotted()
+            if isinstance(mode, str)
+            else paths.WHOLE_OUTPUT.as_dotted()
+        )
+    return paths.WHOLE_OUTPUT.as_dotted()
+
+
+def _dot(parts: Sequence[str | int]) -> paths.DotPath:
+    """The dot path under ``items`` holding every walk part in order."""
+    return paths.DotPath(*parts)
 
 
 def _forward_values(
-    items: list[dict[str, Any]], parts: tuple[str, ...], ref: str
+    items: list[dict[str, Any]], parts: Sequence[str | int], ref: str
 ) -> list[str]:
     """Walk each stored whole item with the runtime walker and coerce to strings."""
     return [_coerce_output_value(_walk_output_path(item, parts, ref)) for item in items]
 
 
 def _forward_values_flattened(
-    items: list[dict[str, Any]], parts: tuple[str, ...], ref: str
+    items: list[dict[str, Any]], parts: Sequence[str | int], ref: str
 ) -> list[str]:
     """Walk each stored whole item and flatten the result to one string per
     element (strings as-is, ``json.dumps`` otherwise)."""
@@ -357,7 +365,7 @@ def _forward_values_flattened(
 
 def _forward_values_per_row(
     items: list[dict[str, Any]],
-    parts: tuple[str, ...],
+    parts: Sequence[str | int],
     ref: str,
     consumer: str,
     rows: int,
@@ -374,7 +382,7 @@ def _forward_values_per_row(
             if len(walked) != 1:
                 raise DriverProtocolError(
                     f"op {consumer!r} references {ref!r}: item {index} holds "
-                    f"{len(walked)} values at {'.'.join(parts)!r}, but a "
+                    f"{len(walked)} values at {paths.ITEMS + _dot(parts)!r}, but a "
                     f"{rows}-row run binds exactly one value per row"
                 )
             walked = walked[0]
@@ -390,7 +398,7 @@ def _forward_values_per_row(
 
 def _walk_values_per_row(
     items: list[dict[str, Any]],
-    parts: tuple[str, ...],
+    parts: Sequence[str | int],
     ref: str,
     consumer: str,
     rows: int,
@@ -437,7 +445,7 @@ def walk_archived_items(
         config = configs.get(node_id, {})
         op_type = config.get("op", "")
         default_path = _default_forward_path(op_type, config)
-        parts = tuple(default_path[len("items.") :].split("."))
+        parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         items: list[dict[str, Any]] = []
         for value in values:
             try:
@@ -496,20 +504,20 @@ def forward_refs(
             return None
         op_type = configs[ref].get("op", "")
         default_path = _default_forward_path(op_type, configs[ref])
-        parts = tuple(default_path[len("items.") :].split("."))
+        parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         if rows > 1:
             walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
             if any(isinstance(v, list) for v in walked):
                 if not all(isinstance(v, list) for v in walked):
+                    here = paths.ITEMS + _dot(parts)
                     raise DriverProtocolError(
-                        f"op {consumer!r} references {ref!r}: some rows hold a "
-                        "list and some a scalar at "
-                        f"{'.'.join(parts)!r}, which cannot be forwarded"
+                        f"op {consumer!r} references {ref!r}: some rows hold a list, "
+                        f"some a scalar, at {here}; cannot be forwarded"
                     )
                 if image_source:
                     raise DriverProtocolError(
-                        f"op {consumer!r} image_source {ref!r} holds a list per "
-                        "row and cannot be forwarded as JSON"
+                        f"op {consumer!r} image_source {ref!r} holds a list per row; "
+                        "cannot be forwarded as JSON"
                     )
                 return add_materializer(ref, default_path, walked)
             bind_input(ref, walked)
@@ -526,20 +534,20 @@ def forward_refs(
         """
         input_id = f"{ref} | {path}"
         if input_id in materialized:
-            return f"{input_id} | rows", "items.output"
+            return f"{input_id} | rows", paths.WHOLE_OUTPUT.as_dotted()
         if input_id not in inputs:
-            parts = tuple(path[len("items.") :].split("."))
+            parts = paths.DotPath(path).relative_to(paths.ITEMS).parts
             if rows > 1:
                 walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
                 if any(isinstance(v, list) for v in walked):
                     if not all(isinstance(v, list) for v in walked):
+                        here = paths.ITEMS + _dot(parts)
                         raise DriverProtocolError(
-                            f"op {consumer!r} references {ref!r}: some rows hold "
-                            "a list and some a scalar at "
-                            f"{'.'.join(parts)!r}, which cannot be forwarded"
+                            f"op {consumer!r} references {ref!r}: some rows hold a "
+                            f"list, some a scalar, at {here}; cannot be forwarded"
                         )
                     materializer = add_materializer(ref, path, walked)
-                    return materializer, "items.output"
+                    return materializer, paths.WHOLE_OUTPUT.as_dotted()
                 bind_input(input_id, walked)
             else:
                 walked = _forward_values_flattened(results[ref], parts, ref)
@@ -573,65 +581,25 @@ def forward_refs(
         image_source = op.get("image_source")
         if isinstance(image_source, str):
             bind_implicit(image_source, consumer, image_source=True)
-        aggregate_table = op.get("aggregate_table")
-        if isinstance(aggregate_table, list):
-            for row in aggregate_table:
-                if not isinstance(row, dict):
-                    continue
-                node = row.get("node")
-                path = row.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    row["node"], row["path"] = bind_explicit(node, path, consumer)
-        rowwise_columns = op.get("rowwise_columns")
-        if isinstance(rowwise_columns, list):
-            for column in rowwise_columns:
-                if not isinstance(column, dict):
-                    continue
-                node = column.get("node")
-                path = column.get("path")
-                if isinstance(node, str) and isinstance(path, str) and node in results:
-                    column["node"], column["path"] = bind_explicit(node, path, consumer)
-        for seed_field in ("rowwise_seed", "seed"):
-            seed = op.get(seed_field)
-            if not isinstance(seed, dict):
-                continue
-            _bind_seed_ref(seed, consumer, results, bind_explicit)
-            key = seed.get("key")
-            if isinstance(key, dict):
-                _bind_seed_ref(key, consumer, results, bind_explicit)
-        data_spec = op.get("data_spec")
-        if isinstance(data_spec, dict):
-            params = data_spec.get("params")
-            if isinstance(params, list):
-                for param in params:
-                    if not isinstance(param, dict):
-                        continue
-                    node = param.get("node")
-                    path = param.get("path")
-                    if (
-                        isinstance(node, str)
-                        and isinstance(path, str)
-                        and node in results
-                    ):
-                        param["node"], param["path"] = bind_explicit(
-                            node, path, consumer
-                        )
-        ops.append(op)
+        refs = SubgraphOpRefs.model_validate(op)
+        for ref in refs.ref_entries():
+            _bind_ref(ref, results, consumer, bind_explicit)
+        for ref in refs.seed_refs():
+            _bind_ref(ref, results, consumer, bind_explicit)
+        ops.append(refs.model_dump(exclude_unset=True))
     ops.extend(materializers)
     return ops, inputs
 
 
-def _bind_seed_ref(
-    ref: dict[str, Any],
-    consumer: str,
+def _bind_ref(
+    ref: NodeRead,
     results: dict[str, list[dict[str, Any]]],
+    consumer: str,
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
 ) -> None:
-    """Forward one ``{node, path}`` a seed reads, in place."""
-    node = ref.get("node")
-    path = ref.get("path")
-    if isinstance(node, str) and isinstance(path, str) and node in results:
-        ref["node"], ref["path"] = bind_explicit(node, path, consumer)
+    """Forward one reference, in place, when its node is an earlier result."""
+    if ref.node in results:
+        ref.node, ref.path = bind_explicit(ref.node, ref.path, consumer)
 
 
 def _validate_declared_inputs(
@@ -997,7 +965,7 @@ def compute_observation(leaf_outputs: dict[str, list[str]], preview_width: int) 
     """Compute the round observation string from the archived leaf outputs."""
     source = observation_lambda(preview_width=preview_width)
     namespace: dict[str, Any] = {"json": json}
-    exec(source, namespace)  # noqa: S102 - server-authored template
+    exec(source, namespace)
     observe = namespace["observe"]
     per_leaf: list[Any] = [leaf_outputs[leaf_id] for leaf_id in sorted(leaf_outputs)]
     return observe(per_leaf)
@@ -1022,7 +990,7 @@ def result_outputs(result: Any) -> dict[str, Any]:
     return outputs
 
 
-def validate_plan(raw_outputs: dict[str, Any]) -> StopPlan | SubgraphPlan:
+def validate_plan(raw_outputs: dict[str, Any]) -> SubgraphPlan | None:
     """Parse and validate the proposer's plan from a job result.
 
     Requires exactly one ``plan`` output carrying one serialized value.
@@ -1060,11 +1028,11 @@ def validate_plan(raw_outputs: dict[str, Any]) -> StopPlan | SubgraphPlan:
     return validate_plan_text(value)
 
 
-def validate_plan_text(value: str) -> StopPlan | SubgraphPlan:
+def validate_plan_text(value: str) -> SubgraphPlan | None:
     """Parse and validate one serialized plan string.
 
     ``next`` must be drawn from ``{STOP, SUBGRAPH}``; anything malformed raises
-    :class:`DriverProtocolError`.
+    :class:`DriverProtocolError`. A ``STOP`` plan returns ``None``.
     """
     try:
         plan = json.loads(_strip_plan_wrappers(value))
@@ -1082,7 +1050,7 @@ def validate_plan_text(value: str) -> StopPlan | SubgraphPlan:
     if raw.next == STOP:
         if raw.ops:
             raise DriverProtocolError("STOP plan must not include ops")
-        return StopPlan()
+        return None
     if raw.next == SUBGRAPH:
         if raw.ops is None:
             raise DriverProtocolError("subgraph plan requires an 'ops' list")
@@ -1092,9 +1060,9 @@ def validate_plan_text(value: str) -> StopPlan | SubgraphPlan:
     )
 
 
-def plan_to_dict(plan: StopPlan | SubgraphPlan) -> dict[str, Any]:
-    """Render a validated plan back to a plain dict."""
-    if isinstance(plan, StopPlan):
+def plan_to_dict(plan: SubgraphPlan | None) -> dict[str, Any]:
+    """Render a validated plan back to a plain dict; ``None`` renders as STOP."""
+    if plan is None:
         return {"next": STOP}
     return {"next": SUBGRAPH, "ops": plan.ops, "export": plan.export}
 

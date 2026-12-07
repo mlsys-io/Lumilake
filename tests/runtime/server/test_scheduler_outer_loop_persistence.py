@@ -3,41 +3,26 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import attach_request_states, make_runtime_op
-from support.worker_profiles import worker_profile
 
 from lumilake import envs
 from lumilake_hook import WorkerProfile
-from lumilake_server.data_specs import PythonData, RetrievalData
+from lumilake_server.data_specs import (
+    DataType,
+    PythonData,
+    RetrievalData,
+    RetrievalMode,
+)
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.protocol import HardwareRequirements
 from lumilake_server.runtime.worker_capability import SessionLane
-
-
-def _patch_capacity(server: Any, cpu_ids: list[str], gpu_ids: list[str]) -> None:
-    """Feed the scheduler a fixed worker pool.
-
-    Free capacity is the pool minus whatever is busy; total capacity is the
-    whole pool. Both snapshots are patched so the loop never reaches the
-    runtime manager over HTTP.
-    """
-
-    async def _snapshot() -> FreeCapacity:
-        reservations = server._worker_reservations
-        limit = server.config.dispatch_queue_depth
-        return FreeCapacity(
-            cpu_worker_ids=tuple(w for w in cpu_ids if reservations.get(w, 0) < limit),
-            gpu_worker_ids=tuple(w for w in gpu_ids if reservations.get(w, 0) < limit),
-        )
-
-    async def _total_snapshot() -> FreeCapacity:
-        return FreeCapacity(
-            cpu_worker_ids=tuple(cpu_ids),
-            gpu_worker_ids=tuple(gpu_ids),
-        )
-
-    server._snapshot_free_capacity = _snapshot  # type: ignore[method-assign]
-    server._snapshot_total_capacity = _total_snapshot  # type: ignore[method-assign]
+from tests.support.retry import record_sleep
+from tests.support.runtime_server import (
+    attach_request_states,
+    make_runtime_op,
+    make_workflow,
+    patch_capacity,
+)
+from tests.support.worker_profiles import worker_profile
 
 
 class _FailThenCancelJobManager:
@@ -59,12 +44,7 @@ async def test_scheduler_loop_continues_after_cycle_exception(
     server = server_factory()
     fake_job_manager = _FailThenCancelJobManager()
     server.job_manager = cast(Any, fake_job_manager)
-    sleep_calls: list[float] = []
-
-    async def _fake_sleep(seconds: float) -> None:
-        sleep_calls.append(seconds)
-
-    monkeypatch.setattr("lumilake_server.runtime.server.asyncio.sleep", _fake_sleep)
+    sleep_calls = record_sleep(monkeypatch)
 
     await server._scheduler_loop()
 
@@ -118,6 +98,7 @@ class _TwoBatchThenCancelJobManager:
 
 @pytest.mark.asyncio
 async def test_scheduler_loop_can_dispatch_multiple_batches_concurrently(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     server = server_factory()
@@ -134,7 +115,7 @@ async def test_scheduler_loop_can_dispatch_multiple_batches_concurrently(
     async def _no_accumulation_wait(free: Any = None) -> None:
         return
 
-    _patch_capacity(
+    patch_capacity(
         server,
         ["cpu-0", "cpu-1", "cpu-2"],
         ["gpu-0", "gpu-1", "gpu-2"],
@@ -154,8 +135,10 @@ async def test_scheduler_loop_can_dispatch_multiple_batches_concurrently(
         await release_batches.wait()
         active_run_batch_tasks -= 1
 
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _blocking_run_batch  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _blocking_run_batch)
 
     scheduler_task = asyncio.create_task(server._scheduler_loop())
     await asyncio.wait_for(cancel_scheduler.wait(), timeout=5.0)
@@ -187,7 +170,7 @@ class _CpuOnlyBatchJobManager:
             cpu_node = SimpleNamespace(
                 backend="data_retrieval",
                 task_type="data_retrieval",
-                data_spec=RetrievalData(type="lumid", mode="sql"),
+                data_spec=RetrievalData(type=DataType.LUMID, mode=RetrievalMode.SQL),
             )
             selection = SimpleNamespace(
                 config=SimpleNamespace(hardware_requirements=None),
@@ -212,7 +195,9 @@ class _CpuOnlyBatchJobManager:
 
 
 @pytest.mark.asyncio
-async def test_scheduler_cpu_only_batch_skips_gpu_wait(server_factory) -> None:
+async def test_scheduler_cpu_only_batch_skips_gpu_wait(
+    monkeypatch: pytest.MonkeyPatch, server_factory
+) -> None:
     """A batch with no GPU-backend ops must request gpu_group_size=0."""
     server = server_factory()
     server.config.gpu_worker_group_size = 2
@@ -227,9 +212,11 @@ async def test_scheduler_cpu_only_batch_skips_gpu_wait(server_factory) -> None:
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)
@@ -239,6 +226,7 @@ async def test_scheduler_cpu_only_batch_skips_gpu_wait(server_factory) -> None:
 
 @pytest.mark.asyncio
 async def test_scheduler_cpu_batch_requests_a_cpu_worker_when_group_size_is_zero(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """LUMILAKE_CPU_WORKER_GROUP_SIZE=0 is only valid alongside a nonzero GPU
@@ -260,9 +248,11 @@ async def test_scheduler_cpu_batch_requests_a_cpu_worker_when_group_size_is_zero
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)
@@ -312,6 +302,7 @@ class _GpuBatchJobManager:
 
 @pytest.mark.asyncio
 async def test_scheduler_gpu_batch_requests_configured_gpu_group(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """A batch with a GPU-backend op must request the configured GPU group size."""
@@ -328,9 +319,11 @@ async def test_scheduler_gpu_batch_requests_configured_gpu_group(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)
@@ -360,7 +353,7 @@ class _RecordingJobManager:
         cpu_node = SimpleNamespace(
             backend="data_retrieval",
             task_type="data_retrieval",
-            data_spec=RetrievalData(type="lumid", mode="sql"),
+            data_spec=RetrievalData(type=DataType.LUMID, mode=RetrievalMode.SQL),
         )
         selection = SimpleNamespace(
             config=SimpleNamespace(hardware_requirements=None),
@@ -394,6 +387,7 @@ class _RecordingJobManager:
 
 @pytest.mark.asyncio
 async def test_scheduler_aborts_reservation_when_workers_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """A lost claim race aborts the reservation with the capacity reason.
@@ -421,10 +415,12 @@ async def test_scheduler_aborts_reservation_when_workers_unavailable(
         return FreeCapacity(cpu_worker_ids=("cpu-0",), gpu_worker_ids=())
 
     server._worker_reservations["cpu-0"] = 1
-    server._snapshot_free_capacity = _stale_snapshot  # type: ignore[method-assign]
-    server._snapshot_total_capacity = _total_snapshot  # type: ignore[method-assign]
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_snapshot_free_capacity", _stale_snapshot)
+    monkeypatch.setattr(server, "_snapshot_total_capacity", _total_snapshot)
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)
@@ -479,6 +475,7 @@ class _DoomedJobManager:
 
 
 async def _fail_unplaceable(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory: Any,
     job_manager: _DoomedJobManager,
 ) -> str:
@@ -496,18 +493,19 @@ async def _fail_unplaceable(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         return
 
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
-    _patch_capacity(server, ["cpu-0"], [])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
+    patch_capacity(server, ["cpu-0"], [])
     handlers = attach_request_states(
         server,
         [
-            SimpleNamespace(
-                request_id="req-1",
+            make_workflow(
                 workflow_id="wf-1",
+                request_id="req-1",
+                graph_name="g",
                 public_graph_name="g",
-                slice_index=0,
-                runtime_graph=SimpleNamespace(node_count=1),
             )
         ],
     )
@@ -522,10 +520,12 @@ async def _fail_unplaceable(
 
 
 @pytest.mark.asyncio
-async def test_scheduler_fails_unplaceable_batch_loudly(server_factory: Any) -> None:
+async def test_scheduler_fails_unplaceable_batch_loudly(
+    server_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A partition no worker can ever satisfy is failed loudly and dropped
     from the queue, rather than sitting silently forever."""
-    error = await _fail_unplaceable(server_factory, _DoomedJobManager())
+    error = await _fail_unplaceable(monkeypatch, server_factory, _DoomedJobManager())
 
     assert "memory=" in error
     assert "session limits" in error
@@ -544,7 +544,7 @@ async def test_unplaceable_error_names_the_memory_the_session_check_used(
         session_lane=SessionLane(cpu_memory_mb=frozenset({16384})),
     )
 
-    error = await _fail_unplaceable(server_factory, job_manager)
+    error = await _fail_unplaceable(monkeypatch, server_factory, job_manager)
 
     assert "memory=8Gi per task" in error
     assert "session limits (ssh_limits) at memory=16Gi per task" in error
@@ -608,7 +608,7 @@ class _GpuThenCpuJobManager:
         cpu_node = SimpleNamespace(
             backend="data_retrieval",
             task_type="data_retrieval",
-            data_spec=RetrievalData(type="lumid", mode="sql"),
+            data_spec=RetrievalData(type=DataType.LUMID, mode=RetrievalMode.SQL),
         )
         selection = SimpleNamespace(
             config=SimpleNamespace(hardware_requirements=None),
@@ -643,6 +643,7 @@ class _GpuThenCpuJobManager:
 
 @pytest.mark.asyncio
 async def test_scheduler_unplaceable_gpu_batch_does_not_block_cpu_batch(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """Head-of-line assertion: a GPU batch that can never be placed must not
@@ -666,14 +667,16 @@ async def test_scheduler_unplaceable_gpu_batch_does_not_block_cpu_batch(
         dispatched_batches.append(str(batch.name))
         cpu_dispatched.set()
 
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     # No GPU worker exists on this box: the GPU batch can never be placed and
     # is failed; only a CPU-only batch can be admitted. The pool holds a spare
     # CPU worker so the loop keeps making progress after the CPU batch claims
     # one, rather than stalling on an empty snapshot.
-    _patch_capacity(server, ["cpu-0", "cpu-1"], [])
+    patch_capacity(server, ["cpu-0", "cpu-1"], [])
 
     await server._scheduler_loop()
     await asyncio.wait_for(cpu_dispatched.wait(), timeout=5.0)
@@ -737,6 +740,7 @@ class _TransientGpuJobManager:
 
 @pytest.mark.asyncio
 async def test_scheduler_transiently_unsatisfiable_batch_waits_then_dispatches(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """A batch whose hardware exists but is busy must NOT be failed as
@@ -757,22 +761,24 @@ async def test_scheduler_transiently_unsatisfiable_batch_waits_then_dispatches(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         dispatched.set()
 
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     # Total capacity includes a GPU worker (busy or idle), so the GPU batch is
     # satisfiable and must wait rather than fail.
     async def _total_snapshot() -> FreeCapacity:
         return FreeCapacity(cpu_worker_ids=("cpu-0",), gpu_worker_ids=("gpu-0",))
 
-    server._snapshot_total_capacity = _total_snapshot  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_snapshot_total_capacity", _total_snapshot)
 
     # Free capacity is hermetic too: the GPU worker is available, so the batch
     # dispatches against the fake pool rather than leaking to a live cluster.
     async def _free_snapshot() -> FreeCapacity:
         return FreeCapacity(cpu_worker_ids=("cpu-0",), gpu_worker_ids=("gpu-0",))
 
-    server._snapshot_free_capacity = _free_snapshot  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_snapshot_free_capacity", _free_snapshot)
 
     await server._scheduler_loop()
     await asyncio.wait_for(dispatched.wait(), timeout=5.0)
@@ -797,7 +803,7 @@ async def test_worker_group_wait_returns_none_after_bound(
     async def _total_snapshot() -> FreeCapacity:
         return FreeCapacity(cpu_worker_ids=("cpu-0",), gpu_worker_ids=())
 
-    server._snapshot_total_capacity = _total_snapshot  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_snapshot_total_capacity", _total_snapshot)
 
     doomed = await server.job_manager.permanently_unsatisfiable(
         await server._snapshot_total_capacity()
@@ -808,6 +814,7 @@ async def test_worker_group_wait_returns_none_after_bound(
 
 @pytest.mark.asyncio
 async def test_scheduler_commits_reservation_when_workers_acquired(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """Happy path: workers acquired → commit, no abort."""
@@ -823,9 +830,11 @@ async def test_scheduler_commits_reservation_when_workers_acquired(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         return
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)
@@ -874,6 +883,7 @@ class _InferenceWithoutBackendBatchJobManager:
 
 @pytest.mark.asyncio
 async def test_scheduler_inference_task_type_requests_gpu_even_without_backend(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """task_type=inference must be classified GPU even if backend isn't one of
@@ -892,9 +902,11 @@ async def test_scheduler_inference_task_type_requests_gpu_even_without_backend(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         claimed.append(list(workers))
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0", "cpu-1"], ["gpu-0", "gpu-1"])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)
@@ -934,6 +946,7 @@ class _AlwaysReserveJobManager:
 
 @pytest.mark.asyncio
 async def test_scheduler_does_not_spin_when_no_eligible_capacity(
+    monkeypatch: pytest.MonkeyPatch,
     server_factory,
 ) -> None:
     """Queue non-empty + no eligible capacity must block on the capacity wait,
@@ -953,15 +966,17 @@ async def test_scheduler_does_not_spin_when_no_eligible_capacity(
         return None
 
     # Capacity is non-empty but the claim always fails (e.g. lost a race).
-    _patch_capacity(server, ["cpu-0"], [])
+    patch_capacity(server, ["cpu-0"], [])
 
     async def _total_snapshot() -> FreeCapacity:
         return FreeCapacity(cpu_worker_ids=("cpu-0",), gpu_worker_ids=())
 
-    server._snapshot_total_capacity = _total_snapshot  # type: ignore[method-assign]
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
-    server._try_claim_workers = _always_fail_claim  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_snapshot_total_capacity", _total_snapshot)
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
+    monkeypatch.setattr(server, "_try_claim_workers", _always_fail_claim)
 
     wait_calls = 0
     release = asyncio.Event()
@@ -971,7 +986,7 @@ async def test_scheduler_does_not_spin_when_no_eligible_capacity(
         wait_calls += 1
         await release.wait()
 
-    server._wait_capacity = _blocking_wait_capacity  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "_wait_capacity", _blocking_wait_capacity)
 
     scheduler_task = asyncio.create_task(server._scheduler_loop())
     # Let the loop reach the capacity wait. It must block there rather than
@@ -1028,7 +1043,9 @@ class _CapacityRecordingJobManager:
 
 
 async def _run_capacity_recording_loop(
-    server: Any, job_manager: _CapacityRecordingJobManager
+    monkeypatch: pytest.MonkeyPatch,
+    server: Any,
+    job_manager: _CapacityRecordingJobManager,
 ) -> None:
     server.job_manager = cast(Any, job_manager)
 
@@ -1038,9 +1055,11 @@ async def _run_capacity_recording_loop(
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         return
 
-    _patch_capacity(server, ["cpu-0"], [])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0"], [])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)
@@ -1049,6 +1068,7 @@ async def _run_capacity_recording_loop(
 @pytest.mark.asyncio
 async def test_capacity_aware_selection_flag_controls_capacity_passed(
     server_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """LUMILAKE_CAPACITY_AWARE_SELECTION gates whether reserve_batch sees
     capacity. On, selection is capacity-filtered; off, it is capacity-blind."""
@@ -1058,7 +1078,7 @@ async def test_capacity_aware_selection_flag_controls_capacity_passed(
 
     on_manager = _CapacityRecordingJobManager()
     server.config.capacity_aware_selection = True
-    await _run_capacity_recording_loop(server, on_manager)
+    await _run_capacity_recording_loop(monkeypatch, server, on_manager)
     assert len(on_manager.capacities) == 1
     assert on_manager.capacities[0] is not None
 
@@ -1068,7 +1088,7 @@ async def test_capacity_aware_selection_flag_controls_capacity_passed(
 
     off_manager = _CapacityRecordingJobManager()
     server.config.capacity_aware_selection = False
-    await _run_capacity_recording_loop(server, off_manager)
+    await _run_capacity_recording_loop(monkeypatch, server, off_manager)
     assert len(off_manager.capacities) == 1
     assert off_manager.capacities[0] is None
 
@@ -1230,7 +1250,9 @@ class _CommitRaisesJobManager:
 
 
 @pytest.mark.asyncio
-async def test_scheduler_releases_workers_when_commit_raises(server_factory) -> None:
+async def test_scheduler_releases_workers_when_commit_raises(
+    monkeypatch: pytest.MonkeyPatch, server_factory
+) -> None:
     """If commit_reservation raises after workers are claimed, the claimed
     workers must be released so they do not stay busy forever."""
     server = server_factory()
@@ -1245,9 +1267,11 @@ async def test_scheduler_releases_workers_when_commit_raises(server_factory) -> 
     async def _noop_run_batch(workers: list[str], batch: Any) -> None:
         return
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], [])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
-    server._run_batch = _noop_run_batch  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0", "cpu-1"], [])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
 
     await server._scheduler_loop()
     await asyncio.sleep(0)

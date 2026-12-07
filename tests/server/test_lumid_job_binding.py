@@ -12,8 +12,9 @@ from pydantic import ValidationError
 from lumilake import envs
 from lumilake_server.routes import jobs as jobs_routes
 from lumilake_server.routes.jobs import (
-    JobPreviewRequest,
-    JobSubmitRequest,
+    JobSubmitItem,
+    JobWorkflowItemFields,
+    JobWorkflowRequest,
     LumidJobBinding,
 )
 
@@ -33,7 +34,7 @@ def test_binding_refuses_a_data_url() -> None:
 
 
 def test_submit_request_accepts_an_optional_binding() -> None:
-    req = JobSubmitRequest.model_validate(
+    req = JobWorkflowRequest[JobSubmitItem].model_validate(
         {
             "data": [
                 {
@@ -47,7 +48,7 @@ def test_submit_request_accepts_an_optional_binding() -> None:
     )
     assert req.lumid_job is not None
     assert str(req.lumid_job.job_id) == _JOB_ID
-    unbound = JobSubmitRequest.model_validate(
+    unbound = JobWorkflowRequest[JobSubmitItem].model_validate(
         {
             "data": [
                 {
@@ -155,7 +156,7 @@ async def test_missing_runtime_key_is_refused_before_any_call(
 
 
 def test_preview_accepts_the_binding_field() -> None:
-    req = JobPreviewRequest.model_validate(
+    req = JobWorkflowRequest[JobWorkflowItemFields].model_validate(
         {
             "data": [{"workflow": "{}", "inputs": {"x": ["1"]}}],
             "lumid_job": {"job_id": _JOB_ID},

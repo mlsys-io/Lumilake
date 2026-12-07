@@ -18,13 +18,13 @@ class Graph:
         self._output_ops: dict[str, OutputOp] = {}
         for op in self._graph.values():
             if isinstance(op, InputOp):
-                if op.name in self._input_ops:
-                    raise ValueError(f"Duplicate input name: {op.name}")
-                self._input_ops[op.name] = op
+                if op.spec.name in self._input_ops:
+                    raise ValueError(f"Duplicate input name: {op.spec.name}")
+                self._input_ops[op.spec.name] = op
             elif isinstance(op, OutputOp):
-                if op.name in self._output_ops:
-                    raise ValueError(f"Duplicate output name: {op.name}")
-                self._output_ops[op.name] = op
+                if op.spec.name in self._output_ops:
+                    raise ValueError(f"Duplicate output name: {op.spec.name}")
+                self._output_ops[op.spec.name] = op
 
         # Sort the graph in topological order.
         self.topological_sort()

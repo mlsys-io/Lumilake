@@ -40,7 +40,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.hooks.security import runtime_token_var
-from lumilake_server.ops import DataRetrievalOp, LLMChatOp
+from lumilake_server.ops import DataRetrievalOp, RowwiseChatOp
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.data_profile_utils import (
     DataProfileSource,
@@ -67,6 +67,7 @@ from lumilake_server.runtime.protocol import (
     Priority,
     RequestCancelledError,
 )
+from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import (
     RequestHandler,
     RequestInfo,
@@ -102,6 +103,7 @@ from lumilake_server.runtime.worker_capability import (
     session_memory_bytes,
 )
 from lumilake_server.schemas.dispatch import WorkflowDispatch
+from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.schemas.progress import (
     BatchProgress,
     BatchProgressEntry,
@@ -205,19 +207,6 @@ class ExecutionBatchContext:
     batch_id: str
     request_ids: tuple[str, ...]
     workflow_ids: tuple[str, ...]
-
-
-@dataclass(slots=True)
-class SchedulePreview:
-    request_id: str
-    selected_workers: list[str]
-    worker_profiles: dict[str, WorkerProfile]
-    runtime_graph_node_counts: dict[str, int]
-    merged_runtime_node_count: int
-    schedule: Schedule
-    selection_seconds: float
-    clustering_seconds: float
-    optimization_seconds: float
 
 
 _subprocess_logger = init_child_logger("OptimizerSubprocess")
@@ -812,10 +801,21 @@ class LumilakeServer:
     def workflow_dispatches_for_request(
         self, request_id: str
     ) -> list[WorkflowDispatch]:
+        """Snapshot the request's dispatch rows, each with its FlowMesh id if known."""
         state = self._requests.get(request_id)
         if state is None:
             return []
-        return list(state.workflow_dispatches)
+        known = self.runtime_manager._batch_workflow_id.copy()
+        rows: list[WorkflowDispatch] = []
+        for row in state.workflow_dispatches:
+            if not row.flowmesh_workflow_ids:
+                workflow_ids = known.get((row.execution_request_id, row.batch_id))
+                if workflow_ids:
+                    row = row.model_copy(
+                        update={"flowmesh_workflow_ids": list(workflow_ids)}
+                    )
+            rows.append(row)
+        return rows
 
     @staticmethod
     def _api_credential_digest(credential: str | None) -> str | None:
@@ -1825,7 +1825,7 @@ class LumilakeServer:
         """Yield each input-bound literal list: label, items and an items writer."""
         for op in graph.as_dict().values():
             if isinstance(op, DataRetrievalOp):
-                for param in op.data_spec.params:
+                for param in op.spec.params:
                     label = param.label
                     data = param.data
                     if label is None or data is None:
@@ -1838,8 +1838,8 @@ class LumilakeServer:
                         param.input_ref,
                         _param_list_writer(param, data),
                     )
-            if isinstance(op, LLMChatOp):
-                for column in op.rowwise_columns or []:
+            if isinstance(op, RowwiseChatOp):
+                for column in op.spec.rowwise_columns or []:
                     if not isinstance(column, LiteralColumn):
                         continue
                     column_data = column.data
@@ -3446,10 +3446,10 @@ class LumilakeServer:
                 if len(group_slices) != 1:
                     raise ValueError(
                         f"Whole-run output cannot be split across slices: {output_name}"
-                        f" covers {len(group_slices)} slice(s) in group {group_key}. A"
-                        " list-mode Lambda, an inner, full or many_to_many join, and"
-                        " a step below either each produce one value per run and"
-                        " cannot be partitioned per slice."
+                        f" covers {len(group_slices)} slice(s) in group {group_key},"
+                        f" produced by {WHOLE_RESULT_LAMBDA_WORDS}, an inner, full or"
+                        " many_to_many join, or a step below either; each yields one"
+                        " value per run and cannot be partitioned per slice."
                     )
                 (single_workflow,) = group_slices
                 direct_outputs.setdefault(single_workflow.workflow_id, {})[
@@ -3487,9 +3487,10 @@ class LumilakeServer:
                     raise ValueError(
                         f"Whole-run history cannot be split across slices:"
                         f" {output_name} covers {len(group_slices)} slice(s) in group"
-                        f" {group_key}. A list-mode Lambda, an inner, full or"
-                        " many_to_many join, and a step below either each produce one"
-                        " value per run and cannot be partitioned per slice."
+                        f" {group_key}, produced by {WHOLE_RESULT_LAMBDA_WORDS}, an"
+                        " inner, full or many_to_many join, or a step below either;"
+                        " each yields one value per run and cannot be partitioned per"
+                        " slice."
                     )
                 (single_workflow,) = group_slices
                 direct_histories[single_workflow.workflow_id][output_name] = history
@@ -3847,7 +3848,7 @@ class LumilakeServer:
         data_profile_results: dict[str, list[DataProfileResultRow]] | None = None,
         data_profile_sources: dict[str, list[DataProfileSource]] | None = None,
         config: LumilakeRequestConfig | None = None,
-    ) -> SchedulePreview:
+    ) -> JobPreviewPayload:
         if not graphs:
             raise ValueError("No graphs provided for preview")
 
@@ -3956,15 +3957,14 @@ class LumilakeServer:
         optimizer_elapsed = time.perf_counter() - optimize_start
         self._validate_schedule(schedule, resolved_workers, merged_nodes)
 
-        return SchedulePreview(
+        return JobPreviewPayload(
             request_id=resolved_request_id,
             selected_workers=resolved_workers,
-            worker_profiles=resolved_worker_profiles,
+            worker_assignment=schedule.worker_assignment,
             runtime_graph_node_counts={
                 name: graph.node_count for name, graph in runtime_graphs_by_name.items()
             },
             merged_runtime_node_count=merged_graph.node_count,
-            schedule=schedule,
             selection_seconds=selection_only_elapsed,
             clustering_seconds=clustering_elapsed,
             optimization_seconds=optimizer_elapsed,

@@ -8,6 +8,8 @@ from lumilake_hook import ResourceAction, ResourceKind, UsageRow
 from lumilake_server import hooks
 from lumilake_server.hooks.security import emit_usage, resolve_accessible_ids
 
+pytestmark = pytest.mark.usefixtures("clear_hook_state")
+
 
 class _Checker:
     name = "checker"
@@ -49,21 +51,6 @@ class _RecordingSink:
 
     async def emit(self, rows: Sequence[UsageRow], logger: logging.Logger) -> None:
         self.rows.extend(rows)
-
-
-@pytest.fixture(autouse=True)
-def _clear_hooks():
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-    yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
 
 
 def _principal() -> PrincipalContext:
