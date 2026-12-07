@@ -105,11 +105,7 @@ def validate_op_config(
         raise ValueError(
             f"{op_kind} '{entry_id}' config has unknown fields: {sorted(unknown)}"
         )
-    try:
-        config_cls(**config)
-    except ValueError as exc:
-        detail = str(exc).removeprefix(f"{op_kind} ")
-        raise ValueError(f"{op_kind} '{entry_id}' {detail}") from exc
+    validate_fields(config_cls, config, f"{op_kind} '{entry_id}' config")
 
 
 def build_generation_config(

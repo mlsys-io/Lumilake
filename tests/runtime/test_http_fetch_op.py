@@ -13,13 +13,13 @@ from lumilake_server.data_specs import PythonData, build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     ClassificationConfig,
-    ClassificationOp,
-    HttpFetchOp,
-    LambdaOp,
-    LLMChatOp,
     OpMessage,
     as_output,
+    classify,
+    http_fetch,
     input_placeholder,
+    lambda_op,
+    llm_chat,
 )
 from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.parser import parse_yaml_payload
@@ -53,16 +53,23 @@ def _fetch_yaml(fields: dict) -> str:
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
-        ({"url": ""}, "non-empty url"),
-        ({"url": "http://x.test/s"}, "requires '{query}'"),
+        ({"url": ""}, "requires a non-empty url template"),
+        ({"url": "http://x.test/s"}, "requires '{query}' in url, params, or body"),
         ({"method": "PUT"}, "method must be GET or POST"),
-        ({"config": {"timeout_sec": 0}}, "timeout_sec must be greater than zero"),
+        (
+            {"config": {"timeout_sec": 0}},
+            "config: timeout_sec: must be greater than zero",
+        ),
+        (
+            {"config": {"retries": 11}},
+            "config: retries: must be between 0 and 10",
+        ),
         ({"config": {"timeout": 5}}, r"config has unknown fields: \['timeout'\]"),
     ],
 )
 def test_http_fetch_yaml_errors_name_the_op(fields: dict, message: str) -> None:
     """The parser runs the constructor's request and config checks, naming the op."""
-    with pytest.raises(ValueError, match=rf"HttpFetchOp 'Search' .*{message}"):
+    with pytest.raises(ValueError, match=rf"^HttpFetchOp 'Search' {message}$"):
         parse_yaml_payload(_fetch_yaml(fields))
 
 
@@ -118,7 +125,7 @@ def test_http_fetch_op_reads_its_upstream_result_path() -> None:
         },
         inputs=[stock],
     )
-    fetch = HttpFetchOp(url="http://fixture.test/search?q={query}", query=retrieval)
+    fetch = http_fetch(url="http://fixture.test/search?q={query}", query=retrieval)
     compiled = Graph.from_ops([as_output("candidates", fetch)]).compile(Stock=["NVDA"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     node = runtime_graph.nodes[fetch.id]
@@ -140,7 +147,7 @@ def test_fetch_flattens_a_grouped_upstream_to_one_query_per_row(
     """A rowwise chat groups one item per table; the fetch reads a python
     step's per-row strings, so it issues one request per row."""
     prompt = input_placeholder("Prompt")
-    rowwise = LLMChatOp(
+    rowwise = llm_chat(
         [OpMessage(role="user", content=prompt)],
         config=GenerationConfig(
             model="org/llm", api=ApiConfig() if upstream == "api" else None
@@ -150,7 +157,7 @@ def test_fetch_flattens_a_grouped_upstream_to_one_query_per_row(
             [{"label": "prompt", "node": prompt.id, "path": ""}], "rowwise_columns"
         ),
     )
-    fetch = HttpFetchOp("http://fixture.test/search?q={query}", rowwise)
+    fetch = http_fetch("http://fixture.test/search?q={query}", rowwise)
     compiled = Graph.from_ops([as_output("candidates", fetch)]).compile(
         Prompt=["one", "two"]
     )
@@ -182,8 +189,8 @@ def test_chat_message_reads_a_fetch_column(api_mode: bool) -> None:
     """A chat whose message references a fetch binds the fetch node at its
     response path, and depends on it."""
     city = input_placeholder("City")
-    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
-    chat = LLMChatOp(
+    fetch = http_fetch("http://fixture.test/s?q={query}", city)
+    chat = llm_chat(
         [OpMessage(role="user", content=fetch)],
         config=GenerationConfig(
             model="org/llm",
@@ -207,10 +214,10 @@ def test_chat_message_reads_a_classification_column() -> None:
     """A chat reads a classification, another op the graph lowers, the same way."""
     prompt = input_placeholder("Prompt")
     candidates = input_placeholder("Candidates")
-    ranking = ClassificationOp(
+    ranking = classify(
         prompt, candidates, config=ClassificationConfig(model="org/reranker")
     )
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=ranking)],
         config=GenerationConfig(model="org/llm"),
     )
@@ -228,9 +235,9 @@ def test_chat_message_reads_a_classification_column() -> None:
 def test_chat_message_refuses_a_join() -> None:
     """A join groups its rows, so a message chain refuses it and says how to read it."""
     stock = input_placeholder("Stock")
-    keyed = LambdaOp([stock], fn=lambda columns: [{"id": "".join(columns[0])}])
+    keyed = lambda_op([stock], lambda columns: [{"id": "".join(columns[0])}])
     join = JoinOp([keyed], JoinSpec(by=["id"]))
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=join)],
         config=GenerationConfig(model="org/llm"),
     )
@@ -247,8 +254,8 @@ def test_chat_message_refuses_a_fetch_of_a_different_row_count() -> None:
     another multi-row input of a different length is refused."""
     city = input_placeholder("City")
     other = input_placeholder("Other")
-    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
-    chat = LLMChatOp(
+    fetch = http_fetch("http://fixture.test/s?q={query}", city)
+    chat = llm_chat(
         [OpMessage(role="user", content=fetch), OpMessage(role="user", content=other)],
         config=GenerationConfig(model="org/llm"),
     )
@@ -264,9 +271,9 @@ def test_chat_message_refuses_an_output_op() -> None:
     """An op with no lowering cannot be read as a message column, and the
     refusal names the op's type."""
     city = input_placeholder("City")
-    fetch = HttpFetchOp("http://fixture.test/s?q={query}", city)
+    fetch = http_fetch("http://fixture.test/s?q={query}", city)
     geo = as_output("geo", fetch)
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=geo)],
         config=GenerationConfig(model="org/llm"),
     )

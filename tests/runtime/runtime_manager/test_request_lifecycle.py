@@ -21,12 +21,12 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaOp,
-    LLMChatOp,
     OpMessage,
     PythonMode,
     as_output,
     input_placeholder,
+    lambda_op,
+    llm_chat,
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
@@ -141,13 +141,13 @@ async def test_api_backend_returns_chat_history_like_local_backend(
 
 def _build_two_row_request() -> tuple[RequestInfo, str, str]:
     stock = input_placeholder("Stock")
-    first = LLMChatOp(
+    first = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    second = LLMChatOp(
+    second = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -308,7 +308,7 @@ def _build_api_output_request(*, rowwise: bool = False) -> tuple[RequestInfo, st
                 "rowwise_columns",
             ),
         }
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -438,9 +438,9 @@ def _split_fn(row: tuple[Any, ...]) -> list[dict[str, str]]:
 def _build_list_lambda_output_request(mode: str) -> tuple[RequestInfo, str]:
     stock = input_placeholder("Stock")
     explode = (
-        LambdaOp([stock], explode_fn, mode=PythonMode.LIST)
+        lambda_op([stock], explode_fn, mode=PythonMode.LIST)
         if mode == "list"
-        else LambdaOp([stock], _split_fn, mode=PythonMode.EXPAND)
+        else lambda_op([stock], _split_fn, mode=PythonMode.EXPAND)
     )
     output = as_output("observations", explode)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
@@ -658,7 +658,7 @@ async def test_fail_fast_reports_every_failed_task_reason(
 
     stock = input_placeholder("Stock")
     llms = [
-        LLMChatOp(
+        llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(
                 model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -750,8 +750,8 @@ def _build_rowwise_lambda_output_request() -> tuple[RequestInfo, str, str]:
     Returns ``(request_info, lambda_row_id, llm_row_id)``.
     """
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
-    llm = LLMChatOp(
+    shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+    llm = llm_chat(
         [OpMessage(role="user", content="Result: {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Result: {r}",

@@ -10,7 +10,7 @@ from pydantic import (
     field_validator,
 )
 
-from lumilake_server.data_specs import JoinFields, JoinHow, OnMissing
+from lumilake_server.data_specs import JoinFields
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -80,22 +80,6 @@ class JoinOp(Op):
         super().__init__(joined)
 
     @property
-    def by(self) -> list[str]:
-        return self.spec.by
-
-    @property
-    def how(self) -> JoinHow:
-        return self.spec.how
-
-    @property
-    def require_match(self) -> bool:
-        return self.spec.require_match
-
-    @property
-    def on_missing(self) -> OnMissing:
-        return self.spec.on_missing
-
-    @property
     def columns(self) -> list[Op]:
         """The row columns, in declaration order."""
         return [self.inputs[index] for index in self.column_indices]
@@ -119,14 +103,11 @@ class JoinOp(Op):
 
     def _serialize(self) -> dict[str, Any]:
         return {
-            "by": self.by,
+            **self.spec.model_dump(exclude_none=True),
             "attach": {
                 field: self.inputs[index].id
                 for field, index in self.attach_indices.items()
             },
-            "how": self.how,
-            "require_match": self.require_match,
-            "on_missing": self.on_missing,
         }
 
     @classmethod
