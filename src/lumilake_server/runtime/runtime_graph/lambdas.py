@@ -45,7 +45,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         plan: list[ColumnPlanEntry] = []
         row_counts: list[tuple[str, int | None]] = []
         inputs_dict = ctx.inputs_dict
-        undecoded = set(op.undecoded_columns)
+        undecoded = set(op.spec.undecoded_columns or ())
         for inp in op.inputs:
             if isinstance(inp, LambdaOp):
                 nodes.extend(self._build_python_step(inp, ctx))

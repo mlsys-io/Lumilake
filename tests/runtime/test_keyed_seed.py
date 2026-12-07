@@ -428,7 +428,7 @@ def test_a_sample_count_needs_local_columns() -> None:
         {"label": "tone", "data": {"type": "list", "items": ["a"]}}
     )
     for payload, match in (
-        (api, "Answer' rowwise_seed is available only for local vLLM"),
+        (api, "Answer' rowwise_seed: rowwise_seed is available only for local vLLM"),
         (literal, "Answer' config.n > 1 needs node columns"),
     ):
         with pytest.raises(ValueError, match=match):

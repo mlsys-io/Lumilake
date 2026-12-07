@@ -356,11 +356,6 @@ class LambdaOp(Op):
         self.sample_value = sample_value
 
     @property
-    def undecoded_columns(self) -> Sequence[str]:
-        """Parser-owned: the inputs a generated fan-out reads as they stand."""
-        return self.spec.undecoded_columns or ()
-
-    @property
     def takes_whole_columns(self) -> bool:
         """List and aligned Lambdas receive whole columns and return a list."""
         return self.spec.mode in (PythonMode.LIST, PythonMode.ALIGNED)
