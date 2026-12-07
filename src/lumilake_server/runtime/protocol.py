@@ -86,6 +86,9 @@ class LumilakeRequestConfig(BaseModel):
     chain_round: int = Field(default=0, ge=0)
     """Zero-based round index within the chain; ``0`` for a standalone job. The
     ``cohort_pack`` scheduling policy groups items by it."""
+    record_round: int = Field(default=0, ge=0)
+    """The zero-based round a standalone job's records are addressed at; a
+    dynamic chain uses ``chain_round`` and ignores it."""
     store: bool = False
     """Whether the job's records are written to the per-record store."""
     reuse: bool = False
@@ -94,8 +97,11 @@ class LumilakeRequestConfig(BaseModel):
     @property
     def semantic_round(self) -> int:
         """The round a stored record names: one-based for a round of a dynamic
-        chain, ``0`` for a standalone job."""
-        return self.chain_round + 1 if self.chain_id is not None else 0
+        chain, the named ``record_round`` for a standalone job (``0`` by
+        default)."""
+        if self.chain_id is not None:
+            return self.chain_round + 1
+        return self.record_round
 
 
 class LumilakeRequest(BaseModel):
