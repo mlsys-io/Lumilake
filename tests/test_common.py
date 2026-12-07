@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from lumilake_server.common import ApiConfig, GenerationConfig
@@ -41,8 +43,9 @@ def test_generation_config_rejects_non_dict_api() -> None:
     constructed, not crash later as an AttributeError when the runtime graph
     calls ``api_config.url``. GenerationConfig rejects any non-dict,
     non-``ApiConfig``, non-``None`` value for ``api``."""
+    non_mapping: dict[str, Any] = {"model": "local-model", "api": "x"}
     with pytest.raises(ValueError, match="api must be a mapping or ApiConfig"):
-        GenerationConfig(model="local-model", api="x")  # type: ignore[arg-type]
+        GenerationConfig(**non_mapping)
 
 
 @pytest.mark.parametrize(

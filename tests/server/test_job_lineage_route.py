@@ -13,6 +13,7 @@ from lumid_hooks import PrincipalContext
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server import hooks
 from lumilake_server.middleware import TraceIdMiddleware
+from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes.jobs import JobRecord
 from lumilake_server.runtime.record_store import (
@@ -28,7 +29,7 @@ from lumilake_server.runtime.record_store import (
     entry_object_name,
     index_object_name,
 )
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 
 _JOB = "job-1"
 _PRINCIPAL = PrincipalContext(
@@ -68,10 +69,10 @@ def app() -> tuple[FastAPI, Any]:
     job_routes_module._job_storage = storage
     job_routes_module.jobs[_JOB] = JobRecord(
         job_id=_JOB,
-        status="completed",
+        status=JobStatus.COMPLETED,
         submitted_at=dt.datetime.now(dt.UTC).isoformat(),
         inputs={},
-        output_location={"out": S3Location(type="s3", prefix="x/y")},
+        output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
         org_id="demo",
         user_id="alice@example.com",
     )

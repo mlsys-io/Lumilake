@@ -7,16 +7,29 @@ before any id is registered, so one declared op exists per iteration.
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, StrictInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StrictInt,
+    StrictStr,
+    ValidationInfo,
+    field_validator,
+)
 
 from lumilake_server.ops.router_ops import ROUTER_OP, RouterSpec
-from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.ops.spec_validation import read_entry_head, validate_fields
 from lumilake_server.parser.keyed_seed import keyed_seed
 
 REPEAT_OP = "RepeatOp"
 INPUT_REF = "$in"
 _MAX_UNROLLED = 1000
 _FIELDS = frozenset({"id", "op", "times", "input", "output", "body"})
+_REPEAT_NAMES = {
+    "times": "'times'",
+    "input": "'input'",
+    "output": "'output'",
+    "body": "'body'",
+}
 
 
 class _SeedConfig(BaseModel):
@@ -28,11 +41,67 @@ class _SeedConfig(BaseModel):
 
 
 class _BodyEntry(BaseModel):
-    """A body entry as the unroll reads it: only its seed."""
+    """A body entry as the unroll reads it: its id, op and seed config."""
 
     model_config = ConfigDict(extra="allow")
 
+    id: str | None = None
+    op: str | None = None
     config: _SeedConfig | None = None
+
+
+class _RepeatSpec(BaseModel):
+    """A declared ``RepeatOp`` entry, its fields read as the unroll needs them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr | None = None
+    op: StrictStr | None = None
+    times: int
+    input: str
+    output: str
+    body: list[Any]
+
+    @field_validator("id")
+    @classmethod
+    def _given(cls, value: str | None) -> str | None:
+        if not value or not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value.strip()
+
+    @field_validator("times", mode="before")
+    @classmethod
+    def _positive(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("must be a positive integer")
+        return value
+
+    @field_validator("input", "output", mode="before")
+    @classmethod
+    def _ref(cls, value: Any, info: ValidationInfo) -> Any:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"requires a non-empty '{info.field_name}'")
+        if INPUT_REF in value:
+            raise ValueError(f"may not use '{INPUT_REF}' in '{info.field_name}'")
+        return value.strip()
+
+    @field_validator("body", mode="before")
+    @classmethod
+    def _body_given(cls, value: Any) -> Any:
+        if not isinstance(value, list) or not value:
+            raise ValueError("requires a non-empty 'body' list")
+        return value
+
+
+class _BodyOp(NamedTuple):
+    """One body entry of a repeat, with the branches it routes when it is a router."""
+
+    entry: dict[str, Any]
+    branches: tuple[str, ...] = ()
+
+    @property
+    def id(self) -> str:
+        return self.entry["id"]
 
 
 class _Repeat(NamedTuple):
@@ -40,23 +109,24 @@ class _Repeat(NamedTuple):
     times: int
     input_ref: str
     output_ref: str
-    body: list[dict[str, Any]]
-    branches: dict[str, tuple[str, ...]]
+    body: list[_BodyOp]
 
     @property
     def body_ids(self) -> list[str]:
-        return [entry["id"] for entry in self.body]
+        return [body.id for body in self.body]
 
     @property
     def written_ids(self) -> list[str]:
         """Every name one iteration registers: each body id and its router branches."""
         names: list[str] = []
-        for body_id in self.body_ids:
-            names.append(body_id)
-            names.extend(
-                f"{body_id}.{branch}" for branch in self.branches.get(body_id, ())
-            )
+        for body in self.body:
+            names.append(body.id)
+            names.extend(f"{body.id}.{branch}" for branch in body.branches)
         return names
+
+    def routed(self) -> dict[str, tuple[str, ...]]:
+        """Each body router's branches, keyed by its body id."""
+        return {body.id: body.branches for body in self.body if body.branches}
 
     def at(self, index: int, body_id: str) -> str:
         return f"{self.id}.{index}.{body_id}"
@@ -144,11 +214,11 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> Unrolled:
     plain = {
         _entry_id(entry)
         for entry in ops
-        if isinstance(entry, dict) and entry.get("op") != REPEAT_OP
+        if isinstance(entry, dict) and _op_kind(entry) != REPEAT_OP
     }
     repeats: dict[str, _Repeat] = {}
     for idx, entry in enumerate(ops):
-        if not isinstance(entry, dict) or entry.get("op") != REPEAT_OP:
+        if _op_kind(entry) != REPEAT_OP:
             continue
         spec = _parse_repeat(entry, idx)
         if spec.id in repeats or spec.id in known_ids or spec.id in plain:
@@ -166,10 +236,10 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> Unrolled:
                     "outside the repeat"
                 )
             owner[body_id] = spec.id
-        if spec.output_ref in spec.branches:
+        routed = spec.routed()
+        if spec.output_ref in routed:
             branches = ", ".join(
-                f"'{spec.output_ref}.{branch}'"
-                for branch in spec.branches[spec.output_ref]
+                f"'{spec.output_ref}.{branch}'" for branch in routed[spec.output_ref]
             )
             raise ValueError(
                 f"RepeatOp '{spec.id}' output '{spec.output_ref}' is a body router; "
@@ -216,18 +286,18 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> Unrolled:
                 (spec.at(index, name), spec.id) for name in spec.written_ids
             )
             made = [
-                _iteration_copy(copy, iteration[copy["id"]], spec.id, index)
-                for copy in spec.body
+                _iteration_copy(body.entry, iteration[body.id], spec.id, index)
+                for body in spec.body
             ]
             for body, copy in zip(spec.body, made):
-                copies[copy["id"]] = CopyIdentity(spec.id, index, body["id"])
-                if body["id"] in spec.branches:
+                copies[copy["id"]] = CopyIdentity(spec.id, index, body.id)
+                if body.branches:
                     copied_routers.add(copy["id"])
             iterations[spec.id].extend(made)
 
     unrolled: list[Any] = []
     for entry in ops:
-        if isinstance(entry, dict) and entry.get("op") == REPEAT_OP:
+        if _op_kind(entry) == REPEAT_OP:
             unrolled.extend(iterations[entry["id"]])
         else:
             unrolled.append(entry)
@@ -244,6 +314,12 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> Unrolled:
     return Unrolled(unrolled, bind, copies, frozenset(copied_routers))
 
 
+def _op_kind(entry: Any) -> str | None:
+    """The op an entry names, or None when the entry names none or is no mapping."""
+    head = read_entry_head(entry)
+    return None if head is None else head.op
+
+
 def _iteration_copy(
     entry: dict[str, Any], new_id: str, repeat_id: str, index: int
 ) -> dict[str, Any]:
@@ -252,8 +328,13 @@ def _iteration_copy(
     seed = _literal_seed(entry, repeat_id)
     if seed is None:
         return copy
-    redrawn = _iteration_seed(seed, entry["id"], index)
-    return {**copy, "config": {**entry["config"], "seed": redrawn}}
+    return {
+        **copy,
+        "config": {
+            **entry["config"],
+            "seed": _iteration_seed(seed, entry["id"], index),
+        },
+    }
 
 
 def _literal_seed(entry: dict[str, Any], repeat_id: str) -> int | None:
@@ -272,7 +353,7 @@ def _router_branch_ids(ops: list[Any]) -> set[str]:
     """The branch ids the routers outside any repeat register, ``<id>.<branch>``."""
     branches: set[str] = set()
     for entry in ops:
-        if not isinstance(entry, dict) or entry.get("op") != ROUTER_OP:
+        if _op_kind(entry) != ROUTER_OP:
             continue
         router = validate_fields(RouterSpec, entry, f"RouterOp '{_entry_id(entry)}'")
         branches.update(f"{router.id}.{branch}" for branch in router.branches)
@@ -299,46 +380,34 @@ def _parse_repeat(entry: dict[str, Any], idx: int) -> _Repeat:
         raise ValueError(f"RepeatOp at index {idx} missing 'id'")
     if unknown := sorted(set(entry) - _FIELDS):
         raise ValueError(f"RepeatOp '{repeat_id}' has unknown fields: {unknown}")
-
-    times = entry.get("times")
-    if isinstance(times, bool) or not isinstance(times, int) or times < 1:
-        raise ValueError(f"RepeatOp '{repeat_id}' 'times' must be a positive integer")
-
-    raw_body = entry.get("body")
-    if not isinstance(raw_body, list) or not raw_body:
-        raise ValueError(f"RepeatOp '{repeat_id}' requires a non-empty 'body' list")
-    body: list[dict[str, Any]] = []
-    branches: dict[str, tuple[str, ...]] = {}
-    for body_idx, candidate in enumerate(raw_body):
-        if not isinstance(candidate, dict):
-            raise ValueError(
-                f"RepeatOp '{repeat_id}' body entry {body_idx} must be a mapping"
-            )
-        body_id, op_kind = _entry_id(candidate), candidate.get("op")
-        if op_kind == REPEAT_OP:
-            raise ValueError(f"RepeatOp '{repeat_id}' body may not hold a '{op_kind}'")
-        if not body_id or "." in body_id:
-            raise ValueError(
-                f"RepeatOp '{repeat_id}' body id '{body_id}' may not contain '.'"
-            )
-        body.append({**candidate, "id": body_id})
-        if op_kind == ROUTER_OP:
-            router = validate_fields(
-                RouterSpec, candidate, f"RepeatOp '{repeat_id}' body entry '{body_id}'"
-            )
-            branches[body_id] = router.branches
-
-    source, carried = (_ref(entry, repeat_id, key) for key in ("input", "output"))
-    return _Repeat(repeat_id, times, source, carried, body, branches)
+    where = f"RepeatOp '{repeat_id}'"
+    spec = validate_fields(_RepeatSpec, entry, where, _REPEAT_NAMES)
+    if spec.id is None:
+        raise ValueError(f"RepeatOp at index {idx} missing 'id'")
+    body = [
+        _parse_body_entry(candidate, where, body_idx)
+        for body_idx, candidate in enumerate(spec.body)
+    ]
+    return _Repeat(spec.id, spec.times, spec.input, spec.output, body)
 
 
-def _ref(entry: dict[str, Any], repeat_id: str, key: str) -> str:
-    value = entry.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"RepeatOp '{repeat_id}' requires a non-empty '{key}'")
-    if INPUT_REF in value:
-        raise ValueError(f"RepeatOp '{repeat_id}' may not use '{INPUT_REF}' in '{key}'")
-    return value.strip()
+def _parse_body_entry(candidate: Any, where: str, body_idx: int) -> _BodyOp:
+    """One body entry, named by its id and the branches it routes."""
+    if not isinstance(candidate, dict):
+        raise ValueError(f"{where} body entry {body_idx} must be a mapping")
+    fields = validate_fields(_BodyEntry, candidate, f"{where} body entry {body_idx}")
+    body_id = "" if fields.id is None else fields.id.strip()
+    if fields.op == REPEAT_OP:
+        raise ValueError(f"{where} body may not hold a '{REPEAT_OP}'")
+    if not body_id or "." in body_id:
+        raise ValueError(f"{where} body id '{body_id}' may not contain '.'")
+    branches: tuple[str, ...] = ()
+    if fields.op == ROUTER_OP:
+        router = validate_fields(
+            RouterSpec, candidate, f"{where} body entry '{body_id}'"
+        )
+        branches = router.branches
+    return _BodyOp({**candidate, "id": body_id}, branches)
 
 
 def _entry_id(entry: Any) -> str:

@@ -1,7 +1,6 @@
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import FakeHandler, RecordingRuntimeManager
 
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
 from lumilake_server.runtime.request import RequestHandler
@@ -17,6 +16,7 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
+from tests.support.runtime_server import FakeHandler, RecordingRuntimeManager
 
 
 def _status(
@@ -69,7 +69,7 @@ async def test_get_request_status_mirrors_shared_execution_progress(
             "exec-1": _status(
                 succeeded=1,
                 pending=2,
-                batches=[_batch("batch-1", "RUNNING", 1, 2, 3)],
+                batches=[_batch("batch-1", BatchStatus.RUNNING, 1, 2, 3)],
                 batch_running=1,
                 eta_seconds=10.0,
             )
@@ -102,7 +102,7 @@ async def test_get_request_status_runtime_percentage_is_capped(server_factory) -
         status_by_request={
             "exec-1": _status(
                 succeeded=3,
-                batches=[_batch("batch-1", "RUNNING", 3, 0, 3)],
+                batches=[_batch("batch-1", BatchStatus.RUNNING, 3, 0, 3)],
                 batch_running=1,
             )
         }
@@ -136,7 +136,7 @@ async def test_get_request_status_projects_input_completion(server_factory) -> N
     runtime_manager = RecordingRuntimeManager(
         status_by_request={
             "exec-1": _status(
-                batches=[_batch("batch-1", "COMPLETED", 2, 0, 2)],
+                batches=[_batch("batch-1", BatchStatus.COMPLETED, 2, 0, 2)],
                 batch_completed=1,
                 batch_running=1,
                 eta_seconds=10.0,
@@ -175,13 +175,13 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
             "exec-old": _status(
                 succeeded=2,
                 completed=True,
-                batches=[_batch("batch-old", "COMPLETED", 2, 0, 2)],
+                batches=[_batch("batch-old", BatchStatus.COMPLETED, 2, 0, 2)],
                 batch_completed=1,
             ),
             "exec-new": _status(
                 succeeded=1,
                 pending=1,
-                batches=[_batch("batch-new", "RUNNING", 1, 1, 2)],
+                batches=[_batch("batch-new", BatchStatus.RUNNING, 1, 1, 2)],
                 batch_running=1,
                 eta_seconds=12.0,
             ),

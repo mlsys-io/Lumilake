@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+
 from lumilake_hook import BaseBindings, OptimizerProvider
 
 
@@ -51,9 +53,5 @@ def test_base_bindings_accepts_optimizer_providers() -> None:
 
 def test_base_bindings_is_frozen() -> None:
     bindings = BaseBindings(optimizer_providers=(_ConcreteProvider(),))
-    try:
-        bindings.optimizer_providers = ()  # type: ignore[misc]
-    except (AttributeError, TypeError):
-        pass
-    else:
-        raise AssertionError("BaseBindings should be frozen")
+    with pytest.raises((AttributeError, TypeError)):
+        setattr(bindings, "optimizer_providers", ())

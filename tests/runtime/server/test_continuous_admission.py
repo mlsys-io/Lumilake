@@ -3,19 +3,18 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import (
-    RecordingRuntimeManager,
-    attach_request_states,
-    make_workflow,
-)
-from support.worker_profiles import worker_profile
 
 from lumilake import envs
 from lumilake_hook import WorkerProfile
 from lumilake_server.runtime.capacity import FreeCapacity
-from lumilake_server.runtime.job_manager.base import Job
-from lumilake_server.runtime.request import WorkflowSliceMeta
-from lumilake_server.runtime.server import LumilakeServer, LumilakeServerConfig
+from lumilake_server.runtime.server import LumilakeServerConfig
+from tests.support.runtime_server import (
+    RecordingRuntimeManager,
+    attach_request_states,
+    enqueue_job,
+    make_workflow,
+)
+from tests.support.worker_profiles import worker_profile
 
 
 class _PoolRuntimeManager(RecordingRuntimeManager):
@@ -48,29 +47,6 @@ class _PoolRuntimeManager(RecordingRuntimeManager):
 
 
 _CPU_PROFILE = worker_profile(cpu_cores=8)
-
-
-async def _enqueue_job(server: LumilakeServer, workflow: Any) -> Any:
-    job = Job(
-        request_id=workflow.request_id,
-        runtime_graphs={workflow.graph_name: workflow.runtime_graph},
-        data_profile_graphs={workflow.graph_name: workflow.data_profile_graph},
-        dsl_graphs={workflow.graph_name: workflow.dsl_graph},
-        workflow_slices={
-            workflow.graph_name: WorkflowSliceMeta(
-                public_graph_name=workflow.public_graph_name,
-                slice_index=workflow.slice_index,
-                slice_start=workflow.slice_start,
-                slice_length=workflow.slice_length,
-                total_length=workflow.total_length,
-                template_hash=workflow.template_hash,
-                varying_input_keys=workflow.varying_input_keys,
-            )
-        },
-        config=workflow.config,
-    )
-    enqueued = await server.job_manager.enqueue(job)
-    return enqueued[0]
 
 
 async def _wait_until(predicate: Any, *, timeout: float = 5.0) -> None:
@@ -166,7 +142,7 @@ async def test_units_are_admitted_as_capacity_frees(
     workflows = _job_units("req-a", 3)
     attach_request_states(server, workflows)
     for workflow in workflows:
-        await _enqueue_job(server, workflow)
+        await enqueue_job(server, workflow)
 
     batches = _BlockingBatches(runtime_manager, count=3)
     monkeypatch.setattr(server, "_process_batch", batches.process_batch)
@@ -308,7 +284,7 @@ async def test_job_arriving_after_the_depth_fills_waits_for_a_release(
     long_job = _job_units("req-long", 2)
     attach_request_states(server, long_job)
     for workflow in long_job:
-        await _enqueue_job(server, workflow)
+        await enqueue_job(server, workflow)
 
     batches = _BlockingBatches(runtime_manager, count=3)
     monkeypatch.setattr(server, "_process_batch", batches.process_batch)
@@ -321,7 +297,7 @@ async def test_job_arriving_after_the_depth_fills_waits_for_a_release(
         short_job = _job_units("req-short", 1)
         attach_request_states(server, short_job)
         for workflow in short_job:
-            await _enqueue_job(server, workflow)
+            await enqueue_job(server, workflow)
 
         # At the depth the arriving job is not admitted ahead of the batches
         # already queued on the worker.

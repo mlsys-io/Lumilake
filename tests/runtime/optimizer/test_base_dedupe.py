@@ -1,4 +1,3 @@
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -31,9 +30,9 @@ def _sampling_graph(scope: str, op_ids: list[str], **inference: Any) -> RuntimeG
         for op_id in op_ids
     }
     return RuntimeGraph(
-        nodes,
-        [*nodes],
-        {},
+        nodes=nodes,
+        node_order=[*nodes],
+        output_node_map={},
         dsl_to_runtime={op_id: [f"{scope}__{op_id}"] for op_id in op_ids},
     )
 
@@ -367,10 +366,14 @@ def test_dedupe_remaps_condition_node_reference() -> None:
 def test_dedupe_keys_on_output_enforcement() -> None:
     base = runtime_op("A", "inference", "vllm", "m", {}, {}, {"temperature": 0.0})
     nodes = {
-        n: replace(base, node_id=n, output_enforcement={"text_regex": r})
+        n: base.model_copy(
+            update={"node_id": n, "output_enforcement": {"text_regex": r}}
+        )
         for n, r in (("A", "a"), ("B", "a"), ("F", "F"))
     }
-    merged = HaloOptimizer().optimize_graphs({"wf": RuntimeGraph(nodes, [*nodes], {})})
+    merged = HaloOptimizer().optimize_graphs(
+        {"wf": RuntimeGraph(nodes=nodes, node_order=[*nodes], output_node_map={})}
+    )
     assert merged[0].nodes["F"].output_enforcement == {"text_regex": "F"}
 
 
@@ -385,7 +388,7 @@ def test_dedupe_keeps_a_keyed_op_whose_key_is_read_off_its_own_rows() -> None:
         node_id = f"{scope}__Mark"
         op = runtime_op(node_id, "python", "python", "", {"code": "x"}, {}, {})
         keys = {node_id: RecordKey(node=f"input_{scope}", path=path)}
-        return RuntimeGraph({node_id: op}, [node_id], {}, record_keys=keys)
+        return RuntimeGraph(nodes={node_id: op}, node_order=[node_id], record_keys=keys)
 
     def merged(paths: tuple[str, str]) -> int:
         graphs = {s: keyed(s, p) for s, p in zip(("one", "two"), paths)}

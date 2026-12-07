@@ -2,7 +2,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from lumilake_server.data_specs import DataSpecModel, EmptyData, GpuRequest
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,41 +31,17 @@ class QueryPlanChoice:
 
 
 @dataclass(frozen=True, slots=True)
-class Node:
-    """A computation or IO unit from the YAML graph."""
+class ScheduleNode:
+    """The facts the DP solver derives about one runtime op and the op itself."""
 
-    id: str
-    type: str
-    engine: str | None = None
-    model: str | None = None
-    system_prompt: str | None = None
-    inputs: Sequence[str] = field(default_factory=tuple)
-    outputs: Sequence[str] = field(default_factory=tuple)
-    db_queries: Sequence[DBQuery] = field(default_factory=tuple)
-    gpu_memory_utilization: float | None = None
-    gpu_request: GpuRequest | None = None
-    data_spec: DataSpecModel = field(default_factory=EmptyData)
-    inference_spec: Mapping[str, Any] = field(default_factory=dict)
+    op: RuntimeOp
+    engine: str
+    db_queries: tuple[DBQuery, ...] = ()
     parent: str | None = None
 
-
-@dataclass(frozen=True, slots=True)
-class Edge:
-    """Directed data dependency between nodes."""
-
-    source: str
-    target: str
-    mapping: dict[str, str]
-
-
-@dataclass(frozen=True, slots=True)
-class GraphSpec:
-    """In-memory representation of the YAML graph template."""
-
-    name: str
-    description: str
-    nodes: dict[str, Node]
-    edges: Sequence[Edge]
+    @property
+    def node_id(self) -> str:
+        return self.op.node_id
 
 
 @dataclass(frozen=True, slots=True)
