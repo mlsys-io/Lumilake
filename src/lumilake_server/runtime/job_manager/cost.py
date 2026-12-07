@@ -14,7 +14,6 @@ from lumilake_server.runtime.optimizer.multimodal_cost import (
     MultimodalCostCoefficients,
     compute_gpu_exec_cost,
 )
-from lumilake_server.runtime.optimizer.schedule.models import Node
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils.utils import parse_memory_to_bytes
 
@@ -83,24 +82,12 @@ def _classify(op: RuntimeOp) -> str:
     return "cpu"
 
 
-def _to_halo_node(op: RuntimeOp) -> Node:
-    """Build the minimal ``Node`` view ``compute_gpu_exec_cost`` needs."""
-    return Node(
-        id=op.node_id,
-        type=op.task_type,
-        engine="vllm",
-        model=op.model,
-        data_spec=op.data_spec,
-        inference_spec=op.inference_spec,
-    )
-
-
 def _node_duration(op: RuntimeOp, params: CostParams) -> float:
     """Estimated wall-clock seconds for a single op."""
     kind = _classify(op)
     if kind == "gpu":
         return compute_gpu_exec_cost(
-            node=_to_halo_node(op),
+            node=op,
             model_size_b=_model_size_b(op.model, params.default_model_size_b),
             input_query_count=params.input_query_count,
             coeffs=params.gpu_coeffs,

@@ -15,12 +15,11 @@ with ``data_spec.type in {'sql','s3'}`` for retrieval, chained dependencies,
 and a mixed GPU/CPU worker pool.
 """
 
-from support.worker_profiles import worker_profile
-
 from lumilake_hook import GpuDevice
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from tests.support.data_specs import runtime_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _news_retrieval_runtime_graph() -> RuntimeGraph:

@@ -5,6 +5,7 @@ plus the three retrieval translators.
 import re
 from typing import Any
 
+from lumilake_server.data_specs import NodeRead
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 from ..common import make_id as _make_id
@@ -46,8 +47,7 @@ def _normalize_limit(
             return None, []
         resolved = shared.resolve_value(stripped, op_ids)
         if isinstance(resolved, str) and resolved.startswith(shared.REF_TOKEN_PREFIX):
-            ref_node_id, _ = shared.decode_ref_token(resolved)
-            return resolved, [ref_node_id]
+            return resolved, [shared.decode_ref_token(resolved).node]
         if isinstance(resolved, str) and resolved.isdigit():
             return int(resolved), []
         if stripped.isdigit():
@@ -118,8 +118,7 @@ def _normalize_filters(
             elif isinstance(resolved_val, str) and resolved_val.startswith(
                 shared.REF_TOKEN_PREFIX
             ):
-                ref_node_id, _ = shared.decode_ref_token(resolved_val)
-                extra_inputs.append(ref_node_id)
+                extra_inputs.append(shared.decode_ref_token(resolved_val).node)
             table_list.append([col, op, resolved_val])
         normalized.append(table_list)
 
@@ -171,8 +170,8 @@ def _build_sql_template_and_params(
         if isinstance(resolved_val, str) and resolved_val.startswith(
             shared.REF_TOKEN_PREFIX
         ):
-            node_id, path = shared.decode_ref_token(resolved_val)
-            add_param(clause_label, {"node": node_id, "path": path})
+            read = shared.decode_ref_token(resolved_val)
+            add_param(clause_label, read.model_dump())
             where_clauses.append(
                 f"{shared.quote_column_ref(str(col))} {op} '{placeholder}'"
             )
@@ -185,15 +184,11 @@ def _build_sql_template_and_params(
                     {"data": {"type": "list", "items": inputs[input_name]}},
                 )
             else:
-                add_param(
-                    clause_label,
-                    {
-                        "node": resolved_val,
-                        "path": references.items_path(
-                            op_type_by_id.get(resolved_val), None
-                        ),
-                    },
+                read = NodeRead(
+                    node=resolved_val,
+                    path=references.items_path(op_type_by_id.get(resolved_val), None),
                 )
+                add_param(clause_label, read.model_dump())
             where_clauses.append(
                 f"{shared.quote_column_ref(str(col))} {op} '{placeholder}'"
             )
@@ -214,21 +209,18 @@ def _build_sql_template_and_params(
     if isinstance(limit, int):
         query += f" LIMIT {limit}"
     elif isinstance(limit, str) and limit.startswith(shared.REF_TOKEN_PREFIX):
-        node_id, path = shared.decode_ref_token(limit)
-        add_param("limit", {"node": node_id, "path": path})
+        add_param("limit", shared.decode_ref_token(limit).model_dump())
         query += " LIMIT {limit}"
     elif isinstance(limit, str) and shared.is_op_id(limit):
         input_name = input_names_by_op_id.get(limit)
         if input_name:
             add_param("limit", {"data": {"type": "list", "items": inputs[input_name]}})
         else:
-            add_param(
-                "limit",
-                {
-                    "node": limit,
-                    "path": references.items_path(op_type_by_id.get(limit), None),
-                },
+            read = NodeRead(
+                node=limit,
+                path=references.items_path(op_type_by_id.get(limit), None),
             )
+            add_param("limit", read.model_dump())
         query += " LIMIT {limit}"
     elif limit is not None:
         query += f" LIMIT {shared.sql_literal(limit)}"
@@ -535,8 +527,8 @@ def _parse_s3_folder_key(
             continue
 
         node_type = (node_map.get(ref_name) or {}).get("type")
-        path = references.items_path(node_type, ref_path)
-        key_params.append({"label": label, "node": node_id, "path": path})
+        read = NodeRead(node=node_id, path=references.items_path(node_type, ref_path))
+        key_params.append({"label": label, **read.model_dump()})
         dependencies.append(node_id)
 
     return template.lstrip("/"), key_params, dependencies

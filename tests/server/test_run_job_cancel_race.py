@@ -15,27 +15,24 @@ import pytest
 from lumid_hooks import PrincipalContext
 
 import lumilake_server.routes.jobs as job_routes_module
-from lumilake_server.records import JobRecord
+from lumilake_server.records import TERMINAL_JOB_STATUSES, JobRecord, JobStatus
 from lumilake_server.routes.jobs import _run_job
-from lumilake_server.runtime.protocol import Priority
+from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
+pytestmark = pytest.mark.usefixtures("anyio_backend")
 
 
 def _make_record(job_id: str) -> JobRecord:
     return JobRecord(
         job_id=job_id,
-        status="running",
+        status=JobStatus.RUNNING,
         submitted_at="2026-01-01T00:00:00+00:00",
         started_at="2026-01-01T00:00:00+00:00",
         finished_at=None,
         inputs={},
-        output_location={"g": S3Location(type="s3", prefix="out/")},
+        output_location={"g": S3Location(type=LocationType.S3, prefix="out/")},
     )
 
 
@@ -59,7 +56,7 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
     def _fake_store_artifacts(_job_id: str, payload: Any) -> Any:
         # Simulate the cancel_job HTTP handler firing during the unlocked
         # I/O window: flip status + finished_at as cancel_job would.
-        record.status = "cancelled"
+        record.status = JobStatus.CANCELLED
         record.error = "cancelled by user"
         record.finished_at = cancel_finished_at
         return payload
@@ -177,7 +174,7 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
     ``WorkflowUsage`` (not null) so ``GET /jobs/{id}/progress`` reports zero
     model calls rather than unavailable usage."""
     record = _make_record("job-prestart-cancel")
-    record.status = "cancelled"
+    record.status = JobStatus.CANCELLED
     record.finished_at = "2026-06-12T12:00:00+00:00"
 
     class _FakeServer:
@@ -277,14 +274,11 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
 
 
 @pytest.mark.anyio
-async def test_run_job_exception_keeps_workflow_dispatches(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("error", [RuntimeError("boom"), None], ids=["raise", "run"])
+async def test_run_job_keeps_workflow_dispatches(
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None
 ) -> None:
-    """A job whose run raises after dispatch still carries its dispatch rows.
-
-    Rows are collected in the ``finally`` block (where final trace ids are
-    gathered), so an exception mid-run must not drop them.
-    """
+    """A job's terminal save carries its dispatch row whether the run raised."""
     record = _make_record("job-exc-keeps-rows")
 
     class _FakeServer:
@@ -301,7 +295,9 @@ async def test_run_job_exception_keeps_workflow_dispatches(
             return graph_specs
 
         async def execute(self, *args: Any, **kwargs: Any) -> Any:
-            raise RuntimeError("boom after dispatch")
+            if error is not None:
+                raise error
+            return LumilakeResponse()
 
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
@@ -327,6 +323,9 @@ async def test_run_job_exception_keeps_workflow_dispatches(
                 )
             ]
 
+        def task_ids_for_request(self, *_a: Any) -> dict[str, list[str]]:
+            return {"wf-1": ["tsk-1"]}
+
         def optimization_seconds_for_request(self, *_a: Any) -> float:
             return 0.0
 
@@ -347,9 +346,18 @@ async def test_run_job_exception_keeps_workflow_dispatches(
     monkeypatch.setattr(
         job_routes_module, "build_request_data_profile_tasks", lambda **_: []
     )
-    monkeypatch.setattr(
-        job_routes_module._job_storage, "save", lambda _r: None, raising=False
-    )
+    saved: list[tuple[JobStatus, list[str | None], dict[str, list[str]]]] = []
+
+    def _save(saved_record: JobRecord) -> None:
+        saved.append(
+            (
+                saved_record.status,
+                [row.flowmesh_workflow_id for row in saved_record.workflow_dispatches],
+                saved_record.job_task_ids,
+            )
+        )
+
+    monkeypatch.setattr(job_routes_module._job_storage, "save", _save, raising=False)
     monkeypatch.setattr(
         job_routes_module, "_dump_output_locations", AsyncMock(return_value=None)
     )
@@ -360,7 +368,7 @@ async def test_run_job_exception_keeps_workflow_dispatches(
 
     class _ZeroWorkflows:
         async def retrieve(self, workflow_id: str) -> Any:
-            raise AssertionError("no workflows on a failed job")
+            raise AssertionError("no workflows on the job")
 
     class _ZeroFm:
         workflows = _ZeroWorkflows()
@@ -389,10 +397,16 @@ async def test_run_job_exception_keeps_workflow_dispatches(
         optimizer_type="halo",
     )
 
-    assert record.status == "failed"
+    assert record.status == (
+        JobStatus.FAILED if error is not None else JobStatus.COMPLETED
+    )
     assert len(record.workflow_dispatches) == 1
     assert record.workflow_dispatches[0].workflow_id == "wf-1"
     assert record.workflow_dispatches[0].flowmesh_workflow_id == "fm-1"
+    for status, flowmesh_ids, task_ids in saved:
+        if status in TERMINAL_JOB_STATUSES:
+            assert flowmesh_ids == ["fm-1"], status
+            assert task_ids == {"wf-1": ["tsk-1"]}, status
 
 
 def _smoke() -> None:

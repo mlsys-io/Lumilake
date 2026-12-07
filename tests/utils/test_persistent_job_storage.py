@@ -5,55 +5,23 @@ Verifies exact blob key shapes and ArchiveNotFound semantics.
 """
 
 import threading
-from typing import Any
 
 import pytest
 
 import lumilake_server.utils.job_storage as job_storage_module
-from lumilake_server.records import JobRecord
 from lumilake_server.utils.job_storage import (
     ArchiveNotFound,
     JobStorage,
     PersistentJobStorage,
 )
-from lumilake_server.utils.lumid_data_client import BlobNotFound
-
-
-class _MemBlobStore:
-    """In-memory drop-in for the lumid_data_client put_blob/get_blob seam."""
-
-    def __init__(self) -> None:
-        self.store: dict[str, tuple[bytes, str]] = {}
-
-    def put_blob(self, key: str, body: bytes, content_type: str) -> None:
-        self.store[key] = (body, content_type)
-
-    def get_blob(self, key: str) -> tuple[bytes, str]:
-        if key not in self.store:
-            raise BlobNotFound(key)
-        return self.store[key]
-
-
-def _rec(job_id: str, **changes: Any) -> JobRecord:
-    return JobRecord(
-        job_id=job_id,
-        status=changes.pop("status", "pending"),
-        submitted_at=changes.pop("submitted_at", "2026-01-01T00:00:00+00:00"),
-        inputs={},
-        output_location=changes.pop(
-            "output_location", {"g": {"type": "s3", "prefix": "out/"}}
-        ),
-        org_id=changes.pop("org_id", "test-org"),
-        user_id=changes.pop("user_id", "test-user"),
-        **changes,
-    )
+from tests.support.job_storage import MemBlobStore, job_record
 
 
 def _make_storage(
     prefix: str, monkeypatch: pytest.MonkeyPatch
-) -> tuple[PersistentJobStorage, _MemBlobStore]:
+) -> tuple[PersistentJobStorage, MemBlobStore]:
     """Build a PersistentJobStorage wired to an in-memory blob store."""
-    backend = _MemBlobStore()
+    backend = MemBlobStore()
     monkeypatch.setattr(job_storage_module.envs, "S3_ARCHIVE_PREFIX", prefix)
     monkeypatch.setattr(
         job_storage_module.lumid_data_client, "put_blob", backend.put_blob
@@ -71,7 +39,7 @@ def _make_storage(
 
 def test_save_uses_correct_blob_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     storage, backend = _make_storage("myarchive/2026", monkeypatch)
-    rec = _rec(
+    rec = job_record(
         job_id="job-abc",
         output_location={"g": {"type": "s3", "prefix": "out/"}},
     )
@@ -85,7 +53,7 @@ def test_save_uses_correct_blob_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_save_and_load_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     storage, _ = _make_storage("arc", monkeypatch)
-    rec = _rec(
+    rec = job_record(
         job_id="job-xyz",
         status="running",
         output_location={"g": {"type": "s3", "prefix": "out/"}},
@@ -150,7 +118,7 @@ def test_reserve_output_location_raises_on_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     storage, _ = _make_storage("arc", monkeypatch)
-    rec = _rec(
+    rec = job_record(
         job_id="job-a",
         status="running",
         output_location={"g": {"type": "s3", "prefix": "out/"}},
@@ -164,7 +132,7 @@ def test_reserve_output_location_raises_on_conflict(
 def test_prefix_empty_uses_bare_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     storage, backend = _make_storage("", monkeypatch)
     storage.save(
-        _rec(
+        job_record(
             job_id="j0",
             output_location={"g": {"type": "s3", "prefix": "o/"}},
         )
@@ -190,7 +158,7 @@ def test_concurrent_saves_preserve_all_jobs_in_index(
     storage, backend = _make_storage("arc", monkeypatch)
 
     def _save(job_id: str) -> None:
-        storage.save(_rec(job_id=job_id))
+        storage.save(job_record(job_id=job_id))
 
     threads = [threading.Thread(target=_save, args=(f"j{i}",)) for i in range(8)]
     for t in threads:

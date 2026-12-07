@@ -21,17 +21,18 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaMode,
-    LambdaOp,
-    LLMChatOp,
     OpMessage,
+    PythonMode,
     as_output,
     input_placeholder,
+    lambda_op,
+    llm_chat,
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from lumilake_server.schemas.progress import BatchStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.runtime.runtime_manager.conftest import (
     API_URL,
@@ -39,36 +40,9 @@ from tests.runtime.runtime_manager.conftest import (
     python_result,
     serve,
 )
-
-
-def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
-    return [{"value": v} for v in items[0]]
-
-
-def _build_single_row_api_request() -> tuple[RequestInfo, str]:
-    stock = input_placeholder("Stock")
-    llm = LLMChatOp(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(
-            model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
-        ),
-    )
-    output = as_output("result", llm)
-    compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
-    (row_id,) = runtime_graph.dsl_to_runtime[llm.id]
-
-    request_info = RequestInfo(
-        request_id="req-history",
-        runtime_graphs={"g": runtime_graph},
-        data_profile_graphs={},
-    )
-    request_info.batch_id = "batch-1"
-    request_info.runtime_graph = runtime_graph
-    request_info.data_profile_graph = RuntimeGraph(
-        nodes={}, node_order=[], output_node_map={}
-    )
-    return request_info, row_id
+from tests.support.lumid_envs import set_runtime_token
+from tests.support.runtime_graphs import single_row_api_request
+from tests.support.runtime_server import explode_fn
 
 
 def test_resolve_output_items_accepts_empty_items_list() -> None:
@@ -100,7 +74,7 @@ async def test_api_backend_returns_chat_history_like_local_backend(
 ) -> None:
     """An API-backed node must carry ``metadata.prompt`` like a local
     inference item, or ``return_history`` silently drops its history."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     storage = InMemoryJobStorage()
     monkeypatch.setattr(
@@ -108,7 +82,7 @@ async def test_api_backend_returns_chat_history_like_local_backend(
         lambda: storage,
     )
 
-    request_info, row_id = _build_single_row_api_request()
+    request_info, row_id = single_row_api_request()
     sent_messages = request_info.runtime_graph.nodes[row_id].api_spec["json"][
         "messages"
     ]
@@ -167,13 +141,13 @@ async def test_api_backend_returns_chat_history_like_local_backend(
 
 def _build_two_row_request() -> tuple[RequestInfo, str, str]:
     stock = input_placeholder("Stock")
-    first = LLMChatOp(
+    first = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
         ),
     )
-    second = LLMChatOp(
+    second = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -208,7 +182,7 @@ async def _run_failing_request(
     """Run the two-row request against fake FlowMesh task states; return the
     manager, both row node ids and the error ``process_request`` raised.
     Workflow cancels are appended to ``cancelled_workflows``."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -302,7 +276,7 @@ async def test_one_failed_row_aborts_the_whole_workflow_before_collecting_others
     manager._execution_task_status[second_key] = {"task-row2": "PENDING"}
     manager._execution_workflow_id[second_key] = "wf-2"
     manager._execution_output_tasks[second_key] = {"task-row2"}
-    manager._batch_status[second_key] = "RUNNING"
+    manager._batch_status[second_key] = BatchStatus.RUNNING
     manager.release_executions({"req-failfast"})
     polled = serve(
         monkeypatch,
@@ -334,7 +308,7 @@ def _build_api_output_request(*, rowwise: bool = False) -> tuple[RequestInfo, st
                 "rowwise_columns",
             ),
         }
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -421,7 +395,7 @@ async def test_api_output_node_reads_content(
     """An api-mode LLM op as the output node must surface its model content
     (the api item path), not fail on a missing ``items.output``. Row-wise api
     tasks fan out over ``items.rows``."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -464,9 +438,9 @@ def _split_fn(row: tuple[Any, ...]) -> list[dict[str, str]]:
 def _build_list_lambda_output_request(mode: str) -> tuple[RequestInfo, str]:
     stock = input_placeholder("Stock")
     explode = (
-        LambdaOp([stock], _explode_fn, mode=LambdaMode.LIST)
+        lambda_op([stock], explode_fn, mode=PythonMode.LIST)
         if mode == "list"
-        else LambdaOp([stock], _split_fn, mode=LambdaMode.EXPAND)
+        else lambda_op([stock], _split_fn, mode=PythonMode.EXPAND)
     )
     output = as_output("observations", explode)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
@@ -494,7 +468,7 @@ async def test_list_lambda_output_aggregates_whole_list_into_one_value(
     """A list-mode Lambda output node runs once over the whole input lists,
     so its python step's several items must collapse into ONE output value
     holding the whole list, not one output per item."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -552,7 +526,7 @@ async def test_empty_list_lambda_output_archives_as_empty_output(
     """A list-mode Lambda that selects no observations returns ``items: []``;
     that is a valid empty output (one whole-list value holding ``[]``), not a
     failure."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -675,7 +649,7 @@ async def test_fail_fast_reports_every_failed_task_reason(
 ) -> None:
     """When several tasks fail in the same poll, each failed task's reason is
     reported, not only the first's."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -684,7 +658,7 @@ async def test_fail_fast_reports_every_failed_task_reason(
 
     stock = input_placeholder("Stock")
     llms = [
-        LLMChatOp(
+        llm_chat(
             [OpMessage(role="user", content=stock)],
             config=GenerationConfig(
                 model="meta-llama/Llama-3.1-8B-Instruct", api=ApiConfig()
@@ -776,8 +750,8 @@ def _build_rowwise_lambda_output_request() -> tuple[RequestInfo, str, str]:
     Returns ``(request_info, lambda_row_id, llm_row_id)``.
     """
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
-    llm = LLMChatOp(
+    shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+    llm = llm_chat(
         [OpMessage(role="user", content="Result: {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Result: {r}",
@@ -815,7 +789,7 @@ async def test_rowwise_lambda_output_yields_one_value_per_input_row(
     (``_populate_table``), so the runtime manager must flatten that grouped
     item back into one value per row instead of returning the whole list as a
     single value."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
@@ -897,7 +871,7 @@ async def test_rowwise_lambda_output_emits_no_history_when_grouped(
     item, so per-row prompts cannot be recovered; the runtime manager must emit
     no chat history for that node rather than a count that disagrees with the
     outputs."""
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",

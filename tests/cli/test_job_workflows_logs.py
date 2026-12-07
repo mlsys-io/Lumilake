@@ -47,11 +47,6 @@ class _StubClient:
         output_path.write_bytes(buf.getvalue())
 
 
-@pytest.fixture
-def runner() -> CliRunner:
-    return CliRunner()
-
-
 def test_workflows_renders_table(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:

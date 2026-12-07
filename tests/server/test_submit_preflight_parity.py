@@ -7,9 +7,10 @@ from fastapi import HTTPException
 from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
+    _build_runtime_graphs,
     _validate_row_count_slice_span,
-    _validate_runtime_graphs,
 )
+from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.server import LumilakeServer
@@ -35,7 +36,7 @@ class _AcceptingBuilder:
 
     def build(self, compiled: Any, node_prefix: str | None = None) -> Any:
         self.calls.append(node_prefix)
-        return object()
+        return RuntimeGraph(nodes={}, node_order=[], output_node_map={})
 
 
 class _Server:
@@ -43,7 +44,12 @@ class _Server:
         self._runtime_builder = builder
 
 
-_GRAPH = cast(CompiledGraph, object())
+_GRAPH = CompiledGraph(Graph({}), {})
+_SLICES = {
+    "g": WorkflowSliceMeta("g", 0, 0, 2, 2, "h"),
+    "first": WorkflowSliceMeta("first", 0, 0, 2, 2, "h"),
+    "second": WorkflowSliceMeta("second", 0, 0, 2, 2, "h"),
+}
 
 
 def _server(builder: Any) -> LumilakeServer:
@@ -53,7 +59,7 @@ def _server(builder: Any) -> LumilakeServer:
 def test_unrunnable_graph_becomes_422_not_an_accepted_job() -> None:
     builder = _RejectingBuilder()
     with pytest.raises(HTTPException) as exc_info:
-        _validate_runtime_graphs(_server(builder), {"g": _GRAPH})
+        _build_runtime_graphs(_server(builder), {"g": _GRAPH}, _SLICES)
     assert exc_info.value.status_code == 422
     # The caller must be told WHICH op is wrong, not just that something is.
     assert _BUILD_ERROR in exc_info.value.detail
@@ -62,7 +68,8 @@ def test_unrunnable_graph_becomes_422_not_an_accepted_job() -> None:
 
 def test_runnable_graph_passes_through() -> None:
     builder = _AcceptingBuilder()
-    _validate_runtime_graphs(_server(builder), {"a": _GRAPH, "b": _GRAPH})
+    slices = {"a": _SLICES["g"], "b": _SLICES["g"]}
+    _build_runtime_graphs(_server(builder), {"a": _GRAPH, "b": _GRAPH}, slices)
     assert builder.calls == ["a", "b"]
 
 
@@ -79,7 +86,9 @@ def test_every_graph_is_checked_not_just_the_first() -> None:
 
     builder = _FailsOnSecond()
     with pytest.raises(HTTPException) as exc_info:
-        _validate_runtime_graphs(_server(builder), {"first": _GRAPH, "second": _GRAPH})
+        _build_runtime_graphs(
+            _server(builder), {"first": _GRAPH, "second": _GRAPH}, _SLICES
+        )
     assert exc_info.value.status_code == 422
     assert builder.calls == ["first", "second"]
 
@@ -91,13 +100,13 @@ def test_the_builder_s_error_kinds_all_become_422(raised: type[Exception]) -> No
             raise raised("nope")
 
     with pytest.raises(HTTPException) as exc_info:
-        _validate_runtime_graphs(_server(_Raises()), {"g": _GRAPH})
+        _build_runtime_graphs(_server(_Raises()), {"g": _GRAPH}, _SLICES)
     assert exc_info.value.status_code == 422
 
 
 def test_no_graphs_is_not_an_error() -> None:
     builder = _AcceptingBuilder()
-    _validate_runtime_graphs(_server(builder), {})
+    _build_runtime_graphs(_server(builder), {}, {})
     assert builder.calls == []
 
 
@@ -269,8 +278,8 @@ def test_a_sampled_chat_spanning_multiple_slices_names_its_generated_fan_out() -
     detail = exc_info.value.detail
     assert "per-sample fan-out" in detail
     assert "list-mode Lambda" not in detail
-    # A row-mode step over the samples ends the class, so a list Lambda above it
-    # is the cause: the message names that Lambda.
+    # A row-mode step over the samples ends the class, so a list Lambda above it is the
+    # cause: the message names that Lambda.
     ops = payload["ops"]
     ops.extend(
         [
@@ -297,4 +306,4 @@ def test_a_sampled_chat_spanning_multiple_slices_names_its_generated_fan_out() -
             {"g": _runtime_graph(payload)},
             {"g": [_slice("g__slice_1", 0, 1), _slice("g__slice_2", 1, 1)]},
         )
-    assert "by a list-mode Lambda" in exc_info.value.detail
+    assert WHOLE_RESULT_LAMBDA_WORDS in exc_info.value.detail

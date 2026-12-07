@@ -4,7 +4,9 @@ by the type strings the walk uses.
 
 from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.common import InputRef, project_input_values, retrieval_items_path
+from lumilake_server.data_specs import NodeRead
 
 from .constants import N8N_AGENT_NODE, N8N_CHAT_TRIGGER, N8N_POSTGRES_NODE, N8N_S3_NODE
 from .entries import ColumnRef, Incoming, NodeDict, NodeMap, NodeReference
@@ -14,17 +16,22 @@ def _postgres_items_path(ref_path: str | None) -> str | None:
     column = path_to_label(ref_path)
     if not column:
         raise ValueError("Query parameter references a SQL node without a field path")
-    return f"{retrieval_items_path('sql')}.{column}"
+    return (retrieval_items_path("sql") + column).as_dotted()
 
 
 def _s3_items_path(ref_path: str | None) -> str | None:
     if path_to_label(ref_path) in {None, "content"}:
-        return retrieval_items_path("s3")
+        return retrieval_items_path("s3").as_dotted()
     return None
 
 
 def _agent_items_path(_: str | None) -> str:
-    return retrieval_items_path("agent")
+    return retrieval_items_path("agent").as_dotted()
+
+
+def _read(ref: ColumnRef, path: str) -> NodeRead:
+    """The read one column makes of its referenced node at ``path``."""
+    return NodeRead(node=ref.op_ids[ref.node_name], path=path)
 
 
 def _postgres_column(ref: ColumnRef) -> NodeDict:
@@ -33,26 +40,21 @@ def _postgres_column(ref: ColumnRef) -> NodeDict:
         raise ValueError(
             f"Rowwise reference to SQL node '{ref.node_name}' requires a field path"
         )
-    return {
-        "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": f"{retrieval_items_path('sql')}.{column}",
-    }
+    path = (retrieval_items_path("sql") + column).as_dotted()
+    return {"label": ref.label, **_read(ref, path).model_dump()}
 
 
 def _s3_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": retrieval_items_path("s3"),
+        **_read(ref, retrieval_items_path("s3").as_dotted()).model_dump(),
     }
 
 
 def _agent_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": retrieval_items_path("agent"),
+        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
     }
 
 
@@ -60,16 +62,14 @@ def _postgres_table_column(ref: ColumnRef) -> NodeDict:
     suffix = path_to_label(ref.path) or ref.label
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": f"{retrieval_items_path('sql')}.{suffix}",
+        **_read(ref, (retrieval_items_path("sql") + suffix).as_dotted()).model_dump(),
     }
 
 
 def _agent_table_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": retrieval_items_path("agent"),
+        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
     }
 
 
@@ -94,33 +94,28 @@ def to_runtime_output_path(path: str | None) -> str | None:
     normalized = path.strip()
     if not normalized:
         return None
-    if normalized in {"item", "item.output"}:
-        return "items.output"
-    if normalized.startswith("item.output."):
-        suffix = normalized[len("item.output.") :]
-        return f"items.output.{suffix}" if suffix else "items.output"
-    if normalized.startswith("item.json."):
-        suffix = normalized[len("item.json.") :]
-        return f"items.output.{suffix}" if suffix else "items.output"
-    if normalized.startswith("item."):
-        suffix = normalized[len("item.") :]
-        return f"items.output.{suffix}" if suffix else "items.output"
-    return f"items.output.{normalized}"
+    dotted = paths.DotPath(normalized)
+    if dotted in {paths.ITEM, paths.ITEM_OUTPUT}:
+        return paths.WHOLE_OUTPUT.as_dotted()
+    for root in (paths.ITEM_OUTPUT, paths.ITEM_JSON, paths.ITEM):
+        if dotted.is_relative_to(root) and dotted != root:
+            return (paths.WHOLE_OUTPUT + dotted.relative_to(root)).as_dotted()
+    return (paths.WHOLE_OUTPUT + dotted).as_dotted()
 
 
 def path_to_label(path: str | None) -> str | None:
     if not path:
         return None
-    normalized = path.strip()
-    if normalized in {"item", "item.output", "item.json"}:
-        return "output"
-    if normalized.startswith("item.json."):
-        normalized = normalized[len("item.json.") :]
-    elif normalized.startswith("item."):
-        normalized = normalized[len("item.") :]
-    if not normalized:
+    dotted = paths.DotPath(path.strip())
+    if dotted in paths.WHOLE_ITEM_FORMS:
+        return paths.WHOLE_OUTPUT.name
+    if dotted.is_relative_to(paths.ITEM_JSON):
+        dotted = dotted.relative_to(paths.ITEM_JSON)
+    elif dotted.is_relative_to(paths.ITEM):
+        dotted = dotted.relative_to(paths.ITEM)
+    if not dotted.parts:
         return None
-    return normalized.split(".")[-1]
+    return dotted.name
 
 
 NODE_REFERENCES: dict[str, NodeReference] = {
@@ -155,8 +150,9 @@ def _node_type(node_map: NodeMap, node_name: str) -> str | None:
 def _generic_column(ref: ColumnRef) -> NodeDict:
     return {
         "label": ref.label,
-        "node": ref.op_ids[ref.node_name],
-        "path": to_runtime_output_path(ref.path) or "items.output",
+        **_read(
+            ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT.as_dotted()
+        ).model_dump(),
     }
 
 
@@ -168,7 +164,7 @@ def items_path(node_type: str | None, ref_path: str | None) -> str:
         if resolved is not None:
             return resolved
     runtime_path = to_runtime_output_path(ref_path)
-    return runtime_path or "items.output"
+    return runtime_path or paths.WHOLE_OUTPUT.as_dotted()
 
 
 def column(

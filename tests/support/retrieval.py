@@ -7,6 +7,4 @@ from lumilake_server.utils.retrieval_spec import RetrievalSpec
 def retrieval_op(
     data_spec: dict[str, Any], inputs: list[Op] | None = None
 ) -> DataRetrievalOp:
-    return DataRetrievalOp(
-        data_spec=RetrievalSpec.model_validate(data_spec), inputs=inputs
-    )
+    return DataRetrievalOp(spec=RetrievalSpec.model_validate(data_spec), inputs=inputs)

@@ -8,19 +8,18 @@ Covers:
 """
 
 import logging
-from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
-from lumid_hooks import PrincipalContext, ResourceRef
+from pydantic import ValidationError
 
 import lumilake_server.routes.jobs as jmod
 import lumilake_server.utils.job_storage as job_storage_module
-from lumilake_server import hooks
 from lumilake_server.middleware import TraceIdMiddleware
+from lumilake_server.records import IO_LOCATION_ADAPTER
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes.jobs import (
     _resolve_s3_input_values,
@@ -28,48 +27,14 @@ from lumilake_server.routes.jobs import (
 )
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import DBLocation, S3Location
+from lumilake_server.schemas.io import DBLocation, LocationType, S3Location
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 
-_DEMO_PRINCIPAL = PrincipalContext(
-    principal_id="alice",
-    org_id="demo",
-    external_id="alice@example.com",
-    principal_type="user",
-    scopes=["admin"],
-)
-
-
-class _AllowAllIdentity:
-    name = "test.identity"
-
-    async def resolve(
-        self, token: str, logger: logging.Logger
-    ) -> PrincipalContext | None:
-        return _DEMO_PRINCIPAL.model_copy(deep=True) if token == "token" else None
-
-
-class _AllowAllPermissions:
-    name = "test.permissions"
-
-    async def accessible_ids(
-        self,
-        principal: PrincipalContext,
-        kind: str,
-        action: str,
-        logger: logging.Logger,
-    ) -> frozenset[str] | None:
-        return None
-
-    async def require(
-        self,
-        principal: PrincipalContext,
-        resource: ResourceRef,
-        action: str,
-        logger: logging.Logger,
-    ) -> None:
-        return None
+pytestmark = [
+    pytest.mark.usefixtures("reset_hooks"),
+    pytest.mark.usefixtures("anyio_backend"),
+]
 
 
 class _FakeRuntimeServer:
@@ -117,23 +82,6 @@ class _FakeRuntimeServer:
         raise NotImplementedError
 
 
-@pytest.fixture(autouse=True)
-def _reset_hook_state() -> Iterator[None]:
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-    hooks.IDENTITY_PROVIDERS.append(_AllowAllIdentity())
-    hooks.PERMISSION_CHECKERS.append(_AllowAllPermissions())
-    yield
-    hooks.IDENTITY_PROVIDERS.clear()
-    hooks.SUBMISSION_GUARDS.clear()
-    hooks.USAGE_SINKS.clear()
-    hooks.PERMISSION_CHECKERS.clear()
-    hooks.RESOURCE_REGISTRARS.clear()
-
-
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     storage = InMemoryJobStorage()
@@ -157,11 +105,6 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     application.add_middleware(TraceIdMiddleware)
     application.include_router(job_routes_module.router)
     return application
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
 
 
 # ---- DBLocation output: 422 at submit ----
@@ -197,6 +140,30 @@ async def test_db_output_location_rejected_at_submit(
     assert "DBLocation output is not supported" in resp.json()["detail"]
 
 
+@pytest.mark.anyio
+async def test_output_location_without_a_type_is_rejected_at_submit(
+    app: FastAPI,
+) -> None:
+    """A location payload with no ``type`` is a validation error, so the submit
+    answers 422 rather than failing to pick a union member."""
+    body = {
+        "data": [
+            {
+                "name": "g",
+                "workflow": "{}",
+                "inputs": {"x": ["hello"]},
+                "output_location": {"table": "public.results", "column": "val"},
+            }
+        ]
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs", json=body, headers={"Authorization": "Bearer token"}
+        )
+    assert resp.status_code == 422
+
+
 # ---- DB input validates via acatalog_column_exists ----
 
 
@@ -210,7 +177,7 @@ async def test_db_input_validates_column_via_catalog(
         new=AsyncMock(return_value=True),
     ):
         result = await _validate_db_location_live(
-            DBLocation(type="db", table="myschema.mytable", column="user_id")
+            DBLocation(type=LocationType.DB, table="myschema.mytable", column="user_id")
         )
     assert result.table == "myschema.mytable"
     assert result.column == "user_id"
@@ -227,7 +194,9 @@ async def test_db_input_column_not_found_raises_422(
     ):
         with pytest.raises(HTTPException) as exc_info:
             await _validate_db_location_live(
-                DBLocation(type="db", table="public.tbl", column="missing_col")
+                DBLocation(
+                    type=LocationType.DB, table="public.tbl", column="missing_col"
+                )
             )
     assert exc_info.value.status_code == 422
     assert "missing_col" in exc_info.value.detail
@@ -238,7 +207,7 @@ async def test_db_input_empty_column_raises_422() -> None:
     """_validate_db_location_live raises 422 when column field is empty."""
     with pytest.raises(HTTPException) as exc_info:
         await _validate_db_location_live(
-            DBLocation(type="db", table="public.tbl", column="  ")
+            DBLocation(type=LocationType.DB, table="public.tbl", column="  ")
         )
     assert exc_info.value.status_code == 422
 
@@ -255,7 +224,7 @@ async def test_db_input_invalid_identifier_raises_422(
     ):
         with pytest.raises(HTTPException) as exc_info:
             await _validate_db_location_live(
-                DBLocation(type="db", table="bad-name.t", column="c")
+                DBLocation(type=LocationType.DB, table="bad-name.t", column="c")
             )
     assert exc_info.value.status_code == 422
     assert "invalid table identifier" in exc_info.value.detail
@@ -279,7 +248,7 @@ async def test_s3_input_expands_prefix_via_blob_keys(
     ):
         result = await _resolve_s3_input_values(
             input_name="my_input",
-            location=S3Location(type="s3", prefix="inputs/"),
+            location=S3Location(type=LocationType.S3, prefix="inputs/"),
         )
     assert result == [
         "s3://mybucket/data/inputs/a.txt",
@@ -301,7 +270,18 @@ async def test_s3_input_empty_result_raises_422(
         with pytest.raises(HTTPException) as exc_info:
             await _resolve_s3_input_values(
                 input_name="empty_input",
-                location=S3Location(type="s3", prefix="empty/"),
+                location=S3Location(type=LocationType.S3, prefix="empty/"),
             )
     assert exc_info.value.status_code == 422
     assert "empty_input" in exc_info.value.detail
+
+
+def test_a_location_is_picked_by_its_own_type() -> None:
+    """A db payload with an s3 field set, and the reverse, are both refused
+    instead of validating as the other member."""
+    with pytest.raises(ValidationError):
+        IO_LOCATION_ADAPTER.validate_python({"type": "db", "prefix": "out/"})
+    with pytest.raises(ValidationError):
+        IO_LOCATION_ADAPTER.validate_python(
+            {"type": "s3", "table": "public.tbl", "column": "c"}
+        )
