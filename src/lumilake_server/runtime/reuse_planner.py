@@ -6,7 +6,7 @@ graph, and its readers carry the stored values in their column-plan entries.
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -407,7 +407,9 @@ def _rewritten(
         return _rewritten_plan(op, spec, plan, runtime_graph)
     if _reads_literal_lists(op):
         literals = _replace_with_literals(data_spec_dict(op), plan, runtime_graph)
-        return replace(op, data_spec=parse_data_spec(op.task_type, literals))
+        return op.model_copy(
+            update={"data_spec": parse_data_spec(op.task_type, literals)}
+        )
     raise ValueError(f"op '{op.node_id}' cannot read a served record")
 
 
@@ -428,7 +430,9 @@ def _rewritten_plan(
         if column is None:
             raise ValueError(f"op '{op.node_id}' cannot rebuild a served column")
         rewritten.append(entry.model_copy(update={"values": column}))
-    return replace(op, data_spec=spec.model_copy(update={"plan": rewritten}))
+    return op.model_copy(
+        update={"data_spec": spec.model_copy(update={"plan": rewritten})}
+    )
 
 
 def _reads_literal_lists(op: RuntimeOp) -> bool:

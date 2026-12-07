@@ -64,9 +64,9 @@ def test_inputs_and_outputs_wiring() -> None:
     input_ops = list(graph.iter_ops(InputOp))
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(input_ops) == 1
-    assert input_ops[0].name == "query"
+    assert input_ops[0].spec.name == "query"
     assert len(output_ops) == 1
-    assert output_ops[0].name == "result"
+    assert output_ops[0].spec.name == "result"
 
     compiled = graph.compile(**spec["inputs"])
     assert compiled is not None
@@ -505,11 +505,11 @@ def test_api_chat_api_template_names_a_model_on_every_llm_op() -> None:
     llm_ops = list(graph.iter_ops(LLMChatOp))
     assert len(llm_ops) == 3
     for op in llm_ops:
-        assert op.config.model, f"{op.id} must name a config.model"
-    api_ops = [op for op in llm_ops if op.config.api is not None]
+        assert op.spec.config.model, f"{op.id} must name a config.model"
+    api_ops = [op for op in llm_ops if op.spec.config.api is not None]
     assert len(api_ops) == 2
     for op in api_ops:
-        api = op.config.api
+        api = op.spec.config.api
         assert api is not None
         assert api.timeout_sec == 300.0
 
@@ -539,8 +539,8 @@ def test_api_concurrency_yaml_round_trip() -> None:
     spec = parse_yaml_payload(yaml_text)["api_concurrency"]
     graph = Graph.from_json(spec["graph"])
     (llm,) = list(graph.iter_ops(LLMChatOp))
-    assert llm.config.api is not None
-    assert llm.config.api.concurrency == 8
+    assert llm.spec.config.api is not None
+    assert llm.spec.config.api.concurrency == 8
     compiled = graph.compile(**spec["inputs"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     node = runtime_graph.nodes[llm.id]
@@ -555,6 +555,29 @@ def test_api_concurrency_rejects_invalid_values(concurrency: Any) -> None:
 
 def test_api_concurrency_accepts_the_cap() -> None:
     assert ApiConfig(concurrency=8).concurrency == 8
+
+
+def test_llm_config_rejects_a_negative_api_retries() -> None:
+    """An op's ``config.api`` is held to ``ApiConfig``, and the refusal names the
+    op and the field."""
+    yaml_text = textwrap.dedent("""
+        name: bad_api_retries
+        ops:
+          - id: ask
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "hello"
+            config:
+              model: dummy-model
+              api:
+                retries: -1
+        outputs:
+          - name: out
+            ref: ask
+        """)
+    with pytest.raises(ValueError, match=r"LLMChatOp 'ask' config\.api: retries:"):
+        parse_yaml_payload(yaml_text)
 
 
 def test_lambda_op_mode_round_trip() -> None:
@@ -581,7 +604,7 @@ def test_lambda_op_mode_round_trip() -> None:
     graph = Graph.from_json(spec["graph"])
     lambda_ops = [op for op in graph.iter_ops() if isinstance(op, LambdaOp)]
     assert len(lambda_ops) == 1
-    assert lambda_ops[0].mode == "list"
+    assert lambda_ops[0].spec.mode == "list"
 
 
 def test_lambda_op_unknown_mode_rejected() -> None:
@@ -641,7 +664,7 @@ def test_messages_column_parses_into_a_list_fed_chat_op() -> None:
     (turn,) = graph.iter_ops(LLMChatOp)
     (prompts,) = graph.iter_ops(LambdaOp)
     assert turn.rowwise_messages_op is prompts
-    assert turn.rowwise_messages == RowwiseMessages("items.output")
+    assert turn.spec.rowwise_messages == RowwiseMessages(path="items.output")
 
 
 @pytest.mark.parametrize(
@@ -699,11 +722,34 @@ def test_lambda_op_gpu_request_round_trips_and_rejects_a_bad_count() -> None:
     specs = parse_yaml_payload(_gpu_lambda_yaml("{count: 1, memory: 24Gi}"))
     graph = Graph.from_json(specs["lambda_gpu"]["graph"])
     (op,) = [op for op in graph.iter_ops() if isinstance(op, LambdaOp)]
-    assert op.gpu == GpuRequest(count=1, memory="24Gi")
-    with pytest.raises(ValueError, match="'gpu' is invalid"):
+    assert op.spec.gpu == GpuRequest(count=1, memory="24Gi")
+    with pytest.raises(ValueError, match="gpu.count: Input should be greater"):
         parse_yaml_payload(_gpu_lambda_yaml("{count: 0}"))
-    with pytest.raises(ValueError, match="'gpu' is invalid"):
+    with pytest.raises(ValueError, match="gpu.memory: String should match"):
         parse_yaml_payload(_gpu_lambda_yaml("{count: 1, memory: 24G}"))
+
+
+def test_lambda_entry_refuses_a_key_it_does_not_name() -> None:
+    """A LambdaOp entry is closed: a misspelt or parser-owned key is refused and
+    the error names it, rather than the field being dropped."""
+    payload = textwrap.dedent("""
+        name: lambda_typo
+        inputs:
+          stock: ["NVDA"]
+        ops:
+          - id: l
+            op: LambdaOp
+            inputs: [stock]
+            fn_name: f
+            code: |
+              def f(inputs):
+                  return inputs[0]
+            row: x
+        outputs:
+          - {name: out, ref: l}
+        """)
+    with pytest.raises(ValueError, match="row: Extra inputs are not permitted"):
+        parse_yaml_payload(payload)
 
 
 def test_column_without_data_or_node_names_the_field() -> None:

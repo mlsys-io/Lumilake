@@ -1,47 +1,27 @@
 import textwrap
-from typing import Any
 
 import pytest
-from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaMode,
-    LambdaOp,
-    LLMChatOp,
-    LLMVisionOp,
     OpMessage,
+    PythonMode,
     as_output,
     data,
     input_placeholder,
+    lambda_op,
+    llm_chat,
+    llm_vision,
 )
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
-from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.retrieval import retrieval_op
+from tests.support.runtime_server import explode_fn
+from tests.support.workflows import build_runtime_graph_from_yaml
 
-_LUMID_URL = "http://lumid-data"
-_LUMID_TOKEN = "test-token"
-_RUNTIME_TOKEN = "test" + "-pat"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", _LUMID_URL)
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", _LUMID_TOKEN)
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", _RUNTIME_TOKEN)
-
-
-def _build(yaml_text: str) -> RuntimeGraph:
-    specs = parse_yaml_payload(yaml_text)
-    spec = next(iter(specs.values()))
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    return RuntimeGraphBuilder().build(compiled)
-
-
-def _explode_fn(items: tuple[list[Any], ...]) -> list[dict[str, str]]:
-    return [{"value": v} for v in items[0]]
+pytestmark = pytest.mark.usefixtures("runtime_and_lumid_env")
 
 
 def test_list_lambda_explodes_input_feeds_rowwise_llm() -> None:
@@ -71,7 +51,7 @@ def test_list_lambda_explodes_input_feeds_rowwise_llm() -> None:
         outputs:
           - { name: out, ref: summarize }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     explode_node = next(
         n for n in runtime_graph.nodes.values() if n.task_type == "python"
@@ -131,7 +111,7 @@ def test_list_lambda_groups_then_collapses() -> None:
         outputs:
           - { name: out, ref: collapse }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     python_nodes = [n for n in runtime_graph.nodes.values() if n.task_type == "python"]
     assert len(python_nodes) == 2
@@ -175,7 +155,7 @@ def test_list_lambda_as_workflow_output() -> None:
         outputs:
           - { name: out, ref: explode }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     (explode_node,) = [
         n for n in runtime_graph.nodes.values() if n.task_type == "python"
@@ -210,7 +190,7 @@ def test_list_lambda_in_message_chain_raises() -> None:
           - { name: out, ref: summarize }
         """)
     with pytest.raises(ValueError, match="node column"):
-        _build(yaml_text)
+        build_runtime_graph_from_yaml(yaml_text)
 
 
 def test_per_row_lambda_behaviour_unchanged() -> None:
@@ -236,7 +216,7 @@ def test_per_row_lambda_behaviour_unchanged() -> None:
         outputs:
           - { name: out, ref: summarize }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     assert not any(n.task_type == "echo" for n in runtime_graph.nodes.values())
     assert not any(n.task_type == "python" for n in runtime_graph.nodes.values())
@@ -282,7 +262,7 @@ def test_list_lambda_over_llm_output_feeds_rowwise_llm() -> None:
         outputs:
           - { name: out, ref: summarize }
         """)
-    runtime_graph = _build(yaml_text)
+    runtime_graph = build_runtime_graph_from_yaml(yaml_text)
 
     explode_node = next(
         n for n in runtime_graph.nodes.values() if n.task_type == "python"
@@ -322,8 +302,8 @@ def test_list_lambda_over_rowwise_llm_flattens_grouped_item() -> None:
     ``flatten`` so the python step expands the grouped item back to one value
     per row (instead of handing the list-mode Lambda a single grouped element)."""
     stock = input_placeholder("Stock")
-    shout = LambdaOp([stock], fn=lambda inputs: str(inputs[0]).upper())
-    reply = LLMChatOp(
+    shout = lambda_op([stock], lambda inputs: str(inputs[0]).upper())
+    reply = llm_chat(
         [OpMessage(role="user", content="Reply {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Reply {r}",
@@ -333,10 +313,8 @@ def test_list_lambda_over_rowwise_llm_flattens_grouped_item() -> None:
         ),
     )
     reply.inputs.append(shout)
-    tally = LambdaOp(
-        [reply],
-        fn=lambda items: [{"n": len(items[0])}],
-        mode=LambdaMode.LIST,
+    tally = lambda_op(
+        [reply], lambda items: [{"n": len(items[0])}], mode=PythonMode.LIST
     )
     output = as_output("out", tally)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL", "MSFT"])
@@ -375,7 +353,7 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
         },
         inputs=[stock],
     )
-    vision = LLMVisionOp(
+    vision = llm_vision(
         [OpMessage(role="user", content="ignored")],
         image_source=news_s3.id,
         image_source_op=news_s3,
@@ -388,10 +366,8 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
             "rowwise_columns",
         ),
     )
-    tally = LambdaOp(
-        [vision],
-        fn=lambda items: [{"n": len(items[0])}],
-        mode=LambdaMode.LIST,
+    tally = lambda_op(
+        [vision], lambda items: [{"n": len(items[0])}], mode=PythonMode.LIST
     )
     output = as_output("out", tally)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
@@ -405,7 +381,7 @@ def test_list_lambda_over_rowwise_vlm_does_not_flatten() -> None:
 
 def test_list_lambda_data_op_input_compiles() -> None:
     constant = data(["NVDA", "AAPL"])
-    explode = LambdaOp([constant], _explode_fn, mode=LambdaMode.LIST)
+    explode = lambda_op([constant], explode_fn, mode=PythonMode.LIST)
     output = as_output("out", explode)
     compiled = Graph.from_ops([output]).compile()
 
@@ -433,7 +409,7 @@ def test_list_lambda_accepts_retrieval_input_feeding_llm() -> None:
         },
         inputs=[stock],
     )
-    judge = LLMChatOp(
+    judge = llm_chat(
         [OpMessage(role="user", content="Judge {r}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Judge {r}",
@@ -443,12 +419,10 @@ def test_list_lambda_accepts_retrieval_input_feeding_llm() -> None:
         ),
     )
     judge.inputs.append(retrieval)
-    combine = LambdaOp(
-        [judge, retrieval],
-        fn=lambda items: [{"n": len(items[0])}],
-        mode=LambdaMode.LIST,
+    combine = lambda_op(
+        [judge, retrieval], lambda items: [{"n": len(items[0])}], mode=PythonMode.LIST
     )
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content="Summarize {c}")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
         rowwise_template="Summarize {c}",
@@ -498,8 +472,8 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
     """An API-backed rowwise LLMChatOp reading a list-mode Lambda must bind the
     column to the python stage at ``value.items.output``."""
     stock = input_placeholder("Stock")
-    explode = LambdaOp([stock], _explode_fn, mode=LambdaMode.LIST)
-    llm = LLMChatOp(
+    explode = lambda_op([stock], explode_fn, mode=PythonMode.LIST)
+    llm = llm_chat(
         [OpMessage(role="user", content="Summarize the rows.")],
         config=GenerationConfig(
             model="meta-llama/Llama-3.1-8B-Instruct",
@@ -527,3 +501,23 @@ def test_api_op_reads_list_lambda_at_value_items_output() -> None:
         "node": explode_node.node_id,
         "path": "value.items.output.value",
     }
+
+
+@pytest.mark.parametrize("mode", ["nope", "flatten"])
+def test_an_unknown_lambda_mode_lists_only_the_lambda_modes(mode: str) -> None:
+    """A python step's own modes are not Lambda modes, so the error must not
+    offer them."""
+    yaml_text = textwrap.dedent(f"""
+        name: bad_mode
+        inputs: {{Stock: [NVDA]}}
+        ops:
+        - {{id: Pick, op: LambdaOp, inputs: [Stock], fn_name: pick, mode: {mode},
+           code: "def pick(c):\\n    return c[0][0]\\n"}}
+        outputs:
+        - {{name: out, ref: Pick}}
+    """)
+    with pytest.raises(ValueError) as exc_info:
+        parse_yaml_payload(yaml_text)
+    message = str(exc_info.value)
+    assert "must be one of ['aligned', 'expand', 'list', 'reduce', 'row']" in message
+    assert "flatten_step" not in message

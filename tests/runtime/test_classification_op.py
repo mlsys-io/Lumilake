@@ -3,29 +3,24 @@
 import pytest
 import yaml
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     ClassificationConfig,
-    ClassificationOp,
-    HttpFetchOp,
-    LambdaMode,
-    LambdaOp,
-    LLMChatOp,
     OpMessage,
+    PythonMode,
     as_output,
+    classify,
+    http_fetch,
     input_placeholder,
+    lambda_op,
+    llm_chat,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from tests.support.workflows import build_runtime_graph_from_yaml
 
-
-@pytest.fixture(autouse=True)
-def _runtime_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test" + "-pat")
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test" + "-token")
+pytestmark = pytest.mark.usefixtures("runtime_and_lumid_env")
 
 
 def _classification_yaml(fields: dict) -> str:
@@ -56,17 +51,12 @@ def _classification_yaml(fields: dict) -> str:
 def test_classification_yaml_lowers_to_a_classification_node(
     backend: str, model_block: dict[str, str]
 ) -> None:
-    spec = parse_yaml_payload(
-        _classification_yaml(
-            {
-                "inputs": ["Query", "Query"],
-                "candidates": "Query",
-                "config": {"model": "org/reranker", "backend": backend},
-            }
-        )
-    )["classify_pairs"]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-    runtime_graph = RuntimeGraphBuilder().build(compiled)
+    fields = {
+        "inputs": ["Query", "Query"],
+        "candidates": "Query",
+        "config": {"model": "org/reranker", "backend": backend},
+    }
+    runtime_graph = build_runtime_graph_from_yaml(_classification_yaml(fields))
     [node] = [
         node
         for node in runtime_graph.nodes.values()
@@ -93,9 +83,7 @@ def test_classification_op_rejects_bad_literal_inputs(
     query: list[str], candidates: list[str], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        ClassificationOp(
-            query, candidates, config=ClassificationConfig(model="org/reranker")
-        )
+        classify(query, candidates, config=ClassificationConfig(model="org/reranker"))
 
 
 def test_classification_yaml_errors_name_the_op() -> None:
@@ -116,19 +104,19 @@ def test_mixed_derived_chain_builds_in_dependency_order() -> None:
         return [str(doc) for doc in docs]
 
     query = input_placeholder("Query")
-    llm = LLMChatOp(
+    llm = llm_chat(
         [OpMessage(role="user", content=query)], config=GenerationConfig(model="org/m")
     )
-    fetch = HttpFetchOp("https://search.example/api?q={query}", llm)
-    classification = ClassificationOp(
+    fetch = http_fetch("https://search.example/api?q={query}", llm)
+    classification = classify(
         query,
-        LambdaOp([fetch], first_line),
+        lambda_op([fetch], first_line),
         config=ClassificationConfig(model="org/reranker"),
     )
-    head = LambdaOp(
-        [LambdaOp([classification], titles, mode=LambdaMode.LIST)],
+    head = lambda_op(
+        [lambda_op([classification], titles, mode=PythonMode.LIST)],
         titles,
-        mode=LambdaMode.LIST,
+        mode=PythonMode.LIST,
     )
     compiled = Graph.from_ops([as_output("out", head)]).compile(Query=["a", "b"])
     runtime_graph: RuntimeGraph = RuntimeGraphBuilder().build(compiled)

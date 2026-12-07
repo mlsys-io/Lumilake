@@ -5,9 +5,9 @@ from typing import Any
 import pytest
 from flowmesh.exceptions import APIError
 
-import lumilake_server.runtime.runtime_manager as fm_mod
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.runtime.runtime_manager.conftest import task_info
+from tests.support.retry import record_sleep
 
 
 def _api_error(status_code: int) -> APIError:
@@ -49,12 +49,7 @@ async def test_fetch_task_description_retries_transient_503(
         FlowmeshRuntimeManager, "fm", property(lambda self: _FakeFm(tasks))
     )
 
-    delays: list[float] = []
-
-    async def _noop_sleep(delay: float) -> None:
-        delays.append(delay)
-
-    monkeypatch.setattr(fm_mod.asyncio, "sleep", _noop_sleep)
+    delays = record_sleep(monkeypatch)
 
     result = await flowmesh_manager.fetch_task_description("t1")
     assert result == task_info("submit-1")
@@ -73,12 +68,7 @@ async def test_fetch_task_description_404_raises_immediately(
         FlowmeshRuntimeManager, "fm", property(lambda self: _FakeFm(tasks))
     )
 
-    delays: list[float] = []
-
-    async def _noop_sleep(delay: float) -> None:
-        delays.append(delay)
-
-    monkeypatch.setattr(fm_mod.asyncio, "sleep", _noop_sleep)
+    delays = record_sleep(monkeypatch)
 
     with pytest.raises(APIError) as excinfo:
         await flowmesh_manager.fetch_task_description("t1")
@@ -99,10 +89,7 @@ async def test_fetch_task_description_503_every_call_raises(
         FlowmeshRuntimeManager, "fm", property(lambda self: _FakeFm(tasks))
     )
 
-    async def _noop_sleep(delay: float) -> None:
-        pass
-
-    monkeypatch.setattr(fm_mod.asyncio, "sleep", _noop_sleep)
+    record_sleep(monkeypatch)
 
     with pytest.raises(APIError) as excinfo:
         await flowmesh_manager.fetch_task_description("t1")

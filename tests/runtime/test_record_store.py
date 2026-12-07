@@ -5,7 +5,6 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -427,7 +426,7 @@ def _paths_graph(**changes: Any) -> Any:
     graph = _runtime_graph(_PATHS_WORKFLOW)
     for field in ("AskX", "AskY"):
         node = _node_id(graph, field)
-        graph.nodes[node] = replace(graph.nodes[node], **changes)
+        graph.nodes[node] = graph.nodes[node].model_copy(update=changes)
     return graph
 
 
@@ -565,7 +564,9 @@ def test_two_chat_ops_reading_different_prompts_differ() -> None:
     def asked(field: str, element: str = "none") -> str:
         node = graph.nodes[_node_id(graph, f"Ask{field}")]
         spec = {"json": {"schema": {"items": {"type": element}}}}
-        return op_spec_digest(replace(node, task_type="api", api_spec=spec), names)
+        return op_spec_digest(
+            node.model_copy(update={"task_type": "api", "api_spec": spec}), names
+        )
 
     assert asked("X") != asked("Y")
     assert asked("X", "string") != asked("X", "integer")
@@ -659,7 +660,7 @@ async def test_a_record_is_written_once(graph: Any) -> None:
     assert (written, read_index(off, "req-1")) == (0, None)
     mark = _node_id(graph, "Mark")
     retrieval = {"task_type": "data_retrieval", "model_spec": {}, "inference_spec": {}}
-    graph.nodes[mark] = replace(graph.nodes[mark], **retrieval)
+    graph.nodes[mark] = graph.nodes[mark].model_copy(update=retrieval)
     entries = await _store(graph, {"Mark": [{"id": "a", "text": "ONE"}]})
     assert all(e.versions.unversioned for e in entries)
     raw = {"id": "a", "body": {"Authorization": "Bearer sk-live"}}
@@ -688,7 +689,7 @@ async def test_two_batches_of_one_job_keep_each_other_s_index_lines(
 
 @pytest.mark.parametrize(
     ("key", "message"),
-    [("id", "field 'key' Input should"), ({"node": "nope"}, "unknown id")],
+    [("id", "key: Input should"), ({"node": "nope"}, "unknown id")],
 )
 def test_a_key_that_names_no_node_is_refused(key: Any, message: str) -> None:
     """A native graph's key is a model: a bare string or an unknown node id."""

@@ -3,25 +3,7 @@
 import pytest
 
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
-from lumilake_server.common import GenerationConfig
-from lumilake_server.graphs import Graph
-from lumilake_server.ops import (
-    LLMChatOp,
-    OpMessage,
-    as_output,
-    input_placeholder,
-)
-
-
-def _tiny_preview_graphs() -> dict:
-    stock = input_placeholder("Stock")
-    llm = LLMChatOp(
-        [OpMessage(role="user", content=stock)],
-        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
-    )
-    output = as_output("result", llm)
-    compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
-    return {"preview_graph": compiled}
+from tests.support.runtime_graphs import tiny_preview_graphs
 
 
 @pytest.mark.asyncio
@@ -29,7 +11,7 @@ async def test_preview_schedule_surfaces_control_plane_timings(
     server_factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = server_factory()
-    graphs = _tiny_preview_graphs()
+    graphs = tiny_preview_graphs()
 
     async def _stub_select_workers(
         _runtime_graph, _hardware=None
