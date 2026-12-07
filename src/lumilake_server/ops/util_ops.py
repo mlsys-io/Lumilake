@@ -4,6 +4,7 @@ from typing import Any, Self
 
 import dill
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -23,7 +24,7 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
-from lumilake_server.ops.data_ops import DataOp
+from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op, SingleDtype
 from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.paths import DotPath
@@ -57,7 +58,7 @@ ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
 # calls it once per row carries one.
 SEED_MODES = frozenset({PythonMode.ROW, PythonMode.EXPAND})
 CLEARS_KEY = "_clears_markers"
-"""The private serialized key for ``LambdaOp.clears_markers``."""
+"""The private serialized key for ``LambdaSpec.clears_markers``."""
 SEED_STEP_KEY = "_seed_step"
 """The private serialized key marking the row function a key form generates."""
 
@@ -70,10 +71,12 @@ class LambdaEntry(BaseModel):
     parser-owned ``clears_markers`` is not one of them.
     """
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(extra="forbid")
 
     fn_name: StrictStr
-    code: StrictStr = Field(alias="_code")
+    code: StrictStr = Field(
+        validation_alias=AliasChoices("_code", "code"), serialization_alias="_code"
+    )
     mode: PythonMode = PythonMode.ROW
     by: StrictStr | None = None
     timeout_s: StrictFloat | None = Field(default=None, gt=0)
@@ -84,8 +87,14 @@ class LambdaEntry(BaseModel):
     gpu: GpuRequest | None = None
     expected_runtime_s: StrictFloat | None = Field(default=None, gt=0)
     cache: StrictBool | None = None
-    on_fail: ReduceOnFail | None = None
-    on_empty: ExpandOnEmpty | None = None
+    on_fail: ReduceOnFail = Field(
+        default=ReduceOnFail.FAIL_GROUP,
+        exclude_if=lambda policy: policy is ReduceOnFail.FAIL_GROUP,
+    )
+    on_empty: ExpandOnEmpty = Field(
+        default=ExpandOnEmpty.DROP,
+        exclude_if=lambda policy: policy is ExpandOnEmpty.DROP,
+    )
     seed: KeySeed | NodeRead | None = None
 
     @field_validator("mode", mode="before")
@@ -124,11 +133,11 @@ class LambdaEntry(BaseModel):
 
     @model_validator(mode="after")
     def _policy_needs_its_mode(self) -> Self:
-        if self.on_fail is not None and self.mode is not PythonMode.REDUCE:
+        if "on_fail" in self.model_fields_set and self.mode is not PythonMode.REDUCE:
             raise ValueError(
                 f"'on_fail' is only valid in reduce mode (got mode {self.mode.value!r})"
             )
-        if self.on_empty is not None and self.mode is not PythonMode.EXPAND:
+        if "on_empty" in self.model_fields_set and self.mode is not PythonMode.EXPAND:
             raise ValueError(
                 "'on_empty' is only valid in expand mode "
                 f"(got mode {self.mode.value!r})"
@@ -164,10 +173,13 @@ class LambdaSpec(LambdaEntry):
     """A serialized `LambdaOp`, with the parser-owned marker flag and the op's own
     serialized keys, which a user entry cannot carry."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     clears_markers: StrictBool = Field(
-        default=False, alias="_clears_markers", exclude_if=lambda flag: not flag
+        default=False,
+        validation_alias=AliasChoices("_clears_markers", "clears_markers"),
+        serialization_alias="_clears_markers",
+        exclude_if=lambda flag: not flag,
     )
     seed_step: StrictBool = Field(
         default=False, alias="_seed_step", exclude_if=lambda flag: not flag
@@ -192,7 +204,7 @@ def check_seed_mode(mode: PythonMode, where: str = "") -> None:
         raise ValueError(f"{where}: {detail}" if where else detail)
 
 
-def _serialize_fn(fn: Callable[..., Any]) -> str:
+def serialize_fn(fn: Callable[..., Any]) -> str:
     """The source of a Python-authored Lambda, with its closure values inlined."""
     fn_serialized = (
         dill.source.getsource(fn)
@@ -243,20 +255,28 @@ class SubmittedFunction:
         )
 
 
+class FormatSpec(BaseModel):
+    """A format op's declared settings."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    template: str
+    format_paths: dict[str, str] = Field(default_factory=dict)
+
+
 @Op.registry.register("FormatOp")
 class FormatOp(Op):
-    template: str
-    format_paths: dict[str, str]
+    spec: FormatSpec
 
     def __init__(
-        self, template: str, *args: list[str] | Op, **kwargs: list[str] | Op
+        self, spec: FormatSpec, *args: list[str] | Op, **kwargs: list[str] | Op
     ) -> None:
         format_args: list[int] = []
         format_kwargs: dict[str, int] = {}
         inputs: list[Op] = []
 
         for arg in args:
-            arg = arg if isinstance(arg, Op) else DataOp(arg)
+            arg = arg if isinstance(arg, Op) else DataOp(DataSpec(data=arg))
             try:
                 i = inputs.index(arg)
                 format_args.append(i)
@@ -265,7 +285,7 @@ class FormatOp(Op):
                 inputs.append(arg)
 
         for k, v in kwargs.items():
-            v = v if isinstance(v, Op) else DataOp(v)
+            v = v if isinstance(v, Op) else DataOp(DataSpec(data=v))
             try:
                 i = inputs.index(v)
                 format_kwargs[k] = i
@@ -274,8 +294,7 @@ class FormatOp(Op):
                 inputs.append(v)
 
         super().__init__(inputs)
-        self.template = template
-        self.format_paths = {}
+        self.spec = spec
         self._format_args = format_args
         self._format_kwargs = format_kwargs
 
@@ -291,134 +310,50 @@ class FormatOp(Op):
         format_args = [arg.id for arg in self.format_args]
         format_kwargs = {k: v.id for k, v in self.format_kwargs.items()}
         serialized = dict(
-            template=self.template,
+            template=self.spec.template,
             format_args=format_args,
             format_kwargs=format_kwargs,
         )
-        if self.format_paths:
-            serialized["format_paths"] = self.format_paths
+        if self.spec.format_paths:
+            serialized["format_paths"] = self.spec.format_paths
         return serialized
 
     @classmethod
     def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
         format_args = [other_ops[arg] for arg in data["format_args"]]
         format_kwargs = {k: other_ops[v] for k, v in data["format_kwargs"].items()}
-        op = cls(data["template"], *format_args, **format_kwargs)
-        op.format_paths = data.get("format_paths", {})
-        return op
+        spec = validate_fields(FormatSpec, data, f"FormatOp '{data['_id']}'")
+        return cls(spec, *format_args, **format_kwargs)
 
 
 def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) -> Op:
-    return FormatOp(template, *args, **kwargs)
+    return FormatOp(FormatSpec(template=template), *args, **kwargs)
 
 
 @Op.registry.register("LambdaOp")
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
-
-    ON_FAIL_DEFAULT: ReduceOnFail = ReduceOnFail.FAIL_GROUP
-    ON_EMPTY_DEFAULT: ExpandOnEmpty = ExpandOnEmpty.DROP
+    spec: LambdaSpec
 
     def __init__(
         self,
         inputs: Sequence[list[str] | Op],
         fn: Callable[..., Any],
-        code: str | None = None,
-        mode: PythonMode = PythonMode.ROW,
-        timeout_s: float | None = None,
-        memory_mb: int | None = None,
-        image: str | None = None,
-        gpu: GpuRequest | None = None,
-        expected_runtime_s: float | None = None,
-        cache: bool | None = None,
+        spec: LambdaSpec,
         sample_value: Any | None = None,
-        by: str | None = None,
-        on_fail: ReduceOnFail | None = None,
-        on_empty: ExpandOnEmpty | None = None,
-        seed: KeySeed | NodeRead | None = None,
-        clears_markers: bool = False,
-        seed_step: bool = False,
     ) -> None:
         input_ops: list[Op] = [
-            inp if isinstance(inp, Op) else DataOp(inp) for inp in inputs
+            inp if isinstance(inp, Op) else DataOp(DataSpec(data=inp)) for inp in inputs
         ]
         super().__init__(input_ops)
         self.fn = fn
+        self.spec = spec
         self.sample_value = sample_value
-        self.code = code or _serialize_fn(fn)
-        self.spec = build_lambda_spec(
-            {
-                "fn_name": fn.__name__,
-                "_code": self.code,
-                "mode": mode,
-                "by": by,
-                "timeout_s": timeout_s,
-                "memory_mb": memory_mb,
-                "image": image,
-                "gpu": gpu,
-                "expected_runtime_s": expected_runtime_s,
-                "cache": cache,
-                "on_fail": on_fail,
-                "on_empty": on_empty,
-                "seed": seed,
-                CLEARS_KEY: clears_markers,
-                SEED_STEP_KEY: seed_step,
-            },
-            "LambdaOp",
-        )
-
-    @property
-    def mode(self) -> PythonMode:
-        return self.spec.mode
-
-    @property
-    def by(self) -> str | None:
-        return self.spec.by
-
-    @property
-    def timeout_s(self) -> float | None:
-        return self.spec.timeout_s
-
-    @property
-    def memory_mb(self) -> int | None:
-        return self.spec.memory_mb
-
-    @property
-    def image(self) -> str | None:
-        return self.spec.image
-
-    @property
-    def gpu(self) -> GpuRequest | None:
-        return self.spec.gpu
-
-    @property
-    def expected_runtime_s(self) -> float | None:
-        return self.spec.expected_runtime_s
-
-    @property
-    def cache(self) -> bool | None:
-        """Opt-in task caching; passed to FlowMesh only when set."""
-        return self.spec.cache
-
-    @property
-    def on_fail(self) -> ReduceOnFail:
-        """What a reduce group holding a failed record does."""
-        return self.spec.on_fail or self.ON_FAIL_DEFAULT
-
-    @property
-    def on_empty(self) -> ExpandOnEmpty:
-        """What a parent expanding to no children does."""
-        return self.spec.on_empty or self.ON_EMPTY_DEFAULT
-
-    @property
-    def clears_markers(self) -> bool:
-        """Parser-owned: set on generated router branches, never a workflow field."""
-        return self.spec.clears_markers
 
     @property
     def takes_whole_columns(self) -> bool:
         """List and aligned Lambdas receive whole columns and return a list."""
-        return self.mode in (PythonMode.LIST, PythonMode.ALIGNED)
+        return self.spec.mode in (PythonMode.LIST, PythonMode.ALIGNED)
 
     def _serialize(self) -> dict[str, Any]:
         data = self.spec.model_dump(by_alias=True, exclude_none=True)
@@ -438,27 +373,22 @@ class LambdaOp(Op):
             raise ValueError(
                 f"Invalid LambdaOp function '{spec.fn_name}': {exc}"
             ) from exc
-        op = cls(
+        return cls(
             inputs=[other_ops[inp] for inp in data["_inputs"]],
             fn=fn,
-            code=spec.code,
-            mode=spec.mode,
-            by=spec.by,
-            timeout_s=spec.timeout_s,
-            memory_mb=spec.memory_mb,
-            image=spec.image,
-            gpu=spec.gpu,
-            expected_runtime_s=spec.expected_runtime_s,
-            cache=spec.cache,
+            spec=spec,
             sample_value=data.get("sample_value"),
-            on_fail=spec.on_fail,
-            on_empty=spec.on_empty,
-            seed=spec.seed,
-            clears_markers=spec.clears_markers,
-            seed_step=spec.seed_step,
         )
-        return op
 
 
-def lambda_op(inputs: list[list[str] | Op], fn: RowLambdaFn) -> LambdaOp:
-    return LambdaOp(inputs, fn)
+def lambda_op(
+    inputs: list[list[str] | Op],
+    fn: Callable[..., Any],
+    mode: PythonMode = PythonMode.ROW,
+    by: str | None = None,
+) -> LambdaOp:
+    return LambdaOp(
+        inputs,
+        fn,
+        spec=LambdaSpec(fn_name=fn.__name__, code=serialize_fn(fn), mode=mode, by=by),
+    )

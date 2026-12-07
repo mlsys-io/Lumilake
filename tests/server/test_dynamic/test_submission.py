@@ -239,8 +239,8 @@ class _FakeRuntimeServer:
         names: list[str] = []
         for graph in graphs.values():
             for op in graph.iter_ops(OutputOp):
-                if str(op.name).startswith("leaf_") and op.name not in names:
-                    names.append(op.name)
+                if op.spec.name.startswith("leaf_") and op.spec.name not in names:
+                    names.append(op.spec.name)
         return names
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
@@ -1107,7 +1107,7 @@ async def test_dynamic_api_planner_drives_two_rounds(
     op_types = {type(op).__name__ for op in graph.iter_ops()}
     assert "LLMChatOp" not in op_types
     assert "LambdaOp" not in op_types
-    output_names = {op.name for op in graph.iter_ops(OutputOp)}
+    output_names = {op.spec.name for op in graph.iter_ops(OutputOp)}
     assert output_names and all(name.startswith("leaf_") for name in output_names)
 
     # Both planner calls hit the configured endpoint with its credentials.
@@ -1172,10 +1172,10 @@ async def test_dynamic_proposer_first_emitted_subgraph_is_round_one(
     generated = next(
         op
         for op in dispatched.iter_ops(LambdaOp)
-        if op.code.startswith("import hashlib")
+        if op.spec.code.startswith("import hashlib")
     )
     draws = documented_seed(["NVDA"], seed=0, op_id="Sample", round_number=1)
-    assert lambda_runtime.materialize(generated.code)(("NVDA",)) == draws[0]
+    assert lambda_runtime.materialize(generated.spec.code)(("NVDA",)) == draws[0]
 
 
 @pytest.mark.anyio

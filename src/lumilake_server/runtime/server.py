@@ -40,7 +40,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.hooks.security import runtime_token_var
-from lumilake_server.ops import DataRetrievalOp, LLMChatOp
+from lumilake_server.ops import DataRetrievalOp, RowwiseChatOp
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.data_profile_utils import (
     DataProfileSource,
@@ -1790,7 +1790,7 @@ class LumilakeServer:
         """Yield each input-bound literal list: label, items and an items writer."""
         for op in graph.as_dict().values():
             if isinstance(op, DataRetrievalOp):
-                for param in op.data_spec.params:
+                for param in op.spec.params:
                     label = param.label
                     data = param.data
                     if label is None or data is None:
@@ -1803,8 +1803,8 @@ class LumilakeServer:
                         param.input_ref,
                         _param_list_writer(param, data),
                     )
-            if isinstance(op, LLMChatOp):
-                for column in op.rowwise_columns or []:
+            if isinstance(op, RowwiseChatOp):
+                for column in op.spec.rowwise_columns or []:
                     if not isinstance(column, LiteralColumn):
                         continue
                     column_data = column.data

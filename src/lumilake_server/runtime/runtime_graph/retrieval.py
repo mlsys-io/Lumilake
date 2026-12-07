@@ -17,7 +17,15 @@ from lumilake_server.data_specs import (
     S3ProfileData,
     SqlProfileData,
 )
-from lumilake_server.ops import DataRetrievalOp, InputOp, LambdaOp, LLMChatOp, LLMOp, Op
+from lumilake_server.ops import (
+    DataRetrievalOp,
+    InputOp,
+    LambdaOp,
+    LLMChatOp,
+    LLMOp,
+    Op,
+    RowwiseChatOp,
+)
 from lumilake_server.runtime.runtime_graph.llm import _LLMBuilder
 from lumilake_server.runtime.runtime_graph.lowering import (
     LoweringContext,
@@ -110,7 +118,7 @@ class _RetrievalBuilder(_LLMBuilder):
         # runtime dependencies. Mark those upstream op ids as visited so strict
         # traversal validation does not flag legitimate input-only branches.
         ctx.visited.update(input_op.id for input_op in op.inputs)
-        spec = op.data_spec
+        spec = op.spec
         for param in spec.params:
             if param.node is not None and param.node in ctx.graph_dict:
                 ctx.visited.add(param.node)
@@ -176,12 +184,12 @@ class _RetrievalBuilder(_LLMBuilder):
                     param.node, graph_dict, input_ops_by_id
                 )
                 if isinstance(upstream, InputOp):
-                    values = inputs_dict.get(upstream.name)
+                    values = inputs_dict.get(upstream.spec.name)
                     if values is None:
                         raise ValueError(
                             f"DataRetrievalOp '{op_id}' template param {param.label!r}"
-                            f" references InputOp {upstream.name!r} but no values were"
-                            " supplied for that input."
+                            f" references InputOp {upstream.spec.name!r} but no values"
+                            " were supplied for that input."
                         )
                     path = param.path
                     # InputOps never materialize a runtime envelope, so a
@@ -191,10 +199,11 @@ class _RetrievalBuilder(_LLMBuilder):
                     if path not in (None, ""):
                         raise ValueError(
                             f"DataRetrievalOp '{op_id}' template param {param.label!r}"
-                            f" references InputOp {upstream.name!r} with drill path"
-                            f" {path!r}; InputOp-derived params cannot be drilled —"
-                            " wrap record-shaped inputs in an upstream op that exposes"
-                            " the target field, or drop the ``path`` for scalar inputs."
+                            f" references InputOp {upstream.spec.name!r} with drill"
+                            f" path {path!r}; InputOp-derived params cannot be drilled"
+                            " — wrap record-shaped inputs in an upstream op that"
+                            " exposes the target field, or drop the ``path`` for scalar"
+                            " inputs."
                         )
                     literal_param = RetrievalParam(
                         label=param.label, data=ListData(items=list(values))
@@ -323,20 +332,25 @@ class _RetrievalBuilder(_LLMBuilder):
         if upstream is None:
             return None
         if isinstance(upstream, InputOp):
-            values = inputs_dict.get(upstream.name) or []
+            values = inputs_dict.get(upstream.spec.name) or []
             if not values:
                 return None
             return RetrievalParam(
                 label=label, data=ListData(type=DataType.LIST, items=list(values))
             )
-        if isinstance(upstream, LLMChatOp):
+        if isinstance(upstream, RowwiseChatOp):
+            structural_outputs = (
+                upstream.spec.structural_outputs
+                if isinstance(upstream, LLMChatOp)
+                else None
+            )
             sample = self._sample_value_from_structural_outputs(
                 owner_node_id=owner_node_id,
                 label=label,
                 path=param.path,
                 upstream_id=node_id,
                 upstream_op_kind=type(upstream).__name__,
-                structural_outputs=upstream.structural_outputs,
+                structural_outputs=structural_outputs,
             )
             return RetrievalParam(
                 label=label, data=ListData(type=DataType.LIST, items=[sample])
@@ -390,7 +404,7 @@ class _RetrievalBuilder(_LLMBuilder):
         inputs_dict = ctx.inputs_dict
         input_ops_by_id = ctx.input_ops_by_id
         visited: set[str] | None = None
-        spec = op.data_spec
+        spec = op.spec
         mode = spec.mode
         if not op.profilable:
             return None
@@ -562,7 +576,7 @@ class _RetrievalBuilder(_LLMBuilder):
                 f"placeholder '{label}' at node '{owner_node_id}': upstream "
                 f"'{upstream_id}' was already in the resolution stack."
             )
-        upstream_spec = upstream.data_spec
+        upstream_spec = upstream.spec
         sample_value = upstream_spec.sample_value
         if sample_value is not None:
             return self._project_sample_value(sample_value, path)
@@ -646,7 +660,7 @@ class _RetrievalBuilder(_LLMBuilder):
         input_ops_by_id: dict[str, InputOp],
         visited: set[str],
     ) -> str:
-        upstream_spec = upstream.data_spec
+        upstream_spec = upstream.spec
         template = upstream_spec.template
         if template is None:
             raise ValueError(
@@ -863,7 +877,7 @@ class _RetrievalBuilder(_LLMBuilder):
             op = graph_dict.get(node_id)
             if not isinstance(op, LLMChatOp):
                 continue
-            structural_outputs = op.structural_outputs
+            structural_outputs = op.spec.structural_outputs
             if not isinstance(structural_outputs, list):
                 continue
 

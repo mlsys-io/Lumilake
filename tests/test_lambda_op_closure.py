@@ -1,6 +1,5 @@
-import textwrap
-
-from lumilake_server.ops import LambdaOp
+from lumilake_server.ops import lambda_op
+from lumilake_server.utils import lambda_runtime
 
 
 def _make_fn(payload: object):
@@ -12,14 +11,13 @@ def _make_fn(payload: object):
 
 def test_closure_with_mixed_quotes_does_not_break_repr_substitution() -> None:
     payload = {"k": '"SoundOfTexture\' on a Prayer" is a song title'}
-    op = LambdaOp(inputs=[["x"]], fn=_make_fn(payload))
-    assert "SoundOfTexture" in op.code
-    ns: dict[str, object] = {}
-    exec(textwrap.dedent(op.code), ns)
-    assert "fn" in ns
+    op = lambda_op([["x"]], _make_fn(payload))
+    assert "SoundOfTexture" in op.spec.code
+    fn = lambda_runtime.materialize(op.spec.code)
+    assert fn((payload,)) == str(payload)
 
 
 def test_closure_with_digit_heavy_repr_does_not_inject_backreference() -> None:
     payload = "\\1 looks like a backref"
-    op = LambdaOp(inputs=[["x"]], fn=_make_fn(payload))
-    assert repr(payload) in op.code
+    op = lambda_op([["x"]], _make_fn(payload))
+    assert repr(payload) in op.spec.code
