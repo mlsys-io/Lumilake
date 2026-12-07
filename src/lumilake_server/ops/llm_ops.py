@@ -365,14 +365,15 @@ def check_rowwise_seed(
     the same ``LLMChatSpec`` rule the built op applies."""
     if rowwise_seed is None:
         return
-    try:
-        LLMChatSpec(
-            config=config,
-            rowwise_template=rowwise_template,
-            rowwise_seed=rowwise_seed,
-        )
-    except ValueError as exc:
-        raise ValueError(f"LLMChatOp '{op_id}' rowwise_seed: {exc}") from exc
+    validate_fields(
+        LLMChatSpec,
+        {
+            "config": config,
+            "rowwise_template": rowwise_template,
+            "rowwise_seed": rowwise_seed,
+        },
+        f"LLMChatOp '{op_id}' rowwise_seed",
+    )
 
 
 def _built_before(other_ops: dict[str, Op], op_id: str, role: str) -> Op:
