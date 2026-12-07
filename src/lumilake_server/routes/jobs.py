@@ -552,6 +552,7 @@ def _dispatch_workflow_to_graph_specs(
     parser_scope: str | None = None,
     cleared_ids: Collection[str] = (),
     seed_step_allowed: bool = False,
+    round_number: int | None = None,
 ) -> None:
     """Parse one workflow slice and merge it into ``graph_specs`` in place.
 
@@ -617,7 +618,7 @@ def _dispatch_workflow_to_graph_specs(
         yaml_dict["name"] = graph_name
         yaml_dict["inputs"] = batch_inputs
         try:
-            parsed_graphs = parse_yaml_payload(yaml_dict)
+            parsed_graphs = parse_yaml_payload(yaml_dict, round_number=round_number)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -3813,6 +3814,10 @@ async def submit_job(
                     graph_specs=graph_specs,
                     idx=idx,
                     parser_scope=name,
+                    # A static job's keyed seeds draw at its named round + 1,
+                    # the one-based round a dynamic subgraph seeds at; a
+                    # dynamic entry's graph is native and ignores it.
+                    round_number=None if is_dynamic else entry.round + 1,
                 )
                 slice_start += slice_length
 

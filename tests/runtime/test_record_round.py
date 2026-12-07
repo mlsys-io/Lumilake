@@ -62,3 +62,56 @@ def test_a_submission_entry_carries_its_round() -> None:
 def test_a_negative_submission_round_is_refused() -> None:
     with pytest.raises(ValidationError):
         _submit_item(round=-2)
+
+
+_SEEDED_WORKFLOW: dict[str, Any] = {
+    "seed": 7,
+    "name": "seeded",
+    "inputs": {},
+    "ops": [
+        {
+            "id": "Rows",
+            "op": "DataOp",
+            "inputs": [],
+            "data": ['{"case_id": "c1"}'],
+        },
+        {
+            "id": "Answer",
+            "op": "LLMChatOp",
+            "inputs": ["Rows"],
+            "config": {"model": "m"},
+            "messages": [{"role": "user", "content": "hi"}],
+            "rowwise_template": "{v}",
+            "rowwise_columns": [{"label": "v", "node": "Rows"}],
+            "rowwise_seed": {"key": {"node": "Rows", "path": "items.output.case_id"}},
+        },
+    ],
+    "outputs": [{"name": "out", "ref": "Answer"}],
+}
+
+
+def _seed_round(round_number: int) -> int:
+    """The round a parsed workflow's generated seed step draws at."""
+    import re
+
+    import yaml
+
+    from lumilake_server.parser import keyed_seed, parse_yaml_payload
+
+    parsed = parse_yaml_payload(
+        yaml.safe_dump(_SEEDED_WORKFLOW), round_number=round_number
+    )
+    graph = next(iter(parsed.values()))["graph"]
+    step = next(
+        op for op in graph.values() if op.get("fn_name") == keyed_seed.SEED_FN_NAME
+    )
+    match = re.search(r"^_ROUND: Any = (\d+)$", step["_code"], re.MULTILINE)
+    assert match is not None, "the seed step declares no literal round"
+    return int(match.group(1))
+
+
+def test_a_static_yaml_seed_draws_at_the_round_it_is_parsed_with() -> None:
+    """The static parse seeds a keyed row at the round it is given, so one
+    round's records differ from another's and the same round repeats them."""
+    assert _seed_round(1) == _seed_round(1)
+    assert _seed_round(1) != _seed_round(2)
