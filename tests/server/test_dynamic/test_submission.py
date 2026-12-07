@@ -1803,8 +1803,7 @@ async def test_reuse_flag_requires_store_and_reaches_the_job(
 async def test_a_dynamic_submission_refuses_a_named_round(
     app: FastAPI, job_routes: Any
 ) -> None:
-    """A dynamic run names its records by its chain round, so a submission that
-    also names ``round`` is refused rather than silently ignored."""
+    """A dynamic run names its own rounds, so a submission with ``round`` is refused."""
     body = _submit_body(_VALID_DYNAMIC_YAML)
     body["round"] = 2
     async with httpx.AsyncClient(
@@ -1835,10 +1834,9 @@ outputs: [{name: out, ref: Answer}]"""
 async def test_static_round_reaches_address_and_seed(
     app: FastAPI, job_routes: Any
 ) -> None:
-    """No round stores at 0 and seeds as before; round r stores and seeds at r + 1,
-    the round a dynamic run's round r uses."""
+    """No round stores at 0 and seeds as before; round r stores and seeds at r + 1."""
     server = job_routes._fake_runtime_server
-    for extra, address, drawn in (({}, 0, "None"), ({"round": 3}, 4, "4")):
+    for extra, address in (({}, 0), ({"round": 3}, 4)):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
@@ -1854,4 +1852,4 @@ async def test_static_round_reaches_address_and_seed(
             o for o in graph.values() if o.get("fn_name") == keyed_seed.SEED_FN_NAME
         )
         assert server.configs[-1].semantic_round == address
-        assert seed["_code"].split("_ROUND")[1].split("=")[1].split()[0] == drawn
+        assert f"_ROUND: Any = {address if address else None}" in seed["_code"]

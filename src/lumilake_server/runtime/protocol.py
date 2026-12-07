@@ -87,9 +87,7 @@ class LumilakeRequestConfig(BaseModel):
     """Zero-based round index within the chain; ``0`` for a standalone job. The
     ``cohort_pack`` scheduling policy groups items by it."""
     record_round: int | None = Field(default=None, ge=0)
-    """The zero-based round a standalone job names for its records; ``None``
-    when it names none, which stores at round ``0``. A dynamic chain uses
-    ``chain_round`` and ignores it."""
+    """The zero-based round a standalone job names, or ``None``."""
     store: bool = False
     """Whether the job's records are written to the per-record store."""
     reuse: bool = False

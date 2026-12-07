@@ -105,8 +105,7 @@ class JobRecord:
     store: bool = False
     reuse: bool = False
     round: int | None = None
-    """The zero-based round a standalone job names for its records; ``None``
-    when it names none. A dynamic run's records take their chain round."""
+    """The zero-based round this job names for its records, or ``None``."""
     reuse_decisions: list[OpDecision] = field(default_factory=list)
     """The reuse plan's per-op decisions, empty when the job did not reuse."""
 

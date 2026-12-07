@@ -1056,11 +1056,15 @@ class JobWorkflowRequest[ItemT](BaseModel):
         default=None,
         ge=0,
         description=(
-            "Zero-based round this job names for its stored records. Omitted,"
-            " the job stores at round 0 and its keyed rows draw as a job that"
-            " names no round always has. Set, the records are stored and the"
-            " keyed rows drawn at `round + 1`, the same round a dynamic chain's"
-            " round of that index uses. A dynamic workflow refuses it."
+            "Zero-based round this job names for its stored records, known only"
+            " for a YAML workflow. Omitted, the job stores at round 0 and a keyed"
+            " row draws with no round. Set, the records are stored at `round + 1`"
+            " and a keyed row draws at `round + 1`, which is where a"
+            " template-driven dynamic round of that index stores and seeds; an"
+            " API- or proposer-driven dynamic round stores one round above its"
+            " seed, so `round` matches such a round's seed or its address, not"
+            " both. A native or n8n payload keeps no round here, so its records"
+            " move but its seeds do not. A dynamic workflow refuses it."
         ),
     )
 
@@ -3334,6 +3338,14 @@ async def preview_job(
                 detail="dynamic workflow requires exactly one entry per submission",
             )
         if is_dynamic:
+            if preview_request.round is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"dynamic workflow '{entry.name or idx}' sets round; a dynamic"
+                        " run names its records by its chain round"
+                    ),
+                )
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             if dynamic_spec.driver.api is not None:
                 raise HTTPException(
@@ -3415,6 +3427,9 @@ async def preview_job(
             graph_name=graph_name,
             graph_specs=graph_specs,
             idx=idx,
+            round_number=(
+                None if preview_request.round is None else preview_request.round + 1
+            ),
         )
         slice_length, _ = _input_shape(first_batch)
         workflow_slices[graph_name] = WorkflowSliceMeta(
@@ -3695,6 +3710,7 @@ async def submit_job(
     dynamic_spec: DynamicSpec | None = None
     store_records = False
     reuse_records = False
+    seed_round = None if submit_request.round is None else submit_request.round + 1
     for idx, entry in enumerate(entries):
         dynamic_output_location: dict[str, Any] | None = None
         workflow_payload = _decode_workflow_body(entry.workflow, workflow_format, idx)
@@ -3814,15 +3830,7 @@ async def submit_job(
                     graph_specs=graph_specs,
                     idx=idx,
                     parser_scope=name,
-                    # A static job that names a round draws its keyed seeds at
-                    # round + 1, the round a dynamic subgraph seeds at; a job
-                    # that names none parses as it always has. A dynamic entry's
-                    # graph is native and ignores it.
-                    round_number=(
-                        None
-                        if is_dynamic or submit_request.round is None
-                        else submit_request.round + 1
-                    ),
+                    round_number=seed_round,
                 )
                 slice_start += slice_length
 
@@ -3867,7 +3875,6 @@ async def submit_job(
 
     if is_dynamic and dynamic_spec is not None:
         _validate_dynamic_submission(resolved_inputs)
-    record_round = submit_request.round
 
     record = JobRecord(
         job_id=job_id,
@@ -3886,7 +3893,7 @@ async def submit_job(
         ),
         store=store_records,
         reuse=reuse_records,
-        round=record_round,
+        round=submit_request.round,
     )
 
     async with jobs_lock:
