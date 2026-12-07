@@ -220,6 +220,28 @@ async def test_reuse_jobs_at_different_rounds_take_different_batches() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reseed_orders_partitions_that_differ_only_in_hardware() -> None:
+    """The round-robin reseed sorts present partitions; a partition that sets
+    hardware must sort beside one that sets none, not raise on ``None``."""
+    manager = PriorityJobManager(
+        optimizer=MagicMock(spec=BaseOptimizer),
+        quantums=_priority_quantums(8),
+    )
+    await manager.enqueue(
+        _build_job(
+            "req-a", "graph-a", hardware_requirements=HardwareRequirements(cpu=4)
+        )
+    )
+    await manager.enqueue(_build_job("req-b", "graph-b"))
+    # Empty the deque so the next pick misses and the reseed sorts the two.
+    manager._rr_partition_order.clear()
+    manager._rr_partition_members.clear()
+
+    batch = await manager.select_batch(2)
+    assert batch is not None
+
+
+@pytest.mark.asyncio
 async def test_select_batch_partitions_same_principal_by_dispatch_token() -> None:
     manager = PriorityJobManager(
         optimizer=MagicMock(spec=BaseOptimizer),
@@ -1500,10 +1522,8 @@ async def test_capacity_aware_off_restores_shared_partition() -> None:
 
 
 @pytest.mark.asyncio
-async def test_capacity_aware_lever_changes_partition_key_shape() -> None:
-    """The partition key shape itself differs between the two modes: with the
-    lever on it carries ``requires_gpu`` as a sixth element, with it off the key
-    has five elements."""
+async def test_capacity_aware_lever_sets_requires_gpu() -> None:
+    """With the lever on the key carries the GPU class; with it off it is None."""
     on_manager = PriorityJobManager(
         optimizer=MagicMock(spec=BaseOptimizer),
         quantums=_priority_quantums(8),
@@ -1533,8 +1553,6 @@ async def test_capacity_aware_lever_changes_partition_key_shape() -> None:
     on_key = on_manager._partition_of(on_item)
     off_key = off_manager._partition_of(off_item)
 
-    # The on-mode key carries the GPU class; the off-mode key leaves it None, so
-    # the two keys differ.
     assert on_key.requires_gpu is not None
     assert off_key.requires_gpu is None
     assert on_key._replace(requires_gpu=None) == off_key

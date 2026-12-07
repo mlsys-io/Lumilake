@@ -48,13 +48,10 @@ omit the override co-batch with each other.
 class PartitionKey(NamedTuple):
     """What two requests must share to land in one FlowMesh dispatch.
 
-    The API and data credential digests keep a batch from mixing jobs with
-    different caller-supplied credentials or lum.id/data job tokens.
-    ``reuse_round`` is a reusing job's ``semantic_round`` and ``None`` for a job
-    that does not reuse, so a reusing job never batches beside a job that would
-    plan reuse at another round (the planner answers one round per batch).
-    ``requires_gpu`` is the CPU/GPU class when capacity-aware selection is on,
-    and ``None`` when it is off, so CPU and GPU items share a partition.
+    ``reuse_round`` is a reusing job's ``semantic_round``, ``None`` otherwise, so
+    a reusing job never batches beside a job that would plan reuse at another
+    round. ``requires_gpu`` is the CPU/GPU class when capacity-aware selection is
+    on, ``None`` when it is off.
     """
 
     principal_id: str
@@ -64,17 +61,11 @@ class PartitionKey(NamedTuple):
     optimizer_type: str
     hardware: HardwareSignature
     reuse_round: int | None
-    requires_gpu: bool | None = None
-
-
-def _partition_hardware(partition: PartitionKey) -> HardwareSignature:
-    """The hardware signature of a partition."""
-    return partition.hardware
+    requires_gpu: bool | None
 
 
 def _partition_requires_gpu(partition: PartitionKey) -> bool:
-    """Whether a capacity-aware partition is the GPU class (``False`` when the
-    key carries no CPU/GPU element)."""
+    """Whether a capacity-aware partition is the GPU class."""
     return bool(partition.requires_gpu)
 
 
@@ -324,7 +315,7 @@ class PriorityJobManager(BaseJobManager):
                     *(item.python_step_session_lane for item in candidates)
                 ),
             ),
-            hardware=self._hardware_from_signature(_partition_hardware(partition)),
+            hardware=self._hardware_from_signature(partition.hardware),
             required_task_types=cpu_required_task_types(nodes),
             required_gpu_requests=python_steps_gpu_requests(spec for _, spec in nodes),
         )
@@ -353,7 +344,7 @@ class PriorityJobManager(BaseJobManager):
             return False
         if not capacity.profiles:
             return True
-        hardware = self._hardware_from_signature(_partition_hardware(partition))
+        hardware = self._hardware_from_signature(partition.hardware)
         return capacity.can_satisfy_hardware(
             cpu_group_size=cpu_group_size,
             gpu_group_size=gpu_group_size,
@@ -688,7 +679,7 @@ class PriorityJobManager(BaseJobManager):
                             p.api_credential_digest or "",
                             p.data_credential_digest or "",
                             p.optimizer_type,
-                            p.hardware,
+                            tuple("" if v is None else str(v) for v in p.hardware),
                             p.reuse_round if p.reuse_round is not None else -1,
                             bool(p.requires_gpu),
                         ),
