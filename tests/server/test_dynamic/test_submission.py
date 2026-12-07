@@ -24,6 +24,7 @@ from lumilake_server.dynamic.driver import (
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import LambdaOp, OutputOp
+from lumilake_server.parser import keyed_seed
 from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
@@ -1816,3 +1817,41 @@ async def test_a_dynamic_submission_refuses_a_named_round(
         )
     assert resp.status_code == 422
     assert "round" in resp.text
+
+
+_SEEDED_STATIC = """name: keyed
+seed: 7
+inputs: {Symbols: []}
+ops:
+  - {id: Rows, op: DataOp, inputs: [], data: ['{"case_id": "c1"}']}
+  - {id: Answer, op: LLMChatOp, inputs: [Rows], config: {model: m},
+     messages: [{role: user, content: hi}], rowwise_template: "{v}",
+     rowwise_columns: [{label: v, node: Rows}],
+     rowwise_seed: {key: {node: Rows, path: items.output.case_id}}}
+outputs: [{name: out, ref: Answer}]"""
+
+
+@pytest.mark.anyio
+async def test_static_round_reaches_address_and_seed(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """No round stores at 0 and seeds as before; round r stores and seeds at r + 1,
+    the round a dynamic run's round r uses."""
+    server = job_routes._fake_runtime_server
+    for extra, address, drawn in (({}, 0, "None"), ({"round": 3}, 4, "4")):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                "/jobs",
+                json={**_submit_body(_SEEDED_STATIC), **extra},
+                headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+            )
+        await _run_background(app)
+        assert resp.status_code == 200
+        graph = next(iter(server.parse_query_calls[-1].values()))["graph"]
+        seed = next(
+            o for o in graph.values() if o.get("fn_name") == keyed_seed.SEED_FN_NAME
+        )
+        assert server.configs[-1].semantic_round == address
+        assert seed["_code"].split("_ROUND")[1].split("=")[1].split()[0] == drawn
