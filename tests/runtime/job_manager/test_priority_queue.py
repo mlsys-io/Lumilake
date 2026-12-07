@@ -60,6 +60,9 @@ def _build_job(
     hardware_requirements: HardwareRequirements | None = None,
     requires_gpu: dict[str, bool] | None = None,
     data_credential_digest: str | None = None,
+    store: bool = False,
+    reuse: bool = False,
+    record_round: int | None = None,
 ) -> Job:
     runtime_graph = build_dummy_runtime_graph(graph_name)
     owner = request_id if user_id is None else user_id
@@ -76,6 +79,9 @@ def _build_job(
             principal_id=principal_id,
             optimizer_type=optimizer_type,
             hardware_requirements=hardware_requirements,
+            store=store,
+            reuse=reuse,
+            record_round=record_round,
         ),
         dispatch_token=dispatch_token,
         api_credential_digest=api_credential_digest,
@@ -187,6 +193,27 @@ async def test_select_batch_partitions_by_principal_id() -> None:
         first.workflows[0].config.principal_id
         != second.workflows[0].config.principal_id
     )
+
+
+@pytest.mark.asyncio
+async def test_reuse_jobs_at_different_rounds_take_different_partitions() -> None:
+    """A batch plans reuse at one round, so two reusing jobs naming different
+    rounds must not share a partition — else the planner answers neither and
+    both silently run in full."""
+    manager = PriorityJobManager(
+        optimizer=MagicMock(spec=BaseOptimizer),
+        quantums=_priority_quantums(8),
+    )
+
+    await manager.enqueue(
+        _build_job("req-a", "graph-a", store=True, reuse=True, record_round=0)
+    )
+    await manager.enqueue(
+        _build_job("req-b", "graph-b", store=True, reuse=True, record_round=1)
+    )
+    at_zero = manager._partition_of(_item_by_request_id(manager, "req-a"))
+    at_one = manager._partition_of(_item_by_request_id(manager, "req-b"))
+    assert at_zero != at_one
 
 
 @pytest.mark.asyncio
@@ -1503,11 +1530,11 @@ async def test_capacity_aware_lever_changes_partition_key_shape() -> None:
     on_key = on_manager._partition_of(on_item)
     off_key = off_manager._partition_of(off_item)
 
-    # The on-mode key carries requires_gpu (7 elements); the off-mode key does not (6
+    # The on-mode key carries requires_gpu (8 elements); the off-mode key does not (7
     # elements), so the two keys differ in shape.
-    assert len(on_key) == 7
-    assert len(off_key) == 6
-    assert on_key[:6] == off_key[:6]
+    assert len(on_key) == 8
+    assert len(off_key) == 7
+    assert on_key[:7] == off_key[:7]
     assert on_key != off_key
 
 

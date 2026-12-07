@@ -45,18 +45,30 @@ omit the override co-batch with each other.
 """
 
 PartitionKey = (
-    tuple[str, str | None, str | None, str | None, str, HardwareSignature]
-    | tuple[str, str | None, str | None, str | None, str, HardwareSignature, bool]
+    tuple[str, str | None, str | None, str | None, str, HardwareSignature, int | None]
+    | tuple[
+        str,
+        str | None,
+        str | None,
+        str | None,
+        str,
+        HardwareSignature,
+        int | None,
+        bool,
+    ]
 )
 """``(principal_id, dispatch_token, api_credential_digest,
-data_credential_digest, optimizer_type, hardware_signature[, requires_gpu])`` —
-two requests share a FlowMesh dispatch iff their partition keys are equal. The
-API and data credential digests are included so a batch never mixes jobs with
-different caller-supplied credentials or different lum.id/data job tokens. When
-capacity-aware selection is on, ``requires_gpu`` is appended so a busy GPU group
-never suppresses CPU-only items in the same principal/token/credential/
-optimizer/hardware class; with it off the key omits ``requires_gpu``, so CPU
-and GPU items share a partition.
+data_credential_digest, optimizer_type, hardware_signature, reuse_round
+[, requires_gpu])`` — two requests share a FlowMesh dispatch iff their partition
+keys are equal. The API and data credential digests are included so a batch never
+mixes jobs with different caller-supplied credentials or different lum.id/data job
+tokens. ``reuse_round`` is a reusing job's ``semantic_round`` and ``None`` for a job
+that does not reuse, so a reusing job never batches beside a job that would plan
+reuse at another round (the planner answers one round per batch, and a mixed batch
+would lose the reuse). When capacity-aware selection is on, ``requires_gpu`` is
+appended so a busy GPU group never suppresses CPU-only items in the same
+principal/token/credential/optimizer/hardware/reuse class; with it off the key
+omits ``requires_gpu``, so CPU and GPU items share a partition.
 """
 
 
@@ -71,10 +83,10 @@ def _partition_hardware(partition: PartitionKey) -> HardwareSignature:
 def _partition_requires_gpu(partition: PartitionKey) -> bool:
     """Whether a capacity-aware partition is the GPU class (``False`` when the
     key carries no CPU/GPU element)."""
-    _principal, _token, _api_digest, _data_digest, _optimizer, _hardware, *rest = (
+    _principal, _token, _api_digest, _data_digest, _optimizer, _hardware, *_rest = (
         partition
     )
-    return bool(rest[0]) if rest else False
+    return bool(_rest[1]) if len(_rest) > 1 else False
 
 
 class WorkerHardwareCheck(Protocol):
@@ -247,8 +259,8 @@ class PriorityJobManager(BaseJobManager):
     def _redact_partition(
         partition: PartitionKey,
     ) -> (
-        tuple[str, str, str, str, str, HardwareSignature]
-        | tuple[str, str, str, str, str, HardwareSignature, bool]
+        tuple[str, str, str, str, str, HardwareSignature, int | None]
+        | tuple[str, str, str, str, str, HardwareSignature, int | None, bool]
     ):
         """Render a partition for logs without leaking the bearer token or the
         credential digests."""
@@ -275,19 +287,21 @@ class PriorityJobManager(BaseJobManager):
             if data_credential_digest is None
             else f"data:{data_credential_digest[:8]}"
         )
-        redacted: tuple[str, str, str, str, str, HardwareSignature] = (
+        redacted: tuple[str, str, str, str, str, HardwareSignature, int | None] = (
             principal_id,
             token_rendered,
             credential_rendered,
             data_rendered,
             optimizer_type,
             hardware,
+            rest[0],
         )
-        if rest:
-            return (*redacted, rest[0])
+        if len(rest) > 1:
+            return (*redacted, bool(rest[1]))
         return redacted
 
     def _partition_of(self, item: WorkflowItem) -> PartitionKey:
+        reuse_round = item.config.semantic_round if item.config.reuse else None
         base = (
             item.config.principal_id,
             item.dispatch_token,
@@ -295,6 +309,7 @@ class PriorityJobManager(BaseJobManager):
             item.data_credential_digest,
             item.config.optimizer_type or self._default_optimizer_type,
             _hardware_signature(item.config.hardware_requirements),
+            reuse_round,
         )
         if not self._capacity_aware_selection:
             return base
@@ -1029,7 +1044,7 @@ class PriorityJobManager(BaseJobManager):
             hardware_signature,
             *rest,
         ) = partition
-        requires_gpu = rest[0] if rest else None
+        requires_gpu = rest[1] if len(rest) > 1 else None
         filtered: dict[str, list[WorkflowItem]] = {}
         for user_id in rr_order:
             queue = user_queues.get(user_id)
