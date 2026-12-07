@@ -1,30 +1,25 @@
 """The metadata an op declares matches the nodes its lowering emits."""
 
 import pytest
-from support.retrieval import retrieval_op
 
-from lumilake import envs
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    LambdaMode,
-    LambdaOp,
-    LLMChatOp,
     OpMessage,
+    PythonMode,
     RowShape,
     as_output,
     input_placeholder,
+    lambda_op,
+    llm_chat,
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.retrieval import retrieval_op
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
-
-
-@pytest.fixture(autouse=True)
-def _lumid_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
 
 
 def _build(op, task_type_override=None):
@@ -48,7 +43,7 @@ def test_chat_shape_decides_how_its_consumer_reads_it(
 ) -> None:
     """A row template groups a table into one dataframe item, so a consumer
     flattens it; a plain chat emits one value per row, so it does not."""
-    chat = LLMChatOp(
+    chat = llm_chat(
         [OpMessage(role="user", content=input_placeholder("Stock"))],
         config=GenerationConfig(model=_MODEL),
         rowwise_template=rowwise_template,
@@ -63,7 +58,7 @@ def test_chat_shape_decides_how_its_consumer_reads_it(
             )
         ),
     )
-    consumer = LambdaOp([chat], _whole_list, mode=LambdaMode.LIST)
+    consumer = lambda_op([chat], _whole_list, mode=PythonMode.LIST)
 
     assert chat.row_shape is shape
     stage = (

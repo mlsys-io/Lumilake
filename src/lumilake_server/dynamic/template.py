@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictStr
 
+from lumilake_server import paths
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
     SubgraphPlan,
@@ -27,22 +28,13 @@ _ROUND = "{{round}}"
 _PREV = "{{prev}}"
 
 
-class DriverRoundBody(BaseModel):
-    """One declared round body of a template-driven dynamic run."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    ops: list[dict[str, Any]]
-    export: list[StrictStr] = []
-
-
 class DriverTemplate(BaseModel):
     """Fixed ``first``/``next`` round bodies and the export that stops the loop."""
 
     model_config = ConfigDict(extra="forbid")
 
-    first: DriverRoundBody
-    next: DriverRoundBody
+    first: SubgraphPlan
+    next: SubgraphPlan
     stop_when_empty: StrictStr
 
 
@@ -62,7 +54,7 @@ def _render_value(value: Any, suffix: int) -> Any:
     return value
 
 
-def render_body(body: DriverRoundBody, round_number: int) -> SubgraphPlan:
+def render_body(body: SubgraphPlan, round_number: int) -> SubgraphPlan:
     """Render a body for the one-based round, whose suffix is one less."""
     if round_number < 1:
         raise DriverProtocolError("template rounds start at 1")
@@ -110,7 +102,7 @@ def archived_element_count(items: list[Any]) -> int:
     """Count the rows an archived export holds, 0 when it returned none."""
     total = 0
     for item in items:
-        held = item.get("output") if isinstance(item, dict) else item
+        held = item.get(paths.WHOLE_OUTPUT.name) if isinstance(item, dict) else item
         total += len(held) if isinstance(held, list) else 1
     return total
 

@@ -5,7 +5,6 @@ import asyncio
 import json
 import logging
 import threading
-from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +15,9 @@ from flowmesh.models.result import PythonResult
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
     DataFrame,
+    Message,
     NodeRead,
+    PlanKind,
     PythonData,
     PythonMode,
     parse_data_spec,
@@ -130,8 +131,8 @@ def _read_at(graph: Any, node: str, path: str) -> Any:
     """The op reading its first served column at ``path``."""
     assert isinstance(spec := graph.nodes[node].data_spec, PythonData)
     entry = spec.plan[0].model_copy(update={"path": path})
-    return replace(
-        graph.nodes[node], data_spec=spec.model_copy(update={"plan": [entry]})
+    return graph.nodes[node].model_copy(
+        update={"data_spec": spec.model_copy(update={"plan": [entry]})}
     )
 
 
@@ -148,13 +149,14 @@ def _chat_graph(rows: list[dict[str, Any]], seeds: list[int] | None = None) -> A
     message = {"role": "user", "content": "{q}"}
     data_spec: dict[str, Any] = {"type": "dataframe", "columns": [column]}
     data_spec |= {"messages": [message], "seeds": seeds}
-    graph.nodes[join] = replace(
-        graph.nodes[join],
-        dependencies=(),
-        task_type="inference",
-        model_spec={},
-        inference_spec={"temperature": 0},
-        data_spec=parse_data_spec("inference", data_spec),
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={
+            "dependencies": (),
+            "task_type": "inference",
+            "model_spec": {},
+            "inference_spec": {"temperature": 0},
+            "data_spec": parse_data_spec("inference", data_spec),
+        }
     )
     return graph
 
@@ -499,8 +501,8 @@ async def test_a_bare_int_seed_op_is_served_under_reuse() -> None:
     join, mark = _node(graph, "Join"), _node(graph, "Mark")
     assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
     read = NodeRead(node=mark, path="value.items.value")
-    graph.nodes[join] = replace(
-        graph.nodes[join], data_spec=spec.model_copy(update={"seeds": read})
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={"data_spec": spec.model_copy(update={"seeds": read})}
     )
     graph.record_keys.pop(mark)
     items = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
@@ -509,10 +511,11 @@ async def test_a_bare_int_seed_op_is_served_under_reuse() -> None:
     plan, _ = _planned(storage, graph)
     assert _decisions(plan)["Join"] == ("hit", None), _decisions(plan)
     changed = _chat_graph(_BASE_ROWS)
-    changed.nodes[join] = replace(
-        changed.nodes[join],
-        model_spec={"top_p": 0.9},
-        data_spec=spec.model_copy(update={"seeds": read}),
+    changed.nodes[join] = changed.nodes[join].model_copy(
+        update={
+            "model_spec": {"top_p": 0.9},
+            "data_spec": spec.model_copy(update={"seeds": read}),
+        }
     )
     changed.record_keys.pop(mark)
     plan, dispatched = _planned(storage, changed)
@@ -529,12 +532,12 @@ async def test_a_list_mode_seed_op_is_served_under_reuse() -> None:
     join, mark = _node(graph, "Join"), _node(graph, "Mark")
     assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
     read = NodeRead(node=mark, path="value.items.output")
-    graph.nodes[join] = replace(
-        graph.nodes[join], data_spec=spec.model_copy(update={"seeds": read})
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={"data_spec": spec.model_copy(update={"seeds": read})}
     )
     assert isinstance(mark_spec := graph.nodes[mark].data_spec, PythonData)
-    graph.nodes[mark] = replace(
-        graph.nodes[mark], data_spec=mark_spec.model_copy(update={"mode": "list"})
+    graph.nodes[mark] = graph.nodes[mark].model_copy(
+        update={"data_spec": mark_spec.model_copy(update={"mode": PythonMode.LIST})}
     )
     graph.record_keys.pop(mark)
     items = {"Mark": [{"output": 11}, {"output": 12}]}
@@ -597,7 +600,7 @@ async def test_a_whole_op_hit_feeds_its_consumer_the_same_column() -> None:
     assert isinstance(consumer.data_spec, PythonData)
     (entry,) = consumer.data_spec.plan
     (hit,) = plan.hits.values()
-    staged = ColumnPlanEntry(kind="stage", node="x")
+    staged = ColumnPlanEntry(kind=PlanKind.STAGE, node="x")
     served = served_column(hit, staged, ItemWrapping.OUTPUT, False)
     assert entry.values == served == ["ab", 3]
     run = PythonData(plan=[entry], code="", fn_name="", timeout_s=60)
@@ -657,28 +660,33 @@ async def test_a_reuse_run_stores_the_seeded_chat_it_redispatched() -> None:
     graph = _chat_graph(_BASE_ROWS)
     join, mark = _node(graph, "Join"), _node(graph, "Mark")
     seeds = "lambda_keyed_Seeds_1"
-    graph = replace(
-        graph,
-        nodes={
-            **graph.nodes,
-            seeds: replace(
-                graph.nodes[mark],
-                node_id=seeds,
-                dependencies=(),
-                data_spec=PythonData(
-                    mode=PythonMode.LIST, fn_name="seeds", code="lambda c: [7, 9]"
+    graph = graph.model_copy(
+        update={
+            "nodes": {
+                **graph.nodes,
+                seeds: graph.nodes[mark].model_copy(
+                    update={
+                        "node_id": seeds,
+                        "dependencies": (),
+                        "data_spec": PythonData(
+                            mode=PythonMode.LIST,
+                            fn_name="seeds",
+                            code="lambda c: [7, 9]",
+                        ),
+                    }
                 ),
-            ),
-        },
-        node_order=[*graph.node_order, seeds],
+            },
+            "node_order": [*graph.node_order, seeds],
+        }
     )
     graph.op_names[seeds] = "Seeds"
     assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
-    graph.nodes[join] = replace(
-        graph.nodes[join],
-        data_spec=spec.model_copy(
-            update={"seeds": NodeRead(node=seeds, path="value.items.output")}
-        ),
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={
+            "data_spec": spec.model_copy(
+                update={"seeds": NodeRead(node=seeds, path="value.items.output")}
+            )
+        }
     )
     graph.record_keys[join] = RecordKey(node=mark, path="id")
     replies = ["A", "B"]
@@ -695,17 +703,19 @@ async def test_a_reuse_run_stores_the_seeded_chat_it_redispatched() -> None:
         graph=graph,
         items=items,
     )
-    changed = replace(
-        graph,
-        nodes={
-            **graph.nodes,
-            join: replace(
-                graph.nodes[join],
-                data_spec=graph.nodes[join].data_spec.model_copy(
-                    update={"messages": [{"role": "user", "content": "{q}?"}]}
+    changed = graph.model_copy(
+        update={
+            "nodes": {
+                **graph.nodes,
+                join: graph.nodes[join].model_copy(
+                    update={
+                        "data_spec": graph.nodes[join].data_spec.model_copy(
+                            update={"messages": [Message(role="user", content="{q}?")]}
+                        )
+                    }
                 ),
-            ),
-        },
+            }
+        }
     )
     plan, dispatched = _planned(storage, changed)
     assert _decisions(plan)["Mark"] == ("hit", None), _decisions(plan)
@@ -733,19 +743,21 @@ def test_a_seed_node_that_depends_on_a_later_node_stays_after_it() -> None:
     that node ahead of it, so the plan order stays topological."""
     base = _chat_graph(_BASE_ROWS)
     mark, join = _node(base, "Mark"), _node(base, "Join")
-    between = replace(base.nodes[mark], node_id="b", dependencies=(mark,))
-    seed = replace(base.nodes[mark], node_id="s", dependencies=("b",))
-    graph = replace(
-        base,
-        nodes={**base.nodes, "b": between, "s": seed},
-        node_order=[mark, join, "b", "s"],
+    between = base.nodes[mark].model_copy(
+        update={"node_id": "b", "dependencies": (mark,)}
+    )
+    seed = base.nodes[mark].model_copy(update={"node_id": "s", "dependencies": ("b",)})
+    graph = base.model_copy(
+        update={
+            "nodes": {**base.nodes, "b": between, "s": seed},
+            "node_order": [mark, join, "b", "s"],
+        }
     )
     graph.op_names["s"] = "Seed"
     spec = graph.nodes[join].data_spec
     assert isinstance(spec, DataFrame)
-    graph.nodes[join] = replace(
-        graph.nodes[join],
-        data_spec=spec.model_copy(update={"seeds": NodeRead(node="s")}),
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={"data_spec": spec.model_copy(update={"seeds": NodeRead(node="s")})}
     )
     plan, _ = _planned(InMemoryJobStorage(), graph)
     order = [decision.node for decision in plan.decisions]

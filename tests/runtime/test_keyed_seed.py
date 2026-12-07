@@ -7,11 +7,21 @@ from typing import Any
 
 import pytest
 
-from lumilake_server.data_specs import ColumnPlanEntry, PythonMode
+from lumilake_server import paths
+from lumilake_server.data_specs import (
+    ColumnPlanEntry,
+    ExpandOnEmpty,
+    PythonMode,
+    ReduceOnFail,
+)
 from lumilake_server.dynamic.driver import build_round
 from lumilake_server.dynamic.template import DriverTemplate, plan_for_round
 from lumilake_server.graphs import Graph
-from lumilake_server.parser import keyed_seed, parse_yaml_payload, yaml_parser
+from lumilake_server.parser import (
+    keyed_seed,
+    parse_yaml_payload,
+    yaml_parser,
+)
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import (
     SAMPLE_FN_NAME,
@@ -23,8 +33,8 @@ from lumilake_server.parser.keyed_seed import (
 )
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
-from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
+from tests.support.data_specs import wired_spec
 from tests.support.seeds import documented_seed
 
 _ROWS = [
@@ -44,11 +54,6 @@ _ANSWER: dict[str, Any] = {
 }
 
 
-def _wire(node: RuntimeOp) -> dict[str, Any]:
-    """The data spec as the dict a worker receives."""
-    return node.data_spec.model_dump(exclude_none=True)
-
-
 def _payload() -> dict[str, Any]:
     cases = {"id": "Cases", "op": "DataOp", "inputs": [], "data": _COLUMN}
     return {"seed": 7, "ops": [cases, copy.deepcopy(_ANSWER)]}
@@ -63,11 +68,12 @@ def _graph(payload: dict[str, Any]) -> Any:
 
 def _seed_node(payload: dict[str, Any]) -> Any:
     nodes = _graph(payload).nodes.values()
-    return next(n for n in nodes if _wire(n).get("fn_name") == SEED_FN_NAME)
+    return next(n for n in nodes if wired_spec(n).get("fn_name") == SEED_FN_NAME)
 
 
 def _generated(payload: dict[str, Any]) -> Any:
-    return lambda_runtime.materialize(_wire(_seed_node(payload))["code"], SEED_FN_NAME)
+    code = wired_spec(_seed_node(payload))["code"]
+    return lambda_runtime.materialize(code, SEED_FN_NAME)
 
 
 def _round_build(
@@ -100,13 +106,13 @@ def test_the_parsed_step_draws_the_documented_seed_by_key() -> None:
     """The generated row function draws the documented seed per key."""
     graph = _graph(_payload())
     seed_node = _seed_node(_payload())
-    fn = lambda_runtime.materialize(_wire(seed_node)["code"], SEED_FN_NAME)
+    fn = lambda_runtime.materialize(wired_spec(seed_node)["code"], SEED_FN_NAME)
     keys = [row["case_id"] for row in _ROWS]
     assert [fn((row,)) for row in _COLUMN] == documented_seed(keys)
     assert [fn((row,)) for row in reversed(_COLUMN)] == documented_seed(keys[::-1])
     assert graph.list_lambda_cardinality_nodes() == set()
     chat = next(n for n in graph.nodes.values() if n.task_type == "inference")
-    assert _wire(chat)["seeds"] == {
+    assert wired_spec(chat)["seeds"] == {
         "node": seed_node.node_id,
         "path": "value.items.value",
     }
@@ -148,6 +154,15 @@ def test_a_repeated_key_is_refused_unless_paired() -> None:
         _graph(literal)
 
 
+def test_a_keyed_seed_check_skips_an_entry_that_is_no_mapping() -> None:
+    """The duplicate pass reads only mapping entries and keeps its refusal."""
+    literal = _payload()
+    literal["ops"][1]["rowwise_seed"].pop("pairing")
+    entries = {"ops": ["not a mapping", *literal["ops"]]}
+    with pytest.raises(ValueError, match="Answer' .*rows 0 and 2 share the key"):
+        yaml_parser.check_keyed_seed_duplicates(entries, {})
+
+
 def test_the_key_form_is_refused() -> None:
     """A row with no key or a null key fails, as does a seed that fits no field."""
     bad, null = _payload(), _payload()
@@ -175,9 +190,16 @@ def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     keyed = {**native[chat_id], "rowwise_seed": {"key": {**_KEY, "node": cases_id}}}
     out = rewrite_native_keys({**native, chat_id: keyed}, job_seed=7)
     assert out[f"{chat_id}__seed"]["mode"] == "row"
+    # The rewritten op keeps every key it came with, minus the key form it bound.
+    seed_id = f"{chat_id}__seed"
+    assert out[chat_id] == {
+        **keyed,
+        "rowwise_seed": {"node": seed_id, "path": "items.output"},
+        "_inputs": [*keyed["_inputs"], seed_id],
+    }
     # The graph is built in insertion order, so the seed op comes first.
     assert list(out).index(f"{chat_id}__seed") < list(out).index(chat_id)
-    with pytest.raises(ValueError, match="rowwise_seed: node: Field required"):
+    with pytest.raises(ValueError, match="rowwise_seed.node: Field required"):
         Graph.from_json({**native, chat_id: {**keyed, "rowwise_seed": {"path": "p"}}})
     for entry, match in [
         ({**keyed, "config": {"model": "m", "nonsense": 1}}, "config is not valid"),
@@ -211,7 +233,7 @@ def test_a_row_lambda_takes_a_seeded_key_form() -> None:
         with pytest.raises(ValueError, match="exactly 2 parameters"):
             _graph({"ops": [cases, {**draw, "code": code}]})
     node = _graph(payload).nodes[draw_id]
-    assert [e.get("role") for e in _wire(node)["plan"]] == [None, "seed"]
+    assert [e.get("role") for e in wired_spec(node)["plan"]] == [None, "seed"]
     # No op type emits the ``seed`` prefix, so a user op named like it builds on.
     named = {"id": "Answer__seed", "op": "LambdaOp", "inputs": []}
     named.update({"fn_name": "p", "code": "def p(row):\n    return row\n"})
@@ -255,6 +277,8 @@ def _run_fan_out(
         spec["fn_name"],
         spec["code"],
         [ColumnPlanEntry.model_validate(entry) for entry in spec["plan"]],
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
         PythonMode.EXPAND,
     ).replace(python_step.TASK_RUNTIME_MOUNT, str(mount))
     exec(code, namespace)
@@ -304,7 +328,7 @@ def test_a_sample_chat_reads_every_column_from_the_fan_out() -> None:
     )
     assert answer["rowwise_seed"] == {
         "node": fan_out,
-        "path": f"items.output.{SAMPLE_SEED_LABEL}",
+        "path": (paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted(),
     }
     assert {column["node"] for column in answer["rowwise_columns"]} == {fan_out}
     assert "n" not in answer["config"]
@@ -330,7 +354,7 @@ def test_a_native_sample_count_keys_each_sample() -> None:
     assert out[chat_id]["config"] == {"model": "m"}
     assert out[chat_id]["rowwise_seed"] == {
         "node": f"{chat_id}{SAMPLE_SUFFIX}",
-        "path": f"items.output.{SAMPLE_SEED_LABEL}",
+        "path": (paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted(),
     }
     assert {column["node"] for column in out[chat_id]["rowwise_columns"]} == {
         f"{chat_id}{SAMPLE_SUFFIX}"
@@ -373,9 +397,9 @@ def test_a_whole_cell_column_keeps_the_raw_cell(tmp_path: Path) -> None:
     mount.write_bytes(python_step.runtime_blob().body)
     for source, upstream in ((_whole_cell(3), False), (payload, True)):
         spec = next(
-            _wire(node)
+            wired_spec(node)
             for node in _graph(source).nodes.values()
-            if _wire(node).get("fn_name") == SAMPLE_FN_NAME
+            if wired_spec(node).get("fn_name") == SAMPLE_FN_NAME
         )
         inputs: dict[str, str] = {}
         if upstream:
@@ -404,7 +428,7 @@ def test_a_sample_count_needs_local_columns() -> None:
         {"label": "tone", "data": {"type": "list", "items": ["a"]}}
     )
     for payload, match in (
-        (api, "Answer' rowwise_seed is available only for local vLLM"),
+        (api, "Answer' rowwise_seed: rowwise_seed is available only for local vLLM"),
         (literal, "Answer' config.n > 1 needs node columns"),
     ):
         with pytest.raises(ValueError, match=match):
@@ -421,3 +445,61 @@ def test_a_column_labelled_like_the_sample_seed_is_refused() -> None:
         ValueError, match="Answer' config.n > 1 labels a rowwise column"
     ):
         parse_yaml_payload(sampled)
+
+
+def test_a_column_seed_on_a_lambda_is_refused() -> None:
+    """A Lambda reads its seed from a key form; a column seed naming a data
+    input would drop that column from the row, so it is refused."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Cases", "path": "items.output.case_id"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())
+
+
+def test_a_user_lambda_named_like_the_seed_step_is_not_a_seed_source() -> None:
+    """A generated seed step is marked by its flag, not by a function name, so a
+    user Lambda that happens to use that name is refused as a seed source."""
+    graph = {
+        "Cases": {
+            "_id": "Cases",
+            "_op": "DataOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "data": _COLUMN,
+        },
+        "Look": {
+            "_id": "Look",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Cases"],
+            "fn_name": SEED_FN_NAME,
+            "_code": f"def {SEED_FN_NAME}(row):\n    return row[0]\n",
+        },
+        "Draw": {
+            "_id": "Draw",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": ["Look"],
+            "fn_name": "draw",
+            "_code": "def draw(row, seed):\n    return '%d' % seed\n",
+            "seed": {"node": "Look", "path": "items.output"},
+        },
+    }
+    with pytest.raises(ValueError, match="takes its seed from a key form"):
+        RuntimeGraphBuilder().build(Graph.from_json(graph).compile())

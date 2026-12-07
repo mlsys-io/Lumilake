@@ -6,7 +6,7 @@ graph, and its readers carry the stored values in their column-plan entries.
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -321,7 +321,9 @@ def _rewritten(
         if column is None:
             raise ValueError(f"op '{op.node_id}' cannot rebuild a served column")
         rewritten.append(entry.model_copy(update={"values": column}))
-    return replace(op, data_spec=spec.model_copy(update={"plan": rewritten}))
+    return op.model_copy(
+        update={"data_spec": spec.model_copy(update={"plan": rewritten})}
+    )
 
 
 _WRAPPED_TASKS = frozenset({"python", "inference"})

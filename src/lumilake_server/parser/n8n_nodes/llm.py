@@ -5,8 +5,9 @@ and model-config helpers they use.
 import re
 from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
-from lumilake_server.data_specs import NodeColumn, build_column_table
+from lumilake_server.data_specs import NodeColumn, NodeRead, build_column_table
 
 from ..common import make_id as _make_id
 from . import references, shared
@@ -382,7 +383,7 @@ def _build_prompt_content(
             detail_matches = shared.extract_ref_details(full)
             ref_path = detail_matches[0][1] if detail_matches else None
             runtime_path = references.to_runtime_output_path(ref_path)
-            if runtime_path and runtime_path != "items.output":
+            if runtime_path and paths.DotPath(runtime_path) != paths.WHOLE_OUTPUT:
                 format_paths[key] = runtime_path
         fmt_op = _build_format_op(
             scope, node_name, template, format_kwargs, format_paths
@@ -671,13 +672,11 @@ def _build_aggregate_prompt_content(
             reference = references.retrieval_mode(node_map, ref_node_name)
             if upstream_id and reference == "sql":
                 suffix = references.path_to_label(path) or column
-                table_spec.append(
-                    {
-                        "label": column,
-                        "node": upstream_id,
-                        "path": f"{retrieval_items_path('sql')}.{suffix}",
-                    }
+                read = NodeRead(
+                    node=upstream_id,
+                    path=(retrieval_items_path("sql") + suffix).as_dotted(),
                 )
+                table_spec.append({"label": column, **read.model_dump()})
 
     escaped = _escape_literal_braces(stripped)
     rewritten = TABLE_BLOCK_PATTERN.sub("{df}", escaped)

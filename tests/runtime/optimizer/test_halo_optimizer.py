@@ -1,13 +1,13 @@
 import contextlib
 import json
 import struct
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
 from huggingface_hub.utils import NotASafetensorsRepoError
-from support.worker_profiles import worker_profile
 
 from lumilake_hook import (
     DataProfileCostEstimate,
@@ -15,13 +15,19 @@ from lumilake_hook import (
     GpuDevice,
     WorkerProfile,
 )
-from lumilake_server.data_specs import ColumnPlanEntry, PythonData
+from lumilake_server.data_specs import (
+    ColumnPlanEntry,
+    DataSpecModel,
+    PlanKind,
+    PythonData,
+)
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LambdaOp, as_output, input_placeholder
-from lumilake_server.runtime.optimizer.halo import HaloOptimizer
-from lumilake_server.runtime.optimizer.schedule.models import Node
+from lumilake_server.ops import as_output, input_placeholder, lambda_op
+from lumilake_server.runtime.optimizer.halo import HaloOptimizer, QueryPlanChoice
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _simple_graph() -> RuntimeGraph:
@@ -281,15 +287,22 @@ def test_halo_optimizer_fails_before_scheduling_without_a_python_worker(
         )
 
 
-def _python_node(spec: PythonData) -> Node:
-    return Node(
-        id="p1",
-        type="python",
-        engine="python",
+def _op(node_id: str, task_type: str, model: str | None = "") -> RuntimeOp:
+    return RuntimeOp(
+        node_id=node_id,
+        task_type=task_type,
+        backend="vllm",
+        model=model or "",
+        data_spec=DataSpecModel(),
+    )
+
+
+def _python_op(spec: PythonData) -> RuntimeOp:
+    return RuntimeOp(
+        node_id="p1",
+        task_type="python",
+        backend="python",
         model="",
-        inputs=(),
-        outputs=(),
-        db_queries=(),
         data_spec=spec,
     )
 
@@ -299,20 +312,20 @@ def test_python_exec_cost_uses_expected_runtime_when_present() -> None:
     spec = PythonData(
         timeout_s=600,
         expected_runtime_s=5,
-        plan=[ColumnPlanEntry(kind="stage", node="upstream")],
+        plan=[ColumnPlanEntry(kind=PlanKind.STAGE, node="upstream")],
     )
-    assert optimizer._python_exec_cost(_python_node(spec)) == 5
+    assert optimizer._python_exec_cost(_python_op(spec)) == 5
     optimizer._input_query_count = 10
-    assert optimizer._python_exec_cost(_python_node(spec)) == 50
+    assert optimizer._python_exec_cost(_python_op(spec)) == 50
 
 
 def test_python_exec_cost_scales_with_literal_plan_rows() -> None:
     optimizer = HaloOptimizer()
-    node = _python_node(
+    node = _python_op(
         PythonData(
             timeout_s=600,
             expected_runtime_s=2,
-            plan=[ColumnPlanEntry(kind="literal", values=list(range(10)))],
+            plan=[ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(range(10)))],
         )
     )
     assert optimizer._python_exec_cost(node) == 20
@@ -321,13 +334,13 @@ def test_python_exec_cost_scales_with_literal_plan_rows() -> None:
 def test_python_exec_cost_counts_stage_rows_alongside_a_broadcast_literal() -> None:
     optimizer = HaloOptimizer()
     optimizer._input_query_count = 10
-    node = _python_node(
+    node = _python_op(
         PythonData(
             timeout_s=600,
             expected_runtime_s=2,
             plan=[
-                ColumnPlanEntry(kind="stage", node="upstream"),
-                ColumnPlanEntry(kind="literal", values=["prefix"]),
+                ColumnPlanEntry(kind=PlanKind.STAGE, node="upstream"),
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=["prefix"]),
             ],
         )
     )
@@ -337,12 +350,12 @@ def test_python_exec_cost_counts_stage_rows_alongside_a_broadcast_literal() -> N
 def test_python_exec_cost_prefers_the_recorded_row_count() -> None:
     optimizer = HaloOptimizer()
     optimizer._input_query_count = 10
-    node = _python_node(
+    node = _python_op(
         PythonData(
             timeout_s=600,
             expected_runtime_s=2,
             row_count=7,
-            plan=[ColumnPlanEntry(kind="stage", node="upstream")],
+            plan=[ColumnPlanEntry(kind=PlanKind.STAGE, node="upstream")],
         )
     )
     assert optimizer._python_exec_cost(node) == 14
@@ -350,13 +363,10 @@ def test_python_exec_cost_prefers_the_recorded_row_count() -> None:
 
 def test_python_exec_cost_falls_back_to_timeout_fraction() -> None:
     optimizer = HaloOptimizer()
-    assert optimizer._python_exec_cost(_python_node(PythonData(timeout_s=600))) == 30
-    assert optimizer._python_exec_cost(_python_node(PythonData())) == 30
-    assert (
-        optimizer._python_exec_cost(Node(id="p1", type="python", engine="python")) == 30
-    )
+    assert optimizer._python_exec_cost(_python_op(PythonData(timeout_s=600))) == 30
+    assert optimizer._python_exec_cost(_python_op(PythonData())) == 30
     optimizer._input_query_count = 10
-    assert optimizer._python_exec_cost(_python_node(PythonData(timeout_s=600))) == 30
+    assert optimizer._python_exec_cost(_python_op(PythonData(timeout_s=600))) == 30
 
 
 def test_halo_dp_places_generated_python_steps_on_the_advertising_worker() -> None:
@@ -366,7 +376,7 @@ def test_halo_dp_places_generated_python_steps_on_the_advertising_worker() -> No
     node's eligible workers."""
     stock = input_placeholder("Stock")
     steps = [
-        as_output(f"out{i}", LambdaOp([stock], fn=lambda inputs: str(inputs[0])))
+        as_output(f"out{i}", lambda_op([stock], lambda inputs: str(inputs[0])))
         for i in range(4)
     ]
     compiled = Graph.from_ops(steps).compile(Stock=["NVDA"])
@@ -413,9 +423,7 @@ def test_model_size_resolution_parses_suffix(
         "_safetensors_parameter_count_for_model",
         resolve,
     )
-    size = optimizer._model_size_b(
-        Node(id="n1", type="inference", engine="vllm", model="foo-1.5B")
-    )
+    size = optimizer._model_size_b(_op("n1", "inference", "foo-1.5B"))
     assert size == pytest.approx(1.5)
     assert metadata_calls == []
 
@@ -443,9 +451,7 @@ def test_model_size_resolution_uses_lookup(
         "_safetensors_parameter_count_for_model",
         resolve,
     )
-    size = optimizer._model_size_b(
-        Node(id="n1", type=node_type, engine="vllm", model=model)
-    )
+    size = optimizer._model_size_b(_op("n1", node_type, model))
     assert size == pytest.approx(expected)
     assert metadata_calls == []
 
@@ -460,12 +466,7 @@ def test_model_size_resolution_uses_safetensors_metadata(
         lambda model: 1_250_000_000,
     )
     size = optimizer._model_size_b(
-        Node(
-            id="n1",
-            type="inference",
-            engine="vllm",
-            model="org/model-without-a-size-suffix",
-        )
+        _op("n1", "inference", "org/model-without-a-size-suffix")
     )
     assert size == pytest.approx(1.25)
 
@@ -485,12 +486,7 @@ def test_model_size_resolution_caches_safetensors_metadata(
         "_safetensors_parameter_count_for_model",
         resolve,
     )
-    node = Node(
-        id="n1",
-        type="inference",
-        engine="vllm",
-        model="org/cache-test-model",
-    )
+    node = _op("n1", "inference", "org/cache-test-model")
     assert optimizer._model_size_b(node) == pytest.approx(0.75)
     assert optimizer._model_size_b(node) == pytest.approx(0.75)
     assert calls == ["org/cache-test-model"]
@@ -745,14 +741,7 @@ def test_model_size_resolution_rejects_unknown_model(
         fail,
     )
     with pytest.raises(ValueError) as exc_info:
-        optimizer._model_size_b(
-            Node(
-                id="n1",
-                type="inference",
-                engine="vllm",
-                model="unknown/model-without-size",
-            )
-        )
+        optimizer._model_size_b(_op("n1", "inference", "unknown/model-without-size"))
     message = str(exc_info.value)
     assert "MODEL_SIZE catalog" in message
     assert "name suffix" in message
@@ -765,9 +754,7 @@ def test_model_size_resolution_rejects_unknown_model(
 def test_model_size_resolution_rejects_missing_model() -> None:
     optimizer = HaloOptimizer()
     with pytest.raises(ValueError, match="requires a non-empty model name"):
-        optimizer._model_size_b(
-            Node(id="n1", type="inference", engine="vllm", model=None)
-        )
+        optimizer._model_size_b(_op("n1", "inference", None))
 
 
 def test_disable_data_profile_drops_supplied_results(
@@ -780,19 +767,25 @@ def test_disable_data_profile_drops_supplied_results(
 
     optimizer = HaloOptimizer()
     parse_calls: list[object] = []
-    build_calls: list[dict[str, tuple[DataProfileResultRow, ...]]] = []
+    build_calls: list[int] = []
     original_build = optimizer._build_data_profile_plan_choices
 
     def parse_spy(value: object) -> dict[str, tuple[DataProfileResultRow, ...]]:
         parse_calls.append(value)
         return {}
 
-    def build_spy(graph, parsed):  # type: ignore[no-untyped-def]
-        build_calls.append(dict(parsed))
+    def build_spy(
+        self: HaloOptimizer,
+        graph: RuntimeGraph,
+        parsed: Mapping[str, Sequence[DataProfileResultRow]],
+    ) -> dict[tuple[str, str], tuple[QueryPlanChoice, ...]]:
+        build_calls.append(len(parsed))
         return original_build(graph, parsed)
 
-    optimizer._parse_data_profile_results = parse_spy  # type: ignore[assignment]
-    optimizer._build_data_profile_plan_choices = build_spy  # type: ignore[assignment]
+    monkeypatch.setattr(
+        type(optimizer), "_parse_data_profile_results", staticmethod(parse_spy)
+    )
+    monkeypatch.setattr(type(optimizer), "_build_data_profile_plan_choices", build_spy)
 
     supplied = {
         "data_profile::r1::r1_query": [
@@ -828,7 +821,7 @@ def test_disable_data_profile_drops_supplied_results(
         )
 
     assert parse_calls == []
-    assert build_calls == [{}]
+    assert build_calls == [0]
 
 
 def _gpu_python_graph(gpu: dict[str, Any] | None = None) -> RuntimeGraph:

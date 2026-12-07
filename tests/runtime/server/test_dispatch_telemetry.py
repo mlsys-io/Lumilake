@@ -2,59 +2,15 @@ import asyncio
 from typing import Any, cast
 
 import pytest
-from support.runtime_server import (
+
+from tests.support.runtime_server import (
     RecordingRuntimeManager,
     attach_request_states,
+    enqueue_job,
     make_batch,
     make_workflow,
+    patch_capacity,
 )
-
-from lumilake_server.runtime.capacity import FreeCapacity
-from lumilake_server.runtime.job_manager.base import Job
-from lumilake_server.runtime.request import WorkflowSliceMeta
-from lumilake_server.runtime.server import LumilakeServer
-
-
-def _patch_capacity(server: Any, cpu_ids: list[str], gpu_ids: list[str]) -> None:
-    async def _snapshot() -> FreeCapacity:
-        reservations = server._worker_reservations
-        limit = server.config.dispatch_queue_depth
-        return FreeCapacity(
-            cpu_worker_ids=tuple(w for w in cpu_ids if reservations.get(w, 0) < limit),
-            gpu_worker_ids=tuple(w for w in gpu_ids if reservations.get(w, 0) < limit),
-        )
-
-    async def _total_snapshot() -> FreeCapacity:
-        return FreeCapacity(
-            cpu_worker_ids=tuple(cpu_ids),
-            gpu_worker_ids=tuple(gpu_ids),
-        )
-
-    server._snapshot_free_capacity = _snapshot  # type: ignore[method-assign]
-    server._snapshot_total_capacity = _total_snapshot  # type: ignore[method-assign]
-
-
-async def _enqueue_job(server: LumilakeServer, workflow: Any) -> Any:
-    job = Job(
-        request_id=workflow.request_id,
-        runtime_graphs={workflow.graph_name: workflow.runtime_graph},
-        data_profile_graphs={workflow.graph_name: workflow.data_profile_graph},
-        dsl_graphs={workflow.graph_name: workflow.dsl_graph},
-        workflow_slices={
-            workflow.graph_name: WorkflowSliceMeta(
-                public_graph_name=workflow.public_graph_name,
-                slice_index=workflow.slice_index,
-                slice_start=workflow.slice_start,
-                slice_length=workflow.slice_length,
-                total_length=workflow.total_length,
-                template_hash=workflow.template_hash,
-                varying_input_keys=workflow.varying_input_keys,
-            )
-        },
-        config=workflow.config,
-    )
-    enqueued = await server.job_manager.enqueue(job)
-    return enqueued[0]
 
 
 @pytest.mark.asyncio
@@ -83,7 +39,7 @@ async def test_dispatch_loop_records_one_row_per_workflow(
         ),
     ]
     attach_request_states(server, workflows)
-    enqueued = [await _enqueue_job(server, workflow) for workflow in workflows]
+    enqueued = [await enqueue_job(server, workflow) for workflow in workflows]
 
     async def _no_accumulation_wait(free: Any = None) -> None:
         return
@@ -103,8 +59,10 @@ async def test_dispatch_loop_records_one_row_per_workflow(
         }
         return outputs, {}
 
-    _patch_capacity(server, ["cpu-0", "cpu-1"], [])
-    server._maybe_wait_for_batch_accumulation = _no_accumulation_wait  # type: ignore[method-assign]
+    patch_capacity(server, ["cpu-0", "cpu-1"], [])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
     monkeypatch.setattr(server, "_process_batch", _fake_process_batch)
 
     scheduler_task = asyncio.create_task(server._scheduler_loop())
@@ -208,6 +166,8 @@ async def test_failed_batch_keeps_flowmesh_workflow_id_on_rows(
         runtime_manager._batch_workflow_id[(execution_request_id, batch_id)] = (
             "fm-failed-1"
         )
+        rows = server.workflow_dispatches_for_request("req-a")
+        assert [row.flowmesh_workflow_id for row in rows] == ["fm-failed-1"]
         raise RuntimeError("boom after submit")
 
     monkeypatch.setattr(server, "_process_batch", _raising_process_batch)

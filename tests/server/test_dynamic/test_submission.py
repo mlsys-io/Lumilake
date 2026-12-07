@@ -15,7 +15,6 @@ from flowmesh.models.result import ResultEnvelope
 from lumid_hooks import PrincipalContext, ResourceRef
 
 import lumilake_server.utils.job_storage as job_storage_module
-from lumilake import envs
 from lumilake_server import hooks
 from lumilake_server.dynamic.driver import (
     build_round,
@@ -25,16 +24,20 @@ from lumilake_server.dynamic.driver import (
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import LambdaOp, OutputOp
+from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.runtime.reuse_planner import OpDecision
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
-from lumilake_server.schemas.io import S3Location
+from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.hooks import AllowAllPermissions
+from tests.support.lumid_envs import set_lumid_env
 from tests.support.seeds import documented_seed
+from tests.support.workflows import compile_all
 
 _DEMO_PRINCIPAL = PrincipalContext(
     principal_id="alice",
@@ -86,28 +89,6 @@ class _AllowAllIdentity:
         if token == "unscoped":
             return _DEMO_PRINCIPAL.model_copy(update={"scopes": ["admin"]})
         return _DEMO_PRINCIPAL.model_copy(deep=True) if token == "token" else None
-
-
-class _AllowAllPermissions:
-    name = "test.permissions"
-
-    async def accessible_ids(
-        self,
-        principal: PrincipalContext,
-        kind: str,
-        action: str,
-        logger: logging.Logger,
-    ) -> frozenset[str] | None:
-        return None
-
-    async def require(
-        self,
-        principal: PrincipalContext,
-        resource: ResourceRef,
-        action: str,
-        logger: logging.Logger,
-    ) -> None:
-        return None
 
 
 class _AllowAllRegistrar:
@@ -195,12 +176,7 @@ class _FakeRuntimeServer:
 
     def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         self.parse_query_calls.append(graph_specs)
-        from lumilake_server.graphs import Graph
-
-        return {
-            name: Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-            for name, spec in graph_specs.items()
-        }
+        return compile_all(graph_specs)
 
     async def execute(
         self,
@@ -264,8 +240,8 @@ class _FakeRuntimeServer:
         names: list[str] = []
         for graph in graphs.values():
             for op in graph.iter_ops(OutputOp):
-                if str(op.name).startswith("leaf_") and op.name not in names:
-                    names.append(op.name)
+                if op.spec.name.startswith("leaf_") and op.spec.name not in names:
+                    names.append(op.spec.name)
         return names
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
@@ -369,7 +345,7 @@ def _reset_hook_state() -> Iterator[None]:
     hooks.PERMISSION_CHECKERS.clear()
     hooks.RESOURCE_REGISTRARS.clear()
     hooks.IDENTITY_PROVIDERS.append(_AllowAllIdentity())
-    hooks.PERMISSION_CHECKERS.append(_AllowAllPermissions())
+    hooks.PERMISSION_CHECKERS.append(AllowAllPermissions())
     hooks.SUBMISSION_GUARDS.append(_AllowAllGuards())
     hooks.RESOURCE_REGISTRARS.append(_AllowAllRegistrar())
     yield
@@ -416,7 +392,9 @@ def job_routes(monkeypatch: pytest.MonkeyPatch) -> Any:
         "flowmesh_for_token",
         lambda _token: _FakeUsageFlowMesh(),
     )
-    setattr(job_routes_module, "_fake_runtime_server", fake_server)
+    monkeypatch.setattr(
+        job_routes_module, "_fake_runtime_server", fake_server, raising=False
+    )
     return job_routes_module
 
 
@@ -888,8 +866,7 @@ async def test_static_yaml_without_type_runs_as_static(
     """A YAML workflow with no ``type`` field defaults to static: it is parsed
     as a normal graph and dispatched through the static ``_run_job`` path, not
     the dynamic planning loop."""
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    set_lumid_env(monkeypatch)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -978,11 +955,11 @@ async def test_dynamic_prestart_cancel_persists_zero_usage(
     terminal contract."""
     record = job_routes_module.JobRecord(
         job_id="dyn-prestart-cancel",
-        status="cancelled",
+        status=JobStatus.CANCELLED,
         submitted_at="2026-01-01T00:00:00+00:00",
         finished_at="2026-01-01T00:00:01+00:00",
         inputs={},
-        output_location={"out": S3Location(type="s3", prefix="out/")},
+        output_location={"out": S3Location(type=LocationType.S3, prefix="out/")},
     )
     job_routes.jobs[record.job_id] = record
 
@@ -1011,7 +988,7 @@ async def test_dynamic_prestart_cancel_persists_zero_usage(
         spec,
         record,
         symbols=["NVDA"],
-        output_location=S3Location(type="s3", prefix="out/"),
+        output_location=S3Location(type=LocationType.S3, prefix="out/"),
         priority=Priority.MEDIUM,
         principal=principal,
         runtime_token=None,
@@ -1079,12 +1056,10 @@ class _FakePlanner:
 def fake_planner(
     job_routes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[[list[Any]], _FakePlanner]:
-    real_client = httpx.AsyncClient
-
     def _install(replies: list[Any]) -> _FakePlanner:
         planner = _FakePlanner(replies)
 
-        class _PlannerClient(real_client):  # type: ignore[valid-type, misc]
+        class _PlannerClient(httpx.AsyncClient):
             def __init__(self, **kwargs: Any) -> None:
                 super().__init__(
                     transport=httpx.MockTransport(planner.handle), **kwargs
@@ -1136,7 +1111,7 @@ async def test_dynamic_api_planner_drives_two_rounds(
     op_types = {type(op).__name__ for op in graph.iter_ops()}
     assert "LLMChatOp" not in op_types
     assert "LambdaOp" not in op_types
-    output_names = {op.name for op in graph.iter_ops(OutputOp)}
+    output_names = {op.spec.name for op in graph.iter_ops(OutputOp)}
     assert output_names and all(name.startswith("leaf_") for name in output_names)
 
     # Both planner calls hit the configured endpoint with its credentials.
@@ -1198,13 +1173,10 @@ async def test_dynamic_proposer_first_emitted_subgraph_is_round_one(
 
     assert record.status == "completed", record.error
     (dispatched,) = job_routes._fake_runtime_server.executed_graphs[1].values()
-    generated = next(
-        op
-        for op in dispatched.iter_ops(LambdaOp)
-        if op.code.startswith("import hashlib")
-    )
+    generated = next(op for op in dispatched.iter_ops(LambdaOp) if op.spec.seed_step)
     draws = documented_seed(["NVDA"], seed=0, op_id="Sample", round_number=1)
-    assert lambda_runtime.materialize(generated.code)(("NVDA",)) == draws[0]
+    seed = lambda_runtime.materialize(generated.spec.code, generated.spec.fn_name)
+    assert seed(("NVDA",)) == draws[0]
 
 
 @pytest.mark.anyio

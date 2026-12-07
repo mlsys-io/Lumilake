@@ -12,19 +12,16 @@ from lumilake_server.runtime.data_profile_utils import (
     _list_blobs_for_folders,
 )
 
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+
 
 @pytest.mark.anyio
-async def test_root_folder_is_listed_with_empty_prefix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_root_folder_is_listed_with_empty_prefix() -> None:
     captured: dict[str, Any] = {}
 
     async def _fake_list(prefix: str) -> tuple[dict[str, int | None], list[str]]:
         captured["prefix"] = prefix
         return ({"abc.json": 12, "def.json": 34}, [])
-
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_TOKEN", "tok")
 
     with patch(
         "lumilake_server.runtime.data_profile_utils.lumid_list_blobs",
@@ -38,16 +35,11 @@ async def test_root_folder_is_listed_with_empty_prefix(
 
 
 @pytest.mark.anyio
-async def test_average_size_for_root_template_succeeds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_average_size_for_root_template_succeeds() -> None:
     """Full chain: empty folder + root listing + averaging must not raise."""
 
     async def _fake_list(prefix: str) -> tuple[dict[str, int | None], list[str]]:
         return ({"abc.json": 10, "def.json": 20}, [])
-
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_TOKEN", "tok")
 
     with patch(
         "lumilake_server.runtime.data_profile_utils.lumid_list_blobs",
@@ -67,9 +59,7 @@ async def test_average_size_for_root_template_succeeds(
 
 
 @pytest.mark.anyio
-async def test_non_root_folder_sends_trailing_slash_prefix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_non_root_folder_sends_trailing_slash_prefix() -> None:
     """Non-empty folders must be queried with a trailing slash so lumid-data-app's
     literal string-prefix match cannot return sibling-prefix keys like ``foo.json``
     when the folder is ``foo/``."""
@@ -78,9 +68,6 @@ async def test_non_root_folder_sends_trailing_slash_prefix(
     async def _fake_list(prefix: str) -> tuple[dict[str, int | None], list[str]]:
         captured["prefix"] = prefix
         return ({"a.json": 10}, [])
-
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_TOKEN", "tok")
 
     with patch(
         "lumilake_server.runtime.data_profile_utils.lumid_list_blobs",
@@ -94,18 +81,13 @@ async def test_non_root_folder_sends_trailing_slash_prefix(
 
 
 @pytest.mark.anyio
-async def test_folder_marker_keys_are_skipped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_folder_marker_keys_are_skipped() -> None:
     """Zero-byte directory-marker objects (keys ending with ``/``) returned by
     S3-compatible stores must be ignored so ``_average_size_for_folders`` does
     not try to derive a folder prefix from them and crash."""
 
     async def _fake_list(prefix: str) -> tuple[dict[str, int | None], list[str]]:
         return ({"a.json": 10, "sub/": 0, "sub/b.json": 30}, [])
-
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr("lumilake.envs.LUMID_DATA_TOKEN", "tok")
 
     with patch(
         "lumilake_server.runtime.data_profile_utils.lumid_list_blobs",

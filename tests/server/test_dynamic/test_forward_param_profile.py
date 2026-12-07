@@ -4,11 +4,8 @@ from typing import Any
 
 import pytest
 
-from lumilake import envs
-from lumilake_hook import DataProfileCostEstimate
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import forward_refs
-from lumilake_server.graphs import Graph
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _chunk_inputs,
@@ -19,46 +16,10 @@ from lumilake_server.routes.jobs import (
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
+from tests.support.data_specs import llm_config
+from tests.support.workflows import compile_all
 
-
-def _llm_config(op_id: str) -> dict:
-    return {
-        "id": op_id,
-        "op": "LLMChatOp",
-        "inputs": [],
-        "prompt": {"template": "x", "format_kwargs": {}},
-    }
-
-
-def _sql_config(op_id: str) -> dict:
-    return {
-        "id": op_id,
-        "op": "DataRetrievalOp",
-        "inputs": [],
-        "data_spec": {"type": "lumid", "mode": "sql", "rows": "one"},
-    }
-
-
-@pytest.fixture(autouse=True)
-def _env(monkeypatch):
-    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
-    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
-    monkeypatch.setattr(
-        data_profile_offload,
-        "_estimate_plan_variants",
-        lambda **_kwargs: [
-            DataProfileCostEstimate(
-                plan_id="default",
-                description="planner default",
-                raw_cost=1.0,
-                estimated_rows=7,
-                footprints={},
-            )
-        ],
-    )
-    data_profile_offload.data_profile_registry.clear()
-    yield
-    data_profile_offload.data_profile_registry.clear()
+pytestmark = pytest.mark.usefixtures("pinned_data_profile")
 
 
 def _build_child_submission(
@@ -116,11 +77,7 @@ def _build_child_submission(
             idx=0,
         )
         slice_start += slice_length
-    graphs = {
-        name: Graph.from_json(spec["graph"]).compile(**spec["inputs"])
-        for name, spec in graph_specs.items()
-    }
-    return graphs, workflow_slices
+    return compile_all(graph_specs), workflow_slices
 
 
 def test_forwarded_sql_param_resolves_from_round_input() -> None:
@@ -131,7 +88,7 @@ def test_forwarded_sql_param_resolves_from_round_input() -> None:
             {"output": {"start_date": "2020-01-01T00:00:00Z"}},
         ]
     }
-    configs = {planner_id: _llm_config(planner_id)}
+    configs = {planner_id: llm_config(planner_id)}
     subgraph = [
         {
             "id": "Market Query",
@@ -159,7 +116,7 @@ def test_forwarded_sql_param_resolves_from_round_input() -> None:
     (task,) = data_profile_offload.build_request_data_profile_tasks(
         request_id="req-fwd", graphs=graphs, workflow_slices=workflow_slices
     )
-    (node,) = task.payload.nodes.values()
+    (node,) = task.nodes.values()
     queries = data_profile_offload._build_sample_data_profile_queries(
         template=node.data_spec.template,
         params=node.data_spec.params,
@@ -183,7 +140,7 @@ def test_forwarded_sql_param_is_literal_in_execution_graph() -> None:
             {"output": {"start_date": "2020-01-01T00:00:00Z"}},
         ]
     }
-    configs = {planner_id: _llm_config(planner_id)}
+    configs = {planner_id: llm_config(planner_id)}
     subgraph = [
         {
             "id": "Market Query",

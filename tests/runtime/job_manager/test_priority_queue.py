@@ -4,8 +4,6 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from support.runtime_graphs import build_dummy_runtime_graph
-from support.worker_profiles import worker_profile
 
 from lumilake import envs
 from lumilake_server.data_specs import PythonData
@@ -24,6 +22,8 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.server import LumilakeServer
 from tests.support.data_specs import runtime_op
+from tests.support.runtime_graphs import build_dummy_runtime_graph
+from tests.support.worker_profiles import worker_profile
 
 
 def _slice_meta(graph_name: str) -> WorkflowSliceMeta:
@@ -1087,8 +1087,11 @@ def _as_python_job(job: Job, memory_mb: int | None = None) -> Job:
     graphs = {
         name: RuntimeGraph(
             nodes={
-                node_id: replace(
-                    op, task_type="python", data_spec=PythonData(memory_mb=memory_mb)
+                node_id: op.model_copy(
+                    update={
+                        "task_type": "python",
+                        "data_spec": PythonData(memory_mb=memory_mb),
+                    }
                 )
                 for node_id, op in graph.nodes.items()
             },
