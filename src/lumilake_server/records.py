@@ -104,6 +104,9 @@ class JobRecord:
     lumid_job_id: str | None = None
     store: bool = False
     reuse: bool = False
+    round: int = 0
+    """The zero-based round a standalone job's records are addressed at; a
+    dynamic run's records take their chain round."""
     reuse_decisions: list[OpDecision] = field(default_factory=list)
     """The reuse plan's per-op decisions, empty when the job did not reuse."""
 

@@ -927,6 +927,15 @@ class JobWorkflowItemFields(BaseModel):
         ),
     )
     name: str | None = Field(default=None, description="Optional workflow name.")
+    round: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Zero-based round this entry's stored records are addressed at."
+            " Defaults to 0; ignored by a dynamic workflow, whose chain round"
+            " names its records."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -2906,6 +2915,7 @@ async def _run_job(
     suppress_hooks: bool = False,
     chain_id: str | None = None,
     chain_round: int = 0,
+    record_round: int = 0,
     store: bool = False,
     reuse: bool = False,
 ) -> None:
@@ -2971,6 +2981,7 @@ async def _run_job(
                 hardware_requirements=hardware_requirements,
                 chain_id=chain_id,
                 chain_round=chain_round,
+                record_round=record_round,
                 store=store,
                 reuse=reuse,
             ),
@@ -3681,7 +3692,9 @@ async def submit_job(
     dynamic_spec: DynamicSpec | None = None
     store_records = False
     reuse_records = False
+    record_rounds: set[int] = set()
     for idx, entry in enumerate(entries):
+        record_rounds.add(entry.round)
         dynamic_output_location: dict[str, Any] | None = None
         workflow_payload = _decode_workflow_body(entry.workflow, workflow_format, idx)
         is_dynamic = (
@@ -3695,6 +3708,14 @@ async def submit_job(
                 detail="dynamic workflow requires exactly one entry per submission",
             )
         if is_dynamic:
+            if entry.round != 0:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"dynamic workflow '{entry.name or idx}' sets round; a dynamic"
+                        " run names its records by its chain round"
+                    ),
+                )
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             store_records = store_records or dynamic_spec.store
             reuse_records = reuse_records or dynamic_spec.reuse
@@ -3836,6 +3857,15 @@ async def submit_job(
 
     if is_dynamic and dynamic_spec is not None:
         _validate_dynamic_submission(resolved_inputs)
+    if len(record_rounds) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "one job stores its records at one round; entries name"
+                f" rounds {sorted(record_rounds)}"
+            ),
+        )
+    record_round = record_rounds.pop() if record_rounds else 0
 
     record = JobRecord(
         job_id=job_id,
@@ -3854,6 +3884,7 @@ async def submit_job(
         ),
         store=store_records,
         reuse=reuse_records,
+        round=record_round,
     )
 
     async with jobs_lock:
@@ -3904,6 +3935,7 @@ async def submit_job(
                 graphs,
                 store=record.store,
                 reuse=record.reuse,
+                record_round=record.round,
             )
         )
     request.app.state.background_tasks.add(task)
