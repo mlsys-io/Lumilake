@@ -617,6 +617,136 @@ def test_a_repeat_body_config_groups_under_its_own_op() -> None:
         parse_yaml_payload(yaml_text)
 
 
+def test_a_repeat_body_nested_config_key_names_the_inner_op() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_nested
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - id: c
+                op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  api:
+                    foo: 1
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError, match=r"LLMChatOp 'c': config\.api\.foo: Extra inputs"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_repeat_body_config_value_error_names_the_inner_op() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_beams
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - id: c
+                op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  num_beams: 0
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError, match=r"LLMChatOp 'c': config: num_beams must be at least 1"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_an_id_less_repeat_body_op_is_named_by_its_repeat() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_anon
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  foo: 1
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"RepeatOp 'r' body\[0\]: missing 'id'; RepeatOp 'r' body\[0\] config has"
+        r" unknown fields: \['foo'\]",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_two_ops_with_one_id_keep_separate_config_parts() -> None:
+    yaml_text = textwrap.dedent("""
+        name: same_id
+        ops:
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "a"
+            config:
+              model: dummy-model
+              foo: 1
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "b"
+            config:
+              model: dummy-model
+              bar: 1
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"LLMChatOp 'c' config has unknown fields: \['foo'\].*; LLMChatOp 'c'"
+        r" config has unknown fields: \['bar'\]",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
 def test_llm_config_rejects_unknown_field() -> None:
     """Unknown top-level keys still fail — extra_sampling_params is the
     escape hatch for vendor-specific samplers."""

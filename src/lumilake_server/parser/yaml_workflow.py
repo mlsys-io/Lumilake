@@ -129,7 +129,7 @@ def _splice_entry(entry: Any, functions: WorkflowFunctions) -> Any:
 def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
     """Each error as the op it is about and the field path the user wrote."""
     parts: list[str] = []
-    unknown_config: dict[tuple[str, Any], list[str]] = {}
+    unknown_config: dict[tuple[int, int | None], tuple[str, Any, list[str]]] = {}
     for error in exc.errors():
         loc = _named_location(error["loc"])
         message = error["msg"].removeprefix("Value error, ").strip()
@@ -148,31 +148,35 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
         if error["type"] == "model_attributes_type":
             parts.append(f"op entry at index {index} must be a mapping")
             continue
-        op_id = entry.get("id")
-        where = (
-            f"{entry['op']} '{op_id}'"
-            if entry.get("op") and isinstance(op_id, str) and op_id.strip()
-            else entry_where(entry, index)
-        )
         field = _field_path(loc[2:])
         op_type = entry.get("op")
         config_at = loc.index("config", 2) if "config" in loc[2:] else None
-        if config_at is not None and len(loc) == config_at + 1:
-            config_where, _ = _config_owner(entry, loc, index)
-            if error["type"] == "missing":
-                parts.append(f"{config_where} requires 'config' with a 'model' field")
+        body_at = int(loc[3]) if loc[2:3] == ["body"] and len(loc) > 3 else None
+        where = _entry_where(entry, index)
+        if config_at is not None:
+            field = _field_path(loc[config_at:])
+            if body_at is not None:
+                where = _owner_where(entry, index, entry["body"][body_at], body_at)
+            if len(loc) == config_at + 1:
+                if error["type"] == "missing":
+                    parts.append(f"{where} requires 'config' with a 'model' field")
+                    continue
+                if error["type"] == "config_model":
+                    parts.append(f"{where} {message}")
+                    continue
+            if (
+                error["type"] in {"unexpected_keyword_argument", "extra_forbidden"}
+                and len(loc) == config_at + 2
+            ):
+                owner = entry if body_at is None else entry["body"][body_at]
+                named = unknown_config.setdefault(
+                    (index, body_at), (where, owner.get("op"), [])
+                )
+                named[2].append(loc[-1])
                 continue
-            if error["type"] == "config_model":
-                parts.append(f"{config_where} {message}")
+            if error["type"] in {"unexpected_keyword_argument", "extra_forbidden"}:
+                parts.append(f"{where}: {field}: {message}")
                 continue
-        if (
-            config_at is not None
-            and len(loc) == config_at + 2
-            and error["type"] in {"unexpected_keyword_argument", "extra_forbidden"}
-        ):
-            owner_where, owner_type = _config_owner(entry, loc, index)
-            unknown_config.setdefault((owner_where, owner_type), []).append(loc[-1])
-            continue
         if (
             op_type == "LLMVisionOp"
             and error["type"] == "extra_forbidden"
@@ -181,7 +185,11 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
             parts.append(f"{where} does not support rowwise_messages")
             continue
         if error["type"] == "missing" and error["loc"][-1:] == ("id",):
-            if op_type == "RepeatOp":
+            if body_at is not None:
+                inner = entry["body"][body_at]
+                own_where = _owner_where(entry, index, inner, body_at)
+                parts.append(f"{own_where}: missing 'id'")
+            elif op_type == "RepeatOp":
                 parts.append(f"op entry at index {index}: missing 'id'")
             else:
                 parts.append(f"op entry at index {index}: id: Field required")
@@ -209,7 +217,7 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 parts.append(f"{where}: body may not hold a '{held}'")
                 continue
         parts.append(f"{where}: {field}: {message}" if field else f"{where}: {message}")
-    for (where, op_type), names in unknown_config.items():
+    for (index, body_at), (where, op_type, names) in unknown_config.items():
         hint = (
             ". Use 'extra_sampling_params' for keys not on GenerationConfig."
             if op_type in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}
@@ -219,17 +227,17 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
     return "; ".join(dict.fromkeys(parts))
 
 
-def _config_owner(entry: dict[str, Any], loc: list[str], index: int) -> tuple[str, Any]:
-    """The op a config belongs to, named by its own id when it sits in a repeat body."""
-    if loc[2:3] != ["body"]:
-        return _entry_where(entry, index), entry.get("op")
-    body = entry.get("body")
-    position = int(loc[3])
-    items = body if isinstance(body, list) else []
-    inner = items[position] if position < len(items) else {}
-    if not isinstance(inner, dict):
-        return _entry_where(entry, index), entry.get("op")
-    return _entry_where(inner, index), inner.get("op")
+def _owner_where(
+    entry: dict[str, Any], index: int, inner: dict[str, Any], body_at: int
+) -> str:
+    """The op inside a repeat body, named by its own id or by its repeat."""
+    op_id = inner.get("id")
+    if inner.get("op") and isinstance(op_id, str) and op_id.strip():
+        return f"{inner['op']} '{op_id}'"
+    repeat_id = entry.get("id")
+    if isinstance(repeat_id, str) and repeat_id.strip():
+        return f"RepeatOp '{repeat_id}' body[{body_at}]"
+    return f"op entry at index {index}: body[{body_at}]"
 
 
 def _entry_where(entry: dict[str, Any], index: int) -> str:
