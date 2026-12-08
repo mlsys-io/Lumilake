@@ -532,13 +532,13 @@ class FlowmeshRuntimeManager:
             content_type,
         )
 
-    async def _save_graph_artifact(
+    async def _save_yaml_artifact(
         self,
         request_info: RequestInfo,
         filename: str,
         data: dict[str, Any] | str,
     ) -> str:
-        graph_payload_text = (
+        yaml_data = (
             data
             if isinstance(data, str)
             else yaml.dump(
@@ -551,7 +551,7 @@ class FlowmeshRuntimeManager:
         return await self.save_runtime_artifact_async(
             request_info,
             filename,
-            graph_payload_text.encode("utf-8"),
+            yaml_data.encode("utf-8"),
             "application/x-yaml",
         )
 
@@ -1619,7 +1619,7 @@ class FlowmeshRuntimeManager:
         task_yaml, archive_task_yaml = await asyncio.to_thread(
             _dump_task_spec_yaml, task_spec
         )
-        graph_uri = await self._save_graph_artifact(
+        graph_uri = await self._save_yaml_artifact(
             request_info,
             "lumilake-runtime-graph.yaml",
             {
@@ -1631,7 +1631,7 @@ class FlowmeshRuntimeManager:
                 "flowmesh_nodes": flowmesh_node_count,
             },
         )
-        job_uri = await self._save_graph_artifact(
+        job_uri = await self._save_yaml_artifact(
             request_info,
             "flowmesh_job.yaml",
             archive_task_yaml,

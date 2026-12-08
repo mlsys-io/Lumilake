@@ -1,5 +1,4 @@
-"""Building each runtime op from its typed entry: one function per op type, so
-the op modules keep their own construction and never import the entries."""
+"""Building each runtime op from its typed entry."""
 
 from lumilake_server.ops.classification_ops import ClassificationOp
 from lumilake_server.ops.data_ops import (

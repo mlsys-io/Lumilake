@@ -245,11 +245,7 @@ def _workflow_template_hash(workflow_payload: Any, workflow_format: str) -> str:
 
 
 def _decode_dynamic_spec(raw: str, idx: int) -> DynamicSpec:
-    """Decode and validate a dynamic workflow spec for index ``idx``.
-
-    Raises ``HTTPException`` 422 for a body the format cannot decode, a
-    non-mapping top level, or a spec that fails ``DynamicSpec`` validation.
-    """
+    """Decode and validate one dynamic workflow spec, as a 422 on any problem."""
     try:
         data = decode_dynamic_spec(raw, idx)
     except WorkflowFormatError as exc:
@@ -483,29 +479,13 @@ def _dispatch_workflow_to_graph_specs(
     parser_scope: str | None = None,
     cleared_ids: Collection[str] = (),
 ) -> None:
-    """Parse one workflow slice and merge it into ``graph_specs`` in place.
+    """Parse one workflow slice through the parser entry point, into ``graph_specs``.
 
-    Handles the three formats accepted by the submit/preview endpoints:
-
-    * ``native`` — ``workflow_payload`` already contains a compiled Lumilake
-      graph (optionally wrapped under a ``graph`` key); stored verbatim.
-    * ``n8n`` — wrap into ``{"graphs": [...]}`` and delegate to
-      :func:`lumilake_server.parser.entry.parse_workflow`.
-    * ``yaml`` — the document parsed by the same entry point
-      (Lumilake-native op-shape only; users with an n8n workflow should
-      submit it via ``Workflow-Format: n8n``). The endpoint overrides the
-      YAML's top-level ``name``/``inputs`` with the per-batch values so
-      slicing produces unique graph ids just like the ``n8n`` branch does.
-
-    ``parser_scope`` (optional) overrides the value fed to
-    :func:`lumilake_server.parser.common.make_id`. The submit path uses
-    this to keep DSL ids stable across slices of the same parent
-    workflow, which the multi-batch data-profile path depends on.
-
-    ``cleared_ids`` names the native ops a server-built graph such as a dynamic round's
-    drops markers on, from the ids its own expansion returned. That key is set on
-    exactly those ops; any other graph declaring it is refused, because a router's
-    expansion is its only source.
+    A native body the server already parsed is stored as it is; every other
+    body goes to :func:`lumilake_server.parser.entry.parse_workflow`.
+    ``parser_scope`` keeps ids stable across slices, and a native graph that
+    declares the router's marker key is refused unless this request's own
+    expansion set it.
     """
     if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
         graph_specs[graph_name] = ParsedGraph(

@@ -25,8 +25,7 @@ class RowwiseMessages(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    # A serialized payload names the producer node beside the path; the op resolves that
-    # node from its inputs, so the key is ignored.
+    # The producer the column reads, bound from the chat op's inputs.
     node: str | None = None
     path: str | None = None
 

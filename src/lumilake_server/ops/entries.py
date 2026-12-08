@@ -1,5 +1,4 @@
-"""Format-agnostic typed op entries: one closed model per op type, each the op's
-own fields plus the references its builder wires."""
+"""Format-agnostic op entries: one model per op type, its fields plus its wiring."""
 
 from typing import Any, Literal, get_args
 

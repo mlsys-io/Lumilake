@@ -1,5 +1,4 @@
-"""The one way into the parsers from outside: a submission's declared format,
-its decoded body and the batch's values, lowered to typed graphs."""
+"""The parsers' one entry point: a submission's body, in its declared format."""
 
 import json
 from typing import Any
@@ -93,7 +92,7 @@ def lower_plan_entries(
     graph_name: str,
     cleared_ids: tuple[str, ...] = (),
 ) -> ParsedGraph:
-    """A round's emitted op entries as one graph, lowered through the YAML parser."""
+    """A round's op entries as one graph, lowered by the YAML parser."""
     return parse_yaml_payload(
         {
             "name": graph_name,
