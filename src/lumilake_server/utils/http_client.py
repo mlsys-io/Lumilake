@@ -1,3 +1,4 @@
+import http.cookiejar
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -5,11 +6,33 @@ from typing import Any
 
 import aiohttp
 import requests
+from requests.adapters import HTTPAdapter
 from requests.models import Response as SyncHTTPResponse
+from urllib3.util.retry import Retry
 
 from lumilake import envs
 
 _DEFAULT_TIMEOUT = envs.LUMILAKE_HTTP_TIMEOUT_SECONDS
+
+# The server runs two event loops, each with its own default executor capped at min(32,
+# cpu_count + 4) threads, and a call holds one connection.
+_POOL = HTTPAdapter(
+    pool_maxsize=32,
+    # Every call through the sync helpers is a read or an idempotent blob PUT, so one
+    # connection retry covers a keep-alive close racing reuse.
+    max_retries=Retry(
+        total=1,
+        connect=1,
+        read=1,
+        status=0,
+        allowed_methods=None,
+        raise_on_status=False,
+    ),
+)
+_SESSION = requests.Session()
+_SESSION.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+_SESSION.mount("http://", _POOL)
+_SESSION.mount("https://", _POOL)
 
 __all__ = [
     "AsyncHTTPResponse",
@@ -54,19 +77,19 @@ class AsyncHTTPResponse:
 def request(method: str, url: str, **kwargs) -> requests.Response:
     timeout = kwargs.pop("timeout", _DEFAULT_TIMEOUT)
     kwargs.setdefault("allow_redirects", False)
-    return requests.request(method.upper(), url, timeout=timeout, **kwargs)
+    return _SESSION.request(method.upper(), url, timeout=timeout, **kwargs)
 
 
 def get(url: str, **kwargs) -> requests.Response:
     timeout = kwargs.pop("timeout", _DEFAULT_TIMEOUT)
     kwargs.setdefault("allow_redirects", False)
-    return requests.get(url, timeout=timeout, **kwargs)
+    return _SESSION.get(url, timeout=timeout, **kwargs)
 
 
 def post(url: str, **kwargs) -> requests.Response:
     timeout = kwargs.pop("timeout", _DEFAULT_TIMEOUT)
     kwargs.setdefault("allow_redirects", False)
-    return requests.post(url, timeout=timeout, **kwargs)
+    return _SESSION.post(url, timeout=timeout, **kwargs)
 
 
 def get_json(url: str, json: Any = None, **kwargs) -> Any:
