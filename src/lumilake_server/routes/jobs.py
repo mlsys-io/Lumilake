@@ -17,7 +17,6 @@ from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
 
 import httpx
-import yaml
 from fastapi import (
     APIRouter,
     Depends,
@@ -110,12 +109,12 @@ from lumilake_server.hooks.security import (
 from lumilake_server.ops.entries import ChatOpEntry, LambdaOpEntry, OpEntry
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.ops.util_ops import CLEARS_KEY
-from lumilake_server.parser import (
-    parse_n8n_payload,
-    parse_yaml_payload,
-    read_native_graph,
-)
 from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.parser.entry import (
+    WorkflowFormatError,
+    decode_body,
+    parse_workflow,
+)
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     TERMINAL_JOB_STATUSES,
@@ -244,76 +243,17 @@ def _workflow_template_hash(workflow_payload: Any, workflow_format: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _refuse_non_string_yaml_keys(value: Any, idx: int, path: str) -> None:
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Invalid workflow YAML for index {idx}: mapping key "
-                        f"{key!r} at {path} is not a string; quote the key"
-                    ),
-                )
-            _refuse_non_string_yaml_keys(item, idx, f"{path}.{key}")
-    elif isinstance(value, list):
-        for position, item in enumerate(value):
-            _refuse_non_string_yaml_keys(item, idx, f"{path}[{position}]")
-
-
-def _decode_workflow_body(raw: str, workflow_format: str, idx: int) -> Any:
-    """Decode the raw ``entry.workflow`` string for the declared format.
-
-    ``native``/``n8n`` are JSON-encoded; ``yaml`` is a YAML document. The
-    resulting Python object is stored as ``workflow_payload`` and flows into
-    the template-hash + parser-dispatch paths below.
-    """
-    if workflow_format == "yaml":
-        try:
-            payload = yaml.safe_load(raw)
-        except yaml.MarkedYAMLError as exc:
-            mark = exc.problem_mark
-            if mark is not None:
-                line = mark.line + 1
-                column = mark.column + 1
-                detail = (
-                    f"Invalid workflow YAML for index {idx} at "
-                    f"line {line}, column {column}: {exc}"
-                )
-            else:
-                detail = f"Invalid workflow YAML for index {idx}: {exc}"
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=detail,
-            ) from exc
-        except yaml.YAMLError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid workflow YAML for index {idx}: {exc}",
-            ) from exc
-        _refuse_non_string_yaml_keys(payload, idx, "$")
-        return payload
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid workflow JSON for index {idx}: {exc}",
-        ) from exc
-
-
 def _decode_dynamic_spec(raw: str, idx: int) -> DynamicSpec:
-    """Decode and validate a dynamic workflow YAML spec for index ``idx``.
+    """Decode and validate a dynamic workflow spec for index ``idx``.
 
-    Raises ``HTTPException`` 422 for malformed YAML, a non-mapping top level,
-    or a spec that fails ``DynamicSpec`` validation.
+    Raises ``HTTPException`` 422 for a body the format cannot decode, a
+    non-mapping top level, or a spec that fails ``DynamicSpec`` validation.
     """
     try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+        data = decode_body(raw, "dynamic", idx)
+    except WorkflowFormatError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Invalid dynamic workflow YAML for index {idx}: {exc}",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     if not isinstance(data, dict):
         raise HTTPException(
@@ -554,8 +494,8 @@ def _dispatch_workflow_to_graph_specs(
     * ``native`` — ``workflow_payload`` already contains a compiled Lumilake
       graph (optionally wrapped under a ``graph`` key); stored verbatim.
     * ``n8n`` — wrap into ``{"graphs": [...]}`` and delegate to
-      :func:`parse_n8n_payload`.
-    * ``yaml`` — the YAML document parsed by :func:`parse_yaml_payload`
+      :func:`lumilake_server.parser.entry.parse_workflow`.
+    * ``yaml`` — the document parsed by the same entry point
       (Lumilake-native op-shape only; users with an n8n workflow should
       submit it via ``Workflow-Format: n8n``). The endpoint overrides the
       YAML's top-level ``name``/``inputs`` with the per-batch values so
@@ -571,79 +511,14 @@ def _dispatch_workflow_to_graph_specs(
     exactly those ops; any other graph declaring it is refused, because a router's
     expansion is its only source.
     """
-    if workflow_format == "n8n":
-        payload = {
-            "graphs": [
-                {
-                    "workflow": workflow_payload,
-                    "inputs": batch_inputs,
-                    "name": graph_name,
-                    "scope": parser_scope or graph_name,
-                }
-            ]
-        }
-        try:
-            parsed_graphs = parse_n8n_payload(payload)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        overlap = set(parsed_graphs).intersection(graph_specs)
-        if overlap:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"duplicate graph names after parsing: {sorted(overlap)}",
-            )
-        graph_specs.update(parsed_graphs)
-        return
-    if workflow_format == "yaml":
-        if not isinstance(workflow_payload, dict):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=(
-                    f"YAML workflow at index {idx} must be a mapping at the top level"
-                ),
-            )
-        # Override the YAML document's top-level ``name``/``inputs`` with the
-        # endpoint-chosen batch values so slicing produces distinct graph ids.
-        yaml_dict = dict(workflow_payload)
-        yaml_dict["name"] = graph_name
-        yaml_dict["inputs"] = batch_inputs
-        try:
-            parsed_graphs = parse_yaml_payload(yaml_dict)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        overlap = set(parsed_graphs).intersection(graph_specs)
-        if overlap:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"duplicate graph names after parsing: {sorted(overlap)}",
-            )
-        graph_specs.update(parsed_graphs)
-        return
-    # native
-    if isinstance(workflow_payload, ParsedGraph):
+    if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
         graph_specs[graph_name] = ParsedGraph(
             ops=_slice_cleared(workflow_payload.ops, cleared_ids),
             inputs=batch_inputs,
         )
         return
-    if not isinstance(workflow_payload, dict):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"workflow payload at index {idx} must be an object",
-        )
-    graph_payload = (
-        workflow_payload["graph"] if "graph" in workflow_payload else workflow_payload
-    )
-    for op_id, op in graph_payload.items():
-        if not isinstance(op, dict) or CLEARS_KEY not in op:
-            continue
-        if op_id not in cleared_ids:
+    for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
+        if CLEARS_KEY in op and op_id not in cleared_ids:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
@@ -653,14 +528,38 @@ def _dispatch_workflow_to_graph_specs(
                 ),
             )
     try:
-        graph_specs[graph_name] = read_native_graph(
-            {"graph": graph_payload, "inputs": batch_inputs}
+        parsed_graphs = parse_workflow(
+            workflow_format,
+            workflow_payload,
+            batch_inputs,
+            graph_name,
+            idx,
+            parser_scope,
         )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+    overlap = set(parsed_graphs).intersection(graph_specs)
+    if overlap:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"duplicate graph names after parsing: {sorted(overlap)}",
+        )
+    graph_specs.update(parsed_graphs)
+
+
+def _native_payload_ops(
+    workflow_format: str, workflow_payload: Any
+) -> list[tuple[str, dict[str, Any]]]:
+    """A native body's op payloads, for the marker check."""
+    if workflow_format != "native" or not isinstance(workflow_payload, dict):
+        return []
+    ops = workflow_payload["graph"] if "graph" in workflow_payload else workflow_payload
+    if not isinstance(ops, dict):
+        return []
+    return [(op_id, op) for op_id, op in ops.items() if isinstance(op, dict)]
 
 
 class JobStatusPayload(JobListItem):
@@ -3131,7 +3030,17 @@ async def preview_job(
     dynamic_spec: DynamicSpec | None = None
 
     for idx, entry in enumerate(entries):
-        workflow_payload = _decode_workflow_body(entry.workflow, workflow_format, idx)
+        try:
+            workflow_payload = decode_body(entry.workflow, workflow_format, idx)
+        except WorkflowFormatError as exc:
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_400_BAD_REQUEST
+                    if exc.status == 400
+                    else status.HTTP_422_UNPROCESSABLE_CONTENT
+                ),
+                detail=str(exc),
+            ) from exc
         is_dynamic = (
             workflow_format == "yaml"
             and isinstance(workflow_payload, dict)
@@ -3502,7 +3411,17 @@ async def submit_job(
     dynamic_spec: DynamicSpec | None = None
     for idx, entry in enumerate(entries):
         dynamic_output_location: dict[str, Any] | None = None
-        workflow_payload = _decode_workflow_body(entry.workflow, workflow_format, idx)
+        try:
+            workflow_payload = decode_body(entry.workflow, workflow_format, idx)
+        except WorkflowFormatError as exc:
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_400_BAD_REQUEST
+                    if exc.status == 400
+                    else status.HTTP_422_UNPROCESSABLE_CONTENT
+                ),
+                detail=str(exc),
+            ) from exc
         is_dynamic = (
             workflow_format == "yaml"
             and isinstance(workflow_payload, dict)

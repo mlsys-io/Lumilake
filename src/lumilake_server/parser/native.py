@@ -24,6 +24,7 @@ _ENTRY: TypeAdapter[OpEntry] = TypeAdapter(
 
 def read_native_graph(
     payload: Any,
+    inputs: dict[str, list[str]] | None = None,
     where: str = "workflow",
 ) -> ParsedGraph:
     """Read a native graph payload once, naming the op and field on failure."""
@@ -32,9 +33,10 @@ def read_native_graph(
     ops_payload = payload["graph"] if "graph" in payload else payload
     if not isinstance(ops_payload, dict):
         raise ValueError(f"{where} 'graph' must map op ids to op payloads")
-    inputs = payload.get("inputs", {})
-    if "graph" in payload and not isinstance(inputs, dict):
+    stored = payload.get("inputs", {}) if "graph" in payload else {}
+    if not isinstance(stored, dict):
         raise ValueError(f"{where} 'inputs' must map names to value lists")
+    effective_inputs = inputs if inputs is not None else stored
     context = {"check_row_order": True}
     ops: dict[str, OpEntry] = {}
     for op_id, op_payload in ops_payload.items():
@@ -62,8 +64,7 @@ def read_native_graph(
                 " its op's '_id' must name the same op"
             )
         ops[op_id] = entry
-    stored_inputs = inputs if "graph" in payload else {}
-    return ParsedGraph(ops=ops, inputs=stored_inputs)
+    return ParsedGraph(ops=ops, inputs=effective_inputs)
 
 
 def _problems(exc: ValidationError, op_type: str, op_id: str) -> str:

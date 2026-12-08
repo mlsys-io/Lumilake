@@ -31,12 +31,12 @@ from lumilake_server.dynamic.blocks import (
     fused_round_graph,
 )
 from lumilake_server.ops.data_ops import DataRetrievalOp
+from lumilake_server.ops.entries import SUPPORTED_OPS, op_id_prefix
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.util_ops import LambdaOp
 from lumilake_server.parser.common import ParsedGraph, make_id
-from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
-from lumilake_server.parser.yaml_parser import SUPPORTED_OPS, parse_yaml_payload
+from lumilake_server.parser.entry import compile_entries
 from lumilake_server.runtime.runtime_manager import (
     _coerce_output_value,
     _walk_output_path,
@@ -607,7 +607,7 @@ def _validate_declared_inputs(
     """Reject a mismatch between declared inputs and the native dependency set.
 
     The parser is the source of truth for what an op consumes. We build the op
-    through the same ``parse_yaml_payload`` path ``build_round`` uses, then
+    through the same compile ``build_round`` uses, then
     compare the declared ``inputs`` set against the parser-derived native
     dependency set in BOTH directions: a declared input the native config does
     not consume is rejected, and a native reference missing from declared
@@ -636,21 +636,17 @@ def _validate_declared_inputs(
 
     for ref in declared:
         add_probe(ref)
-    workflow = {
-        "name": "depcheck",
-        "inputs": {INPUT_NODE_ID: []},
-        "ops": [op, *probe_ops],
-        "outputs": [],
-    }
     try:
-        parsed = parse_yaml_payload(workflow)
+        parsed_graph = compile_entries(
+            [op, *probe_ops], {INPUT_NODE_ID: []}, "depcheck"
+        )
     except ValueError as exc:
         raise DriverProtocolError(
             f"subgraph op {op_id!r} references a node not in its declared "
             f"inputs: {exc}"
         ) from exc
-    graph_name = next(iter(parsed))
-    native = parsed[graph_name].ops
+    graph_name = "depcheck"
+    native = parsed_graph.ops
     internal_to_user: dict[str, str] = {}
     for probe_op in [op, *probe_ops]:
         uid = probe_op.get("id")
@@ -1106,15 +1102,10 @@ def build_round(
     )
     workflow_inputs: dict[str, list[str]] = {INPUT_NODE_ID: []}
     workflow_inputs.update(inputs)
-    workflow = {
-        "name": f"round_{round_index}",
-        "inputs": workflow_inputs,
-        "ops": forwarded,
-        "outputs": [],
-    }
-    parsed = parse_yaml_payload(workflow, cleared_ids=cleared_ids)
-    graph_name = next(iter(parsed))
-    round_graph = parsed[graph_name]
+    graph_name = f"round_{round_index}"
+    round_graph = compile_entries(
+        forwarded, workflow_inputs, graph_name, tuple(cleared_ids)
+    )
     leaves = _current_leaves(subgraph)
     leaf_pairs = sorted(
         (_internal_id(graph_name, op["op"], op["id"]), op["id"])

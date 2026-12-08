@@ -1,7 +1,7 @@
 """Format-agnostic typed op entries: one closed model per op type, each the op's
 own fields plus the references its builder wires."""
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import Field, StrictStr
 
@@ -187,6 +187,34 @@ type OpEntryKind = (
 
 OpEntryKindAdapter = Annotated[OpEntryKind, Field(discriminator="op")]
 """The union as a field validates it, told apart on ``op``."""
+
+
+def _op_tag(entry_type: type[OpEntry]) -> str:
+    """The one ``op`` value an entry class accepts."""
+    (tag,) = get_args(entry_type.model_fields["op"].annotation)
+    return str(tag)
+
+
+SUPPORTED_OPS: frozenset[str] = frozenset(
+    _op_tag(entry_type)
+    for entry_type in (
+        DataOpEntry,
+        RetrievalOpEntry,
+        MessageOpEntry,
+        ChatOpEntry,
+        CompletionOpEntry,
+        VisionOpEntry,
+        ImageGenOpEntry,
+        EmbeddingOpEntry,
+        ClassificationOpEntry,
+        HttpFetchOpEntry,
+        FormatOpEntry,
+        LambdaOpEntry,
+        JoinOpEntry,
+        ParseOpEntry,
+    )
+)
+"""The op types a workflow entry may name."""
 
 OP_PREFIXES: dict[str, str] = {
     "ClassificationOp": "classification",
