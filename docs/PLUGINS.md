@@ -30,11 +30,11 @@ Workflows that share a `PrincipalContext.principal_id` may coalesce into one Flo
 Lumilake holds two distinct FlowMesh credentials and never crosses them:
 
 - **Per-request bearer.** HTTP routes (`GET /workers`, `GET /trace/{id}`, job submission, cancel) and the runtime dispatch of a user's tasks all carry the user's own bearer to FlowMesh. The user's FlowMesh scope governs what they can do.
-- **`LUMILAKE_RUNTIME_TOKEN`.** Scheduler-internal credential. Only the runtime manager's `get_workers` / `get_worker_profile` reach it, and only to plan dispatch. Never reachable from any HTTP route handler. With `lumid.flowmesh-plugin`'s permission model, this token's FlowMesh principal needs `flowmesh:workers:read`; user PATs need only their task-related scopes.
+- **`LUMILAKE_RUNTIME_TOKEN`.** Credential the scheduler sends on FlowMesh worker-profile reads. It is never reachable from an HTTP route handler. With `lumid.flowmesh-plugin`'s permission model, this token's FlowMesh principal needs `flowmesh:workers:read`; user PATs need only their task-related scopes.
 
 ## Lumilake-Owned Plugin Surface
 
-Optimizer registration is Lumilake-specific. A plugin may register an optimizer implementation; jobs select it through the request config's `optimizer_type` field. The server's `LUMILAKE_DEFAULT_OPTIMIZER` env var picks the fallback when a request omits it — the resolved type must be a `BaseOptimizer` in `OPTIMIZER_TYPES` (built-in or plugin-registered), so types advertised only via an `OptimizerProvider` are per-job only.
+Optimizer registration is Lumilake-specific. A plugin may register an optimizer implementation; jobs select it through the request config's `optimizer_type` field. The server's `LUMILAKE_DEFAULT_OPTIMIZER` env var picks the fallback when a request omits it — the resolved type must be a built-in optimizer or one a plugin registers, so types advertised only via an `OptimizerProvider` are per-job only.
 
 The example plugin registers:
 
@@ -160,7 +160,7 @@ Tests can call `install()` directly and inspect the returned bindings, or feed t
 
 ## OptimizerProvider Hook
 
-Plugins can contribute optimizer types beyond the built-in `halo` and `topological-sort` by implementing `lumilake_hook.OptimizerProvider` and including instances in `BaseBindings.optimizer_providers`. Lumilake's `create_optimizer(type)` falls through to registered providers when `type` is absent from the local `OPTIMIZER_TYPES` dict.
+Plugins can contribute optimizer types beyond the built-in `halo` and `topological-sort` by implementing `lumilake_hook.OptimizerProvider` and including instances in `BaseBindings.optimizer_providers`. A type your provider lists is used when no built-in optimizer has that name.
 
 ```python
 from lumilake_hook import BaseBindings, OptimizerProvider

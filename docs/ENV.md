@@ -20,8 +20,8 @@ Run `lumilake deploy -C <deploy-dir> doctor` after editing `.env`.
 
 | Key | Purpose |
 |-----|---------|
-| `LUMILAKE_SERVER_HOST` | Host the FastAPI server binds to. |
-| `LUMILAKE_SERVER_PORT` | Port the FastAPI server binds to. |
+| `LUMILAKE_SERVER_HOST` | Host the server binds to. |
+| `LUMILAKE_SERVER_PORT` | Port the server binds to. |
 | `LUMILAKE_RUNTIME_ORCHESTRATOR_URL` | FlowMesh server URL used for workflow dispatch. |
 | `LUMILAKE_IMAGE_TAG` | Docker image tag used by local deployment. Defaults to `dev` (the rolling main-built image). Pin to a `vX.Y.Z` semver tag for production. |
 | `LUMILAKE_REGISTRY` | Container registry the deploy CLI pulls the server image from. Defaults to `ghcr.io/mlsys-io`. **Trust-bearing**: setting this points `lumilake deploy pull` at a different host, so only override it to a registry you control. |
@@ -29,7 +29,7 @@ Run `lumilake deploy -C <deploy-dir> doctor` after editing `.env`.
 
 ## Lumid.data routing
 
-All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`, `s3`, and `agent` modes — route through lumid-data-app at runtime. Data profiling (EXPLAIN cost estimation via `POST /profile`, S3 object listing via `GET /blobs`, and live sampling via `POST /retrieve`) also routes through lumid-data-app. Standalone `LambdaOp` and reshape `python` tasks fetch their content-addressed runtime and large literal blobs through the worker-reachable lumid-data URL. `LUMID_DATA_URL` is required for any deployment that runs those tasks, workflows with `DataRetrievalOp`s, or data profiling, and an effective lumid-data bearer token is required: `LUMID_DATA_TOKEN` overrides the fallback to `LUMILAKE_RUNTIME_TOKEN`.
+All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`, `s3`, and `agent` modes — route through lumid-data-app at runtime. Data profiling (EXPLAIN cost estimation via `POST /profile`, S3 object listing via `GET /blobs`, and live sampling via `POST /retrieve`) also routes through lumid-data-app. Standalone `LambdaOp` and reshape `python` tasks fetch their runtime and large literals through the worker-reachable lumid-data URL. `LUMID_DATA_URL` is required for any deployment that runs those tasks, workflows with `DataRetrievalOp`s, or data profiling, and an effective lumid-data bearer token is required: `LUMID_DATA_TOKEN` overrides the fallback to `LUMILAKE_RUNTIME_TOKEN`.
 
 | Key | Purpose |
 |-----|---------|
@@ -49,19 +49,19 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 | `LUMILAKE_LOG_LEVEL` | Server log level. Defaults to `INFO`. |
 | `LUMILAKE_SKIP_DOTENV_CHECK` | Set to `1` when the server's env is injected directly (Docker) so startup does not require a `.env` file. |
 | `LUMILAKE_REQUIRE_IDENTITY_PROVIDER` | When truthy, rejects requests with 503 unless at least one `IdentityProvider` plugin is registered. Recommended for cloud deploys; leave unset locally. |
-| `LUMILAKE_RUNTIME_TOKEN` | Scheduler-internal credential for FlowMesh control-plane reads (worker enumeration, profile fetches) and, for a trusted `config.api` origin, the `Authorization: Bearer` credential the server attaches to an API-mode `LLMChatOp` request. Never used to authorize inbound HTTP request handlers. Leave empty for local; in cloud, set to a token whose FlowMesh principal can read worker metadata. Required when `LUMILAKE_REQUIRE_IDENTITY_PROVIDER` is set. |
+| `LUMILAKE_RUNTIME_TOKEN` | Credential the server sends on FlowMesh worker-profile reads and, for a trusted `config.api` origin, as the `Authorization: Bearer` credential of an API-mode `LLMChatOp` request. It never authorizes inbound requests. Leave empty for local; in cloud, set to a token whose FlowMesh principal can read worker metadata. Required when `LUMILAKE_REQUIRE_IDENTITY_PROVIDER` is set. |
 | `LUMILAKE_API_DEFAULT_URL` | Chat-completions endpoint an API-mode `LLMChatOp` targets when its `config.api.url` is unset. Defaults to `https://lum.id/llm/v1/chat/completions`; an explicit `config.api.url` always wins. Must be an absolute `http`/`https` URL with a host — any other value fails server startup. Its origin is always trusted, so the server attaches `LUMILAKE_RUNTIME_TOKEN` to it. |
 | `LUMILAKE_API_TRUSTED_ORIGINS` | Comma-separated `scheme://host[:port]` origins, in addition to the default `https://lum.id` and the origin of `LUMILAKE_API_DEFAULT_URL`, the server may attach `LUMILAKE_RUNTIME_TOKEN` to for API-mode `LLMChatOp` requests (see [OPS.md](OPS.md#llmchatop-via-external-api)). A `config.api.url` outside this allowlist must supply its own `config.api.authorization`, or the request is rejected. |
 | `LUMILAKE_RECOVER_IN_FLIGHT_JOBS` | Whether server startup marks pending/running jobs as failed. Default `1` (recommended for single-instance deploys). Set to `0` in HA / multi-instance deploys so a starting standby doesn't clobber jobs the active instance is still running. A job whose own record is already terminal is left as it is (its index entry is rewritten); jobs submitted after startup are untouched; and if storage is unreachable at startup the pass retries in the background. |
-| `LUMILAKE_JOB_MANAGER_TYPE` | Job manager implementation. Currently only `priority`. |
+| `LUMILAKE_JOB_MANAGER_TYPE` | Job manager type. Currently only `priority`. |
 | `LUMILAKE_HTTP_TIMEOUT_SECONDS` | Outbound HTTP timeout for server-side calls. FlowMesh calls give up connecting after 10 seconds, or the HTTP timeout when that is shorter. Defaults to `300`. |
-| `LUMILAKE_LOG_DOWNLOAD_SPOOL_MAX_MB` | Memory threshold (MiB) for the log-download spool. The tar is built in a `SpooledTemporaryFile`; if the archive exceeds this size the spool spills to disk before the response body is read. Defaults to `16`. |
+| `LUMILAKE_LOG_DOWNLOAD_SPOOL_MAX_MB` | Memory threshold (MiB) for the log-download spool. An archive larger than this is buffered on disk instead of in memory before the response body is read. Defaults to `16`. |
 
 ## Scheduler and Runtime Tuning
 
 | Key | Purpose |
 |-----|---------|
-| `LUMILAKE_DEFAULT_OPTIMIZER` | Optimizer used when a job omits its own `optimizer` field (`POST /api/v1/jobs`, `POST /api/v1/jobs/preview`, CLI `--optimizer`). Must resolve to a `BaseOptimizer` registered in `OPTIMIZER_TYPES` — the built-ins `halo` and `topological-sort`, plus any types a plugin adds to `OPTIMIZER_TYPES` at install time. Types advertised only via an `OptimizerProvider` (e.g. `lumilake_hook.RemoteOptimizer`) are not eligible at boot and must be selected per job. Defaults to `halo`. |
+| `LUMILAKE_DEFAULT_OPTIMIZER` | Optimizer used when a job omits its own `optimizer` field (`POST /api/v1/jobs`, `POST /api/v1/jobs/preview`, CLI `--optimizer`). Must name `halo` or `topological-sort`, or a type a plugin registers at install time. Types advertised only via an `OptimizerProvider` are not eligible here and must be selected per job. Defaults to `halo`. |
 | `LUMILAKE_OPTIMIZER_BATCH_SIZE` | Maximum batch size used by the optimizer loop. |
 | `LUMILAKE_BATCH_ACCUMULATION_SECONDS` | Wait window before forming the first optimization batch. |
 | `LUMILAKE_DISPATCH_QUEUE_DEPTH` | In-flight batches a worker may carry before the scheduler stops offering it. Defaults to `1`, which admits a worker again only once the batch it was claimed for finishes. A higher value offers the worker while an earlier batch is still queued or running on it, so the next batch's CPU work overlaps the current batch's GPU work. The trade-off is latency: work admitted later, including a higher-priority job, waits behind up to depth − 1 of the earlier batches already queued on that worker. |
@@ -80,13 +80,13 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 
 | Key | Purpose |
 |-----|---------|
-| `LUMILAKE_SCHEDULER_POLICY` | Scheduling policy, resolved through the `SCHEDULING_POLICIES` registry (mirroring `OPTIMIZER_TYPES`). `default`, `fifo`, `spt`, `lpt`, `plas`, or `cohort_pack`; defaults to `default`. A new policy is a `BaseSchedulingPolicy` subclass plus one registry entry. |
+| `LUMILAKE_SCHEDULER_POLICY` | Scheduling policy: `default`, `fifo`, `spt`, `lpt`, `plas`, or `cohort_pack`; defaults to `default`. See `docs/SCHEDULING.md` for each policy. |
 | `LUMILAKE_SCHEDULER_CUSTOM_ARGS` | JSON object of keyword arguments for the policy selected by `LUMILAKE_SCHEDULER_POLICY`; it applies to that policy only. It is validated at server start: an unknown key, an invalid value, or any key for a policy that takes none fails startup. Defaults to `{}`. Each policy's arguments are listed in `docs/SCHEDULING.md`. Example: `LUMILAKE_SCHEDULER_POLICY=cohort_pack` with `LUMILAKE_SCHEDULER_CUSTOM_ARGS='{"patience": 3, "gamma": 0.5}'`. |
-| `LUMILAKE_CAPACITY_AWARE_SELECTION` | Capacity-aware selection. Default `1` (on): dispatch filters selection by free capacity, skipping an unrunnable batch in favour of runnable work, and the partition key carries `requires_gpu` so a GPU item never suppresses a CPU-only sibling. `0` makes selection capacity-blind and drops `requires_gpu` from the partition key: CPU and GPU items in the same class share a partition, and a batch no worker can run blocks dispatch until capacity frees. |
-| `LUMILAKE_COST_DB_SEC_PER_QUERY` | Estimated seconds per data-retrieval query in the analytic cost model. Defaults to `0.05`, mirroring HALO's `_db_input_sec`. |
+| `LUMILAKE_CAPACITY_AWARE_SELECTION` | Capacity-aware selection. Default `1` (on): dispatch filters selection by free capacity, skipping an unrunnable batch in favour of runnable work, and the partition key carries `requires_gpu` so a GPU item never suppresses a CPU-only sibling. `0` makes selection capacity-blind: CPU and GPU items in the same class are treated alike, and a batch no worker can run blocks dispatch until capacity frees. |
+| `LUMILAKE_COST_DB_SEC_PER_QUERY` | Estimated seconds per data-retrieval query in the analytic cost model. Defaults to `0.05`. |
 | `LUMILAKE_COST_CPU_SEC_PER_NODE` | Estimated seconds per pure-CPU node in the analytic cost model. Defaults to `0.1` — a small constant for non-GPU, non-DB work whose duration is otherwise unmodeled. |
 | `LUMILAKE_COST_DEFAULT_MODEL_SIZE_B` | Fallback model size (billions of parameters) for the analytic job-cost estimator when a GPU op's model name carries no inferable size. Defaults to `20`. HALO placement does not use it. |
-| `LUMILAKE_COST_INPUT_QUERY_COUNT` | Assumed input query count per graph for cost estimation. Defaults to `1`, matching HALO's `_input_query_count_default`. |
+| `LUMILAKE_COST_INPUT_QUERY_COUNT` | Assumed input query count per graph for cost estimation. Defaults to `1`. |
 
 ## Worker Groups
 
@@ -101,7 +101,7 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 | Key | Purpose |
 |-----|---------|
 | `LUMILAKE_PLUGINS` | Comma-separated list of plugin module names the server imports at startup. See `docs/PLUGINS.md`. |
-| `LUMILAKE_PLUGIN_DIR` | Host directory bind-mounted to `/app/plugins` (read-only) and added to `PYTHONPATH`. Each `*.py` placed here is importable by the names listed in `LUMILAKE_PLUGINS`. Defaults to `./plugins` relative to the deploy directory. |
+| `LUMILAKE_PLUGIN_DIR` | Host directory the server reads plugins from, read-only. Each `*.py` placed here is importable by the names listed in `LUMILAKE_PLUGINS`. Defaults to `./plugins` relative to the deploy directory. |
 | `LUMILAKE_REMOTE_OPTIMIZER_URL` | Base URL of the external schedule-protocol service. Required only when a plugin's `OptimizerProvider` constructs a `RemoteOptimizer`. Leave empty in standard deployments. Must use `https://` in production; `http://` is permitted only for loopback addresses (`localhost`, `127.0.0.1`, `::1`). The remote optimizer receives the caller's lum.id bearer token verbatim via `Authorization: Bearer <token>`. Configure this to point only at a trusted upstream that you operate or that lum.id federates with. Use HTTPS in any production deployment. |
 
 ## Data Profiling
@@ -112,7 +112,7 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 | `LUMILAKE_S3_PROFILE_COST_PER_FILE` | Cost-model coefficient (per file) for S3 profile estimates. |
 | `LUMILAKE_S3_PROFILE_COST_PER_MIB` | Cost-model coefficient (per MiB) for S3 profile estimates. |
 | `LUMILAKE_LOCAL_DATA_PROFILE_PLAN_VARIANTS` | Comma-separated planner variants used for local data profiles. Defaults to `default,prefer_index,prefer_seq,prefer_nestloop`. |
-| `LUMILAKE_DISABLE_DATA_PROFILE` | When truthy (`1`/`true`/`yes`/`on`), the server skips inline data-profile task build/run, skips `collect_data_profile` at batch dispatch, and the HALO optimizer falls back to its static cost model (any supplied profile results are dropped). Defaults to off. |
+| `LUMILAKE_DISABLE_DATA_PROFILE` | When truthy (`1`/`true`/`yes`/`on`), the server skips data profiling and the optimizer falls back to its static cost model (any supplied profile results are dropped). Defaults to off. |
 | `LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING` | When truthy (`1`/`true`/`yes`/`on`), preflight may issue a bounded `LIMIT N` query via lumid-data-app `POST /retrieve` against an upstream when no `sample_value` is set. Off by default — set `sample_value` on the upstream `data_spec` for zero live-execution surface, or set this var to `1` to opt in to bounded live queries. Requires `LUMID_DATA_URL` and an effective lumid-data bearer (set `LUMID_DATA_TOKEN`, or fall back to `LUMILAKE_RUNTIME_TOKEN`). |
 
 ## vLLM Backend
@@ -135,11 +135,11 @@ Used by FlowMesh worker placement as the fallback when a job does not pass an ex
 | `HARDWARE_GPU_REQUIREMENT` | GPUs per worker. Defaults to `1`. |
 | `HARDWARE_GPU_MEMORY_REQUIREMENT` | GPU memory per worker. Defaults to `8Gi`. |
 
-FlowMesh runs a python step (`LambdaOp`) in a session container capped by the worker's `ssh_limits`, so a batch with python steps is placed only where those limits hold its CPU and the largest memory its python steps ask for: a step's own `memory_mb`, else the job's `memory`, else `HARDWARE_MEMORY_REQUIREMENT`. A step without a GPU request runs on a CPU worker, so only the batch's CPU group is held to the limits its steps need; a step that asks for GPUs runs on a GPU worker, and that group is held to its limits. A job no worker can place this way fails with an error naming the per-task CPU and memory the check used; lower `hardware.cpu`, and `hardware.memory` or the step's `memory_mb`, to fit. Other task types are held to the worker's hardware alone.
+A python step (`LambdaOp`) runs in a per-worker session capped by the worker's session limits, so a batch with python steps is placed only where those limits hold its CPU and the largest memory its python steps ask for: a step's own `memory_mb`, else the job's `memory`, else `HARDWARE_MEMORY_REQUIREMENT`. A step without a GPU request runs on a CPU worker, so only the batch's CPU group is held to the limits its steps need; a step that asks for GPUs runs on a GPU worker, and that group is held to its limits. A job no worker can place this way fails with an error naming the per-task CPU and memory the check used; lower `hardware.cpu`, and `hardware.memory` or the step's `memory_mb`, to fit. Other task types are held to the worker's hardware alone.
 
-Jobs with different per-job override tuples (the raw ``hardware`` payload — ``None`` is its own partition, ``{"cpu": 8}`` is another, ``{"cpu": 8, "memory": "16Gi"}`` is another) land in distinct FlowMesh dispatches because a single FlowMesh task spec carries one hardware tuple. The partition is keyed on the raw override, not the env-resolved value, so two jobs that happen to resolve to the same effective spec via env defaults still split.
+Jobs with different `hardware` overrides (`None`, `{"cpu": 8}`, `{"cpu": 8, "memory": "16Gi"}`) are dispatched separately instead of batched together, even when env defaults would resolve them to the same effective request.
 
-The worker filter is role-aware: ``cpu`` and ``memory`` filter every worker (CPU and GPU), but ``gpu`` and ``gpu_memory`` only filter GPU-capable workers. A mixed CPU+GPU graph that sets ``gpu=1`` therefore still picks up CPU workers for its CPU ops; ``gpu`` is not a job-wide "GPU workers only" switch. Submitting `--gpu 0` against a workflow that contains a GPU op (vLLM / transformers / diffusers / text-to-image) is rejected with a clear error before the optimizer runs.
+The worker filter is role-aware: ``cpu`` and ``memory`` filter every worker (CPU and GPU), but ``gpu`` and ``gpu_memory`` only filter GPU-capable workers. A mixed CPU+GPU graph that sets ``gpu=1`` therefore still picks up CPU workers for its CPU ops; ``gpu`` is not a job-wide "GPU workers only" switch. Submitting `--gpu 0` against a workflow that contains a GPU op (vLLM / transformers / diffusers / text-to-image) is rejected with a clear error.
 
 ## FlowMesh TLS and Worker Config
 

@@ -11,7 +11,7 @@ lumilake --help
 uv run lumilake --help
 ```
 
-`pip install lumilake-cli` (no extra) installs a thin CLI that omits the deploy lifecycle — useful for users that only need `job` / `worker` / `trace` against a remote server. Running `lumilake deploy` from a thin install prints an install hint pointing back at `lumilake[cli]` or `lumilake-cli[deploy]`.
+`pip install lumilake-cli` (no extra) omits the deploy lifecycle — install the extra if you need `lumilake deploy`.
 
 ## Configuration
 
@@ -55,7 +55,7 @@ LUMILAKE_DEPLOY_DIR=~/lumilake-deploy lumilake deploy init
 
 `init` previews the file (or a unified diff against an existing one) before asking for confirmation; pass `--force` to skip the preview and prompt.
 
-The compose file and image are resolved from the installed `lumilake-deploy` package and GHCR; the deployment directory only needs to hold your `.env` files (and any local state docker compose creates).
+The deployment directory only needs to hold your `.env` files (and any local state `docker compose` creates).
 
 Set `LUMILAKE_STACK_NAME` in `.env` to run several deployments side by side on one host: it names the Compose project and is carried in every container, volume and FlowMesh worker name of that deployment, so `deploy up` and `deploy down` of one leave the others alone. Each deployment still needs its own ports; leave the key empty to keep the bare names.
 

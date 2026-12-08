@@ -4,7 +4,7 @@ Lumilake accepts three workflow input formats:
 
 - **YAML** - a concise Lumilake-authored format for examples and hand-written workflows.
 - **Native graph JSON** - serialized Lumilake graph payloads.
-- **n8n JSON** - exported n8n workflows parsed by the server.
+- **n8n JSON** - exported n8n workflows.
 
 Pass the format with the CLI `--format` option or the `Workflow-Format` HTTP header when submitting directly to the API.
 
@@ -48,7 +48,7 @@ A workflow with an unquoted `on`, `yes` or bare-number key is refused with a 400
 
 Supported YAML op types are `DataOp`, `DataRetrievalOp`, `MessageOp`, `LLMChatOp`, `LLMCompletionOp`, `LLMVisionOp`, `ImageGenerationOp`, `EmbeddingOp`, `ClassificationOp`, `HttpFetchOp`, `FormatOp`, `LambdaOp`, `ParseOp`, `RouterOp`, `JoinOp`, and `RepeatOp`. `InputOp` and `OutputOp` are generated from the `inputs` and `outputs` blocks.
 
-`RepeatOp` repeats an op body a fixed number of times, unrolled at submit into one ordinary op per iteration:
+`RepeatOp` repeats an op body a fixed number of times, one op per iteration:
 
 ```yaml
 ops:
@@ -61,7 +61,7 @@ ops:
       - {id: Rectify, op: LLMChatOp, inputs: [$in], messages: [...], config: {...}}
 ```
 
-Iteration `i` copies each body entry to `Retry.i.<bodyId>`; `$in` reads `input` on the first iteration and `Retry.<i-1>.<output>` afterwards, elsewhere `Retry` reads the last iteration, and `input` may name another repeat. Submit refuses an invalid `times`, an unknown field or colliding id, an `input` that names nothing, an `output` that is not a body id, a body entry that is not a mapping or whose id contains `.`, a body holding a `RepeatOp` or `RouterOp` or reading its own repeat id, a body id read from outside, `$in` outside a body, a cycle, or more than 1,000 unrolled entries in total.
+Iteration `i` appears as `Retry.i.<bodyId>`; `$in` reads `input` on the first iteration and `Retry.<i-1>.<output>` afterwards, elsewhere `Retry` reads the last iteration, and `input` may name another repeat. Submit refuses an invalid `times`, an unknown field or colliding id, an `input` that names nothing, an `output` that is not a body id, a body entry that is not a mapping or whose id contains `.`, a body holding a `RepeatOp` or `RouterOp` or reading its own repeat id, a body id read from outside, `$in` outside a body, a cycle, or more than 1,000 unrolled entries in total.
 
 `LLMChatOp` supports output validation and local beam search; see [`docs/OPS.md`](OPS.md#llmchatop-output-enforcement-and-beam-search).
 
@@ -101,9 +101,9 @@ An n8n **Code** node (`n8n-nodes-base.code`) becomes a `LambdaOp`. Its `paramete
 | `cache` | bool | Opt-in task caching, passed to FlowMesh as `cache: true` only when set. |
 | `sample-value` | any non-null JSON | Representative value for data-profile preflight placeholders; never executed. |
 
-A Code node with an `image` always runs as its own standalone `python` task. `expected-runtime-s` is planning-only and never reaches the FlowMesh task spec.
+A Code node with an `image` always runs as its own standalone `python` task. `expected-runtime-s` is a planning hint only; it is never enforced.
 
-In an n8n `chainLlm` prompt, a reference like `{{ $('Node').item.<field> }}` renders that node's item field (nested traversal works, e.g. `item.output.<field>` or `item.json.<field>`). A field reference to a row-mode Code node runs that node as a standalone `python` task and binds the field as a column; a field reference to a workflow input projects the field server-side; a field reference to an upstream LLM's structured output binds the field column. A whole-item reference (`item`, `item.json` or `item.output` with no field) keeps the item as a whole.
+In an n8n `chainLlm` prompt, a reference like `{{ $('Node').item.<field> }}` renders that node's item field (nested traversal works, e.g. `item.output.<field>` or `item.json.<field>`). A field reference to a row-mode Code node runs that node as a standalone `python` task and binds the field as a column; a field reference to a workflow input binds the field as a column instead of the whole item; a field reference to an upstream LLM's structured output binds the field column. A whole-item reference (`item`, `item.json` or `item.output` with no field) keeps the item as a whole.
 
 ## Output projection (`path:`)
 
@@ -125,9 +125,9 @@ outputs:
     path: items.metadata.prompt   # nested traversal works for dict-shaped fields
 ```
 
-When omitted, the path defaults are mode-derived: `items.table` for `mode: sql`, `items.content` for `mode: s3`, `items.table` for `mode: agent` (the agent replays a generated SQL/retrieval plan and emits rows), and `items.output` for LLM-op outputs.
+When omitted, the path defaults are mode-derived: `items.table` for `mode: sql`, `items.content` for `mode: s3`, `items.table` for `mode: agent`, and `items.output` for LLM-op outputs.
 
-For DataFrame-shaped fields (e.g. `items.table` from SQL retrievals which arrive as JSON-encoded DataFrames), the walker decodes the string once and continues traversal — so `items.table.symbol` projects the `symbol` column.
+Paths traverse into table fields, so `items.table.symbol` projects the `symbol` column.
 
 The path `items` (exactly, with no field) selects the whole result item rather than one field of it. Dynamic workflows use it to archive each leaf and each `export`ed op so later rounds can read any field of the stored item; see [`docs/SDK.md`](SDK.md#dynamic-workflows).
 
@@ -139,7 +139,7 @@ The path `items` (exactly, with no field) selects the whole result item rather t
 
 ## References
 
-Operation `inputs` reference workflow input names or other op IDs. Message bodies can reference another op by using its bare ID as `content`; the parser inserts the formatting node needed to wire that value into the message. For multi-value templating, use an explicit `FormatOp`.
+Operation `inputs` reference workflow input names or other op IDs. Message bodies can reference another op by using its bare ID as `content`. For multi-value templating, use an explicit `FormatOp`.
 
 Data specs can reference upstream values through `params` entries:
 
@@ -158,7 +158,7 @@ A `sql`-mode retrieval must define its row order; see [`docs/OPS.md`](OPS.md#dat
 
 Live sampling is **off by default**. The recommended path is to set `sample_value` on the upstream `data_spec` — that supplies a representative value at build time with zero live execution. To explicitly opt in to bounded live queries, set `LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING=1`. To skip data profiling entirely, set `LUMILAKE_DISABLE_DATA_PROFILE=1`.
 
-When live sampling is enabled, preflight routes a bounded `LIMIT N` query through lumid-data-app (`POST /retrieve`), subject to the shared `LUMID_DATA_TIMEOUT_SECONDS` HTTP timeout. lumid-data-app is responsible for enforcing SELECT-only / read-only semantics and any per-tenant rate or row caps; the Lumilake server does not open database connections directly.
+When live sampling is enabled, preflight routes a bounded `LIMIT N` query through lumid-data-app (`POST /retrieve`), subject to the shared `LUMID_DATA_TIMEOUT_SECONDS` HTTP timeout.
 
 ## Examples
 
