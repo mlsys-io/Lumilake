@@ -165,7 +165,11 @@ class ClassificationDocConfig(ClassificationConfig):
 
 
 class ClassificationDoc(OpEntry):
-    """A classification of a ``query`` reference and candidates."""
+    """A classification of a ``query`` reference and candidates.
+
+    ``candidates`` is a reference or a literal list; a literal list is queued as
+    its own ``DataOp`` when the document is lowered.
+    """
 
     model_config = _OPEN_YAML
 

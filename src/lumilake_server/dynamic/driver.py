@@ -289,8 +289,13 @@ def _value_refs(value: Any) -> set[str]:
 
 
 def entries_of(ops: Sequence[DocumentOp]) -> list[OpEntry]:
-    """The concrete entries of an expanded document."""
-    return [op for op in ops if isinstance(op, OpEntry)]
+    """The concrete entries of an expanded document, with no router left."""
+    entries: list[OpEntry] = []
+    for op in ops:
+        if not isinstance(op, OpEntry):
+            raise DriverProtocolError(f"subgraph op {op.id!r} is a router")
+        entries.append(op)
+    return entries
 
 
 def _default_forward_path(op: OpEntry) -> str:
@@ -925,7 +930,7 @@ def validate_plan_text(value: str) -> SubgraphPlan | None:
     if raw.next == SUBGRAPH:
         if raw.ops is None:
             raise DriverProtocolError("subgraph plan requires an 'ops' list")
-        return SubgraphPlan(ops=raw.ops, export=raw.export, authored=list(plan["ops"]))
+        return SubgraphPlan(ops=raw.ops, export=raw.export, authored=plan["ops"])
     raise DriverProtocolError(
         f"plan 'next' must be one of {sorted([STOP, SUBGRAPH])}, got {raw.next!r}"
     )

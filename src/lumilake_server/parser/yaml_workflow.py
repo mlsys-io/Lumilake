@@ -166,7 +166,10 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
         ):
             parts.append(f"{where} {message}")
             continue
-        if error["type"] == "unexpected_keyword_argument":
+        if error["type"] in {
+            "unexpected_keyword_argument",
+            "extra_forbidden",
+        } and error["loc"][3:4] == ("config",):
             unknown_config.setdefault((index, where), []).extend(
                 str(part) for part in error["loc"][4:]
             )

@@ -16,6 +16,8 @@ from lumilake_server.ops import (
 )
 from lumilake_server.ops.entries import (
     ChatOpEntry,
+    ClassificationOpEntry,
+    DataOpEntry,
     FormatOpEntry,
     MessageOpEntry,
     RetrievalOpEntry,
@@ -503,6 +505,56 @@ def test_a_non_model_config_error_keeps_its_own_message() -> None:
         ValueError, match=r"LLMChatOp 'c': config: num_beams must be at least 1"
     ):
         parse_yaml_payload(yaml_text)
+
+
+def test_a_classification_config_refuses_an_unknown_key() -> None:
+    yaml_text = textwrap.dedent("""
+        name: bad_classifier
+        ops:
+          - id: c
+            op: ClassificationOp
+            query: q
+            candidates: q
+            config:
+              model: cross-encoder/mmarco
+              foo: 1
+          - id: q
+            op: DataOp
+            data: ["text"]
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError, match=r"ClassificationOp 'c' config has unknown fields: \['foo'\]"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_static_classification_takes_a_literal_candidates_list() -> None:
+    yaml_text = textwrap.dedent("""
+        name: literal_candidates
+        ops:
+          - id: q
+            op: DataOp
+            data: ["text"]
+          - id: c
+            op: ClassificationOp
+            query: q
+            candidates: ["one", "two"]
+            config:
+              model: cross-encoder/mmarco
+        outputs:
+          - name: out
+            ref: c
+        """)
+    graph = parse_yaml_payload(yaml_text)["literal_candidates"].ops
+    classify = next(
+        op for op in graph.values() if isinstance(op, ClassificationOpEntry)
+    )
+    literal = graph[classify.candidates]
+    assert isinstance(literal, DataOpEntry)
+    assert literal.data == ["one", "two"]
 
 
 def test_llm_config_rejects_unknown_field() -> None:

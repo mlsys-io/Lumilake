@@ -71,29 +71,28 @@ def _render_value(value: Any, suffix: int) -> Any:
     return value
 
 
-def render_body(
-    body: TemplateBody, round_number: int
-) -> tuple[SubgraphPlan, list[dict[str, Any]]]:
-    """The one-based round's validated plan and its authored op mappings."""
+def render_body(body: TemplateBody, round_number: int) -> SubgraphPlan:
+    """The one-based round's validated plan, carrying its authored op mappings."""
     if round_number < 1:
         raise DriverProtocolError("template rounds start at 1")
     suffix = round_number - 1
     ops = [_render_value(op, suffix) for op in body.ops]
     export = [_render_string(value, suffix) for value in body.export]
     try:
-        plan = SubgraphPlan.model_validate({"ops": ops, "export": export})
+        plan = SubgraphPlan.model_validate(
+            {"ops": ops, "export": export, "authored": ops}
+        )
     except ValidationError as exc:
         raise DriverProtocolError(
             f"template round {round_number}: {describe_errors(exc)}"
         ) from exc
-    return plan, ops
+    return plan
 
 
 def plan_for_round(template: DriverTemplate, round_number: int) -> SubgraphPlan:
     """Render ``first`` for round 1 and ``next`` for every later round."""
     body = template.first if round_number == 1 else template.next
-    plan, _ = render_body(body, round_number)
-    return plan
+    return render_body(body, round_number)
 
 
 def stop_export(template: DriverTemplate, round_number: int) -> str:
@@ -132,13 +131,12 @@ class TemplateRound:
     round_number: int
     stop_export: str | None
     plan: SubgraphPlan
-    ops: list[dict[str, Any]]
 
     def record(self) -> dict[str, Any]:
         """The parent's stored plan record: the authored, rendered ops."""
         return {
             "next": "subgraph",
-            "ops": self.ops,
+            "ops": self.plan.authored,
             "export": self.plan.export,
             "source": "template",
             "round": self.round_number,
@@ -163,12 +161,10 @@ def run_round(
             f"stop export {export_id!r} is not in the node registry"
         )
     body = template.first if round_number == 1 else template.next
-    plan, ops = render_body(body, round_number)
     return TemplateRound(
         round_number=round_number,
         stop_export=export_id,
-        plan=plan,
-        ops=ops,
+        plan=render_body(body, round_number),
     )
 
 
