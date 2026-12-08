@@ -808,7 +808,8 @@ def _content_parent_keys(plan: RecordPlan, decision: ReusePlan) -> list[str] | N
 
 
 def _with_answered_entries(decision: ReusePlan) -> None:
-    """Add every entry a hit or a partially served op answered to ``held``."""
+    """Add every entry a hit or a partially served op answered to ``held``, so
+    the flush registers the children and groups its partial op keeps."""
     for entries in decision.hits.values():
         for entry in entries:
             decision.held[entry.digest] = entry

@@ -1539,6 +1539,7 @@ async def test_a_reduce_cycle_merges_one_changed_group(by: str) -> None:
     slots = plan.partial[rank_id].groups
     assert slots is not None
     assert [slot.served is not None for slot in slots] == [True, True, False]
+    assert {entry.digest for entry in plan.partial[rank_id].stored} <= set(plan.held)
     full_graph = _runtime_graph(changed)
     tag_id = _node(full_graph, "Tag")
     full = _run_step(
