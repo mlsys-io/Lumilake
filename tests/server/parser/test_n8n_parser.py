@@ -15,10 +15,12 @@ from lumilake_server.ops.entries import (
     RetrievalOpEntry,
 )
 from lumilake_server.parser import parse_n8n_payload
+from lumilake_server.parser.n8n import extract_chat_trigger_inputs
 from lumilake_server.parser.n8n_models import (
     Connection,
     ModelConfig,
     ModelSpec,
+    N8nExportWorkflow,
     N8nNode,
 )
 from lumilake_server.parser.n8n_nodes.constants import (
@@ -63,17 +65,11 @@ def _default_input_value(name: str) -> str:
 
 
 def _build_inputs(workflow: dict) -> dict[str, list[str]]:
-    inputs: dict[str, list[str]] = {}
-    for node in workflow.get("nodes", []):
-        if node.get("type") != N8N_CHAT_TRIGGER:
-            continue
-        name = node.get("name")
-        if not name:
-            continue
-        inputs[name] = [_default_input_value(name)]
-    if not inputs:
+    """One placeholder value per chat trigger, in the shape the parser reads."""
+    triggers = extract_chat_trigger_inputs(N8nExportWorkflow.model_validate(workflow))
+    if not triggers:
         raise ValueError("workflow missing chat trigger inputs")
-    return inputs
+    return {name: [_default_input_value(name)] for name in triggers}
 
 
 @pytest.mark.parametrize(
