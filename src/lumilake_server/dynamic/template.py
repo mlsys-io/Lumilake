@@ -189,14 +189,13 @@ def _require_row_list_export(op: OpEntry, export_id: str) -> None:
         return
     if not isinstance(op, LambdaOpEntry | LambdaDoc):
         raise DriverProtocolError(
-            f"stop_when_empty {export_id!r} must be a LambdaOp or JoinOp, got"
-            f" {op.op!r}"
+            f"stop_when_empty {export_id!r} must be a LambdaOp or JoinOp, got {op.op!r}"
         )
     if op.mode not in WHOLE_RESULT_MODES:
         raise DriverProtocolError(
             f"stop_when_empty {export_id!r} must be a list, expand or reduce mode"
-            f" LambdaOp or a JoinOp, got mode {op.mode!r}: only those"
-            " exports read as an empty list"
+            f" LambdaOp or a JoinOp, got mode {op.mode!r}: only those exports read as"
+            " an empty list"
         )
 
 

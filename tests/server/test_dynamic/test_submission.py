@@ -413,8 +413,7 @@ def app(job_routes: Any) -> FastAPI:
 
 @pytest.mark.anyio
 async def test_a_bad_library_is_refused_at_submit_as_422(app: FastAPI) -> None:
-    # A library template of an op type the library does not take is a 422 at
-    # submit, as on main, not a server error.
+    # A template of an unsupported op type is a 422 at submit, as on main.
     body = _submit_body(_VALID_DYNAMIC_YAML + """
 library:
   T:

@@ -49,8 +49,7 @@ def test_only_a_top_level_order_counts(template: str, accepted: bool) -> None:
 
 
 def test_a_yaml_retrieval_refusal_names_the_id_the_document_wrote() -> None:
-    # The row-order rule runs in the document's one validation; a YAML author
-    # must see the id they wrote, not the generated one.
+    # The rule runs in the document's one validation, naming the authored id.
     with pytest.raises(ValueError, match=r"DataRetrievalOp 'Retrieve': data_spec:"):
         _graph("SELECT a FROM t")
 
@@ -127,6 +126,28 @@ def test_a_library_template_takes_every_document_op_kind(template: dict) -> None
     entry = entries["T"].render("T", "T_r1", ["Rows"])
     assert entry.id == "T_r1"
     assert entry.inputs == ["Rows"]
+
+
+def test_a_library_refusal_prints_its_real_values() -> None:
+    # Every piece of the message interpolates: the counts are the reference's.
+    entries = read_library(
+        {
+            "T": {
+                "op": "DataRetrievalOp",
+                "data_spec": {
+                    "type": "lumid",
+                    "mode": "sql",
+                    "rows": "one",
+                    "template": "SELECT {a}",
+                    "param_bindings": [{"label": "a", "input": 0}],
+                },
+            }
+        }
+    )
+    with pytest.raises(
+        ValueError, match=r"declares 1 param binding\(s\) but got 2 input\(s\)"
+    ):
+        entries["T"].render("T", "T_r1", ["x", "y"])
 
 
 def test_a_library_chat_template_takes_the_document_syntax() -> None:

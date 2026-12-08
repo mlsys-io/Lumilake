@@ -189,14 +189,14 @@ class RepeatOp(BaseModel):
     @classmethod
     def _times(cls, value: Any) -> Any:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError("'times' must be a positive integer")
+            raise ValueError("must be a positive integer")
         return value
 
     @field_validator("body", mode="before")
     @classmethod
     def _body(cls, value: Any) -> Any:
         if not isinstance(value, list) or not value:
-            raise ValueError("requires a non-empty 'body' list")
+            raise ValueError("must be a non-empty list")
         return value
 
     @model_validator(mode="after")
@@ -210,7 +210,7 @@ class RepeatOp(BaseModel):
     @classmethod
     def _ref(cls, value: Any, info: ValidationInfo) -> str:
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"requires a non-empty '{info.field_name}'")
+            raise ValueError("must be a non-empty string")
         stripped = value.strip()
         if INPUT_REF in stripped:
             raise ValueError(f"may not use '{INPUT_REF}'")
@@ -221,9 +221,9 @@ class RepeatOp(BaseModel):
     def _body_shapes(cls, body: list[Any]) -> list[Any]:
         for entry in body:
             if entry.op in {"RouterOp", "RepeatOp"}:
-                raise ValueError(f"body may not hold a '{entry.op}'")
+                raise ValueError(f"may not hold a '{entry.op}'")
             if "." in entry.id:
-                raise ValueError(f"body id '{entry.id}' may not contain '.'")
+                raise ValueError(f"id '{entry.id}' may not contain '.'")
         return body
 
     @property

@@ -136,8 +136,8 @@ def _bind_params(
         return template.model_copy(update={"id": op_id, "inputs": inputs})
     if len(inputs) != len(bindings):
         raise ValueError(
-            f"library entry {ref!r} declares {len(bindings)} param"
-            f" binding(s) but got {len(inputs)} input(s)"
+            f"library entry {ref!r} declares {len(bindings)} param binding(s) but got "
+            f"{len(inputs)} input(s)"
         )
     by_label: dict[str | None, RetrievalParam] = {
         param.label: param for param in template.data_spec.params
@@ -145,13 +145,13 @@ def _bind_params(
     for binding in bindings:
         if binding.label not in by_label:
             raise ValueError(
-                f"library entry {ref!r} param_binding references unknown label"
-                f" {binding.label!r}"
+                f"library entry {ref!r} param_binding references unknown label "
+                f"{binding.label!r}"
             )
         if binding.input >= len(inputs):
             raise ValueError(
-                f"library entry {ref!r} param_binding for {binding.label!r} has"
-                f" invalid input slot {binding.input!r}"
+                f"library entry {ref!r} param_binding for {binding.label!r} has an "
+                f"invalid input slot {binding.input!r}"
             )
         by_label[binding.label] = by_label[binding.label].model_copy(
             update={"node": inputs[binding.input]}
@@ -183,7 +183,7 @@ def _refusal(ref: str, template: Any, exc: ValidationError) -> str:
     error = exc.errors()[0]
     if error["type"] in {"union_tag_invalid", "union_tag_not_found"}:
         return (
-            f"library entry {ref!r} has unsupported op type {op_type!r}; "
-            f"supported: {_SUPPORTED}"
+            f"library entry {ref!r} has unsupported op type {op_type!r}; supported:"
+            f" {_SUPPORTED}"
         )
     return f"library entry {ref!r}: {describe_errors(exc)}"

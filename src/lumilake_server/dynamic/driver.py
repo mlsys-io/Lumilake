@@ -674,8 +674,8 @@ def validate_emitted_subgraph(
         ids.add(op_id)
         if op.op not in SUPPORTED_OPS:
             raise DriverProtocolError(
-                f"subgraph op {op_id!r} has unsupported op type {op.op!r}; "
-                f"supported: {sorted(SUPPORTED_OPS)}"
+                f"subgraph op {op_id!r} has unsupported op type {op.op!r}; supported:"
+                f" {sorted(SUPPORTED_OPS)}"
             )
         types[op_id] = op.op
         _validate_declared_inputs(op, available_ops)

@@ -192,8 +192,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     if isinstance(entry, EmbeddingDoc):
         if entry.input not in refs:
             raise ValueError(
-                f"EmbeddingOp '{entry.id}' input references unknown id"
-                f" '{entry.input}'"
+                f"EmbeddingOp '{entry.id}' input references unknown id {entry.input!r}"
             )
         content = refs[entry.input]
         return EmbeddingOpEntry(
@@ -226,8 +225,8 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     if isinstance(entry, HttpFetchDoc):
         if entry.query not in refs:
             raise ValueError(
-                f"HttpFetchOp '{entry.id}' requires a 'query' reference to an op"
-                " or input"
+                f"HttpFetchOp '{entry.id}' requires a 'query' reference to an op or "
+                "input"
             )
         query = refs[entry.query]
         return HttpFetchOpEntry(
@@ -273,14 +272,14 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
         for field, target in entry.attach.items():
             if target not in refs:
                 raise ValueError(
-                    f"JoinOp '{entry.id}' attach field {field!r} references unknown id"
-                    f" {target!r}"
+                    f"JoinOp '{entry.id}' attach field {field!r} references unknown id "
+                    f"{target!r}"
                 )
             if target not in entry.inputs:
                 raise ValueError(
                     f"JoinOp '{entry.id}' attach field {field!r} reads '{target}',"
                     " which is not listed in the op's inputs; add it there so its"
-                    " producer is built before the join"
+                    " producer builds before the join"
                 )
             attach[field] = refs[target]
         return entry.model_copy(
@@ -300,8 +299,8 @@ def _bind_retrieval(spec: RetrievalSpec, entry_id: str, refs: Scoped) -> Retriev
             continue
         if param.node not in refs:
             raise ValueError(
-                f"DataRetrievalOp '{entry_id}' data_spec.params[{i}].node references"
-                f" unknown input/op id '{param.node}'"
+                f"DataRetrievalOp '{entry_id}' data_spec.params[{i}].node references "
+                f"unknown input/op id '{param.node}'"
             )
         params.append(param.model_copy(update={"node": refs[param.node]}))
     return spec.model_copy(update={"params": params})
@@ -345,6 +344,13 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
                 inputs.append(column.node)
     if seed is not None and seed.node not in inputs:
         inputs.append(seed.node)
+    rowwise_messages = _bind_rowwise_messages(entry, refs)
+    if (
+        rowwise_messages is not None
+        and rowwise_messages.node is not None
+        and rowwise_messages.node not in inputs
+    ):
+        inputs.append(rowwise_messages.node)
     return ChatOpEntry(
         id=lowering.internal(entry.id),
         op="LLMChatOp",
@@ -357,7 +363,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         aggregate_table=aggregate,
         rowwise_template=entry.rowwise_template,
         rowwise_columns=rowwise,
-        rowwise_messages=_bind_rowwise_messages(entry, refs),
+        rowwise_messages=rowwise_messages,
         rowwise_seed=seed,
         condition=entry.condition,
         system_messages=_system_messages(entry, entry.messages or []),
@@ -369,8 +375,8 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
     messages = _messages(entry, refs, lowering, "LLMVisionOp")
     if entry.image_source not in refs:
         raise ValueError(
-            f"LLMVisionOp '{entry.id}' image_source references unknown id"
-            f" '{entry.image_source}'"
+            f"LLMVisionOp '{entry.id}' image_source references unknown id "
+            f"'{entry.image_source}'"
         )
     rowwise = _bind_table(entry.rowwise_columns, refs)
     return VisionOpEntry(
@@ -412,9 +418,8 @@ def _bind_rowwise_messages(entry: ChatDoc, refs: Scoped) -> RowwiseMessages | No
         )
     if column.node not in entry.inputs:
         raise ValueError(
-            f"LLMChatOp '{entry.id}' rowwise_messages reads '{column.node}', which"
-            " is not listed in the op's inputs; add it there so the column's"
-            " producer is built before the chat op"
+            f"LLMChatOp '{entry.id}' rowwise_messages reads '{column.node}', which is "
+            "not listed in the op's inputs; add it there so its producer builds first"
         )
     return column.model_copy(update={"node": refs[column.node]})
 
@@ -432,18 +437,16 @@ def _bind_seed(
     node_ref = seed.node
     if node_ref not in refs:
         raise ValueError(
-            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which"
-            " is not listed in the op's inputs; add it there so the seed's"
-            " producer is built before the chat op"
+            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not "
+            "listed in the op's inputs; add it there so its producer builds first"
         )
     node_id = refs[node_ref]
     producer = lowering.built(node_id)
     is_workflow_input = isinstance(producer, InputOpEntry)
     if node_ref not in inputs and not is_workflow_input:
         raise ValueError(
-            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which"
-            " is not listed in the op's inputs; add it there so the seed's"
-            " producer is built before the chat op"
+            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not "
+            "listed in the op's inputs; add it there so its producer builds first"
         )
     return seed.model_copy(update={"node": node_id})
 
@@ -471,8 +474,8 @@ def _messages(
     if entry.messages_ref is not None:
         if entry.messages_ref not in refs:
             raise ValueError(
-                f"{op_kind} '{entry.id}' messages_ref references unknown id"
-                f" '{entry.messages_ref}'"
+                f"{op_kind} '{entry.id}' messages_ref references unknown id "
+                f"'{entry.messages_ref}'"
             )
         message_id = refs[entry.messages_ref]
         referenced = lowering.built(message_id)
@@ -555,8 +558,8 @@ def _inline_messages(
         for key, ref in entry.prompt.format_kwargs.items():
             if ref not in refs:
                 raise ValueError(
-                    f"LLMChat/Vision '{entry.id}' prompt.format_kwargs references"
-                    f" unknown id '{ref}'"
+                    f"LLMChat/Vision '{entry.id}' prompt.format_kwargs references "
+                    f"unknown id '{ref}'"
                 )
             internal = refs[ref]
             kwargs[key] = internal

@@ -134,8 +134,8 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
         total += spec.entry.times * len(spec.entry.body)
         if total > MAX_UNROLLED:
             raise ValueError(
-                f"RepeatOp '{spec.id}' would unroll {total} entries, "
-                f"over the limit of {MAX_UNROLLED}"
+                f"RepeatOp '{spec.id}' would unroll {total} entries, over the limit of"
+                f" {MAX_UNROLLED}"
             )
 
     frames: dict[str, dict[str, str]] = {}

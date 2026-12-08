@@ -275,8 +275,7 @@ def test_template_renders_the_round_suffix_and_the_stop_export() -> None:
 
 
 def test_a_template_round_may_hold_a_router_with_a_rendered_id() -> None:
-    # The body is kept as authored, so `{{round}}` is still in the router's id
-    # when the spec is read; rendering it first makes the round valid.
+    # The body is authored, so rendering makes `{{round}}` a valid id.
     state = _state("Live_r{{round}}", ["Symbols"])
     router = {
         "id": "route_r{{round}}",

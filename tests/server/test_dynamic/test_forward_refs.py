@@ -321,8 +321,7 @@ def test_admit_subgraph_forwards_export_to_validation():
 
 
 def test_a_plan_router_marks_its_branches_for_the_round():
-    # A planner may emit a router: it is expanded on the typed plan ops, and
-    # every non-error branch entry carries the marker flag into the round.
+    # A planner may emit a router; each non-error branch carries the flag.
     plan = {
         "next": "subgraph",
         "ops": [
@@ -376,8 +375,7 @@ def test_a_plan_router_marks_its_branches_for_the_round():
 
 
 def test_a_model_op_behind_a_planned_router_builds():
-    # A parse, then a router, then a model op reading a branch: the branch
-    # clears the marker flag, so the runtime graph accepts the read.
+    # The router's branch clears the flag, so the model op may read it.
     plan = {
         "next": "subgraph",
         "ops": [
