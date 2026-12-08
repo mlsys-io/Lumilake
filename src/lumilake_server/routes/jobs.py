@@ -319,7 +319,6 @@ def _parsed_payload(parsed: ParsedGraph) -> dict[str, Any]:
 
 def _render_dynamic_round0(
     spec: DynamicSpec,
-    library: dict[str, LibraryEntry],
 ) -> tuple[ParsedGraph | None, dict[str, Any] | None]:
     """Render the round-0 native graph for a validated dynamic spec.
 
@@ -335,6 +334,7 @@ def _render_dynamic_round0(
         )
     declared_output_location = spec.driver.output_location
     try:
+        library = validate_library(spec.library)
         if spec.driver.template is not None:
             validate_template(
                 spec.driver.template,
@@ -3005,9 +3005,7 @@ async def preview_job(
                     ),
                 )
             if dynamic_spec.driver.template is not None:
-                _render_dynamic_round0(
-                    dynamic_spec, validate_library(dynamic_spec.library)
-                )
+                _render_dynamic_round0(dynamic_spec)
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=(
@@ -3016,7 +3014,7 @@ async def preview_job(
                     ),
                 )
             workflow_payload, dynamic_output_location = _render_dynamic_round0(
-                dynamic_spec, validate_library(dynamic_spec.library)
+                dynamic_spec
             )
             _effective_dynamic_output_location(
                 dynamic_output_location, entry.output_location
@@ -3372,7 +3370,7 @@ async def submit_job(
         if is_dynamic:
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             workflow_payload, dynamic_output_location = _render_dynamic_round0(
-                dynamic_spec, validate_library(dynamic_spec.library)
+                dynamic_spec
             )
 
         name = entry.name or f"graph_{idx}"

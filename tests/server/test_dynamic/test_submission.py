@@ -411,6 +411,29 @@ def app(job_routes: Any) -> FastAPI:
     return application
 
 
+@pytest.mark.anyio
+async def test_a_bad_library_is_refused_at_submit_as_422(app: FastAPI) -> None:
+    # A library template of an op type the library does not take is a 422 at
+    # submit, as on main, not a server error.
+    body = _submit_body(_VALID_DYNAMIC_YAML + """
+library:
+  T:
+    op: RouterOp
+    inputs: [Symbols]
+    default_branch: ok
+    rules: [{branch: no, match: equals, value: no}]
+""")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 422, resp.text
+    assert "has unsupported op type 'RouterOp'" in resp.text
+
+
 def _submit_body(yaml_text: str) -> dict[str, Any]:
     return {
         "data": [
