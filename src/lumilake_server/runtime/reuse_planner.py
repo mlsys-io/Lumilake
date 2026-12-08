@@ -88,6 +88,9 @@ class ReusePlan(BaseModel):
     """Node id -> the record-key path or paths it plans with, so a dispatched op
     keeps the key it inherited from a served input even after that input left
     the graph."""
+    held: dict[str, RecordEntry] = Field(default_factory=dict)
+    """Digest -> the entry the plan read at it, for every record it kept, so the
+    flush registers a held record without reading it again."""
 
 
 @dataclass(frozen=True)
@@ -230,6 +233,7 @@ class ReusePlanner:
             if reason is not None or entry is None:
                 return reason, None
             entries.append(entry)
+            decision.held[entry.digest] = entry
         return None, entries
 
 

@@ -66,6 +66,7 @@ from lumilake_server.runtime.flowmesh_client import (
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
+from lumilake_server.runtime.record_store import RecordEntry
 from lumilake_server.runtime.record_writer import NodeRecords, RecordWriter
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.reuse_planner import (
@@ -1967,6 +1968,7 @@ class FlowmeshRuntimeManager:
                 node_task_map=node_task_map,
                 results=stored_responses,
                 served=None if reuse_plan is None else served_records(reuse_plan),
+                held=None if reuse_plan is None else reuse_plan.held,
             )
         return {
             "flat_outputs": flat_outputs,
@@ -1990,6 +1992,7 @@ class FlowmeshRuntimeManager:
                 node_task_map={},
                 results={},
                 served=served_records(plan),
+                held=plan.held,
             )
         self.logger.info(
             "Record reuse answered request %s from the store with no dispatch",
@@ -2040,6 +2043,7 @@ class FlowmeshRuntimeManager:
         node_task_map: Mapping[str, str],
         results: Mapping[str, Any],
         served: Mapping[str, NodeRecords] | None = None,
+        held: Mapping[str, RecordEntry] | None = None,
     ) -> None:
         """Write this batch's records once; an archive or keying error is
         logged and the job continues."""
@@ -2061,6 +2065,7 @@ class FlowmeshRuntimeManager:
                 member_rounds=request_info.member_rounds,
                 node_owners=request_info.task_owner_members,
                 served=served,
+                held=held,
             )
         except (ArchiveError, ValueError, IndexError) as exc:
             self.logger.warning(

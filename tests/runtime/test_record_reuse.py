@@ -170,6 +170,7 @@ async def _run(
     served: dict[str, Any] | None = None,
     graph: Any = None,
     items: dict[str, list[Any]] | None = None,
+    held: dict[str, RecordEntry] | None = None,
 ) -> None:
     """Write a job's finished tasks the way dispatch does; ``items`` gives raw items."""
     graph = _runtime_graph(workflow) if graph is None else graph
@@ -181,6 +182,7 @@ async def _run(
         round_number=0,
         runtime_graph=graph,
         served=served,
+        held=held,
         node_task_map={_node(graph, n): f"task-{n}" for n in raw},
         results={f"task-{n}": r for n, r in raw.items()},
     )
@@ -425,7 +427,7 @@ async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
             return digest_of(realization.model_dump(mode="json"))
 
         return RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_draft(
-            Draft(entry=entry, failed=False, sign=sign)
+            Draft(entry=entry, failed=False, sign=sign), {}
         )
 
     first = asyncio.create_task(write("first value", "req-1"))
@@ -818,3 +820,48 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
     assert _decisions(plan)["Final"] == ("hit", None), _decisions(plan)
     assert served_records(plan)[_node(graph, "Ask")].values[0] == "t1"
+
+
+def _seeded_text(rows: list[dict[str, Any]]) -> Any:
+    """The keyed chat workflow whose middle op re-reads ``Mark`` as a seed."""
+    items = ", ".join(json.dumps(json.dumps(row)) for row in rows)
+    workflow = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
+    workflow["outputs"] = []
+    return workflow
+
+
+@pytest.mark.asyncio
+async def test_a_held_record_is_registered_without_a_store_read() -> None:
+    """A dispatched op whose records the plan read registers their held entries
+    with no probe, while a draft of another value still reads and forks; a
+    digest the plan never read is probed as before."""
+    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
+    workflow = _seeded_text(rows)
+    storage = _CountingStorage()
+    await _run(storage, workflow, {"Notes": rows, "Ask": ["t1", "t2"]}, "req-1")
+    graph = _runtime_graph(workflow)
+    plan, dispatched = _planned(storage, graph)
+    assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
+    (keep,) = [
+        entry
+        for entry in plan.held.values()
+        if entry.address.op == "Ask" and entry.address.record == "t1"
+    ]
+    key = entry_object_name(keep.digest)
+    storage.read_threads.clear()
+    await _run(
+        storage,
+        workflow,
+        {},
+        "req-3",
+        graph=dispatched,
+        served=served_records(plan),
+        held=plan.held,
+    )
+    assert key not in storage.read_threads
+    await _run(storage, workflow, {"Notes": rows, "Ask": ["T1", "T2"]}, "req-4")
+    assert len(storage.read_threads[key]) == 1
+    rerun = read_index(storage, "req-4")
+    assert rerun is not None
+    (forked,) = [row for row in rerun.entries if row.op == "Ask" and row.record == "t1"]
+    assert forked.digest != keep.digest
