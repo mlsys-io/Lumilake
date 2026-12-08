@@ -3,12 +3,15 @@
 Tests mock the underlying HTTP layer; no network calls are made.
 """
 
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import lumilake_server.utils.lumid_data_client as m
+from lumilake import envs
 from lumilake_server.utils.lumid_data_client import (
     BlobNotFound,
     _validate_sql_identifier,
@@ -39,7 +42,7 @@ def _make_sync_response(
 class TestPutBlob:
     def test_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resp = _make_sync_response(200)
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.put.return_value = resp
             put_blob("archive/job1/record.json", b'{"ok":1}', "application/json")
         mock_req.put.assert_called_once()
@@ -49,7 +52,7 @@ class TestPutBlob:
     def test_413_raises_runtime_error_naming_quota(self) -> None:
         resp = _make_sync_response(413)
         resp.raise_for_status = MagicMock()
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.put.return_value = resp
             with pytest.raises(RuntimeError, match="blob_max_bytes"):
                 put_blob("big/file.bin", b"x" * 1000, "application/octet-stream")
@@ -57,7 +60,7 @@ class TestPutBlob:
     def test_url_encodes_special_chars(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Spaces, ``#``, ``?`` in keys are URL-encoded; ``/`` is preserved."""
         resp = _make_sync_response(200)
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.put.return_value = resp
             put_blob("dir a/b#c?d.txt", b"x", "text/plain")
         url = mock_req.put.call_args.args[0]
@@ -65,7 +68,7 @@ class TestPutBlob:
 
     def test_allow_redirects_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resp = _make_sync_response(200)
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.put.return_value = resp
             put_blob("k.txt", b"x", "text/plain")
         assert mock_req.put.call_args.kwargs.get("allow_redirects") is False
@@ -78,7 +81,7 @@ class TestGetBlob:
             content=b"hello bytes",
             headers={"Content-Type": "text/plain"},
         )
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.get.return_value = resp
             body, ct = get_blob("some/key.txt")
         assert body == b"hello bytes"
@@ -87,7 +90,7 @@ class TestGetBlob:
     def test_404_raises_blob_not_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resp = _make_sync_response(404)
         resp.raise_for_status = MagicMock()
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.get.return_value = resp
             with pytest.raises(BlobNotFound):
                 get_blob("missing/key.json")
@@ -96,10 +99,49 @@ class TestGetBlob:
         resp = _make_sync_response(
             200, content=b"x", headers={"Content-Type": "text/plain"}
         )
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.get.return_value = resp
             get_blob("k.txt")
         assert mock_req.get.call_args.kwargs.get("allow_redirects") is False
+
+
+class TestSharedSession:
+    def test_successive_calls_reuse_one_tcp_connection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two blob reads ride one pooled connection, not two fresh ones."""
+        seen_peers: list[tuple[str, int]] = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                seen_peers.append(self.client_address)
+                body = b"payload"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: Any) -> None:
+                return None
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            monkeypatch.setattr(envs, "LUMID_DATA_URL", base_url)
+            assert get_blob("a.txt") == (b"payload", "text/plain")
+            assert get_blob("b.txt") == (b"payload", "text/plain")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        assert len(seen_peers) == 2
+        assert seen_peers[0] == seen_peers[1]
 
 
 class TestAlistBlobKeys:
@@ -263,7 +305,7 @@ class TestRateLimitRetry:
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429, headers={"Retry-After": "7"})
         ok = _make_sync_response(200)
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.put.side_effect = [limited, ok]
             put_blob("k.json", b"{}", "application/json")
         assert mock_req.put.call_count == 2
@@ -277,7 +319,7 @@ class TestRateLimitRetry:
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429)
         ok = _make_sync_response(200, content=b"x", headers={"Content-Type": "a/b"})
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.get.side_effect = [limited, limited, ok]
             assert get_blob("k.txt") == (b"x", "a/b")
         assert sleeps == [1.0, 2.0]
@@ -288,7 +330,7 @@ class TestRateLimitRetry:
         sleeps: list[float] = []
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429, headers={"Retry-After": "600"})
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.put.return_value = limited
             with pytest.raises(RuntimeError, match="HTTP 429"):
                 put_blob("k.json", b"{}", "application/json")
@@ -301,7 +343,7 @@ class TestRequestIdForwarding:
         token = m.trace_id_var.set("trace-abc-123")
         try:
             resp = _make_sync_response(200)
-            with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+            with patch.object(m, "_SESSION") as mock_req:
                 mock_req.put.return_value = resp
                 put_blob("k.txt", b"x", "text/plain")
             headers = mock_req.put.call_args.kwargs.get("headers", {})
@@ -312,7 +354,7 @@ class TestRequestIdForwarding:
 
     def test_put_blob_omits_x_request_id_when_unset(self) -> None:
         resp = _make_sync_response(200)
-        with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+        with patch.object(m, "_SESSION") as mock_req:
             mock_req.put.return_value = resp
             put_blob("k.txt", b"x", "text/plain")
         headers = mock_req.put.call_args.kwargs.get("headers", {})
@@ -324,7 +366,7 @@ class TestRequestIdForwarding:
             resp = _make_sync_response(
                 200, content=b"x", headers={"Content-Type": "text/plain"}
             )
-            with patch("lumilake_server.utils.lumid_data_client.requests") as mock_req:
+            with patch.object(m, "_SESSION") as mock_req:
                 mock_req.get.return_value = resp
                 get_blob("k.txt")
             headers = mock_req.get.call_args.kwargs.get("headers", {})

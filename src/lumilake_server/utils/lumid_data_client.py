@@ -13,6 +13,11 @@ All calls read ``LUMID_DATA_URL`` and ``LUMID_DATA_TOKEN`` from ``envs``
 and set ``Authorization: Bearer <token>``. Inside a job bound to a lum.id/data
 job, every call but the archive reads and writes uses the job's token. Timeout
 is taken from ``LUMID_DATA_TIMEOUT_SECONDS``.
+
+Every sync call shares one module-level ``requests.Session``, so connections
+are pooled across calls and across threads. Per-call headers (including the
+job token and the trace id) travel as request arguments; nothing is ever set
+on the session itself.
 """
 
 import json
@@ -25,10 +30,11 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from lumilake import envs
 from lumilake.log import trace_id_var
-from lumilake_server.utils.http_client import aget_json, arequest, get, post_json
+from lumilake_server.utils.http_client import aget_json, arequest
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +44,16 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _RATE_LIMIT_RETRIES = 4
 _RATE_LIMIT_MAX_WAIT_S = 60.0
+
+# ``asyncio.to_thread`` runs on the loop's default executor, capped at
+# ``min(32, cpu_count + 4)`` threads, and a call holds at most one connection,
+# so 32 pooled connections cover the widest burst the server can issue.
+_POOL_SIZE = 32
+
+_POOL = HTTPAdapter(pool_connections=_POOL_SIZE, pool_maxsize=_POOL_SIZE)
+_SESSION = requests.Session()
+_SESSION.mount("http://", _POOL)
+_SESSION.mount("https://", _POOL)
 
 
 def _validate_sql_identifier(name: str, kind: str) -> None:
@@ -81,6 +97,22 @@ def _default_headers(job_scoped: bool) -> dict[str, str]:
     if trace_id:
         headers["X-Request-ID"] = trace_id
     return headers
+
+
+def get(url: str, **kwargs: Any) -> requests.Response:
+    """GET ``url`` on the shared session, defaulting the timeout and redirects."""
+    kwargs.setdefault("timeout", envs.LUMID_DATA_TIMEOUT_SECONDS)
+    kwargs.setdefault("allow_redirects", False)
+    return _SESSION.get(url, **kwargs)
+
+
+def post_json(url: str, json_body: Any = None, **kwargs: Any) -> Any:
+    """POST ``json_body`` on the shared session and return the response JSON."""
+    kwargs.setdefault("timeout", envs.LUMID_DATA_TIMEOUT_SECONDS)
+    kwargs.setdefault("allow_redirects", False)
+    resp = _SESSION.post(url, json=json_body, **kwargs)
+    resp.raise_for_status()
+    return resp.json()
 
 
 def _rate_limit_wait_s(resp: requests.Response, attempt: int) -> float:
@@ -135,7 +167,7 @@ def profile(
     start = time.monotonic()
     result = post_json(
         url,
-        json=body,
+        json_body=body,
         headers=_default_headers(job_scoped=True),
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
@@ -219,7 +251,7 @@ def put_blob(key: str, body: bytes, content_type: str) -> None:
     start = time.monotonic()
     headers = {**_default_headers(job_scoped=False), "Content-Type": content_type}
     resp = _send_rate_limited(
-        lambda: requests.put(
+        lambda: _SESSION.put(
             url,
             data=body,
             headers=headers,
@@ -254,7 +286,7 @@ def get_blob(key: str) -> tuple[bytes, str]:
     start = time.monotonic()
     headers = _default_headers(job_scoped=False)
     resp = _send_rate_limited(
-        lambda: requests.get(
+        lambda: _SESSION.get(
             url,
             headers=headers,
             timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
@@ -374,7 +406,7 @@ def retrieve_sample(sql: str) -> list[dict[str, Any]]:
     start = time.monotonic()
     result = post_json(
         url,
-        json=body,
+        json_body=body,
         headers=_default_headers(job_scoped=True),
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
