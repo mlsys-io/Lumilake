@@ -162,10 +162,7 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
             if error["type"] == "missing":
                 parts.append(f"{config_where} requires 'config' with a 'model' field")
                 continue
-            if (
-                error["type"] == "value_error"
-                and "requires 'config' with a 'model' field" in message
-            ):
+            if error["type"] == "config_model":
                 parts.append(f"{config_where} {message}")
                 continue
         if (

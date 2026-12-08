@@ -17,6 +17,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from lumilake_server.ops.classification_ops import (
     ClassificationConfig,
@@ -72,7 +73,9 @@ class _NamedModel:
     @classmethod
     def _config_named(cls, value: Any) -> Any:
         if not isinstance(value, dict) or not value.get("model"):
-            raise ValueError("requires 'config' with a 'model' field")
+            raise PydanticCustomError(
+                "config_model", "requires 'config' with a 'model' field"
+            )
         return value
 
 
