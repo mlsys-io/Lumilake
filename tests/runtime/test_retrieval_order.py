@@ -4,6 +4,7 @@ import pytest
 from flowmesh.models.result import DataRetrievalResult
 
 from lumilake_server.dynamic.driver import DriverProtocolError, validate_library
+from lumilake_server.dynamic.library import read_library
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
@@ -65,8 +66,67 @@ def test_the_refusals_name_the_library_entry_and_the_field() -> None:
 
 
 def test_a_library_entry_naming_an_output_is_refused() -> None:
-    with pytest.raises(DriverProtocolError, match="Input tag 'OutputOp' found"):
+    with pytest.raises(DriverProtocolError, match="has unsupported op type 'OutputOp'"):
         validate_library({"out": {"op": "OutputOp"}})
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        {"op": "DataOp", "data": ["x"]},
+        {
+            "op": "MessageOp",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+        {
+            "op": "LLMChatOp",
+            "messages": [
+                {"role": "system", "content": "be terse"},
+                {"role": "user", "content": "Rows"},
+            ],
+            "config": {"model": "m"},
+        },
+        {
+            "op": "EmbeddingOp",
+            "input": "Rows",
+            "config": {"model": "BAAI/bge-small-en-v1.5"},
+        },
+        {
+            "op": "FormatOp",
+            "template": "{ref0}",
+            "format_kwargs": {"ref0": "Rows"},
+        },
+        {"op": "ParseOp", "format": "json"},
+        {
+            "op": "LambdaOp",
+            "mode": "list",
+            "fn_name": "keep",
+            "code": "def keep(c):\n    return c[0]\n",
+        },
+        {
+            "op": "JoinOp",
+            "inputs": ["Rows"],
+            "by": "k",
+            "attach": {},
+        },
+    ],
+    ids=[
+        "data",
+        "message",
+        "chat",
+        "embedding",
+        "format",
+        "parse",
+        "lambda",
+        "join",
+    ],
+)
+def test_a_library_template_takes_every_document_op_kind(template: dict) -> None:
+    # Main accepts any supported op type in a library, in the document's syntax.
+    entries = read_library({"T": template})
+    entry = entries["T"].render("T", "T_r1", ["Rows"])
+    assert entry.id == "T_r1"
+    assert entry.inputs == ["Rows"]
 
 
 def test_rows_one_checks_its_bound() -> None:

@@ -35,7 +35,7 @@ from lumilake_server.dynamic.blocks import (
     PROPOSER_NODE_ID,
     fused_round_graph,
 )
-from lumilake_server.dynamic.library import LibraryEntry, _read_template
+from lumilake_server.dynamic.library import LibraryEntry, read_library
 from lumilake_server.ops.data_ops import DataRetrievalOp
 from lumilake_server.ops.entries import (
     SUPPORTED_OPS,
@@ -240,30 +240,18 @@ def validate_library(
     """Read the reference library once at submit, refusing a bad template."""
     if not library:
         return {}
-    templates: dict[str, LibraryEntry] = {}
-    for ref, template in library.items():
-        if not isinstance(template, dict):
-            raise DriverProtocolError(f"library entry {ref!r} must be a mapping")
-        try:
-            templates[ref] = _read_template(template)
-        except ValueError as exc:
-            raise DriverProtocolError(f"library entry {ref!r}: {exc}") from None
-    return templates
+    try:
+        return read_library(library)
+    except ValueError as exc:
+        raise DriverProtocolError(str(exc)) from None
 
 
 def resolve_subgraph(
     subgraph: Sequence[PlanOp],
     library: dict[str, LibraryEntry] | None,
-) -> list[OpEntry | RouterOp]:
-    """Render a round's plan ops into concrete typed entries.
-
-    A concrete entry passes through. A library reference is rendered from its
-    template: the template body with the reference's ``id`` and ``inputs``
-    applied, then validated once into the op-entry union. The planner may not
-    override the template's other config, which the reference model already
-    refuses as an unknown key.
-    """
-    resolved: list[OpEntry | RouterOp] = []
+) -> list[DocumentOp]:
+    """Render a round's plan ops: a concrete document, or a library template."""
+    resolved: list[DocumentOp] = []
     for op in subgraph:
         if not isinstance(op, LibraryRef):
             resolved.append(op)
@@ -816,7 +804,8 @@ def system_message(
                 '"inputs": [<node ids>]} — key "ref", never "op"; the '
                 "template fills in the rest."
             )
-            if template.param_bindings:
+            bindings = getattr(template.template, "param_bindings", None)
+            if bindings:
                 lines.append(
                     "    Its inputs wire its declared param slots in order; "
                     "the template config is otherwise immutable."
