@@ -336,9 +336,19 @@ def test_an_image_chain_with_a_mode_keeps_its_op_type(
 
 
 def test_referenced_op_path_agent_uses_table() -> None:
-    assert items_path(N8N_AGENT_NODE, None) == "items.table"
-    assert items_path(N8N_POSTGRES_NODE, "symbol") == "items.table.symbol"
-    assert items_path(N8N_S3_NODE, None) == "items.content"
+    agent = read_node(
+        {
+            "name": "A",
+            "type": N8N_AGENT_NODE,
+            "parameters": {"text": "f"},
+            "notes": '{"schema-scope": "s"}',
+        }
+    )
+    sql = read_node({"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}})
+    s3 = read_node({"name": "S3", "type": N8N_S3_NODE, "parameters": {}})
+    assert items_path(agent, None) == "items.table"
+    assert items_path(sql, "symbol") == "items.table.symbol"
+    assert items_path(s3, None) == "items.content"
     assert items_path(None, None) == "items.output"
 
 

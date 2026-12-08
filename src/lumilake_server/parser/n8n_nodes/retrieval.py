@@ -142,8 +142,8 @@ def _build_sql_template_and_params(
     input_names_by_op_id = {
         op_id: name for name, op_id in op_ids.items() if name in inputs
     }
-    op_type_by_id = {
-        op_id: node_map[name].type for name, op_id in op_ids.items() if name in node_map
+    node_by_op_id = {
+        op_id: node_map[name] for name, op_id in op_ids.items() if name in node_map
     }
 
     def add_param(label: str, payload: dict[str, Any]) -> None:
@@ -180,7 +180,7 @@ def _build_sql_template_and_params(
             else:
                 read = NodeRead(
                     node=resolved_val,
-                    path=references.items_path(op_type_by_id.get(resolved_val), None),
+                    path=references.items_path(node_by_op_id.get(resolved_val), None),
                 )
                 add_param(clause_label, read.model_dump())
             where_clauses.append(
@@ -212,7 +212,7 @@ def _build_sql_template_and_params(
         else:
             read = NodeRead(
                 node=limit,
-                path=references.items_path(op_type_by_id.get(limit), None),
+                path=references.items_path(node_by_op_id.get(limit), None),
             )
             add_param("limit", read.model_dump())
         query += " LIMIT {limit}"
@@ -505,8 +505,8 @@ def _parse_s3_folder_key(
             )
             continue
 
-        node_type = node_map[ref_name].type if ref_name in node_map else None
-        read = NodeRead(node=node_id, path=references.items_path(node_type, ref_path))
+        node = node_map.get(ref_name)
+        read = NodeRead(node=node_id, path=references.items_path(node, ref_path))
         key_params.append({"label": label, **read.model_dump()})
         dependencies.append(node_id)
 

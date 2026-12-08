@@ -191,8 +191,8 @@ def build_execute_query_template_and_params(
     input_names_by_op_id = {
         op_id: name for name, op_id in op_ids.items() if name in inputs
     }
-    op_type_by_id = {
-        op_id: node_map[name].type for name, op_id in op_ids.items() if name in node_map
+    node_by_op_id = {
+        op_id: node_map[name] for name, op_id in op_ids.items() if name in node_map
     }
 
     def add_param(label: str, payload: dict[str, Any]) -> None:
@@ -222,7 +222,7 @@ def build_execute_query_template_and_params(
             else:
                 read = NodeRead(
                     node=resolved,
-                    path=references.items_path(op_type_by_id.get(resolved), None),
+                    path=references.items_path(node_by_op_id.get(resolved), None),
                 )
                 add_param(label, read.model_dump())
                 dependencies.append(resolved)
