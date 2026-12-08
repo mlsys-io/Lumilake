@@ -241,9 +241,7 @@ def make_agent(
         for dep in references.main_incoming(node_name, ctx.incoming, ctx.node_map)
         if dep in ctx.op_ids
     ]
-    dep_inputs = [
-        param["node"] for param in agent_params if isinstance(param.get("node"), str)
-    ]
+    dep_inputs = [param.node for param in agent_params if param.node is not None]
 
     data_spec: dict[str, Any] = {
         "type": "lumid",

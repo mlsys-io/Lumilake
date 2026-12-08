@@ -5,7 +5,7 @@ code in its own module.
 import re
 from typing import Any
 
-from lumilake_server.data_specs import NodeRead
+from lumilake_server.data_specs import NodeRead, RetrievalParam
 
 from ..n8n_models import N8nNode
 from . import references
@@ -183,9 +183,9 @@ def build_execute_query_template_and_params(
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
     node_map: dict[str, N8nNode],
-) -> tuple[str, list[dict[str, Any]], list[str]]:
+) -> tuple[str, list[RetrievalParam], list[str]]:
     template = strip_expr(query).strip()
-    params: list[dict[str, Any]] = []
+    params: list[RetrievalParam] = []
     seen_labels: set[str] = set()
     dependencies: list[str] = []
     input_names_by_op_id = {
@@ -199,7 +199,7 @@ def build_execute_query_template_and_params(
         if label in seen_labels:
             return
         seen_labels.add(label)
-        params.append({"label": label, **payload})
+        params.append(RetrievalParam.model_validate({"label": label, **payload}))
 
     def replacement(match: re.Match[str]) -> str:
         expr = match.group(1).strip()

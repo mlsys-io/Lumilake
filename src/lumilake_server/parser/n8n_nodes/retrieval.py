@@ -5,7 +5,7 @@ plus the three retrieval translators.
 import re
 from typing import Any
 
-from lumilake_server.data_specs import NodeRead
+from lumilake_server.data_specs import NodeRead, RetrievalParam
 from lumilake_server.ops.entries import OpEntry, RetrievalOpEntry
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
@@ -130,14 +130,14 @@ def _build_sql_template_and_params(
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
     node_map: NodeMap,
-) -> tuple[str, list[dict[str, Any]]]:
+) -> tuple[str, list[RetrievalParam]]:
     select_cols = (
         ", ".join(shared.quote_column_ref(col) for col in locked_columns)
         if locked_columns
         else "*"
     )
     query = f"SELECT {select_cols} FROM {shared.quote_table_ref(table)}"
-    query_params: list[dict[str, Any]] = []
+    query_params: list[RetrievalParam] = []
     seen_labels: set[str] = set()
     input_names_by_op_id = {
         op_id: name for name, op_id in op_ids.items() if name in inputs
@@ -150,7 +150,7 @@ def _build_sql_template_and_params(
         if label in seen_labels:
             return
         seen_labels.add(label)
-        query_params.append({"label": label, **payload})
+        query_params.append(RetrievalParam.model_validate({"label": label, **payload}))
 
     where_clauses: list[str] = []
     for raw_filter in filters:
@@ -224,7 +224,7 @@ def _build_sql_template_and_params(
 
 def _sql_data_spec(
     template: str,
-    params: list[dict[str, Any]],
+    params: list[RetrievalParam],
     notes: RetrievalNotes,
     node_name: str,
     table: str | None = None,
@@ -240,8 +240,7 @@ def _sql_data_spec(
         raw["table"] = table
     if notes.rows is not None:
         raw["rows"] = notes.rows
-    where = f"n8n postgres node '{node_name}' data_spec"
-    return RetrievalSpec.load(raw, where)
+    return RetrievalSpec.load(raw, f"n8n postgres node '{node_name}' data_spec")
 
 
 def make_postgres(
@@ -271,11 +270,7 @@ def make_postgres(
                 node_map=ctx.node_map,
             )
         )
-        dep_inputs = [
-            param["node"]
-            for param in sql_params
-            if isinstance(param, dict) and isinstance(param.get("node"), str)
-        ]
+        dep_inputs = [param.node for param in sql_params if param.node is not None]
         query_op = RetrievalOpEntry(
             id=_make_id(ctx.scope, "retrieval", node_name),
             op="DataRetrievalOp",
@@ -316,11 +311,7 @@ def make_postgres(
         node_map=ctx.node_map,
     )
 
-    dep_inputs = [
-        param["node"]
-        for param in sql_params
-        if isinstance(param, dict) and isinstance(param.get("node"), str)
-    ]
+    dep_inputs = [param.node for param in sql_params if param.node is not None]
     op = RetrievalOpEntry(
         id=_make_id(ctx.scope, "retrieval", node_name),
         op="DataRetrievalOp",
