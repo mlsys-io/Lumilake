@@ -2685,6 +2685,7 @@ class FlowmeshRuntimeManager:
             alias=_generated_steps(plan),
             content_nodes=set(plan.content),
             served=_served_for_level(plan, written, graph),
+            held=plan.held,
         )
         self.logger.info(
             "Record reuse ran %d node(s) of job %s before planning: %s",
@@ -2881,6 +2882,7 @@ class FlowmeshRuntimeManager:
             results=results,
             served=writer_records(plan, content),
             content_nodes=set(content),
+            held=plan.held,
         )
         self.logger.info(
             "Record reuse ran %d step(s) of job %s before planning: %s",
