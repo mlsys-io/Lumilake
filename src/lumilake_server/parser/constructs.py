@@ -19,9 +19,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from lumilake_server.ops.classification_ops import (
-    ClassificationConfig,
-)
+from lumilake_server.ops.classification_ops import ClassificationConfig
 from lumilake_server.ops.data_ops import MessagePayload
 from lumilake_server.ops.entries import (
     CompletionOpEntry,
@@ -168,11 +166,7 @@ class ClassificationDocConfig(ClassificationConfig):
 
 
 class ClassificationDoc(OpEntry):
-    """A classification of a ``query`` reference and candidates.
-
-    ``candidates`` is a reference or a literal list; a literal list is queued as
-    its own ``DataOp`` when the document is lowered.
-    """
+    """A classification of a ``query`` reference and its candidates."""
 
     model_config = _OPEN_YAML
 
