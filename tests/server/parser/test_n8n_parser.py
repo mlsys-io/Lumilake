@@ -7,7 +7,13 @@ from pydantic import TypeAdapter
 from lumilake import envs
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, LLMChatOp, OutputOp
-from lumilake_server.ops.entries import ChatOpEntry, RetrievalOpEntry
+from lumilake_server.ops.entries import (
+    ChatOpEntry,
+    FormatOpEntry,
+    MessageOpEntry,
+    OpEntry,
+    RetrievalOpEntry,
+)
 from lumilake_server.parser import parse_n8n_payload
 from lumilake_server.parser.n8n_models import (
     Connection,
@@ -702,8 +708,8 @@ def test_prompt_content_escapes_literal_braces_with_ref() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == 'Return JSON like {"population": 5} for op_sql'
 
 
@@ -751,8 +757,8 @@ def test_prompt_content_image_ref_escapes_literal_braces() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == 'Draw {"kind": "chart"} from op_render'
 
 
@@ -769,8 +775,8 @@ def test_prompt_content_image_ref_escapes_literal_df() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == "Draw {df} from op_render"
 
 
@@ -786,8 +792,8 @@ def test_prompt_content_literal_df_escaped_with_ref() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == "Use the literal token {df}; context: op_sql"
 
 
@@ -841,10 +847,10 @@ def test_prompt_content_field_ref_records_runtime_path() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    assert fmt_op["format_kwargs"] == {"ref0": "op_pd"}
-    assert fmt_op["format_paths"] == {"ref0": "items.output.question"}
-    assert fmt_op["template"] == "Q: {ref0}"
+    assert isinstance(fmt_op, FormatOpEntry)
+    assert fmt_op.format_kwargs == {"ref0": "op_pd"}
+    assert fmt_op.format_paths == {"ref0": "items.output.question"}
+    assert fmt_op.template == "Q: {ref0}"
 
 
 def test_prompt_content_item_output_field_ref_records_runtime_path() -> None:
@@ -859,9 +865,10 @@ def test_prompt_content_item_output_field_ref_records_runtime_path() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["format_kwargs"] == {"ref0": "op_cp"}
-    assert fmt_op["format_paths"] == {"ref0": "items.output.population"}
-    assert fmt_op["template"] == "Q: {ref0}"
+    assert isinstance(fmt_op, FormatOpEntry)
+    assert fmt_op.format_kwargs == {"ref0": "op_cp"}
+    assert fmt_op.format_paths == {"ref0": "items.output.population"}
+    assert fmt_op.template == "Q: {ref0}"
 
 
 def test_prompt_content_whole_item_ref_has_no_path() -> None:
@@ -875,8 +882,9 @@ def test_prompt_content_whole_item_ref_has_no_path() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["format_kwargs"] == {"ref0": "op_pd"}
-    assert fmt_op.get("format_paths") in (None, {})
+    assert isinstance(fmt_op, FormatOpEntry)
+    assert fmt_op.format_kwargs == {"ref0": "op_pd"}
+    assert fmt_op.format_paths == {}
 
 
 def _chain_context(
@@ -911,18 +919,18 @@ def _aggregate_chain_node(text: str) -> N8nNode:
     )
 
 
-def _aggregate_message_content(ops: list[dict]) -> str:
+def _aggregate_message_content(ops: list[OpEntry]) -> str:
     """The user message content of the aggregate chain's MessageOp."""
     for op in ops:
-        if op.get("_op") == "MessageOp":
-            for msg in op.get("messages") or []:
-                if msg.get("role") == "user":
-                    return msg["content"]
+        if isinstance(op, MessageOpEntry):
+            for msg in op.messages:
+                if msg.role == "user":
+                    return msg.content
     raise AssertionError("no user MessageOp found")
 
 
 def _render_aggregate_format_ops(
-    ops: list[dict],
+    ops: list[OpEntry],
     df_value: str,
     ref_values: dict[str, str] | None = None,
 ) -> list[str]:
@@ -930,13 +938,12 @@ def _render_aggregate_format_ops(
     the aggregate {df} column and any ref columns supplied."""
     rendered = []
     for op in ops:
-        if op.get("_op") != "FormatOp":
+        if not isinstance(op, FormatOpEntry):
             continue
-        kwargs = dict(op.get("format_kwargs") or {})
-        kwargs["df"] = df_value
+        kwargs = {**op.format_kwargs, "df": df_value}
         for key, value in (ref_values or {}).items():
             kwargs[key] = value
-        rendered.append(op["template"].format(**kwargs))
+        rendered.append(op.template.format(**kwargs))
     return rendered
 
 

@@ -6,8 +6,20 @@ import re
 from typing import Any
 
 from lumilake_server import paths
-from lumilake_server.common import retrieval_items_path
+from lumilake_server.common import GenerationConfig, retrieval_items_path
 from lumilake_server.data_specs import NodeColumn, NodeRead, build_column_table
+from lumilake_server.ops.data_ops import MessagePayload
+from lumilake_server.ops.entries import (
+    ChatOpEntry,
+    DataOpEntry,
+    FormatOpEntry,
+    ImageGenOpEntry,
+    MessageOpEntry,
+    OpEntry,
+    RetrievalOpEntry,
+    VisionOpEntry,
+)
+from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 from ..common import make_id as _make_id
 from ..n8n_models import (
@@ -19,7 +31,7 @@ from ..n8n_models import (
 )
 from . import references, shared
 from .constants import TABLE_BLOCK_PATTERN
-from .entries import ChainPlan, Incoming, NodeDict, NodeMap, OpContext
+from .entries import ChainPlan, Incoming, NodeMap, OpContext
 
 
 def chain_plan(node: N8nChainNode, ctx: OpContext, node_name: str) -> ChainPlan:
@@ -49,11 +61,11 @@ def chain_plan(node: N8nChainNode, ctx: OpContext, node_name: str) -> ChainPlan:
     )
 
 
-def build_text_generation(plan: ChainPlan) -> tuple[list[NodeDict], str]:
+def build_text_generation(plan: ChainPlan) -> tuple[list[OpEntry], str]:
     return _build_chat_chain(plan, plan.prompt_text, None)
 
 
-def build_aggregate(plan: ChainPlan) -> tuple[list[NodeDict], str]:
+def build_aggregate(plan: ChainPlan) -> tuple[list[OpEntry], str]:
     ctx = plan.ctx
     prompt_text, aggregate_table = _build_aggregate_prompt_content(
         plan.prompt_text, ctx.op_ids, plan.upstream_main, ctx.node_map
@@ -61,7 +73,7 @@ def build_aggregate(plan: ChainPlan) -> tuple[list[NodeDict], str]:
     return _build_chat_chain(plan, prompt_text, aggregate_table)
 
 
-def build_rowwise(plan: ChainPlan) -> tuple[list[NodeDict], str]:
+def build_rowwise(plan: ChainPlan) -> tuple[list[OpEntry], str]:
     ctx = plan.ctx
     msg_content = _build_rowwise_prompt_content(plan.prompt_text)
     rowwise_columns = _extract_rowwise_columns(
@@ -71,23 +83,23 @@ def build_rowwise(plan: ChainPlan) -> tuple[list[NodeDict], str]:
         ctx.scope, plan.node_name, plan.system_messages, msg_content
     )
     llm_op = _build_llm_chat_op(
-        scope=ctx.scope,
-        node_name=plan.node_name,
-        msg_op_id=msg_op["_id"],
-        model_config=plan.model_config,
-        return_history=plan.return_history,
+        ctx.scope,
+        plan.node_name,
+        msg_op.id,
+        plan.model_config,
+        plan.return_history,
         rowwise_template=msg_content,
         rowwise_columns=rowwise_columns,
         system_messages=plan.system_messages,
     )
-    return [msg_op, llm_op], llm_op["_id"]
+    return [msg_op, llm_op], llm_op.id
 
 
-def build_image_generation(plan: ChainPlan) -> tuple[list[NodeDict], str]:
+def build_image_generation(plan: ChainPlan) -> tuple[list[OpEntry], str]:
     ctx = plan.ctx
     prompt_text = plan.prompt_text
     if plan.system_messages:
-        prompt_text = "\n\n".join(plan.system_messages) + "\n\n" + (prompt_text or "")
+        prompt_text = "\n\n".join(plan.system_messages) + "\n\n" + prompt_text
     msg_content, extra_ops = _build_prompt_content(
         prompt_text,
         plan.node_name,
@@ -101,7 +113,7 @@ def build_image_generation(plan: ChainPlan) -> tuple[list[NodeDict], str]:
     if content_op_id is None:
         data_op = _build_data_op(ctx.scope, plan.node_name, msg_content)
         ops.append(data_op)
-        content_op_id = data_op["_id"]
+        content_op_id = data_op.id
 
     img_config = plan.model_config
     if plan.notes.model is not None:
@@ -111,10 +123,10 @@ def build_image_generation(plan: ChainPlan) -> tuple[list[NodeDict], str]:
         ctx.scope, plan.node_name, content_op_id, img_config
     )
     ops.append(llm_op)
-    return ops, llm_op["_id"]
+    return ops, llm_op.id
 
 
-def build_image_understanding(plan: ChainPlan) -> tuple[list[NodeDict], str]:
+def build_image_understanding(plan: ChainPlan) -> tuple[list[OpEntry], str]:
     ctx = plan.ctx
     image_ref = plan.notes.image_input
     if not image_ref:
@@ -124,14 +136,14 @@ def build_image_understanding(plan: ChainPlan) -> tuple[list[NodeDict], str]:
     )
     image_source, _ = _resolve_image_source(image_ref, ctx.op_ids, plan.node_name)
     image_path = plan.notes.image_path
-    if not isinstance(image_path, str) or not image_path:
+    if not image_path:
         image_path = "images"
     rowwise_columns = _extract_rowwise_columns(
         plan.prompt_text, ctx.node_map, ctx.op_ids, ctx.inputs
     )
     if rowwise_columns:
         msg_content = _build_rowwise_prompt_content(plan.prompt_text)
-        extra_ops: list[dict[str, Any]] = []
+        extra_ops: list[OpEntry] = []
         rowwise_template = msg_content
     else:
         msg_content, extra_ops = _build_prompt_content(
@@ -150,24 +162,24 @@ def build_image_understanding(plan: ChainPlan) -> tuple[list[NodeDict], str]:
     llm_op = _build_llm_vision_op(
         ctx.scope,
         plan.node_name,
-        msg_op["_id"],
+        msg_op.id,
         vision_config,
         image_source,
-        str(image_path),
+        image_path,
         plan.return_history,
         rowwise_template=rowwise_template,
-        rowwise_columns=rowwise_columns if rowwise_columns else None,
+        rowwise_columns=rowwise_columns or None,
         system_messages=plan.system_messages or None,
     )
     ops.append(llm_op)
-    return ops, llm_op["_id"]
+    return ops, llm_op.id
 
 
 def _build_chat_chain(
     plan: ChainPlan,
     prompt_text: str,
     aggregate_table: list[dict[str, Any]] | None,
-) -> tuple[list[NodeDict], str]:
+) -> tuple[list[OpEntry], str]:
     ctx = plan.ctx
     msg_content, extra_ops = _build_prompt_content(
         prompt_text,
@@ -185,30 +197,28 @@ def _build_chat_chain(
     llm_op = _build_llm_chat_op(
         ctx.scope,
         plan.node_name,
-        msg_op["_id"],
+        msg_op.id,
         plan.model_config,
         plan.return_history,
         structural_outputs=plan.notes.structural_outputs,
         aggregate_table=aggregate_table,
     )
     ops.append(llm_op)
-    return ops, llm_op["_id"]
+    return ops, llm_op.id
 
 
 def make_agent(
     node: N8nAgentNode, ctx: OpContext, node_name: str
-) -> tuple[list[NodeDict], str]:
+) -> tuple[list[OpEntry], str]:
     params = node.parameters
     text = params.text
-    if not isinstance(text, str) or not text.strip():
+    if text is None or not text.strip():
         raise ValueError(
             f"n8n agent node '{node_name}' missing parameters.text (the"
             " natural-language retrieval task)."
         )
     options = params.options if params.options is not None else AgentOptions()
     notes = node.notes
-    schema_scope = notes.schema_scope
-    output_format = notes.output_format
     max_steps = notes.max_steps or options.max_iterations
 
     verify_raw = notes.verify
@@ -217,10 +227,8 @@ def make_agent(
         verify = None
     elif isinstance(verify_raw, bool):
         verify = verify_raw
-    elif isinstance(verify_raw, str):
-        verify = verify_raw.strip().lower() in {"1", "true", "yes"}
     else:
-        raise ValueError(f"n8n agent node '{node_name}' notes 'verify' must be a bool.")
+        verify = verify_raw.strip().lower() in {"1", "true", "yes"}
 
     description, agent_params, extra_deps = (
         shared.build_execute_query_template_and_params(
@@ -234,16 +242,14 @@ def make_agent(
         if dep in ctx.op_ids
     ]
     dep_inputs = [
-        param["node"]
-        for param in agent_params
-        if isinstance(param, dict) and isinstance(param.get("node"), str)
+        param["node"] for param in agent_params if isinstance(param.get("node"), str)
     ]
 
     data_spec: dict[str, Any] = {
         "type": "lumid",
         "mode": "agent",
-        "schema_scope": schema_scope,
-        "output_format": output_format,
+        "schema_scope": notes.schema_scope,
+        "output_format": notes.output_format,
         "verify": bool(verify) if verify is not None else False,
         "description": description,
         "params": agent_params,
@@ -251,14 +257,13 @@ def make_agent(
     if max_steps is not None:
         data_spec["max_steps"] = max_steps
 
-    op: dict[str, Any] = {
-        "_id": _make_id(ctx.scope, "retrieval", node_name),
-        "_op": "DataRetrievalOp",
-        "_max_iter": None,
-        "_inputs": list(dict.fromkeys(extra_deps + dep_inputs + main_inputs)),
-        "data_spec": data_spec,
-    }
-    return [op], op["_id"]
+    entry = RetrievalOpEntry(
+        id=_make_id(ctx.scope, "retrieval", node_name),
+        op="DataRetrievalOp",
+        inputs=list(dict.fromkeys(extra_deps + dep_inputs + main_inputs)),
+        data_spec=RetrievalSpec.load(data_spec, f"n8n agent node '{node_name}'"),
+    )
+    return [entry], entry.id
 
 
 def chain_dependencies(node: N8nChainNode, ctx: OpContext) -> list[str]:
@@ -298,7 +303,7 @@ def chain_dependencies(node: N8nChainNode, ctx: OpContext) -> list[str]:
     deps.extend(shared.extract_ref_names(image_ref))
     if isinstance(image_ref, str) and "$(" not in image_ref:
         deps.append(image_ref)
-    return [dep for dep in deps if isinstance(dep, str)]
+    return [dep for dep in deps if dep]
 
 
 def agent_dependencies(node: N8nAgentNode, ctx: OpContext) -> list[str]:
@@ -307,7 +312,7 @@ def agent_dependencies(node: N8nAgentNode, ctx: OpContext) -> list[str]:
     for edge in ctx.incoming.get(node_name, []):
         if edge.type == "main" and edge.node:
             deps.append(edge.node)
-    return [dep for dep in deps if isinstance(dep, str)]
+    return [dep for dep in deps if dep]
 
 
 _ESCAPE_BRACES_PATTERN = re.compile(rf"({shared.REF_PATTERN.pattern})|([{{}}])")
@@ -333,8 +338,8 @@ def _build_prompt_content(
     scope: str,
     escape: bool = True,
     already_escaped: bool = False,
-) -> tuple[str, list[dict[str, Any]]]:
-    stripped = shared.strip_expr(prompt_text or "")
+) -> tuple[str, list[OpEntry]]:
+    stripped = shared.strip_expr(prompt_text)
     if not stripped and upstream_main and upstream_main in op_ids:
         return op_ids[upstream_main], []
 
@@ -357,7 +362,7 @@ def _build_prompt_content(
         fmt_op = _build_format_op(
             scope, node_name, template, format_kwargs, format_paths
         )
-        return fmt_op["_id"], [fmt_op]
+        return fmt_op.id, [fmt_op]
 
     if already_escaped or not escape:
         return stripped, []
@@ -366,20 +371,16 @@ def _build_prompt_content(
 
 def _build_message_op(
     scope: str, node_name: str, system_messages: list[str], user_content: str
-) -> dict[str, Any]:
-    messages = []
-    for msg in system_messages:
-        messages.append({"role": "system", "content": msg})
-    messages.append({"role": "user", "content": user_content})
-
-    inputs = [msg["content"] for msg in messages if shared.is_op_id(msg["content"])]
-    return {
-        "_id": _make_id(scope, "message", node_name),
-        "_op": "MessageOp",
-        "_max_iter": None,
-        "_inputs": inputs,
-        "messages": messages,
-    }
+) -> MessageOpEntry:
+    messages = [MessagePayload(role="system", content=msg) for msg in system_messages]
+    messages.append(MessagePayload(role="user", content=user_content))
+    inputs = [msg.content for msg in messages if shared.is_op_id(msg.content)]
+    return MessageOpEntry(
+        id=_make_id(scope, "message", node_name),
+        op="MessageOp",
+        inputs=inputs,
+        messages=messages,
+    )
 
 
 def _build_format_op(
@@ -387,44 +388,43 @@ def _build_format_op(
     node_name: str,
     template: str,
     format_kwargs: dict[str, str],
-    format_paths: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    op: dict[str, Any] = {
-        "_id": _make_id(scope, "format", node_name),
-        "_op": "FormatOp",
-        "_max_iter": None,
-        "_inputs": list(format_kwargs.values()),
-        "template": template,
-        "format_args": [],
-        "format_kwargs": format_kwargs,
-    }
-    if format_paths:
-        op["format_paths"] = format_paths
-    return op
+    format_paths: dict[str, str],
+) -> FormatOpEntry:
+    return FormatOpEntry(
+        id=_make_id(scope, "format", node_name),
+        op="FormatOp",
+        inputs=list(format_kwargs.values()),
+        template=template,
+        format_args=[],
+        format_kwargs=format_kwargs,
+        format_paths=format_paths,
+    )
 
 
-def _build_data_op(scope: str, node_name: str, content: str) -> dict[str, Any]:
-    return {
-        "_id": _make_id(scope, "data", node_name),
-        "_op": "DataOp",
-        "_max_iter": None,
-        "_inputs": [],
-        "data": [content],
-    }
+def _generation_config(model_config: ModelConfig) -> GenerationConfig:
+    """A model node's sampling settings as the op's generation config."""
+    return GenerationConfig(**model_config.to_dict())
+
+
+def _build_data_op(scope: str, node_name: str, content: str) -> DataOpEntry:
+    return DataOpEntry(
+        id=_make_id(scope, "data", node_name),
+        op="DataOp",
+        inputs=[],
+        data=[content],
+    )
 
 
 def build_image_generation_op(
     scope: str, node_name: str, content_op_id: str, model_config: ModelConfig
-) -> dict[str, Any]:
-    return {
-        "_id": _make_id(scope, "imagegen", node_name),
-        "_op": "ImageGenerationOp",
-        "_max_iter": None,
-        "_inputs": [content_op_id],
-        "content": content_op_id,
-        "config": model_config.to_dict(),
-        "cacheable": False,
-    }
+) -> ImageGenOpEntry:
+    return ImageGenOpEntry(
+        id=_make_id(scope, "imagegen", node_name),
+        op="ImageGenerationOp",
+        inputs=[content_op_id],
+        content=content_op_id,
+        config=_generation_config(model_config),
+    )
 
 
 def _build_llm_chat_op(
@@ -433,12 +433,12 @@ def _build_llm_chat_op(
     msg_op_id: str,
     model_config: ModelConfig,
     return_history: bool = False,
-    structural_outputs: Any = None,
+    structural_outputs: list[dict[str, Any]] | None = None,
     aggregate_table: list[dict[str, Any]] | None = None,
     rowwise_template: str | None = None,
     rowwise_columns: list[dict[str, Any]] | None = None,
     system_messages: list[str] | None = None,
-) -> dict[str, Any]:
+) -> ChatOpEntry:
     aggregate_columns = build_column_table(aggregate_table, "aggregate_table")
     rowwise_specs = build_column_table(rowwise_columns, "rowwise_columns")
     llm_inputs = list(
@@ -455,37 +455,19 @@ def _build_llm_chat_op(
         )
     )
 
-    op: dict[str, Any] = {
-        "_id": _make_id(scope, "llm", node_name),
-        "_op": "LLMChatOp",
-        "_max_iter": None,
-        "_inputs": llm_inputs,
-        "messages": msg_op_id,
-        "config": model_config.to_dict(),
-        "return_history": return_history,
-        "cacheable": False,
-    }
-    if structural_outputs is not None:
-        if not isinstance(structural_outputs, list) or not all(
-            isinstance(item, dict) for item in structural_outputs
-        ):
-            raise ValueError(
-                f"Chain node '{node_name}' structural-outputs must be a list of objects"
-            )
-        op["structural_outputs"] = structural_outputs
-    if aggregate_columns is not None:
-        op["aggregate_table"] = [
-            column.model_dump(exclude_none=True) for column in aggregate_columns
-        ]
-    if rowwise_template is not None:
-        op["rowwise_template"] = rowwise_template
-    if rowwise_specs is not None:
-        op["rowwise_columns"] = [
-            column.model_dump(exclude_none=True) for column in rowwise_specs
-        ]
-    if system_messages is not None:
-        op["system_messages"] = system_messages
-    return op
+    return ChatOpEntry(
+        id=_make_id(scope, "llm", node_name),
+        op="LLMChatOp",
+        inputs=llm_inputs,
+        messages=msg_op_id,
+        config=_generation_config(model_config),
+        return_history=return_history,
+        structural_outputs=structural_outputs,
+        aggregate_table=aggregate_columns,
+        rowwise_template=rowwise_template,
+        rowwise_columns=rowwise_specs,
+        system_messages=system_messages,
+    )
 
 
 def _build_llm_vision_op(
@@ -499,57 +481,46 @@ def _build_llm_vision_op(
     rowwise_template: str | None = None,
     rowwise_columns: list[dict[str, Any]] | None = None,
     system_messages: list[str] | None = None,
-) -> dict[str, Any]:
-    op: dict[str, Any] = {
-        "_id": _make_id(scope, "llmvision", node_name),
-        "_op": "LLMVisionOp",
-        "_max_iter": None,
-        "_inputs": [msg_op_id],
-        "messages": msg_op_id,
-        "config": model_config.to_dict(),
-        "return_history": return_history,
-        "cacheable": False,
-        "image_source": image_source,
-        "image_path": image_path,
-    }
-    if rowwise_template is not None:
-        op["rowwise_template"] = rowwise_template
-    vision_columns = build_column_table(rowwise_columns, "rowwise_columns")
-    if vision_columns is not None:
-        op["rowwise_columns"] = [
-            column.model_dump(exclude_none=True) for column in vision_columns
-        ]
-    if system_messages is not None:
-        op["system_messages"] = system_messages
-    return op
+) -> VisionOpEntry:
+    return VisionOpEntry(
+        id=_make_id(scope, "llmvision", node_name),
+        op="LLMVisionOp",
+        inputs=[msg_op_id],
+        messages=msg_op_id,
+        config=_generation_config(model_config),
+        return_history=return_history,
+        image_source=image_source,
+        image_path=image_path,
+        rowwise_template=rowwise_template,
+        rowwise_columns=build_column_table(rowwise_columns, "rowwise_columns"),
+        system_messages=system_messages,
+    )
 
 
 def _resolve_image_source(
-    value: Any, op_ids: dict[str, str], node_name: str
+    value: str, op_ids: dict[str, str], node_name: str
 ) -> tuple[str, str]:
-    if isinstance(value, str):
-        refs = shared.extract_refs(value)
-        if refs:
-            _, name = refs[0]
-            if name in op_ids:
-                return op_ids[name], name
-            raise ValueError(
-                f"Chain node '{node_name}' image-input references unknown node '{name}'"
-            )
-        if value in op_ids:
-            return op_ids[value], value
+    refs = shared.extract_refs(value)
+    if refs:
+        _, name = refs[0]
+        if name in op_ids:
+            return op_ids[name], name
+        raise ValueError(
+            f"Chain node '{node_name}' image-input references unknown node '{name}'"
+        )
+    if value in op_ids:
+        return op_ids[value], value
     raise ValueError(f"Chain node '{node_name}' image-input must reference a node name")
 
 
 def _build_rowwise_prompt_content(prompt_text: str) -> str:
-    stripped = shared.strip_expr(prompt_text or "")
+    stripped = shared.strip_expr(prompt_text)
     refs = _extract_rowwise_ref_bindings(stripped)
     template = _escape_literal_braces(stripped)
     for node_name, path, label in refs:
         escaped_name = re.escape(node_name)
         full_pattern = None
         if path:
-            # Keep original formatting as much as possible.
             full_pattern = re.compile(
                 r"\{\{\s*\$\('" + escaped_name + r"'\)\." + re.escape(path) + r"\s*\}\}"
             )
@@ -571,12 +542,12 @@ def _extract_rowwise_columns(
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
 ) -> list[dict[str, Any]]:
-    stripped = shared.strip_expr(prompt_text or "")
+    stripped = shared.strip_expr(prompt_text)
     columns: list[dict[str, Any]] = []
     for node_name, path, label in _extract_rowwise_ref_bindings(stripped):
         if node_name not in op_ids:
             continue
-        if not node_map.get(node_name):
+        if node_name not in node_map:
             continue
         columns.append(
             references.column(node_map, op_ids, inputs, node_name, label, path)
@@ -612,7 +583,7 @@ def _build_aggregate_prompt_content(
     upstream_main: str | None,
     node_map: NodeMap,
 ) -> tuple[str, list[dict[str, Any]]]:
-    stripped = shared.strip_expr(prompt_text or "")
+    stripped = shared.strip_expr(prompt_text)
     table_spec: list[dict[str, Any]] = []
     table_match = TABLE_BLOCK_PATTERN.search(stripped)
     if not table_match:

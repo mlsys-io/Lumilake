@@ -4,6 +4,9 @@ one node, what a node type maps to, and a chain prepared for its builder.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
+
+from lumilake_server.ops.entries import OpEntry
 
 from ..n8n_models import (
     ChainNotes,
@@ -14,7 +17,7 @@ from ..n8n_models import (
     N8nNode,
 )
 
-NodeDict = dict[str, object]
+NodeDict = dict[str, Any]
 Incoming = dict[str, list[Connection]]
 NodeMap = dict[str, N8nNode]
 
@@ -81,4 +84,4 @@ class ChainPlan:
     return_history: bool
 
 
-ChainBuilder = Callable[[ChainPlan], tuple[list[NodeDict], str]]
+ChainBuilder = Callable[[ChainPlan], tuple[list[OpEntry], str]]

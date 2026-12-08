@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from lumilake_server.data_specs import NodeRead
+from lumilake_server.ops.entries import OpEntry, RetrievalOpEntry
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 from ..common import make_id as _make_id
@@ -18,7 +19,7 @@ from ..n8n_models import (
     WhereClause,
 )
 from . import references, shared
-from .entries import NodeDict, NodeMap, OpContext
+from .entries import NodeMap, OpContext
 
 _BINARY_EXTENSIONS = (
     ".png",
@@ -227,7 +228,7 @@ def _sql_data_spec(
     notes: RetrievalNotes,
     node_name: str,
     table: str | None = None,
-) -> dict[str, Any]:
+) -> RetrievalSpec:
     """The n8n postgres node's retrieval spec, with its notes' ``rows`` declaration."""
     raw: dict[str, Any] = {
         "type": "lumid",
@@ -240,12 +241,12 @@ def _sql_data_spec(
     if notes.rows is not None:
         raw["rows"] = notes.rows
     where = f"n8n postgres node '{node_name}' data_spec"
-    return RetrievalSpec.load(raw, where).model_dump(exclude_none=True)
+    return RetrievalSpec.load(raw, where)
 
 
 def make_postgres(
     node: N8nPostgresNode, ctx: OpContext, node_name: str
-) -> tuple[list[NodeDict], str]:
+) -> tuple[list[OpEntry], str]:
     params = node.parameters
     if not params.model_fields_set:
         raise ValueError(
@@ -275,14 +276,13 @@ def make_postgres(
             for param in sql_params
             if isinstance(param, dict) and isinstance(param.get("node"), str)
         ]
-        query_op: dict[str, Any] = {
-            "_id": _make_id(ctx.scope, "retrieval", node_name),
-            "_op": "DataRetrievalOp",
-            "_max_iter": None,
-            "_inputs": list(dict.fromkeys(extra_inputs + dep_inputs + main_inputs)),
-            "data_spec": _sql_data_spec(sql_template, sql_params, notes, node_name),
-        }
-        return [query_op], query_op["_id"]
+        query_op = RetrievalOpEntry(
+            id=_make_id(ctx.scope, "retrieval", node_name),
+            op="DataRetrievalOp",
+            inputs=list(dict.fromkeys(extra_inputs + dep_inputs + main_inputs)),
+            data_spec=_sql_data_spec(sql_template, sql_params, notes, node_name),
+        )
+        return [query_op], query_op.id
 
     schema = _require(params.schema_name, "schema", node_name)
     table = _require(params.table, "table", node_name)
@@ -321,23 +321,22 @@ def make_postgres(
         for param in sql_params
         if isinstance(param, dict) and isinstance(param.get("node"), str)
     ]
-    op: dict[str, Any] = {
-        "_id": _make_id(ctx.scope, "retrieval", node_name),
-        "_op": "DataRetrievalOp",
-        "_max_iter": None,
-        "_inputs": list(
+    op = RetrievalOpEntry(
+        id=_make_id(ctx.scope, "retrieval", node_name),
+        op="DataRetrievalOp",
+        inputs=list(
             dict.fromkeys(extra_inputs + limit_inputs + dep_inputs + main_inputs)
         ),
-        "data_spec": _sql_data_spec(
+        data_spec=_sql_data_spec(
             sql_template, sql_params, notes, node_name, full_table
         ),
-    }
-    return [op], op["_id"]
+    )
+    return [op], op.id
 
 
 def make_s3(
     node: N8nS3Node, ctx: OpContext, node_name: str
-) -> tuple[list[NodeDict], str]:
+) -> tuple[list[OpEntry], str]:
     if node.is_lake_retrieval:
         return make_lake_retrieval(node, ctx, node_name)
     params = node.parameters
@@ -362,27 +361,29 @@ def make_s3(
         op_ids=ctx.op_ids,
         inputs=ctx.inputs,
     )
-    data_spec: dict[str, Any] = {
-        "type": "lumid",
-        "mode": "s3",
-        "template": s3_template,
-        "params": s3_params,
-        "encoding": _encoding_for(s3_template),
-    }
+    data_spec = RetrievalSpec.load(
+        {
+            "type": "lumid",
+            "mode": "s3",
+            "template": s3_template,
+            "params": s3_params,
+            "encoding": _encoding_for(s3_template),
+        },
+        f"n8n s3 node '{node_name}' data_spec",
+    )
     deps = [ctx.op_ids[upstream_main], *param_deps]
-    op: dict[str, Any] = {
-        "_id": _make_id(ctx.scope, "retrieval", node_name),
-        "_op": "DataRetrievalOp",
-        "_max_iter": None,
-        "_inputs": list(dict.fromkeys(deps)),
-        "data_spec": data_spec,
-    }
-    return [op], op["_id"]
+    op = RetrievalOpEntry(
+        id=_make_id(ctx.scope, "retrieval", node_name),
+        op="DataRetrievalOp",
+        inputs=list(dict.fromkeys(deps)),
+        data_spec=data_spec,
+    )
+    return [op], op.id
 
 
 def make_lake_retrieval(
     node: N8nS3Node, ctx: OpContext, node_name: str
-) -> tuple[list[NodeDict], str]:
+) -> tuple[list[OpEntry], str]:
     params = node.parameters
     if params.options is None:
         raise ValueError(
@@ -405,23 +406,25 @@ def make_lake_retrieval(
         op_ids=ctx.op_ids,
         inputs=ctx.inputs,
     )
-    data_spec: dict[str, Any] = {
-        "type": "lumid",
-        "mode": "s3",
-        "template": s3_template,
-        "params": s3_params,
-        "encoding": _encoding_for(s3_template),
-    }
+    data_spec = RetrievalSpec.load(
+        {
+            "type": "lumid",
+            "mode": "s3",
+            "template": s3_template,
+            "params": s3_params,
+            "encoding": _encoding_for(s3_template),
+        },
+        f"n8n s3 node '{node_name}' data_spec",
+    )
     deps = [ctx.op_ids[upstream_main], *param_deps]
 
-    op: dict[str, Any] = {
-        "_id": _make_id(ctx.scope, "retrieval", node_name),
-        "_op": "DataRetrievalOp",
-        "_max_iter": None,
-        "_inputs": list(dict.fromkeys(deps)),
-        "data_spec": data_spec,
-    }
-    return [op], op["_id"]
+    op = RetrievalOpEntry(
+        id=_make_id(ctx.scope, "retrieval", node_name),
+        op="DataRetrievalOp",
+        inputs=list(dict.fromkeys(deps)),
+        data_spec=data_spec,
+    )
+    return [op], op.id
 
 
 def _encoding_for(s3_template: str) -> str:
