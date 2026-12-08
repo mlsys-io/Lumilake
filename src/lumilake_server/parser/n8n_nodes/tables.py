@@ -8,9 +8,11 @@ from ..n8n_models import (
     N8nChainNode,
     N8nChatTriggerNode,
     N8nCodeNode,
+    N8nModelNode,
     N8nNode,
     N8nPostgresNode,
     N8nS3Node,
+    N8nUnknownNode,
 )
 from . import code, llm, retrieval
 from .entries import ChainBuilder, OpContext
@@ -33,14 +35,15 @@ def make_ops(
             return retrieval.make_postgres(node, ctx, node_name)
         case N8nS3Node():
             return retrieval.make_s3(node, ctx, node_name)
-    raise ValueError(f"Unsupported n8n node types: ['{node.type}']")
+        case N8nModelNode() | N8nUnknownNode():
+            # Neither reaches the walk: a model node is a connection target and
+            # an unknown node type is refused before dispatch.
+            raise ValueError(f"Unsupported n8n node types: ['{node.type}']")
 
 
 def dependencies(node: N8nNode, ctx: OpContext) -> list[str]:
     """The nodes one typed node waits on, by its class."""
     match node:
-        case N8nChatTriggerNode():
-            return code.trigger_dependencies(node, ctx)
         case N8nChainNode():
             return llm.chain_dependencies(node, ctx)
         case N8nAgentNode():
@@ -51,7 +54,8 @@ def dependencies(node: N8nNode, ctx: OpContext) -> list[str]:
             return retrieval.postgres_dependencies(node, ctx)
         case N8nS3Node():
             return retrieval.s3_dependencies(node, ctx)
-    return []
+        case N8nChatTriggerNode() | N8nModelNode() | N8nUnknownNode():
+            return []
 
 
 def _make_chain(

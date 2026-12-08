@@ -244,20 +244,6 @@ class ModelRef(BaseModel):
         return value
 
 
-class ModelOptions(BaseModel):
-    """The sampling options a model node carries."""
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    max_tokens: PositiveInt | None = Field(
-        default=None, validation_alias=AliasChoices("maxTokens", "max_tokens")
-    )
-    temperature: StrictFloat | None = None
-    top_p: StrictFloat | None = Field(
-        default=None, validation_alias=AliasChoices("topP", "top_p")
-    )
-
-
 class ModelConfig(BaseModel):
     """A model node's resolved request config."""
 
@@ -271,6 +257,29 @@ class ModelConfig(BaseModel):
     def to_dict(self) -> dict[str, Any]:
         """The config as the emitter hands it to the op."""
         return self.model_dump(exclude_none=True)
+
+
+class ModelOptions(BaseModel):
+    """The sampling options a model node carries."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    max_tokens: PositiveInt | None = Field(
+        default=None, validation_alias=AliasChoices("maxTokens", "max_tokens")
+    )
+    temperature: StrictFloat | None = None
+    top_p: StrictFloat | None = Field(
+        default=None, validation_alias=AliasChoices("topP", "top_p")
+    )
+
+    def config(self, model: str) -> ModelConfig:
+        """This options set with ``model``, as the node's request config."""
+        return ModelConfig(
+            model=model,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            top_p=self.top_p,
+        )
 
 
 class VlmParameters(BaseModel):
@@ -291,13 +300,7 @@ class ModelSpecNotes(N8nNotes):
         """The vision model these notes declare, if any."""
         if self.vlm_parameters is None:
             return None
-        options = self.vlm_parameters.options
-        return ModelConfig(
-            model=self.vlm_parameters.model.value,
-            max_tokens=options.max_tokens,
-            temperature=options.temperature,
-            top_p=options.top_p,
-        )
+        return self.vlm_parameters.options.config(self.vlm_parameters.model.value)
 
 
 class ModelSpecParams(BaseModel):
@@ -310,12 +313,7 @@ class ModelSpecParams(BaseModel):
 
     def to_config(self) -> ModelConfig:
         """This node's resolved request config."""
-        return ModelConfig(
-            model=self.model.value,
-            max_tokens=self.options.max_tokens,
-            temperature=self.options.temperature,
-            top_p=self.options.top_p,
-        )
+        return self.options.config(self.model.value)
 
 
 class ModelSpec(BaseModel):
@@ -361,7 +359,7 @@ class ChainParams(BaseModel):
 class AgentOptions(BaseModel):
     """The options an agent node carries."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     max_iterations: StrictInt | None = Field(
         default=None,
@@ -387,7 +385,7 @@ class AgentParams(BaseModel):
 class CodeParams(BaseModel):
     """The parameters of a code node."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     python_code: StrictStr | None = Field(
         default=None, validation_alias=AliasChoices("pythonCode", "python_code")
@@ -451,7 +449,7 @@ class WhereClause(BaseModel):
 class PostgresOptions(BaseModel):
     """The options a postgres node carries."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     output_columns: list[StrictStr] | None = Field(
         default=None, validation_alias=AliasChoices("outputColumns", "output_columns")
@@ -461,7 +459,7 @@ class PostgresOptions(BaseModel):
 class PostgresParams(BaseModel):
     """The parameters of a postgres node."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     operation: StrictStr | None = None
     query: PostgresValue | None = None
@@ -482,7 +480,7 @@ class PostgresParams(BaseModel):
 class S3Options(BaseModel):
     """The options an s3 node carries."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     folder_key: StrictStr | None = Field(
         default=None, validation_alias=AliasChoices("folderKey", "folder_key")
@@ -492,7 +490,7 @@ class S3Options(BaseModel):
 class S3Params(BaseModel):
     """The parameters of an s3 node."""
 
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore")
 
     bucket_name: StrictStr | None = Field(
         default=None, validation_alias=AliasChoices("bucketName", "bucket_name")

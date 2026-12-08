@@ -286,17 +286,8 @@ def make_postgres(
     limit, limit_inputs = _normalize_limit(params.limit, node_name, ctx.op_ids)
     filters, extra_inputs = _parse_postgres_filters(params.where, ctx.op_ids, node_name)
 
-    options = params.options
-    output_columns = options.output_columns if options is not None else None
-    if output_columns and not isinstance(output_columns, list):
-        raise ValueError(
-            f"n8n postgres node '{node_name}' options.outputColumns must be a list"
-        )
-    if output_columns and not all(isinstance(col, str) for col in output_columns):
-        raise ValueError(
-            f"n8n postgres node '{node_name}' options.outputColumns must be strings"
-        )
-    locked_columns = list(output_columns) if isinstance(output_columns, list) else []
+    columns = params.options.output_columns if params.options is not None else None
+    locked_columns = list(columns) if columns else []
     filter_columns = [str(f[0]) for f in (filters[0] if filters else []) if f]
     for col in filter_columns:
         if col not in locked_columns:
@@ -330,68 +321,47 @@ def make_s3(
 ) -> tuple[list[OpEntry], str]:
     if node.is_lake_retrieval:
         return make_lake_retrieval(node, ctx, node_name)
-    params = node.parameters
-    if not params.model_fields_set:
+    if not node.parameters.model_fields_set:
         raise ValueError(
             f"n8n s3 node '{node_name}' has empty parameters; "
             "bucketName and operation are required"
         )
-    upstream_main = None
-    for edge in ctx.incoming.get(node_name, []):
-        if edge.type == "main" and edge.node:
-            upstream_main = edge.node
-            break
-    if not upstream_main or upstream_main not in ctx.op_ids:
-        raise ValueError(
-            f"n8n s3 node '{node_name}' missing upstream SQL retrieval dependency"
-        )
-    s3_template, s3_params, param_deps = _build_s3_template_and_params(
-        params=params,
-        node_name=node_name,
-        node_map=ctx.node_map,
-        op_ids=ctx.op_ids,
-        inputs=ctx.inputs,
+    return _s3_op(
+        node,
+        ctx,
+        node_name,
+        "n8n s3 node '{name}' missing upstream SQL retrieval dependency",
     )
-    data_spec = RetrievalSpec.load(
-        {
-            "type": "lumid",
-            "mode": "s3",
-            "template": s3_template,
-            "params": s3_params,
-            "encoding": _encoding_for(s3_template),
-        },
-        f"n8n s3 node '{node_name}' data_spec",
-    )
-    deps = [ctx.op_ids[upstream_main], *param_deps]
-    op = RetrievalOpEntry(
-        id=_make_id(ctx.scope, "retrieval", node_name),
-        op="DataRetrievalOp",
-        inputs=list(dict.fromkeys(deps)),
-        data_spec=data_spec,
-    )
-    return [op], op.id
 
 
 def make_lake_retrieval(
     node: N8nS3Node, ctx: OpContext, node_name: str
 ) -> tuple[list[OpEntry], str]:
-    params = node.parameters
-    if params.options is None:
+    if node.parameters.options is None:
         raise ValueError(
             f"n8n lake retrieval node for '{node_name}' options must be an object"
         )
+    return _s3_op(
+        node,
+        ctx,
+        node_name,
+        "n8n lake retrieval node '{name}' missing upstream SQL retrieval dependency",
+    )
+
+
+def _s3_op(
+    node: N8nS3Node, ctx: OpContext, node_name: str, missing_upstream: str
+) -> tuple[list[OpEntry], str]:
+    """One s3 retrieval op, from the node's bucket and folder template."""
     upstream_main = None
     for edge in ctx.incoming.get(node_name, []):
         if edge.type == "main" and edge.node:
             upstream_main = edge.node
             break
     if not upstream_main or upstream_main not in ctx.op_ids:
-        raise ValueError(
-            f"n8n lake retrieval node '{node_name}' missing upstream SQL retrieval"
-            " dependency"
-        )
-    s3_template, s3_params, param_deps = _build_s3_template_and_params(
-        params=params,
+        raise ValueError(missing_upstream.format(name=node_name))
+    template, params, param_deps = _build_s3_template_and_params(
+        params=node.parameters,
         node_name=node_name,
         node_map=ctx.node_map,
         op_ids=ctx.op_ids,
@@ -401,18 +371,16 @@ def make_lake_retrieval(
         {
             "type": "lumid",
             "mode": "s3",
-            "template": s3_template,
-            "params": s3_params,
-            "encoding": _encoding_for(s3_template),
+            "template": template,
+            "params": params,
+            "encoding": _encoding_for(template),
         },
         f"n8n s3 node '{node_name}' data_spec",
     )
-    deps = [ctx.op_ids[upstream_main], *param_deps]
-
     op = RetrievalOpEntry(
         id=_make_id(ctx.scope, "retrieval", node_name),
         op="DataRetrievalOp",
-        inputs=list(dict.fromkeys(deps)),
+        inputs=list(dict.fromkeys([ctx.op_ids[upstream_main], *param_deps])),
         data_spec=data_spec,
     )
     return [op], op.id

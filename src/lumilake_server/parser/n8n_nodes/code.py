@@ -19,13 +19,10 @@ def make_code(
     code = params.python_code
     notes = node.notes
 
-    input_names = notes.input
-    if input_names is None or input_names == []:
-        input_names = references.main_incoming(node_name, ctx.incoming, ctx.node_map)
+    input_names = _input_names(node, ctx, node_name)
     if not input_names:
         raise ValueError(f"Code node '{node_name}' missing inputs")
-
-    if not isinstance(code, str) or not code.strip():
+    if code is None or not code.strip():
         raise ValueError(f"Code node '{node_name}' missing pythonCode")
 
     input_ids: list[str] = []
@@ -82,14 +79,14 @@ def make_trigger(
 
 
 def code_dependencies(node: N8nCodeNode, ctx: OpContext) -> list[str]:
-    deps = node.notes.input
-    if deps is None or deps == []:
-        deps = references.main_incoming(node.name, ctx.incoming, ctx.node_map)
-    return [dep for dep in deps if dep]
+    return [dep for dep in _input_names(node, ctx, node.name) if dep]
 
 
-def trigger_dependencies(node: N8nChatTriggerNode, ctx: OpContext) -> list[str]:
-    return []
+def _input_names(node: N8nCodeNode, ctx: OpContext, node_name: str) -> list[str]:
+    """The code node's declared inputs, else the ordinary upstreams it reads."""
+    return node.notes.input or references.main_incoming(
+        node_name, ctx.incoming, ctx.node_map
+    )
 
 
 def _safe_fn_name(name: str) -> str:
