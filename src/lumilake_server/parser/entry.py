@@ -19,26 +19,31 @@ class WorkflowFormatError(ValueError):
         self.status = status
 
 
+def _load_yaml(raw: str, idx: int, label: str) -> Any:
+    """The Python value a YAML string holds, or the error naming its line."""
+    try:
+        return yaml.safe_load(raw)
+    except yaml.MarkedYAMLError as exc:
+        mark = exc.problem_mark
+        if mark is not None:
+            raise WorkflowFormatError(
+                f"Invalid {label} YAML for index {idx} at line"
+                f" {mark.line + 1}, column {mark.column + 1}: {exc}",
+                status=400,
+            ) from exc
+        raise WorkflowFormatError(
+            f"Invalid {label} YAML for index {idx}: {exc}", status=400
+        ) from exc
+    except yaml.YAMLError as exc:
+        raise WorkflowFormatError(
+            f"Invalid {label} YAML for index {idx}: {exc}", status=400
+        ) from exc
+
+
 def decode_body(raw: str, workflow_format: str, idx: int) -> Any:
     """The Python value a JSON or YAML workflow string holds."""
     if workflow_format == "yaml":
-        try:
-            payload = yaml.safe_load(raw)
-        except yaml.MarkedYAMLError as exc:
-            mark = exc.problem_mark
-            if mark is not None:
-                raise WorkflowFormatError(
-                    f"Invalid workflow YAML for index {idx} at line"
-                    f" {mark.line + 1}, column {mark.column + 1}: {exc}",
-                    status=400,
-                ) from exc
-            raise WorkflowFormatError(
-                f"Invalid workflow YAML for index {idx}: {exc}", status=400
-            ) from exc
-        except yaml.YAMLError as exc:
-            raise WorkflowFormatError(
-                f"Invalid workflow YAML for index {idx}: {exc}", status=400
-            ) from exc
+        payload = _load_yaml(raw, idx, "workflow")
         refuse_non_string_keys(payload, idx, "$")
         return payload
     try:
@@ -51,23 +56,7 @@ def decode_body(raw: str, workflow_format: str, idx: int) -> Any:
 
 def decode_dynamic_spec(raw: str, idx: int) -> Any:
     """The Python value a dynamic workflow's YAML string holds."""
-    try:
-        return yaml.safe_load(raw)
-    except yaml.MarkedYAMLError as exc:
-        mark = exc.problem_mark
-        if mark is not None:
-            raise WorkflowFormatError(
-                f"Invalid dynamic workflow YAML for index {idx} at line"
-                f" {mark.line + 1}, column {mark.column + 1}: {exc}",
-                status=400,
-            ) from exc
-        raise WorkflowFormatError(
-            f"Invalid dynamic workflow YAML for index {idx}: {exc}", status=400
-        ) from exc
-    except yaml.YAMLError as exc:
-        raise WorkflowFormatError(
-            f"Invalid dynamic workflow YAML for index {idx}: {exc}", status=400
-        ) from exc
+    return _load_yaml(raw, idx, "dynamic workflow")
 
 
 def refuse_non_string_keys(value: Any, idx: int, path: str) -> None:

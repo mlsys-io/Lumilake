@@ -468,14 +468,7 @@ def _dispatch_workflow_to_graph_specs(
     parser_scope: str | None = None,
     cleared_ids: Collection[str] = (),
 ) -> None:
-    """Parse one workflow slice through the parser entry point, into ``graph_specs``.
-
-    A native body the server already parsed is stored as it is; every other
-    body goes to :func:`lumilake_server.parser.entry.parse_workflow`.
-    ``parser_scope`` keeps ids stable across slices, and a native graph that
-    declares the router's marker key is refused unless this request's own
-    expansion set it.
-    """
+    """Parse one workflow slice into ``graph_specs``, refusing a router's marker key."""
     if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
         graph_specs[graph_name] = ParsedGraph(
             ops=workflow_payload.ops, inputs=batch_inputs

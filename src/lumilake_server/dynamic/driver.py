@@ -316,24 +316,18 @@ def resolve_subgraph(
 
 def _entry_refs(entry: OpEntry) -> set[str]:
     """Every node id an entry's own fields name."""
-    refs: set[str] = set()
-    for name in entry.model_fields_set:
-        if name in {"id", "op", "inputs", "max_iter"}:
-            continue
-        refs.update(_value_refs(getattr(entry, name)))
-    return refs
+    return _value_refs(
+        entry.model_dump(
+            exclude_unset=True,
+            exclude={"id", "op", "inputs", "max_iter"},
+        )
+    )
 
 
 def _value_refs(value: Any) -> set[str]:
     """Every string a typed field holds, through nested models and lists."""
     if isinstance(value, str):
         return {value}
-    if isinstance(value, BaseModel):
-        return {
-            ref
-            for name in value.model_fields_set
-            for ref in _value_refs(getattr(value, name))
-        }
     if isinstance(value, list):
         return {ref for item in value for ref in _value_refs(item)}
     if isinstance(value, dict):
@@ -685,8 +679,6 @@ def _validate_declared_inputs(
         raise DriverProtocolError(
             f"subgraph op {op_id!r} did not produce a native node"
         )
-
-    config_refs = _entry_refs(native_op)
 
     def resolve_to_user(internal: str) -> set[str]:
         user = internal_to_user.get(internal)
