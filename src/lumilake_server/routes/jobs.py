@@ -327,7 +327,16 @@ def _parsed_payload(parsed: ParsedGraph) -> dict[str, Any]:
     """A graph as a JSON-shaped payload, for its template hash."""
     return {
         "graph": {
-            op_id: entry.model_dump(by_alias=True, exclude_none=True)
+            op_id: {
+                "_id": entry.id,
+                "_op": entry.op,
+                "_inputs": entry.inputs,
+                "_max_iter": entry.max_iter,
+                **entry.model_dump(
+                    exclude_none=True,
+                    exclude={"id", "op", "inputs", "max_iter"},
+                ),
+            }
             for op_id, entry in parsed.ops.items()
         },
         "inputs": parsed.inputs,
@@ -3487,7 +3496,12 @@ async def submit_job(
         output_locations[name] = output_location
 
         if workflow_payload is not None:
-            template_hash = _workflow_template_hash(workflow_payload, workflow_format)
+            hashed = (
+                _parsed_payload(workflow_payload)
+                if isinstance(workflow_payload, ParsedGraph)
+                else workflow_payload
+            )
+            template_hash = _workflow_template_hash(hashed, workflow_format)
             slice_start = 0
             for batch_idx, batch_inputs in enumerate(input_batches):
                 graph_name = (
