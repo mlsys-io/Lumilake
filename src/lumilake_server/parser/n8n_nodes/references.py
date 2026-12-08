@@ -4,11 +4,11 @@ by the type strings the walk uses.
 
 from lumilake_server import paths
 from lumilake_server.common import InputRef, project_input_values, retrieval_items_path
-from lumilake_server.data_specs import NodeRead
+from lumilake_server.data_specs import LiteralColumn, NodeColumn, NodeRead
 
 from ..n8n_models import N8nPostgresNode, N8nS3Node
 from .constants import N8N_AGENT_NODE, N8N_CHAT_TRIGGER, N8N_POSTGRES_NODE, N8N_S3_NODE
-from .entries import ColumnRef, Incoming, NodeDict, NodeMap, NodeReference
+from .entries import ColumnRef, Incoming, NodeMap, NodeReference
 
 
 def _postgres_items_path(ref_path: str | None) -> str | None:
@@ -33,46 +33,40 @@ def _read(ref: ColumnRef, path: str) -> NodeRead:
     return NodeRead(node=ref.op_ids[ref.node_name], path=path)
 
 
-def _postgres_column(ref: ColumnRef) -> NodeDict:
+def _column(ref: ColumnRef, path: str) -> NodeColumn:
+    """One column reading its referenced node at ``path``."""
+    read = _read(ref, path)
+    return NodeColumn(label=ref.label, node=read.node, path=read.path)
+
+
+def _postgres_column(ref: ColumnRef) -> NodeColumn:
     column = path_to_label(ref.path)
     if not column:
         raise ValueError(
             f"Rowwise reference to SQL node '{ref.node_name}' requires a field path"
         )
     path = (retrieval_items_path("sql") + column).as_dotted()
-    return {"label": ref.label, **_read(ref, path).model_dump()}
+    return _column(ref, path)
 
 
-def _s3_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(ref, retrieval_items_path("s3").as_dotted()).model_dump(),
-    }
+def _s3_column(ref: ColumnRef) -> NodeColumn:
+    return _column(ref, retrieval_items_path("s3").as_dotted())
 
 
-def _agent_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
-    }
+def _agent_column(ref: ColumnRef) -> NodeColumn:
+    return _column(ref, retrieval_items_path("agent").as_dotted())
 
 
-def _postgres_table_column(ref: ColumnRef) -> NodeDict:
+def _postgres_table_column(ref: ColumnRef) -> NodeColumn:
     suffix = path_to_label(ref.path) or ref.label
-    return {
-        "label": ref.label,
-        **_read(ref, (retrieval_items_path("sql") + suffix).as_dotted()).model_dump(),
-    }
+    return _column(ref, (retrieval_items_path("sql") + suffix).as_dotted())
 
 
-def _agent_table_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
-    }
+def _agent_table_column(ref: ColumnRef) -> NodeColumn:
+    return _column(ref, retrieval_items_path("agent").as_dotted())
 
 
-def _trigger_column(ref: ColumnRef) -> NodeDict:
+def _trigger_column(ref: ColumnRef) -> LiteralColumn:
     values = ref.inputs.get(ref.node_name)
     if values is None:
         raise ValueError(
@@ -84,7 +78,9 @@ def _trigger_column(ref: ColumnRef) -> NodeDict:
     # A multi-row input ref groups one projected value per input row.
     if len(values) > 1:
         data["grouped"] = True
-    return {"label": ref.label, "data": data, "input_ref": input_ref}
+    return LiteralColumn.model_validate(
+        {"label": ref.label, "data": data, "input_ref": input_ref}
+    )
 
 
 def to_runtime_output_path(path: str | None) -> str | None:
@@ -146,13 +142,10 @@ def _node_type(node_map: NodeMap, node_name: str) -> str | None:
     return node.type if node is not None else None
 
 
-def _generic_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(
-            ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT.as_dotted()
-        ).model_dump(),
-    }
+def _generic_column(ref: ColumnRef) -> NodeColumn:
+    return _column(
+        ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT.as_dotted()
+    )
 
 
 def items_path(node_type: str | None, ref_path: str | None) -> str:
@@ -173,7 +166,7 @@ def column(
     node_name: str,
     label: str,
     path: str | None,
-) -> NodeDict:
+) -> LiteralColumn | NodeColumn:
     """Build one rowwise column for a referenced node."""
     ref = ColumnRef(
         node_name=node_name, label=label, path=path, op_ids=op_ids, inputs=inputs
@@ -189,7 +182,7 @@ def table_column(
     node_name: str,
     label: str,
     path: str | None,
-) -> NodeDict:
+) -> LiteralColumn | NodeColumn:
     """Build one aggregate-table column for a referenced node."""
     ref = ColumnRef(
         node_name=node_name, label=label, path=path, op_ids=op_ids, inputs={}

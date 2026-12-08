@@ -7,7 +7,13 @@ from typing import Any
 
 from lumilake_server import paths
 from lumilake_server.common import GenerationConfig, retrieval_items_path
-from lumilake_server.data_specs import NodeColumn, NodeRead, build_column_table
+from lumilake_server.data_specs import (
+    ColumnTable,
+    LiteralColumn,
+    NodeColumn,
+    NodeRead,
+    build_column_table,
+)
 from lumilake_server.ops.data_ops import MessagePayload
 from lumilake_server.ops.entries import (
     ChatOpEntry,
@@ -178,7 +184,7 @@ def build_image_understanding(plan: ChainPlan) -> tuple[list[OpEntry], str]:
 def _build_chat_chain(
     plan: ChainPlan,
     prompt_text: str,
-    aggregate_table: list[dict[str, Any]] | None,
+    aggregate_table: ColumnTable | None,
 ) -> tuple[list[OpEntry], str]:
     ctx = plan.ctx
     msg_content, extra_ops = _build_prompt_content(
@@ -432,9 +438,9 @@ def _build_llm_chat_op(
     model_config: ModelConfig,
     return_history: bool = False,
     structural_outputs: list[dict[str, Any]] | None = None,
-    aggregate_table: list[dict[str, Any]] | None = None,
+    aggregate_table: ColumnTable | None = None,
     rowwise_template: str | None = None,
-    rowwise_columns: list[dict[str, Any]] | None = None,
+    rowwise_columns: ColumnTable | None = None,
     system_messages: list[str] | None = None,
 ) -> ChatOpEntry:
     aggregate_columns = build_column_table(aggregate_table, "aggregate_table")
@@ -477,7 +483,7 @@ def _build_llm_vision_op(
     image_path: str,
     return_history: bool = False,
     rowwise_template: str | None = None,
-    rowwise_columns: list[dict[str, Any]] | None = None,
+    rowwise_columns: ColumnTable | None = None,
     system_messages: list[str] | None = None,
 ) -> VisionOpEntry:
     return VisionOpEntry(
@@ -539,9 +545,9 @@ def _extract_rowwise_columns(
     node_map: NodeMap,
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
-) -> list[dict[str, Any]]:
+) -> list[LiteralColumn | NodeColumn]:
     stripped = shared.strip_expr(prompt_text)
-    columns: list[dict[str, Any]] = []
+    columns: list[LiteralColumn | NodeColumn] = []
     for node_name, path, label in _extract_rowwise_ref_bindings(stripped):
         if node_name not in op_ids:
             continue
@@ -580,9 +586,9 @@ def _build_aggregate_prompt_content(
     op_ids: dict[str, str],
     upstream_main: str | None,
     node_map: NodeMap,
-) -> tuple[str, list[dict[str, Any]]]:
+) -> tuple[str, ColumnTable]:
     stripped = shared.strip_expr(prompt_text)
-    table_spec: list[dict[str, Any]] = []
+    table_spec: ColumnTable = []
     table_match = TABLE_BLOCK_PATTERN.search(stripped)
     if not table_match:
         return _escape_literal_braces(stripped), table_spec
@@ -614,7 +620,9 @@ def _build_aggregate_prompt_content(
                     node=upstream_id,
                     path=(retrieval_items_path("sql") + suffix).as_dotted(),
                 )
-                table_spec.append({"label": column, **read.model_dump()})
+                table_spec.append(
+                    NodeColumn(label=column, node=read.node, path=read.path)
+                )
 
     escaped = _escape_literal_braces(stripped)
     rewritten = TABLE_BLOCK_PATTERN.sub("{df}", escaped)

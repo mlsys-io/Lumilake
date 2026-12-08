@@ -131,10 +131,7 @@ def test_rowwise_agent_reference_uses_table_path() -> None:
         op_ids,
         inputs={},
     )
-    assert any(
-        col.get("node") == "op_agent" and col.get("path") == "items.table"
-        for col in columns
-    )
+    assert any(col.node == "op_agent" and col.path == "items.table" for col in columns)
 
 
 def _rowwise_trigger_workflow() -> dict:
@@ -210,7 +207,7 @@ def test_aggregate_upstream_sql_reference_uses_table_path() -> None:
         prompt, op_ids, upstream_main="Main", node_map=node_map
     )
     assert any(
-        col.get("node") == "op_main" and col.get("path") == "items.table.synopsis"
+        col.node == "op_main" and col.path == "items.table.synopsis"
         for col in table_spec
     )
 

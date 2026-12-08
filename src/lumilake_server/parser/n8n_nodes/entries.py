@@ -4,8 +4,8 @@ one node, what a node type maps to, and a chain prepared for its builder.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
+from lumilake_server.data_specs import LiteralColumn, NodeColumn
 from lumilake_server.ops.entries import OpEntry
 
 from ..n8n_models import (
@@ -17,7 +17,6 @@ from ..n8n_models import (
     N8nNode,
 )
 
-NodeDict = dict[str, Any]
 Incoming = dict[str, list[Connection]]
 NodeMap = dict[str, N8nNode]
 
@@ -54,11 +53,11 @@ class NodeReference:
     items_path: Callable[[str | None], str | None] | None = None
     # How this node type contributes one column to a rowwise or aggregate
     # column list. ``None`` means the generic LLM-style output path.
-    column: Callable[[ColumnRef], NodeDict] | None = None
+    column: Callable[[ColumnRef], LiteralColumn | NodeColumn] | None = None
     # How this node type contributes a column to an aggregate table block,
     # where ``ref.label`` is the block's own column name and serves as the
     # field fallback.
-    table_column: Callable[[ColumnRef], NodeDict] | None = None
+    table_column: Callable[[ColumnRef], LiteralColumn | NodeColumn] | None = None
     # The retrieval mode whose rows this node type carries, when it is a
     # retrieval source that depends on a database or bucket.
     retrieval_mode: str | None = None
