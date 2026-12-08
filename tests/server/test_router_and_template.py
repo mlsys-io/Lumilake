@@ -20,6 +20,7 @@ from lumilake_server.dynamic.driver import DriverProtocolError
 from lumilake_server.dynamic.library import read_library
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
+    DriverTemplate,
     archived_element_count,
     plan_for_round,
     stop_export,
@@ -294,6 +295,30 @@ def test_a_template_round_may_hold_a_router_with_a_rendered_id() -> None:
     assert [op.id for op in plan.ops] == ["Live_r0", "route_r0"]
     assert plan_for_round(template, 2).ops[0].inputs == ["Live_r0"]
     validate_template(template, None, max_nodes_per_round=8)
+
+
+def test_a_template_whose_third_round_reads_an_undefined_id_is_refused() -> None:
+    # Round 3 is the first round in which `next` reads its own previous round:
+    # `Live_r{{prev}}` there is round 2's `Live_r1`, which `next` never defines.
+    template = DriverTemplate.model_validate(
+        {
+            "first": {
+                "ops": [
+                    {"id": "S_r{{round}}", "op": "DataOp", "data": ["x"]},
+                    _state("Y_r{{round}}", ["S_r{{round}}"]),
+                    _state("Live_r{{round}}", ["Y_r{{round}}"]),
+                ],
+                "export": ["Live_r{{round}}", "Y_r{{round}}"],
+            },
+            "next": {
+                "ops": [_state("Live_r{{round}}", ["Live_r{{prev}}", "Y_r{{prev}}"])],
+                "export": ["Live_r{{round}}"],
+            },
+            "stop_when_empty": "Live_r{{prev}}",
+        }
+    )
+    with pytest.raises(DriverProtocolError, match=r"references unknown node id 'Y_r1'"):
+        validate_template(template, None, max_nodes_per_round=32)
 
 
 def test_the_planner_library_block_prints_values_and_the_binding_hint() -> None:

@@ -201,12 +201,12 @@ def validate_template(
     *,
     max_nodes_per_round: int,
 ) -> None:
-    """Validate a template at submit: rounds 1 and 2 and their stop exports."""
-    plans = {number: plan_for_round(template, number) for number in (1, 2)}
+    """Validate a template at submit: rounds 1-3 and their stop exports."""
+    plans = {number: plan_for_round(template, number) for number in (1, 2, 3)}
     _require_export(plans[1], stop_export(template, 2), 1)
     _require_export(plans[2], stop_export(template, 3), 2)
     registry: dict[str, OpEntry] = {}
-    for number in (1, 2):
+    for number in (1, 2, 3):
         plan = plans[number]
         expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
         validate_emitted_subgraph(
