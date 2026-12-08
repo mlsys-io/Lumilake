@@ -2,6 +2,7 @@
 
 import pytest
 
+from lumilake_server.parser.entry import parse_workflow
 from tests.support.graphs import graph_from_dict
 
 
@@ -65,3 +66,18 @@ def _data(op_id: str = "rows") -> dict[str, object]:
 def test_a_native_submission_is_refused(graph: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         graph_from_dict(graph)
+
+
+def test_an_envelope_sibling_beside_the_graph_is_accepted() -> None:
+    # A submission wraps its graph under "graph" and may carry its own keys
+    # beside it: a seed or a note belongs to the entry, not to an op.
+    graph = {"rows": _data()}
+    (parsed,) = parse_workflow(
+        "native",
+        {"graph": graph, "seed": 42, "note": "x"},
+        {"Symbols": ["NVDA"]},
+        "g",
+        0,
+        None,
+    ).values()
+    assert set(parsed.ops) == {"rows"}

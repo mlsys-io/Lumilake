@@ -275,9 +275,15 @@ NativeOpKindField = Annotated[NativeOpKind, Field(discriminator="op")]
 
 
 class NativeGraphDocument(BaseModel):
-    """A native graph submission: its ops by id, and its inputs."""
+    """A native graph submission: its ops by id, and its inputs.
 
-    model_config = ConfigDict(extra="forbid")
+    A wrapped submission carries its graph under ``graph``; the submission
+    envelope's own keys beside it (a seed, a note) belong to the entry, not the
+    graph, so they are ignored here. A bare payload has no envelope: every
+    top-level key is an op, so a key that is not one is refused.
+    """
+
+    model_config = ConfigDict(extra="ignore")
 
     graph: dict[StrictStr, NativeOpKindField]
     inputs: dict[StrictStr, list[StrictStr]] = Field(default_factory=dict)
