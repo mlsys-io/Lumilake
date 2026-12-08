@@ -1004,3 +1004,205 @@ def test_aggregate_chain_with_ref_escapes_once() -> None:
         ops, df_value='{"x": "v"}', ref_values={"ref0": "NVDA"}
     )
     assert rendered == ['Return JSON {"a": 1} for NVDA.\n{"x": "v"}']
+
+
+def test_n8n_node_parameters_are_typed() -> None:
+    """Each node's parameters reach its model; a bad field names the node."""
+
+    def _payload(code: object) -> dict:
+        workflow = {
+            "nodes": [
+                {
+                    "parameters": {"options": {}},
+                    "type": N8N_CHAT_TRIGGER,
+                    "name": "Input",
+                },
+                {
+                    "parameters": {"pythonCode": code},
+                    "type": "n8n-nodes-base.code",
+                    "name": "Code",
+                    "notes": '{"is-output": true}',
+                },
+            ],
+            "connections": {
+                "Input": {"main": [[{"node": "Code", "type": "main", "index": 0}]]}
+            },
+        }
+        return {
+            "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+        }
+
+    parse_n8n_payload(_payload("return 'hi'"))
+    with pytest.raises(ValueError, match="n8n node 'Code': parameters[.]pythonCode:"):
+        parse_n8n_payload(_payload(5))
+
+
+def test_n8n_node_parameters_refuse_a_bad_field() -> None:
+    """A wrong-typed parameter value names the node and its field."""
+    workflow = {
+        "nodes": [
+            {
+                "parameters": {"text": "Find it", "options": "nope"},
+                "type": N8N_AGENT_NODE,
+                "name": "Agent",
+                "notes": '{"schema-scope": "s.t"}',
+            }
+        ],
+        "connections": {},
+    }
+    payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": {}}]}
+    with pytest.raises(ValueError, match="n8n node 'Agent': parameters[.]options:"):
+        parse_n8n_payload(payload)
+
+
+def test_n8n_notes_are_typed() -> None:
+    """A note with a bad JSON body is refused at the envelope."""
+    workflow = {
+        "nodes": [
+            {
+                "parameters": {"pythonCode": "return 'x'"},
+                "type": "n8n-nodes-base.code",
+                "name": "Code",
+                "notes": "{not json}",
+            }
+        ],
+        "connections": {},
+    }
+    payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": {}}]}
+    with pytest.raises(ValueError, match="Invalid JSON in n8n notes"):
+        parse_n8n_payload(payload)
+
+
+def test_n8n_postgres_where_must_be_an_object() -> None:
+    """A non-object ``where`` is refused, naming the node and the field."""
+    node = {
+        "name": "SQL",
+        "type": N8N_POSTGRES_NODE,
+        "parameters": {"operation": "select", "schema": "s", "table": "t", "where": 3},
+    }
+    payload = {"graphs": [{"name": "g", "workflow": {"nodes": [node]}}]}
+    with pytest.raises(ValueError, match="n8n node 'SQL' where must be an object"):
+        parse_n8n_payload(payload)
+
+
+_CODE_NODE = {
+    "name": "C",
+    "type": "n8n-nodes-base.code",
+    "parameters": {"pythonCode": "return 1"},
+}
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({}, "n8n payload must contain 'graphs' list"),
+        ({"graphs": 5}, "n8n payload must contain 'graphs' list"),
+        ({"graphs": [1]}, "each graph must be an object"),
+        ({"graphs": [{"name": "g"}]}, "graph 0 missing workflow json"),
+        ({"graphs": [{"workflow": None}]}, "graph 0 missing workflow json"),
+        (
+            {
+                "graphs": [
+                    {
+                        "graph": {
+                            "nodes": [{"type": "n8n-nodes-base.code", "parameters": {}}]
+                        }
+                    }
+                ]
+            },
+            "n8n node 'node 0': name: Field required",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": []}, "inputs": 5}]},
+            "graph 0 inputs must be an object",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": []}, "inputs": {"k": [1]}}]},
+            "graph 0 inputs must be an object",
+        ),
+        ({"graphs": [{"workflow": {}}]}, "n8n workflow must contain nodes list"),
+        (
+            {"graphs": [{"workflow": {"nodes": "x"}}]},
+            "n8n workflow must contain nodes list",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": [], "connections": 5}}]},
+            "n8n workflow connections must be an object",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": [5]}}]},
+            "n8n nodes must be objects",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": [_CODE_NODE, _CODE_NODE]}}]},
+            "Duplicate node name: C",
+        ),
+        (
+            {
+                "graphs": [
+                    {
+                        "workflow": {
+                            "nodes": [
+                                {
+                                    "name": "X",
+                                    "type": "n8n-nodes-base.x",
+                                    "parameters": {},
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            "Unsupported n8n node types: ['X']",
+        ),
+    ],
+    ids=[
+        "no-graphs",
+        "graphs-not-list",
+        "graph-not-object",
+        "missing-workflow",
+        "workflow-null",
+        "node-unnamed-under-alias",
+        "inputs-not-object",
+        "inputs-deep",
+        "nodes-missing",
+        "nodes-not-list",
+        "connections-not-object",
+        "node-not-object",
+        "duplicate-name",
+        "unsupported-type",
+    ],
+)
+def test_n8n_envelope_refusals(payload: dict, message: str) -> None:
+    """Each envelope refusal is exactly `main`'s message, the index from the loc."""
+    with pytest.raises(ValueError) as excinfo:
+        parse_n8n_payload(payload)
+    assert str(excinfo.value) == message
+
+
+def test_n8n_non_object_source_group_is_skipped() -> None:
+    """A source group that is not an object is skipped, as on main."""
+    workflow = {
+        "nodes": [
+            {"name": "Input", "type": N8N_CHAT_TRIGGER, "parameters": {}},
+            {
+                "name": "Code",
+                "type": "n8n-nodes-base.code",
+                "parameters": {"pythonCode": "return 'hi'"},
+                "notes": '{"is-output": true}',
+            },
+        ],
+        "connections": {
+            "Input": {"main": [[{"node": "Code", "type": "main", "index": 0}]]},
+            "Ghost": [],
+            "Phantom": None,
+        },
+    }
+    payload = {
+        "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+    }
+    spec = parse_n8n_payload(payload)["g"]
+    code_op = next(op for op in spec.ops.values() if op.op == "LambdaOp")
+    input_op = next(op for op in spec.ops.values() if op.op == "InputOp")
+    assert code_op.inputs == [input_op.id]
+    assert Graph.from_entries(spec) is not None
