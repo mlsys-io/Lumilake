@@ -30,3 +30,11 @@ def validate_fields[SpecT: BaseModel](
         return model.model_validate(fields)
     except ValidationError as exc:
         raise ValueError(f"{where}: {describe_errors(exc, names)}") from exc
+
+
+def entry_where(raw: Any, index: int) -> str:
+    """Name an op entry by the id it wrote, or by its index before."""
+    user_id = raw.get("id") if isinstance(raw, dict) else None
+    if isinstance(user_id, str) and user_id.strip():
+        return f"op '{user_id.strip()}'"
+    return f"op entry at index {index}"
