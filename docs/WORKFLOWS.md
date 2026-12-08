@@ -8,6 +8,8 @@ Lumilake accepts three workflow input formats:
 
 Pass the format with the CLI `--format` option or the `Workflow-Format` HTTP header when submitting directly to the API.
 
+The server validates each input once, through one model of the whole thing, and reads typed fields afterwards. An n8n export is validated as it arrives (the request envelope, each workflow, each node with its notes, and each node type's `parameters`); a payload that fails names the node and the field.
+
 ## Native graph JSON
 
 A native graph is a mapping of op id to op payload, each payload naming `_id`, `_op`, `_inputs` and `_max_iter`, and the rest of its fields by the name the operation document gives them.
