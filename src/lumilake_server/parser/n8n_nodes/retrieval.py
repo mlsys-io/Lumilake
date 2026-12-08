@@ -1,6 +1,4 @@
-"""n8n Postgres/S3 retrieval nodes: table, query-template and S3-key helpers
-plus the three retrieval translators.
-"""
+"""n8n Postgres/S3 retrieval nodes: the table, query-template and key helpers."""
 
 import re
 from typing import Any

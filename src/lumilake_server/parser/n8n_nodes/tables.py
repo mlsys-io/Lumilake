@@ -1,5 +1,4 @@
-"""The n8n node dispatch: the one place a typed node is turned into its ops or
-its dependencies, by its class."""
+"""The n8n node dispatch: turn one typed node into its ops or its dependencies."""
 
 from lumilake_server.ops.entries import OpEntry
 

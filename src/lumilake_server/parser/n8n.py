@@ -1,13 +1,7 @@
-"""Parse n8n workflows into Lumilake graph specs.
-
-This module keeps the graph walk: node indexing, edge handling, dependency
-ordering and output wiring. What each node type turns into lives in
-:mod:`lumilake_server.parser.n8n_nodes`, reached through the tables in
-:mod:`lumilake_server.parser.n8n_nodes.tables`.
+"""Parse an n8n export into graphs: one typed validation, then the node walk.
 
 The whole export is validated once by ``N8nGraphRequest`` and the models it
-carries, and every step below reads typed fields off those models. Each node
-lowers straight to its op entries, which the walk orders into one graph.
+carries; each node then lowers to its op entries, which the walk orders.
 """
 
 from typing import Any

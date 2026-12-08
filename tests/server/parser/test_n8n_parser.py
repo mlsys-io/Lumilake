@@ -1404,7 +1404,7 @@ _CODE_NODE = {
     ],
 )
 def test_n8n_envelope_refusals(payload: dict, message: str) -> None:
-    """Each envelope refusal is exactly `main`'s message, the index from the loc."""
+    """Each envelope refusal's message, the index from the error location."""
     with pytest.raises(ValueError) as excinfo:
         parse_n8n_payload(payload)
     assert str(excinfo.value) == message

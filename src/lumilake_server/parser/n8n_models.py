@@ -805,11 +805,7 @@ _WORKFLOW_ALIASES = frozenset({"workflow", "graph", "template"})
 
 
 def request_error(exc: ValidationError) -> str:
-    """One n8n request refusal, in the parser's wording.
-
-    A node refusal is already formatted against its node's name by the workflow
-    model, so it is returned as it stands.
-    """
+    """One n8n request refusal; a node refusal arrives already named."""
     error = exc.errors()[0]
     message = error["msg"].removeprefix("Value error, ")
     loc = error["loc"]
