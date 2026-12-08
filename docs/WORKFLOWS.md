@@ -8,6 +8,14 @@ Lumilake accepts three workflow input formats:
 
 Pass the format with the CLI `--format` option or the `Workflow-Format` HTTP header when submitting directly to the API.
 
+## Native graph JSON
+
+A native graph is a mapping of op id to op payload, each payload naming its id, type, inputs and iteration cap.
+
+An op key the op type does not name is refused at submit, and the refusal names the op and the key.
+
+A graph key that differs from its op's `_id` is refused at submit.
+
 ## YAML Structure
 
 A YAML workflow is a top-level mapping with optional `name`, optional `inputs`, optional `functions`, required `ops`, and optional `outputs`.
