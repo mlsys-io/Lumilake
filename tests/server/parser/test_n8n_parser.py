@@ -1287,6 +1287,27 @@ def test_n8n_counts_refuse_zero(payload: dict) -> None:
         parse_n8n_payload(payload)
 
 
+def _postgres_select(*, where: dict, notes: dict | None = None) -> RetrievalOpEntry:
+    """The one retrieval entry a plain postgres select node lowers to."""
+    node = {
+        "name": "SQL",
+        "type": N8N_POSTGRES_NODE,
+        "parameters": {
+            "operation": "select",
+            "schema": "s",
+            "table": "t",
+            "options": {"outputColumns": ["alpha", "beta"]},
+            "where": where,
+        },
+    }
+    if notes is not None:
+        node["notes"] = json.dumps(notes)
+    payload = {"graphs": [{"name": "g", "workflow": {"nodes": [node]}}]}
+    entries = parse_n8n_payload(payload)["g"].ops.values()
+    (retrieval,) = [entry for entry in entries if isinstance(entry, RetrievalOpEntry)]
+    return retrieval
+
+
 def test_n8n_postgres_where_must_be_an_object() -> None:
     """A non-object ``where`` is refused, naming the node and the field."""
     node = {
@@ -1299,6 +1320,22 @@ def test_n8n_postgres_where_must_be_an_object() -> None:
         ValueError, match="n8n node 'SQL': parameters.where: must be an object"
     ):
         parse_n8n_payload(payload)
+
+
+def test_n8n_postgres_select_columns_keep_order_without_duplicates() -> None:
+    """Two output columns and a filter column select each column once, in order."""
+    retrieval = _postgres_select(
+        where={
+            "values": [
+                {"column": "beta", "value": "x"},
+                {"column": "gamma", "value": "y"},
+            ]
+        },
+        notes={"rows": "one"},
+    )
+    assert retrieval.data_spec.template == (
+        "SELECT alpha, beta, gamma FROM s.t" " WHERE beta = 'x' AND gamma = 'y'"
+    )
 
 
 _CODE_NODE = {

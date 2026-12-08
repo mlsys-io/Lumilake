@@ -286,7 +286,7 @@ def make_postgres(
 
     columns = params.options.output_columns if params.options is not None else None
     filter_columns = [str(f[0]) for f in (filters[0] if filters else []) if f]
-    locked_columns = [*dict.fromkeys(*(columns or []), *filter_columns)]
+    locked_columns = [*dict.fromkeys([*(columns or []), *filter_columns])]
     sql_template, sql_params = _build_sql_template_and_params(
         table=full_table,
         filters=filters[0] if filters else [],
