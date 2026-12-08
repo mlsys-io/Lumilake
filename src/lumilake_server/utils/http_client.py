@@ -12,9 +12,9 @@ from lumilake import envs
 
 _DEFAULT_TIMEOUT = envs.LUMILAKE_HTTP_TIMEOUT_SECONDS
 
-# ``asyncio.to_thread`` runs on the loop's default executor, capped at
-# ``min(32, cpu_count + 4)`` threads, and a call holds at most one connection,
-# so 32 pooled connections cover the widest burst the server can issue.
+# asyncio.to_thread runs on the loop's default executor, which caps at min(32, cpu_count
+# + 4) threads, and a call holds at most one connection, so 32 pooled connections cover
+# the widest burst.
 _POOL = HTTPAdapter(pool_connections=32, pool_maxsize=32)
 _SESSION = requests.Session()
 _SESSION.mount("http://", _POOL)
