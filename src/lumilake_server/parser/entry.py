@@ -21,8 +21,8 @@ class WorkflowFormatError(ValueError):
 
 
 def decode_body(raw: str, workflow_format: str, idx: int) -> Any:
-    """The Python value a submission's workflow string holds."""
-    if workflow_format in {"yaml", "dynamic"}:
+    """The Python value a JSON or YAML workflow string holds."""
+    if workflow_format == "yaml":
         try:
             payload = yaml.safe_load(raw)
         except yaml.MarkedYAMLError as exc:
@@ -40,14 +40,34 @@ def decode_body(raw: str, workflow_format: str, idx: int) -> Any:
             raise WorkflowFormatError(
                 f"Invalid workflow YAML for index {idx}: {exc}", status=400
             ) from exc
-        if workflow_format == "yaml":
-            refuse_non_string_keys(payload, idx, "$")
+        refuse_non_string_keys(payload, idx, "$")
         return payload
     try:
         return json.loads(raw)
     except json.JSONDecodeError as exc:
         raise WorkflowFormatError(
-            f"Invalid {workflow_format} workflow for index {idx}: {exc}", status=400
+            f"Invalid workflow JSON for index {idx}: {exc}", status=400
+        ) from exc
+
+
+def decode_dynamic_spec(raw: str, idx: int) -> Any:
+    """The Python value a dynamic workflow's YAML string holds."""
+    try:
+        return yaml.safe_load(raw)
+    except yaml.MarkedYAMLError as exc:
+        mark = exc.problem_mark
+        if mark is not None:
+            raise WorkflowFormatError(
+                f"Invalid dynamic workflow YAML for index {idx} at line"
+                f" {mark.line + 1}, column {mark.column + 1}: {exc}",
+                status=400,
+            ) from exc
+        raise WorkflowFormatError(
+            f"Invalid dynamic workflow YAML for index {idx}: {exc}", status=400
+        ) from exc
+    except yaml.YAMLError as exc:
+        raise WorkflowFormatError(
+            f"Invalid dynamic workflow YAML for index {idx}: {exc}", status=400
         ) from exc
 
 
@@ -112,7 +132,7 @@ def parse_workflow(
             raise WorkflowFormatError(
                 f"YAML workflow at index {idx} must be a mapping at the top level"
             )
-        document = dict(workflow_payload)
+        document = {**workflow_payload}
         document["name"] = graph_name
         document["inputs"] = batch_inputs
         return parse_yaml_payload(document)

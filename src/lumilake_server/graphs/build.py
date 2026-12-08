@@ -6,7 +6,9 @@ from lumilake_server.ops.data_ops import (
     DataOp,
     DataRetrievalOp,
     InputOp,
+    MessageEntry,
     MessageOp,
+    MessageSpec,
     OutputOp,
 )
 from lumilake_server.ops.embedding_ops import EmbeddingOp
@@ -52,7 +54,7 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
         op = LLMVisionOp(
             other_ops[entry.messages], entry, other_ops.get(entry.image_source)
         )
-        op._add_column_producers(other_ops)
+        op.add_column_producers(other_ops)
         return op
     if isinstance(entry, ImageGenOpEntry):
         return ImageGenerationOp(other_ops[entry.content], entry)
@@ -115,13 +117,11 @@ def _chat(entry: ChatOpEntry, other_ops: dict[str, Op]) -> LLMChatOp:
     if entry.rowwise_seed is not None:
         seed_op = _built_before(other_ops, entry.rowwise_seed.node, "rowwise_seed")
     op = LLMChatOp(message, entry, rowwise_messages_op, seed_op)
-    op._add_column_producers(other_ops)
+    op.add_column_producers(other_ops)
     return op
 
 
 def _message(entry: MessageOpEntry, other_ops: dict[str, Op]) -> MessageOp:
-    from lumilake_server.ops.data_ops import MessageEntry, MessageSpec
-
     entries: list[MessageEntry] = []
     inputs: list[Op] = []
     for message in entry.messages:

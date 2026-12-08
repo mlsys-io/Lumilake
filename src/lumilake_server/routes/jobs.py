@@ -113,6 +113,7 @@ from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.entry import (
     WorkflowFormatError,
     decode_body,
+    decode_dynamic_spec,
     parse_workflow,
 )
 from lumilake_server.records import (
@@ -250,7 +251,7 @@ def _decode_dynamic_spec(raw: str, idx: int) -> DynamicSpec:
     non-mapping top level, or a spec that fails ``DynamicSpec`` validation.
     """
     try:
-        data = decode_body(raw, "dynamic", idx)
+        data = decode_dynamic_spec(raw, idx)
     except WorkflowFormatError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
@@ -3020,14 +3021,7 @@ async def preview_job(
         try:
             workflow_payload = decode_body(entry.workflow, workflow_format, idx)
         except WorkflowFormatError as exc:
-            raise HTTPException(
-                status_code=(
-                    status.HTTP_400_BAD_REQUEST
-                    if exc.status == 400
-                    else status.HTTP_422_UNPROCESSABLE_CONTENT
-                ),
-                detail=str(exc),
-            ) from exc
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         is_dynamic = (
             workflow_format == "yaml"
             and isinstance(workflow_payload, dict)
@@ -3401,14 +3395,7 @@ async def submit_job(
         try:
             workflow_payload = decode_body(entry.workflow, workflow_format, idx)
         except WorkflowFormatError as exc:
-            raise HTTPException(
-                status_code=(
-                    status.HTTP_400_BAD_REQUEST
-                    if exc.status == 400
-                    else status.HTTP_422_UNPROCESSABLE_CONTENT
-                ),
-                detail=str(exc),
-            ) from exc
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         is_dynamic = (
             workflow_format == "yaml"
             and isinstance(workflow_payload, dict)

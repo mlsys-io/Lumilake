@@ -235,7 +235,7 @@ class RowwiseChatOp(LLMOp):
         """A row template groups a table's rows; any other chat emits one per row."""
         return RowShape.GROUPED if self.spec.rowwise_template else RowShape.PER_ROW
 
-    def _add_column_producers(self, other_ops: dict[str, Op]) -> None:
+    def add_column_producers(self, other_ops: dict[str, Op]) -> None:
         """Add each node column's producer op to the chat's inputs."""
         for table in self.spec.column_tables:
             for column in table:

@@ -76,7 +76,7 @@ def fused_round_graph(
         if export_id not in subgraph.ops:
             raise ValueError(f"export id {export_id!r} not present in the subgraph")
 
-    ops: dict[str, OpEntry] = dict(subgraph.ops)
+    ops: dict[str, OpEntry] = {**subgraph.ops}
     for leaf_id in leaf_ids:
         ops[f"output_{leaf_id}"] = OutputOpEntry(
             id=f"output_{leaf_id}",
