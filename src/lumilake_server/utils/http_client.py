@@ -14,12 +14,12 @@ from lumilake import envs
 
 _DEFAULT_TIMEOUT = envs.LUMILAKE_HTTP_TIMEOUT_SECONDS
 
-# The server runs two event loops, each with its own default executor capped at
-# min(32, cpu_count + 4) threads, and a call holds one connection.
+# The server runs two event loops, each with its own default executor capped at min(32,
+# cpu_count + 4) threads, and a call holds one connection.
 _POOL = HTTPAdapter(
     pool_maxsize=32,
-    # Every call through the sync helpers is a read or an idempotent blob PUT;
-    # one connection retry covers a keep-alive close racing reuse.
+    # Every call through the sync helpers is a read or an idempotent blob PUT, so one
+    # connection retry covers a keep-alive close racing reuse.
     max_retries=Retry(
         total=1,
         connect=1,
