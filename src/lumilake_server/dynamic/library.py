@@ -1,4 +1,4 @@
-"""A dynamic workflow's reference library: its op templates, read once at submit."""
+"""A dynamic workflow's reference library, read once at submit."""
 
 from typing import Annotated, Any
 

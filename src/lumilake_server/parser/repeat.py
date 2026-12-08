@@ -1,9 +1,4 @@
-"""The ``RepeatOp`` YAML construct: a fixed-count repeat of a typed op body.
-
-:func:`unroll_repeats` rewrites each repeat entry into ordinary op entries of
-the same union before any id is registered, so one declared op exists per
-iteration.
-"""
+"""The ``RepeatOp`` construct: a fixed-count repeat, unrolled before any id."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
@@ -13,14 +8,14 @@ from .constructs import INPUT_REF, MAX_UNROLLED, DocumentOp, RepeatOp
 __all__ = [
     "INPUT_REF",
     "References",
+    "Scoped",
     "Unrolled",
     "unroll_repeats",
 ]
 
 
-class _Scoped(Mapping[str, str]):
-    """A parser id map with one op's scoped names in front of it: a lookup
-    that is out of place at the referring op raises."""
+class Scoped(Mapping[str, str]):
+    """A parser id map with one op's scoped names in front of it."""
 
     def __init__(
         self,
@@ -61,7 +56,7 @@ class _Scoped(Mapping[str, str]):
         return len(self._ids)
 
 
-References = Callable[[Mapping[str, str], str, str], _Scoped]
+References = Callable[[Mapping[str, str], str, str], Scoped]
 
 
 class _Repeat(NamedTuple):
@@ -169,8 +164,8 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
         else:
             unrolled.append(entry)
 
-    def bind(ids: Mapping[str, str], where: str, referrer: str) -> _Scoped:
-        return _Scoped(
+    def bind(ids: Mapping[str, str], where: str, referrer: str) -> Scoped:
+        return Scoped(
             ids,
             where,
             owner,

@@ -50,7 +50,7 @@ from lumilake_server.parser.constructs import (
     LambdaDoc,
     VisionDoc,
 )
-from lumilake_server.parser.repeat import _Scoped, unroll_repeats
+from lumilake_server.parser.repeat import Scoped, unroll_repeats
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.parser.yaml_workflow import YamlOutput
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
@@ -141,7 +141,7 @@ def lower_workflow(
     return ParsedGraph(ops=graph_ops, inputs=inputs)
 
 
-def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
+def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     """One document op as its shared entry, its references bound."""
     internal = lowering.internal(entry.id)
     input_ids = [refs[ref] for ref in entry.inputs]
@@ -291,7 +291,7 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
     raise ValueError(f"unsupported op type {entry.op!r}")
 
 
-def _bind_retrieval(spec: RetrievalSpec, entry_id: str, refs: _Scoped) -> RetrievalSpec:
+def _bind_retrieval(spec: RetrievalSpec, entry_id: str, refs: Scoped) -> RetrievalSpec:
     """Point each param's user-facing node id at its internal op id."""
     params: list[RetrievalParam] = []
     for i, param in enumerate(spec.params):
@@ -308,7 +308,7 @@ def _bind_retrieval(spec: RetrievalSpec, entry_id: str, refs: _Scoped) -> Retrie
 
 
 def _content_producer(
-    content_ref: str, entry_id: str, refs: _Scoped, lowering: _Lowering
+    content_ref: str, entry_id: str, refs: Scoped, lowering: _Lowering
 ) -> str:
     """The FormatOp a bare reference is read through, queued when it lacks one."""
     if content_ref not in refs:
@@ -332,7 +332,7 @@ def _content_producer(
     return fmt_id
 
 
-def _chat(entry: ChatDoc, refs: _Scoped, lowering: _Lowering) -> ChatOpEntry:
+def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
     """A text chat entry, its message producer and column refs bound."""
     messages = _messages(entry, refs, lowering, "LLMChatOp")
     aggregate = _bind_table(entry.aggregate_table, refs)
@@ -360,11 +360,11 @@ def _chat(entry: ChatDoc, refs: _Scoped, lowering: _Lowering) -> ChatOpEntry:
         rowwise_messages=_bind_rowwise_messages(entry, refs),
         rowwise_seed=seed,
         condition=entry.condition,
-        system_messages=_system_messages(entry, list(entry.messages or [])),
+        system_messages=_system_messages(entry, entry.messages or []),
     )
 
 
-def _vision(entry: VisionDoc, refs: _Scoped, lowering: _Lowering) -> VisionOpEntry:
+def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntry:
     """A vision chat entry, its message producer and image source bound."""
     messages = _messages(entry, refs, lowering, "LLMVisionOp")
     if entry.image_source not in refs:
@@ -383,13 +383,13 @@ def _vision(entry: VisionDoc, refs: _Scoped, lowering: _Lowering) -> VisionOpEnt
         return_history=entry.return_history,
         rowwise_template=entry.rowwise_template,
         rowwise_columns=rowwise,
-        system_messages=_system_messages(entry, list(entry.messages or [])),
+        system_messages=_system_messages(entry, entry.messages or []),
         image_source=refs[entry.image_source],
         image_path=entry.image_path,
     )
 
 
-def _bind_table(table: ColumnTable | None, refs: _Scoped) -> ColumnTable | None:
+def _bind_table(table: ColumnTable | None, refs: Scoped) -> ColumnTable | None:
     """Each table column's user id pointed at its internal op id."""
     if table is None:
         return None
@@ -401,7 +401,7 @@ def _bind_table(table: ColumnTable | None, refs: _Scoped) -> ColumnTable | None:
     return resolved
 
 
-def _bind_rowwise_messages(entry: ChatDoc, refs: _Scoped) -> RowwiseMessages | None:
+def _bind_rowwise_messages(entry: ChatDoc, refs: Scoped) -> RowwiseMessages | None:
     """The messages column, its node bound, refused when it reads an unlisted op."""
     column = entry.rowwise_messages
     if column is None:
@@ -423,7 +423,7 @@ def _bind_seed(
     seed: NodeRead | None,
     entry_id: str,
     inputs: list[str],
-    refs: _Scoped,
+    refs: Scoped,
     lowering: _Lowering,
 ) -> NodeRead | None:
     """The per-row seed read, its node bound and its producer listed as an input."""
@@ -461,7 +461,7 @@ def _system_messages(
 
 
 def _messages(
-    entry: ChatDoc | VisionDoc, refs: _Scoped, lowering: _Lowering, op_kind: str
+    entry: ChatDoc | VisionDoc, refs: Scoped, lowering: _Lowering, op_kind: str
 ) -> str:
     """The MessageOp internal id a chat reads, queued for inline messages."""
     rowwise_messages = entry.rowwise_messages if isinstance(entry, ChatDoc) else None
@@ -506,7 +506,7 @@ def _queue_message(
     entry: ChatDoc | VisionDoc,
     prepared: list[MessagePayload],
     formats: list[FormatOpEntry],
-    refs: _Scoped,
+    refs: Scoped,
     lowering: _Lowering,
 ) -> str:
     """The MessageOp an inline-messages chat reads."""
@@ -545,10 +545,10 @@ def _queue_message(
 
 
 def _inline_messages(
-    entry: ChatDoc | VisionDoc, refs: _Scoped, lowering: _Lowering
+    entry: ChatDoc | VisionDoc, refs: Scoped, lowering: _Lowering
 ) -> tuple[list[MessagePayload], list[FormatOpEntry]]:
     """The inline messages prepared, and the FormatOps a prompt or bare ref adds."""
-    messages = list(entry.messages or [])
+    messages = entry.messages or []
     if entry.prompt is not None:
         fmt_inputs: list[str] = []
         kwargs: dict[str, str] = {}
@@ -583,7 +583,7 @@ def _inline_messages(
 
 
 def _wrap_user_contents(
-    messages: list[MessagePayload], refs: _Scoped, lowering: _Lowering, owner: str
+    messages: list[MessagePayload], refs: Scoped, lowering: _Lowering, owner: str
 ) -> tuple[list[MessagePayload], list[FormatOpEntry]]:
     """Wrap a bare user-role reference through one ``{ref0}`` FormatOp."""
     fmt: FormatOpEntry | None = None

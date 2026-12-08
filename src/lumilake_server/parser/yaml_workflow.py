@@ -1,5 +1,4 @@
-"""The typed YAML workflow document: its top-level fields and its ops list,
-validated once before the compile reads any field."""
+"""The typed YAML workflow document, validated once with its ops."""
 
 from typing import Any, get_args
 
@@ -101,8 +100,7 @@ class YamlWorkflow(BaseModel):
 
 
 def read_workflow(spec: dict[str, Any]) -> YamlWorkflow:
-    """The one validation of a YAML workflow document, then the ``uses`` blocks
-    spliced into each ``LambdaOp``'s code."""
+    """The document's one validation, then each Lambda's ``uses`` spliced in."""
     if "ops" not in spec:
         raise ValueError("YAML workflow must declare an 'ops:' list at the top level")
     try:
@@ -113,8 +111,7 @@ def read_workflow(spec: dict[str, Any]) -> YamlWorkflow:
 
 
 def _splice_functions(workflow: YamlWorkflow) -> YamlWorkflow:
-    """Each ``LambdaOp``'s ``code`` with the ``functions`` blocks its ``uses``
-    names appended, on a copy of the entry."""
+    """Each Lambda's code with the ``functions`` blocks its ``uses`` names."""
     ops = [_splice_entry(entry, workflow.functions) for entry in workflow.ops]
     return workflow.model_copy(update={"ops": ops})
 

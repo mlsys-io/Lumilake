@@ -1,9 +1,4 @@
-"""Forwarding one document op's references across a dynamic round boundary.
-
-A document op's fields differ from its entry's (a chat names its prompt and
-columns the way the YAML syntax does), so the per-field rewrite reads these
-document shapes here and leaves the round machinery on shared entries.
-"""
+"""Forwarding one document op's references across a dynamic round boundary."""
 
 from collections.abc import Callable
 from typing import Any
@@ -24,8 +19,7 @@ def forward_document_op(
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
     results: dict[str, list[dict[str, Any]]],
 ) -> DocumentOp:
-    """Rewrite one document op's inputs and references on a copy, through the
-    two binders, reading its typed fields."""
+    """One document op with its inputs and references rewritten."""
     consumer = op.id
     update: dict[str, Any] = {
         "inputs": [bind_implicit(ref, consumer) or ref for ref in op.inputs]
@@ -102,8 +96,7 @@ def _bind_column[ColT: Column](
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
     results: dict[str, list[dict[str, Any]]],
 ) -> ColT:
-    """Forward one column read, when its node is an earlier result and it names
-    a path."""
+    """Forward a column read whose node is an earlier result with a path."""
     if not column.path or column.node is None or column.node not in results:
         return column
     node, path = bind_explicit(column.node, column.path, consumer)
@@ -116,9 +109,7 @@ def _bind_read[ReadT: NodeRead](
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
     results: dict[str, list[dict[str, Any]]],
 ) -> ReadT:
-    """Forward one ``(node, path)`` read, when its node is an earlier result and
-    it names a path; a read with no path takes the whole output, which the
-    producer's own input literal carries."""
+    """Forward a ``(node, path)`` read whose node is an earlier result."""
     if not read.path or read.node not in results:
         return read
     node, path = bind_explicit(read.node, read.path, consumer)

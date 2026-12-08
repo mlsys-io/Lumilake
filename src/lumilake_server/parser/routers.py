@@ -1,4 +1,4 @@
-"""The typed router expansion: one list-mode LambdaOp per branch of a router."""
+"""Router expansion: one list-mode lambda document per branch."""
 
 from collections.abc import Sequence
 

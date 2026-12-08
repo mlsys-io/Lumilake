@@ -301,9 +301,9 @@ def entries_of(ops: Sequence[DocumentOp]) -> list[OpEntry]:
     return entries
 
 
-def _default_forward_path(op_type: str, op: OpEntry) -> str:
+def _default_forward_path(op: OpEntry) -> str:
     """The result path the runtime reads for an implicit reference to an op."""
-    if op_type == "DataRetrievalOp" and isinstance(op, RetrievalOpEntry):
+    if isinstance(op, RetrievalOpEntry):
         return retrieval_items_path(op.data_spec.mode).as_dotted()
     return paths.WHOLE_OUTPUT.as_dotted()
 
@@ -418,7 +418,7 @@ def walk_archived_items(
         default_path = (
             paths.WHOLE_OUTPUT.as_dotted()
             if producer is None
-            else _default_forward_path(producer.op, producer)
+            else _default_forward_path(producer)
         )
         parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         items: list[dict[str, Any]] = []
@@ -478,7 +478,7 @@ def forward_refs(
         if ref not in results:
             return None
         producer = configs[ref]
-        default_path = _default_forward_path(producer.op, producer)
+        default_path = _default_forward_path(producer)
         parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         if rows > 1:
             walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
