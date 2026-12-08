@@ -69,18 +69,13 @@ def refuse_non_string_keys(value: Any, idx: int, path: str) -> None:
             refuse_non_string_keys(item, idx, f"{path}[{position}]")
 
 
-def compile_entries(
+def lower_plan_entries(
     entries: list[dict[str, Any]],
     inputs: dict[str, list[str]],
     graph_name: str,
     cleared_ids: tuple[str, ...] = (),
 ) -> ParsedGraph:
-    """Already-typed op entries as one graph.
-
-    A round compiles op entries it built itself: a plan's emitted ops and the
-    ops it forwards from earlier rounds. ``cleared_ids`` carries the router
-    branches whose markers the round drops.
-    """
+    """A round's emitted op entries as one graph, lowered through the YAML parser."""
     return parse_yaml_payload(
         {
             "name": graph_name,

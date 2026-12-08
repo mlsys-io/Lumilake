@@ -28,16 +28,3 @@ class OpEntry(BaseModel):
     @classmethod
     def _none_as_empty(cls, value: Any) -> Any:
         return [] if value is None else value
-
-    def payload(self) -> dict[str, Any]:
-        """This entry as the JSON-shaped payload its op serializes to."""
-        fields = {
-            key: value
-            for key, value in self.model_dump(exclude_none=True).items()
-            if key not in {"id", "op", "inputs", "max_iter"}
-        }
-        fields["_id"] = self.id
-        fields["_op"] = self.op
-        fields["_inputs"] = self.inputs
-        fields["_max_iter"] = self.max_iter
-        return fields

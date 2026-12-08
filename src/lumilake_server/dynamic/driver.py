@@ -31,12 +31,12 @@ from lumilake_server.dynamic.blocks import (
     fused_round_graph,
 )
 from lumilake_server.ops.data_ops import DataRetrievalOp
-from lumilake_server.ops.entries import SUPPORTED_OPS, op_id_prefix
+from lumilake_server.ops.entries import SUPPORTED_OPS, OpEntry, op_id_prefix
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.util_ops import LambdaOp
 from lumilake_server.parser.common import ParsedGraph, make_id
-from lumilake_server.parser.entry import compile_entries
+from lumilake_server.parser.entry import lower_plan_entries
 from lumilake_server.runtime.runtime_manager import (
     _coerce_output_value,
     _walk_output_path,
@@ -313,6 +313,33 @@ def resolve_subgraph(
             merged[key] = value
         resolved.append(merged)
     return resolved
+
+
+def _entry_refs(entry: OpEntry) -> set[str]:
+    """Every node id an entry's own fields name."""
+    refs: set[str] = set()
+    for name in entry.model_fields_set:
+        if name in {"id", "op", "inputs", "max_iter"}:
+            continue
+        refs.update(_value_refs(getattr(entry, name)))
+    return refs
+
+
+def _value_refs(value: Any) -> set[str]:
+    """Every string a typed field holds, through nested models and lists."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, BaseModel):
+        return {
+            ref
+            for name in value.model_fields_set
+            for ref in _value_refs(getattr(value, name))
+        }
+    if isinstance(value, list):
+        return {ref for item in value for ref in _value_refs(item)}
+    if isinstance(value, dict):
+        return {ref for item in value.values() for ref in _value_refs(item)}
+    return set()
 
 
 def _default_forward_path(op_type: str, op: dict[str, Any]) -> str:
@@ -637,7 +664,7 @@ def _validate_declared_inputs(
     for ref in declared:
         add_probe(ref)
     try:
-        parsed_graph = compile_entries(
+        parsed_graph = lower_plan_entries(
             [op, *probe_ops], {INPUT_NODE_ID: []}, "depcheck"
         )
     except ValueError as exc:
@@ -660,22 +687,7 @@ def _validate_declared_inputs(
             f"subgraph op {op_id!r} did not produce a native node"
         )
 
-    def collect_config_refs(node: dict[str, Any]) -> set[str]:
-        refs: set[str] = set()
-        for key, value in node.items():
-            if key.startswith("_"):
-                continue
-            if isinstance(value, str):
-                refs.add(value)
-            elif isinstance(value, list):
-                for item in value:
-                    if isinstance(item, str):
-                        refs.add(item)
-                    elif isinstance(item, dict):
-                        refs.update(collect_config_refs(item))
-            elif isinstance(value, dict):
-                refs.update(collect_config_refs(value))
-        return refs
+    config_refs = _entry_refs(native_op)
 
     def resolve_to_user(internal: str) -> set[str]:
         user = internal_to_user.get(internal)
@@ -689,7 +701,7 @@ def _validate_declared_inputs(
             resolved.update(resolve_to_user(dep))
         return resolved
 
-    config_refs = collect_config_refs(native_op.payload())
+    config_refs = _entry_refs(native_op)
     if op_type == "JoinOp":
         # A join consumes every input it declares.
         config_refs.update(native_op.inputs)
@@ -1103,7 +1115,7 @@ def build_round(
     workflow_inputs: dict[str, list[str]] = {INPUT_NODE_ID: []}
     workflow_inputs.update(inputs)
     graph_name = f"round_{round_index}"
-    round_graph = compile_entries(
+    round_graph = lower_plan_entries(
         forwarded, workflow_inputs, graph_name, tuple(cleared_ids)
     )
     leaves = _current_leaves(subgraph)
@@ -1161,5 +1173,5 @@ def build_round(
 
 
 def _internal_id(scope: str, op_type: str, user_id: str) -> str:
-    """Derive the native op id the YAML parser assigns for ``(scope, op, id)``."""
+    """The graph id a round gives the op a plan names ``user_id``."""
     return make_id(scope, op_id_prefix(op_type), user_id)

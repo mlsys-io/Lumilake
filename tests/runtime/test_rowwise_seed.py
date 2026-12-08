@@ -12,6 +12,7 @@ from lumilake_server.ops import LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.native import read_native_graph
+from tests.support.graphs import native_payload
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 _WORKFLOW = yaml.safe_load("""
@@ -34,9 +35,9 @@ def _load_native(seed: dict[str, Any]) -> Graph:
     parsed = next(iter(parse_yaml_payload(payload).values()))
     payload_ops = {
         op_id: (
-            {**entry.payload(), "rowwise_seed": seed}
+            {**native_payload(entry), "rowwise_seed": seed}
             if isinstance(entry, ChatOpEntry)
-            else entry.payload()
+            else native_payload(entry)
         )
         for op_id, entry in parsed.ops.items()
     }

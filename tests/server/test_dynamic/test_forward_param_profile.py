@@ -18,6 +18,7 @@ from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
 from tests.support.data_specs import llm_config
+from tests.support.graphs import native_payload
 from tests.support.workflows import compile_all
 
 pytestmark = pytest.mark.usefixtures("pinned_data_profile")
@@ -50,7 +51,11 @@ def _build_child_submission(
     total_length, varying_input_keys = _input_shape(inputs)
     input_batches = _chunk_inputs(inputs, 1)
     template_hash = _workflow_template_hash(
-        {"graph": {op_id: e.payload() for op_id, e in round_graph.ops.items()}},
+        {
+            "graph": {
+                op_id: native_payload(entry) for op_id, entry in round_graph.ops.items()
+            }
+        },
         "native",
     )
     graph_specs: dict[str, ParsedGraph] = {}
