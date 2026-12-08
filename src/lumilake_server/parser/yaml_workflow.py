@@ -155,19 +155,20 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
         )
         field = _field_path(loc[2:])
         op_type = entry.get("op")
-        if (
-            error["type"] == "value_error"
-            and op_type
-            in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}
-            and "GenerationConfig.model is required" in message
+        if op_type in {
+            "LLMChatOp",
+            "LLMVisionOp",
+            "LLMCompletionOp",
+            "EmbeddingOp",
+        } and (
+            error["type"] == "missing"
+            and error["loc"][-1:] == ("config",)
+            or error["type"] == "value_error"
+            and error["loc"][-1:] == ("config",)
         ):
             parts.append(f"{where} requires 'config' with a 'model' field")
             continue
-        if (
-            error["type"] == "unexpected_keyword_argument"
-            and op_type == "LLMChatOp"
-            and message == "Unexpected keyword argument"
-        ):
+        if error["type"] == "unexpected_keyword_argument":
             parts.append(f"{where} config has unknown fields")
             continue
         if (

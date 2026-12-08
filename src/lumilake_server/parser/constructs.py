@@ -73,6 +73,13 @@ class ChatDoc(LLMChatSpec, OpEntry):
     messages_ref: StrictStr | None = None
     prompt: PromptSpec | None = None
 
+    @model_validator(mode="after")
+    def _config_named(self) -> Self:
+        """The config names its model, so a refusal is the op's own."""
+        if not self.config.model:
+            raise ValueError("requires 'config' with a 'model' field")
+        return self
+
 
 class VisionDoc(LLMVisionSpec, OpEntry):
     """A vision chat: its messages, or a prompt template, beside its image source."""
@@ -83,6 +90,12 @@ class VisionDoc(LLMVisionSpec, OpEntry):
     messages: list[MessagePayload] | None = None
     messages_ref: StrictStr | None = None
     prompt: PromptSpec | None = None
+
+    @model_validator(mode="after")
+    def _config_named(self) -> Self:
+        if not self.config.model:
+            raise ValueError("requires 'config' with a 'model' field")
+        return self
 
 
 class LambdaDoc(LambdaEntry, OpEntry):
@@ -121,6 +134,12 @@ class EmbeddingDoc(EmbeddingOpEntry):
     input: StrictStr
     content: StrictStr = ""
 
+    @model_validator(mode="after")
+    def _config_named(self) -> Self:
+        if not self.config.model:
+            raise ValueError("requires 'config' with a 'model' field")
+        return self
+
     @model_validator(mode="before")
     @classmethod
     def _content_from_input(cls, value: Any) -> Any:
@@ -143,6 +162,12 @@ class CompletionDoc(CompletionOpEntry):
     model_config = _OPEN_YAML
 
     prompt: StrictStr
+
+    @model_validator(mode="after")
+    def _config_named(self) -> Self:
+        if not self.config.model:
+            raise ValueError("requires 'config' with a 'model' field")
+        return self
 
 
 class ClassificationDoc(ClassificationOpEntry):

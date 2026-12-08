@@ -279,7 +279,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
                 raise ValueError(
                     f"JoinOp '{entry.id}' attach field {field!r} reads '{target}',"
                     " which is not listed in the op's inputs; add it there so its"
-                    " producer builds before the join"
+                    " producer is built before the join"
                 )
             attach[field] = refs[target]
         return entry.model_copy(
@@ -418,8 +418,9 @@ def _bind_rowwise_messages(entry: ChatDoc, refs: Scoped) -> RowwiseMessages | No
         )
     if column.node not in entry.inputs:
         raise ValueError(
-            f"LLMChatOp '{entry.id}' rowwise_messages reads '{column.node}', which is "
-            "not listed in the op's inputs; add it there so its producer builds first"
+            f"LLMChatOp '{entry.id}' rowwise_messages reads '{column.node}', which is"
+            " not listed in the op's inputs; add it there so its producer is built"
+            " before the chat op"
         )
     return column.model_copy(update={"node": refs[column.node]})
 
@@ -437,16 +438,18 @@ def _bind_seed(
     node_ref = seed.node
     if node_ref not in refs:
         raise ValueError(
-            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not "
-            "listed in the op's inputs; add it there so its producer builds first"
+            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not"
+            " listed in the op's inputs; add it there so that its producer is built"
+            " before this chat op"
         )
     node_id = refs[node_ref]
     producer = lowering.built(node_id)
     is_workflow_input = isinstance(producer, InputOpEntry)
     if node_ref not in inputs and not is_workflow_input:
         raise ValueError(
-            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not "
-            "listed in the op's inputs; add it there so its producer builds first"
+            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not"
+            " listed in the op's inputs; add it there so that its producer is built"
+            " before this chat op"
         )
     return seed.model_copy(update={"node": node_id})
 
