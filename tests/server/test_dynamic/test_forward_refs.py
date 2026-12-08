@@ -19,14 +19,16 @@ from lumilake_server.dynamic.driver import (
     validate_plan_text,
     walk_archived_items,
 )
+from lumilake_server.graphs import Graph
 from lumilake_server.ops.entries import op_id_prefix
-from lumilake_server.parser.common import ParsedGraph, make_id
+from lumilake_server.parser.common import make_id
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _admit_subgraph,
     _dispatch_workflow_to_graph_specs,
 )
 from lumilake_server.runtime import python_step
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.data_specs import llm_config, plan_ops, sql_config
 from tests.support.graphs import entries_payload
 from tests.support.workflows import build_runtime_graph_from_yaml
@@ -314,15 +316,13 @@ def test_admit_subgraph_forwards_export_to_validation():
     }
     with pytest.raises(DriverProtocolError, match="exported op id 'nope'"):
         _admit_subgraph(SubgraphPlan(ops=[op], export=["nope"]), {}, 4, None, {})
-    resolved, _ = _admit_subgraph(
-        SubgraphPlan(ops=[op], export=["q1"]), {}, 4, None, {}
-    )
+    resolved = _admit_subgraph(SubgraphPlan(ops=[op], export=["q1"]), {}, 4, None, {})
     assert [r.id for r in resolved] == ["q1"]
 
 
-def test_a_plan_router_reaches_the_rounds_cleared_ids():
-    # A planner may emit a router: it is expanded on the typed plan ops, so
-    # every non-error branch id reaches the round's cleared marker set.
+def test_a_plan_router_marks_its_branches_for_the_round():
+    # A planner may emit a router: it is expanded on the typed plan ops, and
+    # every non-error branch entry carries the marker flag into the round.
     plan = {
         "next": "subgraph",
         "ops": [
@@ -346,8 +346,13 @@ def test_a_plan_router_reaches_the_rounds_cleared_ids():
     }
     admitted = validate_plan_text(json.dumps(plan))
     assert admitted is not None
-    subgraph, cleared = _admit_subgraph(admitted, {}, 8, None, {})
-    assert cleared == frozenset({"route.ok", "route.no"})
+    subgraph = _admit_subgraph(admitted, {}, 8, None, {})
+    flags = {
+        branch.id: branch.clears_markers
+        for branch in subgraph
+        if branch.id.startswith("route.")
+    }
+    assert flags == {"route.ok": True, "route.no": True}
     round_build = build_round(
         subgraph,
         node_registry={},
@@ -360,12 +365,58 @@ def test_a_plan_router_reaches_the_rounds_cleared_ids():
         max_tokens=10,
         temperature=0.1,
         include_proposer=False,
-        cleared_ids=cleared,
     )
-    assert sorted(round_build.cleared_native_ids) == [
-        make_id("round_1", "lambda", "route.no"),
-        make_id("round_1", "lambda", "route.ok"),
-    ]
+    round_flags = {
+        user_id: round_build.graph.ops[
+            make_id("round_1", "lambda", user_id)
+        ].clears_markers
+        for user_id in ("route.no", "route.ok", "tail")
+    }
+    assert round_flags == {"route.no": True, "route.ok": True, "tail": False}
+
+
+def test_a_model_op_behind_a_planned_router_builds():
+    # A parse, then a router, then a model op reading a branch: the branch
+    # clears the marker flag, so the runtime graph accepts the read.
+    plan = {
+        "next": "subgraph",
+        "ops": [
+            {"id": "A", "op": "DataOp", "data": ["x"]},
+            {"id": "P", "op": "ParseOp", "inputs": ["A"], "format": "json"},
+            {
+                "id": "R",
+                "op": "RouterOp",
+                "inputs": ["P"],
+                "path": "verdict",
+                "default_branch": "ok",
+                "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+            },
+            {
+                "id": "E",
+                "op": "EmbeddingOp",
+                "inputs": ["R.ok"],
+                "input": "R.ok",
+                "config": {"model": "BAAI/bge-small-en-v1.5"},
+            },
+        ],
+    }
+    admitted = validate_plan_text(json.dumps(plan))
+    assert admitted is not None
+    round_build = build_round(
+        _admit_subgraph(admitted, {}, 8, None, {}),
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        include_proposer=False,
+    )
+    compiled = Graph.from_entries(round_build.graph).compile(Symbols=["s"])
+    RuntimeGraphBuilder().build(compiled)
 
 
 def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
@@ -396,9 +447,6 @@ def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
         )
         return graph_specs
 
-    (spec,) = specs(cleared_ids={"L"}).values()
-    assert isinstance(spec, ParsedGraph)
-    assert spec.ops["L"].clears_markers is True
     with pytest.raises(HTTPException, match="clears_markers"):
         specs()
 

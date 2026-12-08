@@ -1,11 +1,12 @@
 """Router expansion and template-driven rounds through the production path."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
@@ -22,9 +23,14 @@ from lumilake_server.dynamic.template import (
     stop_export,
     validate_template,
 )
-from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.constructs import LambdaDoc
+from lumilake_server.parser.constructs import (
+    DocumentOp,
+    DocumentOpKindField,
+    LambdaDoc,
+    RouterOp,
+)
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime import python_step
 
 _ROWS = [
@@ -50,18 +56,41 @@ def _router(**extra: Any) -> dict[str, Any]:
     }
 
 
+_DOC: TypeAdapter[DocumentOp] = TypeAdapter(DocumentOpKindField)
+
+
+def _document(entry: dict[str, Any]) -> RouterOp:
+    """One router fixture validated as the document op it is."""
+    op = _DOC.validate_python(entry)
+    assert isinstance(op, RouterOp)
+    return op
+
+
+def _branch_docs(ops: Sequence[DocumentOp]) -> list[LambdaDoc]:
+    """Each expanded branch as its Lambda document."""
+    docs: list[LambdaDoc] = []
+    for op in ops:
+        assert isinstance(op, LambdaDoc)
+        docs.append(op)
+    return docs
+
+
 def _branch_rows(
     tmp_path: Path, entry: dict[str, Any], branch_id: str, column: list[Any]
 ) -> list[Any]:
     """Run a branch's list step over ``column`` as JSON text."""
-    op = next(item for item in expand_routers([entry])[0] if item["id"] == branch_id)
+    branch = next(
+        item for item in expand_routers([_document(entry)]) if item.id == branch_id
+    )
+    assert isinstance(branch, LambdaDoc)
+    op = branch
     plan = [
         ColumnPlanEntry(kind=PlanKind.LITERAL, values=[json.dumps(v) for v in column])
     ]
     code = python_step.wrapper_source(
-        op["id"],
-        op["fn_name"],
-        op["code"],
+        op.id,
+        op.fn_name,
+        op.code,
         plan,
         ReduceOnFail.FAIL_GROUP,
         ExpandOnEmpty.DROP,
@@ -75,17 +104,17 @@ def _branch_rows(
 
 
 def test_expand_routers_emits_one_list_lambda_per_branch() -> None:
-    ops, cleared = expand_routers([_router()])
+    ops = _branch_docs(expand_routers([_document(_router())]))
     for op in ops:
-        assert (op["op"], op["mode"], op["inputs"]) == ("LambdaOp", "list", ["norm"])
-    assert [op["id"] for op in ops] == [
+        assert (op.op, op.mode, op.inputs) == ("LambdaOp", "list", ["norm"])
+    assert [op.id for op in ops] == [
         "route.patient",
         "route.diagnose",
         "route.test",
     ]
-    assert cleared == frozenset(op["id"] for op in ops)
-    error, error_cleared = expand_routers([_router(error_branch=True)])
-    assert [op["id"] in error_cleared for op in error] == [True, True, True, False]
+    assert [op.clears_markers for op in ops] == [True, True, True]
+    error = _branch_docs(expand_routers([_document(_router(error_branch=True))]))
+    assert [op.clears_markers for op in error] == [True, True, True, False]
 
 
 def test_branch_keeps_its_rule_rows_and_the_default_takes_the_rest(
@@ -113,9 +142,9 @@ def test_a_text_row_mentioning_the_marker_key_keeps_its_own_branch(
     for row in (*rows, *field):
         assert _branch_rows(tmp_path, _router(), "route.patient", [row]) == [row]
     rule = [{"branch": "error", "match": "equals", "value": "1"}]
-    expand_routers([_router(rules=rule)])
+    expand_routers([_document(_router(rules=rule))])
     with pytest.raises(ValueError, match="error"):
-        expand_routers([_router(rules=rule, error_branch=True)])
+        expand_routers([_document(_router(rules=rule, error_branch=True))])
 
 
 _EMPTY_RULE: list[dict[str, Any]] = [{"branch": "no_ret", "match": "empty"}]
@@ -132,7 +161,7 @@ _EMPTY_ROWS: list[tuple[str, Any]] = [
 def test_an_empty_rule_refuses_a_value() -> None:
     rule = {"branch": "no_ret", "match": "empty", "value": "x"}
     with pytest.raises(ValueError, match="branch 'no_ret'.*takes no value"):
-        expand_routers([_router(rules=[rule])])
+        expand_routers([_document(_router(rules=[rule]))])
 
 
 def test_an_empty_rule_routes_null_blank_and_empty_containers_only(
@@ -156,12 +185,12 @@ def test_a_row_missing_an_empty_rule_path_fails_naming_the_part(
 
 def test_router_rejects_a_default_rule_a_second_input_and_twin_branches() -> None:
     with pytest.raises(ValueError, match="default branch"):
-        expand_routers([_router(default_branch="diagnose")])
+        expand_routers([_document(_router(default_branch="diagnose"))])
     with pytest.raises(ValueError, match="exactly one input"):
-        expand_routers([_router(inputs=[])])
+        expand_routers([_document(_router(inputs=[]))])
     twin = [{"branch": "x", "match": "equals", "value": "1"}] * 2
     with pytest.raises(ValueError, match="branches must be unique"):
-        expand_routers([_router(rules=twin)])
+        expand_routers([_document(_router(rules=twin))])
 
 
 def test_router_expands_before_the_graph_is_built() -> None:

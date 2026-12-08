@@ -83,7 +83,6 @@ Users with an existing n8n workflow should submit it as
 YAML equivalent of the n8n wire format exists in this parser.
 """
 
-from collections.abc import Collection
 from typing import Any
 
 import yaml
@@ -93,16 +92,11 @@ from lumilake_server.parser.lowering import lower_workflow
 from lumilake_server.parser.yaml_workflow import read_workflow
 
 
-def parse_yaml_payload(
-    payload: dict | str,
-    cleared_ids: Collection[str] = (),
-) -> dict[str, ParsedGraph]:
+def parse_yaml_payload(payload: dict | str) -> dict[str, ParsedGraph]:
     """Parse a Lumilake YAML workflow spec into typed graphs.
 
     Args:
         payload: Either the raw YAML text, or an already-parsed dict.
-        cleared_ids: The ids ``expand_routers`` returned as cleared, so a round
-            that re-parses its own expansion keeps the flag on those branches.
 
     Returns:
         ``{graph_name: ParsedGraph}``, matching ``parse_n8n_payload``.
@@ -116,7 +110,6 @@ def parse_yaml_payload(
         workflow.inputs,
         workflow.outputs,
         workflow.graph_name,
-        cleared_ids,
     )
     return {workflow.graph_name: graph}
 

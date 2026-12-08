@@ -8,7 +8,7 @@ with it, the server computes the observation and calls the external planner.
 import ast
 import json
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -216,7 +216,6 @@ class RoundBuild(BaseModel):
     export_output_names: list[str] = []
     export_user_ids: list[str] = []
     forwarded_inputs: dict[str, list[str]] = {}
-    cleared_native_ids: list[str] = []
 
 
 def round_output_location(
@@ -304,14 +303,12 @@ def _value_refs(value: Any) -> set[str]:
     return set()
 
 
-def _concrete(ops: Sequence[OpEntry | RouterOp]) -> list[OpEntry]:
-    """A validated subgraph's concrete entries; a router is expanded before it."""
+def entries_of(ops: Sequence[DocumentOp]) -> list[OpEntry]:
+    """The concrete entries of an expanded document, a router already rewritten."""
     entries: list[OpEntry] = []
     for op in ops:
         if not isinstance(op, OpEntry):
-            raise DriverProtocolError(
-                f"subgraph op {op.id!r} is a router and was not expanded"
-            )
+            raise DriverProtocolError(f"subgraph op {op.id!r} is a router")
         entries.append(op)
     return entries
 
@@ -667,7 +664,7 @@ def validate_emitted_subgraph(
     if not subgraph:
         raise DriverProtocolError("subgraph must not be empty")
 
-    resolved = _concrete(resolve_subgraph(subgraph, library))
+    resolved = entries_of(expand_routers(resolve_subgraph(subgraph, library)))
 
     ids: set[str] = set()
     types: dict[str, str] = {}
@@ -1001,16 +998,14 @@ def build_round(
     extra_engine_kwargs: dict[str, Any] | None = None,
     include_proposer: bool = True,
     rows: int = 1,
-    cleared_ids: Collection[str] = (),
 ) -> RoundBuild:
     """Assemble the native graph for one round.
 
     References to earlier-round ops are forwarded as workflow inputs from
     ``results``, so no earlier op is pulled back into this round's graph.
     """
-    expanded, cleared = expand_routers(resolve_subgraph(subgraph, library))
-    cleared = cleared | frozenset(cleared_ids)
-    resolved = _concrete(expanded)
+    expanded = expand_routers(resolve_subgraph(subgraph, library))
+    resolved = entries_of(expanded)
     forwarded, inputs = forward_refs(
         resolved, results if results is not None else {}, node_registry, rows
     )
@@ -1033,9 +1028,6 @@ def build_round(
     )
     export_ids = [internal for internal, _ in export_pairs]
     export_user_ids = [user for _, user in export_pairs]
-    cleared_native_ids = [
-        _internal_id(graph_name, "LambdaOp", user_id) for user_id in sorted(cleared)
-    ]
     system, user = planner_messages(
         goal=goal,
         observations=observations,
@@ -1068,7 +1060,6 @@ def build_round(
         export_output_names=[f"export_{export_id}" for export_id in export_ids],
         export_user_ids=export_user_ids,
         forwarded_inputs=inputs,
-        cleared_native_ids=cleared_native_ids,
     )
 
 

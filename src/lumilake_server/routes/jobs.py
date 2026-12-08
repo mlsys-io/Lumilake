@@ -10,7 +10,7 @@ import re
 import tarfile
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator
 from dataclasses import asdict
 from typing import Any, Self
 from urllib.parse import quote as urlquote
@@ -76,6 +76,7 @@ from lumilake_server.dynamic.driver import (
     SubgraphPlan,
     build_round,
     compute_observation,
+    entries_of,
     plan_to_dict,
     planner_messages,
     resolve_subgraph,
@@ -467,7 +468,6 @@ def _dispatch_workflow_to_graph_specs(
     graph_specs: dict[str, ParsedGraph],
     idx: int,
     parser_scope: str | None = None,
-    cleared_ids: Collection[str] = (),
 ) -> None:
     """Parse one workflow slice into ``graph_specs``, refusing a router's marker key."""
     if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
@@ -476,7 +476,7 @@ def _dispatch_workflow_to_graph_specs(
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
-        if CLEARS_KEY in op and op_id not in cleared_ids:
+        if CLEARS_KEY in op:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
@@ -1883,9 +1883,9 @@ def _admit_subgraph(
     max_nodes: int,
     library: dict[str, LibraryEntry] | None,
     results: dict[str, list[dict[str, Any]]],
-) -> tuple[list[OpEntry], frozenset[str]]:
+) -> list[OpEntry]:
     """Validate an emitted subgraph, resolve it, and register its nodes."""
-    expanded, cleared = expand_routers(resolve_subgraph(plan.ops, library))
+    expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
     validate_emitted_subgraph(
         expanded,
         node_registry,
@@ -1895,7 +1895,7 @@ def _admit_subgraph(
     )
     for op in expanded:
         node_registry[op.id] = op
-    return expanded, cleared
+    return expanded
 
 
 async def _run_dynamic_job(
@@ -1971,7 +1971,6 @@ async def _run_dynamic_job(
         round_index = 0
         current_subgraph: list[OpEntry] = []
         current_export: list[str] = []
-        current_cleared: frozenset[str] = frozenset()
         api = spec.driver.api
         include_proposer = api is None
         planner_url = "" if api is None or api.url is None else api.url
@@ -2005,7 +2004,7 @@ async def _run_dynamic_job(
                     if plan is None:
                         stopped_by = STOP
                         break
-                    current_subgraph, current_cleared = _admit_subgraph(
+                    current_subgraph = _admit_subgraph(
                         plan, node_registry, max_nodes, library, all_results
                     )
                     current_export = plan.export
@@ -2046,7 +2045,6 @@ async def _run_dynamic_job(
                     extra_engine_kwargs=spec.driver.extra_engine_kwargs,
                     include_proposer=include_proposer,
                     rows=len(symbols),
-                    cleared_ids=current_cleared,
                 )
             except (DriverProtocolError, ValueError) as exc:
                 async with jobs_lock:
@@ -2202,7 +2200,7 @@ async def _run_dynamic_job(
                 if plan is None:
                     stopped_by = STOP
                     break
-                current_subgraph, current_cleared = _admit_subgraph(
+                current_subgraph = _admit_subgraph(
                     plan, node_registry, max_nodes, library, all_results
                 )
                 current_export = plan.export
@@ -2337,7 +2335,7 @@ async def _run_template_job(
                 if template_round.stopped(all_results):
                     plans.append({"next": STOP, "source": "template"})
                     break
-                current_subgraph, current_cleared = _admit_subgraph(
+                current_subgraph = _admit_subgraph(
                     template_round.plan,
                     node_registry,
                     max_nodes,
@@ -2367,7 +2365,6 @@ async def _run_template_job(
                     extra_engine_kwargs=spec.driver.extra_engine_kwargs,
                     include_proposer=False,
                     rows=1,
-                    cleared_ids=current_cleared,
                 )
             except (DriverProtocolError, ValueError) as exc:
                 async with jobs_lock:

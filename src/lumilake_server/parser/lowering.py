@@ -7,7 +7,7 @@ reference) are built here. Routers and repeats are rewritten first, so no
 graph after this step sees them.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 
 from lumilake_server.data_specs import (
     ColumnTable,
@@ -52,22 +52,20 @@ from lumilake_server.parser.constructs import (
 )
 from lumilake_server.parser.repeat import _Scoped, unroll_repeats
 from lumilake_server.parser.routers import expand_routers
-from lumilake_server.parser.yaml_workflow import SUPPORTED_OPS, YamlOutput
+from lumilake_server.parser.yaml_workflow import YamlOutput
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 
 class _Lowering:
-    """One document's ids, its cleared branches and the op entries built so far."""
+    """One document's ids and the op entries built so far."""
 
     def __init__(
         self,
         scope: str,
-        released: frozenset[str],
         user_id_to_internal: dict[str, str],
         graph_ops: dict[str, OpEntry],
     ) -> None:
         self.scope = scope
-        self.released = released
         self.user_id_to_internal = user_id_to_internal
         self.graph_ops = graph_ops
 
@@ -86,12 +84,10 @@ def lower_workflow(
     inputs: dict[str, list[str]],
     outputs: Sequence[YamlOutput],
     scope: str,
-    cleared_ids: Collection[str] = (),
 ) -> ParsedGraph:
     """One document's ops as a graph of entries, routers and repeats rewritten."""
     unrolled = unroll_repeats(ops, set(inputs))
-    expanded, cleared = expand_routers(unrolled.ops)
-    released = cleared | frozenset(cleared_ids)
+    expanded = expand_routers(unrolled.ops)
 
     graph_ops: dict[str, OpEntry] = {}
     user_id_to_internal: dict[str, str] = {}
@@ -106,14 +102,9 @@ def lower_workflow(
     for entry in expanded:
         if entry.id in user_id_to_internal:
             raise ValueError(f"duplicate id '{entry.id}'")
-        if entry.op not in SUPPORTED_OPS:
-            raise ValueError(
-                f"unsupported op type '{entry.op}' for id '{entry.id}'. "
-                f"Supported: {sorted(SUPPORTED_OPS)}"
-            )
         user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
 
-    lowering = _Lowering(scope, released, user_id_to_internal, graph_ops)
+    lowering = _Lowering(scope, user_id_to_internal, graph_ops)
     pending = {entry.id: entry for entry in expanded}
     while pending:
         progress = False
@@ -269,18 +260,12 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
                 "id": internal,
                 "op": "LambdaOp",
                 "inputs": input_ids,
-                "clears_markers": entry.id in lowering.released,
+                "clears_markers": entry.clears_markers,
             }
         )
         return LambdaOpEntry.model_validate(written)
     if isinstance(entry, LambdaOpEntry):
-        return entry.model_copy(
-            update={
-                "id": internal,
-                "inputs": input_ids,
-                "clears_markers": entry.id in lowering.released,
-            }
-        )
+        return entry.model_copy(update={"id": internal, "inputs": input_ids})
     if isinstance(entry, JoinOpEntry):
         if not entry.inputs:
             raise ValueError(f"JoinOp '{entry.id}' requires at least one input")

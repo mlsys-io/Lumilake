@@ -10,6 +10,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StrictStr,
     ValidationInfo,
@@ -93,11 +94,10 @@ class LambdaDoc(LambdaEntry, OpEntry):
     code: StrictStr = ""
     uses: list[StrictStr] = Field(default_factory=list)
     sample_value: Any = None
+    clears_markers: StrictBool = Field(default=False, exclude=True)
 
     @model_validator(mode="after")
     def _uses_without_lambda(self) -> Self:
-        if self.op != "LambdaOp":
-            raise ValueError("declares 'uses', which only a LambdaOp accepts")
         if not self.uses:
             if not self.code:
                 raise ValueError("code: write the function source or name it in 'uses'")

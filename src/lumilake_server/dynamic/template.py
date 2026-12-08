@@ -19,6 +19,7 @@ from lumilake_server.dynamic.driver import (
     LibraryRef,
     PlanOp,
     SubgraphPlan,
+    entries_of,
     resolve_subgraph,
     validate_emitted_subgraph,
 )
@@ -221,7 +222,7 @@ def validate_template(
     registry: dict[str, OpEntry] = {}
     for number in (1, 2, 3):
         plan = plans[number]
-        expanded, _ = expand_routers(resolve_subgraph(plan.ops, library))
+        expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
         validate_emitted_subgraph(
             expanded,
             registry,

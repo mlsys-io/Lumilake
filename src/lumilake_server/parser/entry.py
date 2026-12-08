@@ -75,24 +75,6 @@ def refuse_non_string_keys(value: Any, idx: int, path: str) -> None:
             refuse_non_string_keys(item, idx, f"{path}[{position}]")
 
 
-def lower_plan_entries(
-    entries: list[dict[str, Any]],
-    inputs: dict[str, list[str]],
-    graph_name: str,
-    cleared_ids: tuple[str, ...] = (),
-) -> ParsedGraph:
-    """A round's op entries as one graph, lowered by the YAML parser."""
-    return parse_yaml_payload(
-        {
-            "name": graph_name,
-            "inputs": inputs,
-            "ops": entries,
-            "outputs": [],
-        },
-        cleared_ids=cleared_ids,
-    )[graph_name]
-
-
 def parse_workflow(
     workflow_format: str,
     workflow_payload: Any,
