@@ -4,9 +4,10 @@ Tests mock the underlying HTTP layer; no network calls are made.
 """
 
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler as Handler
+from http.server import ThreadingHTTPServer as Server
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, _patch, patch
 
 import pytest
 
@@ -38,7 +39,7 @@ def _make_sync_response(
     return resp
 
 
-def _session():
+def _session() -> _patch:
     s = MagicMock()
     s.put = s.request
     return patch("lumilake_server.utils.http_client._SESSION", s)
@@ -110,21 +111,26 @@ class TestGetBlob:
         assert mock_req.get.call_args.kwargs.get("allow_redirects") is False
 
 
-def test_pooled_session_reuses_one_connection(monkeypatch) -> None:
-    peers = []
+def test_session_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    peers: list[tuple[str, int]] = []
+    reply = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx"
 
-    class _Handler(BaseHTTPRequestHandler):
+    class H(Handler):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:
             peers.append(self.client_address)
-            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+            self.wfile.write(reply)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv = Server(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setattr(m.envs, "LUMID_DATA_URL", f"http://localhost:{srv.server_port}")
-    get_blob("a")
-    get_blob("b")
+    try:
+        get_blob("a")
+        get_blob("b")
+    finally:
+        srv.shutdown()
+        srv.server_close()
     assert peers[0] == peers[1]
 
 
