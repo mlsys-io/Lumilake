@@ -183,6 +183,7 @@ async def _run(
     task_ids: dict[str, str] | None = None,
     items: dict[str, list[Any]] | None = None,
     fail: Callable[[str, Mapping[str, Any]], str | None] | None = None,
+    held: dict[str, RecordEntry] | None = None,
 ) -> None:
     """Write one job's finished tasks the way dispatch does; ``items`` are raw
     items, and ``fail`` names the records whose task failed, written as a marker
@@ -212,6 +213,7 @@ async def _run(
         results=tasks,
         served=served,
         content_nodes=content_nodes,
+        held=held,
     )
 
 
@@ -678,7 +680,7 @@ async def test_two_writers_of_one_digest_each_keep_their_value() -> None:
             return digest_of(realization.model_dump(mode="json"))
 
         return RecordWriter(storage=storage, enabled=True, logger=_LOG)._commit_draft(
-            Draft(entry=entry, failed=False, sign=sign)
+            Draft(entry=entry, failed=False, sign=sign), {}
         )
 
     first = asyncio.create_task(write("first value", "req-1"))
@@ -2413,3 +2415,59 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
     assert _decisions(plan)["Final"] == ("hit", None), _decisions(plan)
     assert served_records(plan)[_node(graph, "Ask")].values[0] == "t1"
+
+
+@pytest.mark.asyncio
+async def test_a_held_record_is_registered_without_a_store_read() -> None:
+    """A demoted hit still leaves the graph as a dispatched op, and the flush
+    registers the records the plan read at their digests with no probe; the
+    same flush without the plan's entries reads each one exactly once."""
+    graph = _chat_graph(_BASE_ROWS)
+    join, mark = _node(graph, "Join"), _node(graph, "Mark")
+    assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
+    read = NodeRead(node=mark, path="value.items.value")
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={"data_spec": spec.model_copy(update={"seeds": read})}
+    )
+    graph.record_keys.pop(mark)
+    ints = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
+    storage = _CountingStorage()
+    await _run(
+        storage, _FOUR_OPS, {"Join": _ROWS["Join"]}, "req-1", graph=graph, items=ints
+    )
+    changed = _chat_graph(_BASE_ROWS)
+    changed.nodes[join] = changed.nodes[join].model_copy(
+        update={
+            "model_spec": {"top_p": 0.9},
+            "data_spec": spec.model_copy(update={"seeds": read}),
+        }
+    )
+    changed.record_keys.pop(mark)
+    plan, dispatched = _planned(storage, changed)
+    assert _decisions(plan)["Mark"] == ("miss", "read by dispatched 'Join'")
+    assert mark in dispatched.nodes
+    held = [entry for entry in plan.held.values() if entry.address.op == "Mark"]
+    assert held
+    keys = {entry_object_name(entry.digest) for entry in held}
+    results = {"Mark": [7, 9], "Join": ["A", "B"]}
+    storage.read_threads.clear()
+    await _run(
+        storage,
+        changed,
+        results,
+        "req-2",
+        graph=dispatched,
+        served=served_records(plan),
+        held=plan.held,
+    )
+    assert keys.isdisjoint(storage.read_threads)
+    storage.read_threads.clear()
+    await _run(
+        storage,
+        changed,
+        results,
+        "req-3",
+        graph=dispatched,
+        served=served_records(plan),
+    )
+    assert all(len(storage.read_threads[key]) == 1 for key in keys)
