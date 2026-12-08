@@ -59,7 +59,7 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
     if isinstance(entry, EmbeddingOpEntry):
         return EmbeddingOp(other_ops[entry.content], entry)
     if isinstance(entry, RetrievalOpEntry):
-        return DataRetrievalOp(entry, _inputs(entry, other_ops))
+        return DataRetrievalOp(entry.data_spec, _inputs(entry, other_ops))
     if isinstance(entry, MessageOpEntry):
         return _message(entry, other_ops)
     if isinstance(entry, DataOpEntry):

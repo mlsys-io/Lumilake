@@ -1,25 +1,286 @@
-"""The one reader of a native graph payload: its ``_id``, ``_op``, ``_inputs``
-and ``_max_iter`` keys mapped onto the typed op entries."""
+"""The one reader of a native graph payload, validated as one document model."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 
-from lumilake_server.ops.entries import OpEntry, OpEntryKind
+from lumilake_server.ops.entries import (
+    ChatOpEntry,
+    ClassificationOpEntry,
+    CompletionOpEntry,
+    DataOpEntry,
+    EmbeddingOpEntry,
+    FormatOpEntry,
+    HttpFetchOpEntry,
+    ImageGenOpEntry,
+    InputOpEntry,
+    JoinOpEntry,
+    LambdaOpEntry,
+    MessageOpEntry,
+    OpEntry,
+    OutputOpEntry,
+    ParseOpEntry,
+    RetrievalOpEntry,
+    VisionOpEntry,
+)
+from lumilake_server.utils.retrieval_spec import CHECK_ROW_ORDER
 
 from .common import ParsedGraph
 
-_WIRING = {
-    "_id": "id",
-    "_op": "op",
-    "_inputs": "inputs",
-    "_max_iter": "max_iter",
-}
-"""The native payload keys, read into the entry field each one names."""
+_NATIVE = ConfigDict(extra="forbid", populate_by_name=False)
+"""A native op payload is exactly its serialized keys, underscored."""
 
-_ENTRY: TypeAdapter[OpEntry] = TypeAdapter(
-    Annotated[OpEntryKind, Field(discriminator="op")]
+
+class NativeOp(BaseModel):
+    """The wiring keys a native op payload names, in their underscored spelling."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: StrictStr = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+    @field_validator("inputs", mode="before")
+    @classmethod
+    def _none_as_empty(cls, value: Any) -> Any:
+        return [] if value is None else value
+
+
+class NativeDataOp(DataOpEntry):
+    """A DataOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["DataOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeInputOp(InputOpEntry):
+    """An InputOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["InputOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeOutputOp(OutputOpEntry):
+    """An OutputOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["OutputOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeRetrievalOp(RetrievalOpEntry):
+    """A DataRetrievalOp payload, its spec nested under ``data_spec``."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["DataRetrievalOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeMessageOp(MessageOpEntry):
+    """A MessageOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["MessageOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeChatOp(ChatOpEntry):
+    """An LLMChatOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["LLMChatOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeCompletionOp(CompletionOpEntry):
+    """An LLMCompletionOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["LLMCompletionOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeVisionOp(VisionOpEntry):
+    """An LLMVisionOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["LLMVisionOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeImageGenOp(ImageGenOpEntry):
+    """An ImageGenerationOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["ImageGenerationOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeEmbeddingOp(EmbeddingOpEntry):
+    """An EmbeddingOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["EmbeddingOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeClassificationOp(ClassificationOpEntry):
+    """A ClassificationOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["ClassificationOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeHttpFetchOp(HttpFetchOpEntry):
+    """An HttpFetchOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["HttpFetchOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeFormatOp(FormatOpEntry):
+    """A FormatOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["FormatOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeLambdaOp(LambdaOpEntry):
+    """A LambdaOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["LambdaOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeJoinOp(JoinOpEntry):
+    """A JoinOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["JoinOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+class NativeParseOp(ParseOpEntry):
+    """A ParseOp payload."""
+
+    model_config = _NATIVE
+
+    id: StrictStr = Field(alias="_id")
+    op: Literal["ParseOp"] = Field(alias="_op")
+    inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
+    max_iter: StrictInt | None = Field(default=None, alias="_max_iter")
+
+
+type NativeOpKind = (
+    NativeDataOp
+    | NativeInputOp
+    | NativeOutputOp
+    | NativeRetrievalOp
+    | NativeMessageOp
+    | NativeChatOp
+    | NativeCompletionOp
+    | NativeVisionOp
+    | NativeImageGenOp
+    | NativeEmbeddingOp
+    | NativeClassificationOp
+    | NativeHttpFetchOp
+    | NativeFormatOp
+    | NativeLambdaOp
+    | NativeJoinOp
+    | NativeParseOp
 )
+"""One native op payload of any kind; each is its entry in the native spelling."""
+
+_ENTRY_TYPES = (
+    NativeDataOp,
+    NativeInputOp,
+    NativeOutputOp,
+    NativeRetrievalOp,
+    NativeMessageOp,
+    NativeChatOp,
+    NativeCompletionOp,
+    NativeVisionOp,
+    NativeImageGenOp,
+    NativeEmbeddingOp,
+    NativeClassificationOp,
+    NativeHttpFetchOp,
+    NativeFormatOp,
+    NativeLambdaOp,
+    NativeJoinOp,
+    NativeParseOp,
+)
+
+NativeOpKindField = Annotated[NativeOpKind, Field(discriminator="op")]
+"""One native op payload, told apart on ``op``."""
+
+
+class NativeGraphDocument(BaseModel):
+    """A native graph submission: its ops by id, and its inputs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    graph: dict[StrictStr, NativeOpKindField]
+    inputs: dict[StrictStr, list[StrictStr]] = Field(default_factory=dict)
 
 
 def read_native_graph(
@@ -30,55 +291,42 @@ def read_native_graph(
     """Read a native graph payload once, naming the op and field on failure."""
     if not isinstance(payload, dict):
         raise ValueError(f"{where} must be an object")
-    ops_payload = payload["graph"] if "graph" in payload else payload
-    if not isinstance(ops_payload, dict):
-        raise ValueError(f"{where} 'graph' must map op ids to op payloads")
-    stored = payload.get("inputs", {}) if "graph" in payload else {}
-    if not isinstance(stored, dict):
-        raise ValueError(f"{where} 'inputs' must map names to value lists")
-    effective_inputs = inputs if inputs is not None else stored
-    context = {"check_row_order": True}
-    ops: dict[str, OpEntry] = {}
-    for op_id, op_payload in ops_payload.items():
-        if not isinstance(op_payload, dict):
-            raise ValueError(f"{where}: op '{op_id}' must be an object")
-        fields = {_WIRING.get(key, key): value for key, value in op_payload.items()}
-        if op_payload.get("_op") == "DataRetrievalOp":
-            spec = op_payload.get("data_spec")
-            if isinstance(spec, dict):
-                fields.pop("data_spec", None)
-                fields.update(spec)
-        fields.setdefault("id", op_id)
-        if "_inputs" not in op_payload and "inputs" not in op_payload:
-            fields["inputs"] = []
-        try:
-            entry = _ENTRY.validate_python(fields, context=context)
-        except ValidationError as exc:
-            op_type = op_payload.get("_op", "")
-            raise ValueError(
-                f"{where}: op '{op_id}': {_problems(exc, str(op_type), op_id)}"
-            ) from None
+    document = payload if "graph" in payload else {"graph": payload}
+    try:
+        parsed = NativeGraphDocument.model_validate(
+            document, context={CHECK_ROW_ORDER: True}
+        )
+    except ValidationError as exc:
+        raise ValueError(f"{where}: {_problems(exc)}") from None
+    for op_id, entry in parsed.graph.items():
         if entry.id != op_id:
             raise ValueError(
                 f"{where}: op '{op_id}' carries the id '{entry.id}'; a graph key and"
                 " its op's '_id' must name the same op"
             )
-        ops[op_id] = entry
+    ops: dict[str, OpEntry] = {op_id: entry for op_id, entry in parsed.graph.items()}
+    effective_inputs = inputs if inputs is not None else parsed.inputs
     return ParsedGraph(ops=ops, inputs=effective_inputs)
 
 
-def _problems(exc: ValidationError, op_type: str, op_id: str) -> str:
-    """Each error as ``field: message``, a retrieval's spec named by its op."""
+def _problems(exc: ValidationError) -> str:
+    """Each error as the op, the user's field path and the message."""
     parts: list[str] = []
     for error in exc.errors():
-        field = ".".join(str(part) for part in error["loc"])
+        loc = [str(part) for part in error["loc"]]
         message = error["msg"].removeprefix("Value error, ")
-        if op_type == "DataRetrievalOp" and error["type"] == "value_error":
-            parts.append(f"DataRetrievalOp '{op_id}' data_spec: {message}")
-            continue
-        if op_type == "LambdaOp":
-            leaf = field.rsplit(".", 1)[-1]
-            parts.append(f"LambdaOp '{op_id}': {leaf}: {message}")
-            continue
-        parts.append(f"{field}: {message}" if field else message)
+        if error["type"] in {"union_tag_invalid", "union_tag_not_found"}:
+            message = message.replace(" found using 'op' | '_op'", " found using 'op'")
+        op_id = loc[1] if len(loc) > 1 else None
+        path = [part for part in loc[2:] if part not in _ENTRY_TAGS]
+        field = ".".join(path)
+        where = f"op '{op_id}': " if op_id is not None else ""
+        parts.append(f"{where}{field}: {message}" if field else f"{where}{message}")
     return "; ".join(dict.fromkeys(parts))
+
+
+_ENTRY_TAGS: frozenset[str] = frozenset(
+    str(get_args(entry_type.model_fields["op"].annotation)[0])
+    for entry_type in _ENTRY_TYPES
+)
+"""The union tags Pydantic puts in a location beside the op's id."""

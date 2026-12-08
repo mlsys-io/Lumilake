@@ -364,7 +364,7 @@ def test_n8n_code_node_inputs_follow_the_upstream_type(
     upstream_id = next(
         op_id
         for op_id, op in parsed.items()
-        if isinstance(op, RetrievalOpEntry) and op.mode != "sql"
+        if isinstance(op, RetrievalOpEntry) and op.data_spec.mode != "sql"
     )
     assert upstream_id in parsed[code_id].inputs
 

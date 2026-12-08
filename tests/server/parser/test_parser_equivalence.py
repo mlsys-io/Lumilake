@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 
-from lumilake_server.ops.entries import RetrievalOpEntry
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER
@@ -76,21 +75,8 @@ def _has_rowwise_consumer(graph: dict[str, dict[str, Any]], msg_id: str) -> bool
 
 
 def _graph_payload(parsed: ParsedGraph) -> dict[str, dict[str, Any]]:
-    """Each op as its payload, a retrieval's spec nested under ``data_spec``."""
-    graph: dict[str, dict[str, Any]] = {}
-    for op_id, entry in parsed.ops.items():
-        payload = entry.payload()
-        if isinstance(entry, RetrievalOpEntry):
-            spec = entry.model_dump(exclude_none=True)
-            for key in list(payload):
-                if key not in {"_id", "_op", "_inputs", "_max_iter"}:
-                    payload.pop(key)
-            for key in ("id", "op", "inputs", "_id", "_op", "_inputs", "_max_iter"):
-                spec.pop(key, None)
-            payload.pop("data_spec", None)
-            payload["data_spec"] = spec
-        graph[op_id] = payload
-    return graph
+    """Each native op as its serialized payload."""
+    return {op_id: entry.payload() for op_id, entry in parsed.ops.items()}
 
 
 def _canonicalize_op(

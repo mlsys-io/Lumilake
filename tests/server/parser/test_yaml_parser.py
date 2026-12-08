@@ -163,7 +163,7 @@ def test_data_retrieval_op_resolves_node_refs() -> None:
     retrieval_op = retrieval_ops[0]
     assert isinstance(retrieval_op, RetrievalOpEntry)
     # node ref rewritten from 'entity' to the internal input op id.
-    internal_node = retrieval_op.params[0].node
+    internal_node = retrieval_op.data_spec.params[0].node
     input_ops = [op for op in graph_dict.values() if op.op == "InputOp"]
     assert internal_node == input_ops[0].id
 

@@ -50,12 +50,13 @@ class OutputOpEntry(OutputSpec, OpEntry):
     op: Literal["OutputOp"]
 
 
-class RetrievalOpEntry(RetrievalSpec, OpEntry):
+class RetrievalOpEntry(OpEntry):
     """A lumid-data retrieval with its typed data spec."""
 
     model_config = CLOSED
 
     op: Literal["DataRetrievalOp"]
+    data_spec: RetrievalSpec
 
 
 class MessageOpEntry(MessagePayloadList, OpEntry):
