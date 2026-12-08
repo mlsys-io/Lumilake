@@ -1,3 +1,4 @@
+import graphlib
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any, Self, TypeVar, overload
@@ -175,24 +176,21 @@ class CompiledGraph:
 
 def _in_dependency_order(ops: dict[str, OpEntry]) -> list[OpEntry]:
     """Each op after the ops it reads; an unknown reference or a cycle is refused."""
-    pending = dict(ops)
+    unknown = {ref for entry in ops.values() for ref in entry.inputs} - set(ops)
+    if unknown:
+        raise ValueError(f"graph ops reference unknown ids: {sorted(unknown)}")
+    sorter = graphlib.TopologicalSorter(
+        {op_id: entry.inputs for op_id, entry in ops.items()}
+    )
     ordered: list[OpEntry] = []
-    built: set[str] = set()
-    while pending:
-        ready = [
-            entry
-            for op_id, entry in pending.items()
-            if all(ref in built for ref in entry.inputs)
-        ]
-        if not ready:
-            unknown = {ref for entry in pending.values() for ref in entry.inputs} - set(
-                ops
-            )
-            if unknown:
-                raise ValueError(f"graph ops reference unknown ids: {sorted(unknown)}")
-            raise ValueError(f"cycle detected in graph ops: {sorted(pending)}")
-        for entry in ready:
-            ordered.append(entry)
-            built.add(entry.id)
-            del pending[entry.id]
+    try:
+        sorter.prepare()
+        while sorter.is_active():
+            for op_id in sorter.get_ready():
+                ordered.append(ops[op_id])
+                sorter.done(op_id)
+    except graphlib.CycleError as exc:
+        built = {entry.id for entry in ordered}
+        remaining = {op_id for op_id in ops if op_id not in built}
+        raise ValueError(f"cycle detected in graph ops: {sorted(remaining)}") from exc
     return ordered

@@ -186,7 +186,9 @@ def _native_tag(value: Any) -> str | None:
     if isinstance(value, dict):
         op = value.get("_op")
         return op if isinstance(op, str) else None
-    return getattr(value, "op", None)
+    if isinstance(value, OpEntry):
+        return value.op
+    return None
 
 
 NativeOpKindField = Annotated[
