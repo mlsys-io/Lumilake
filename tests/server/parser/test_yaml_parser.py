@@ -586,7 +586,7 @@ def test_llm_config_rejects_a_negative_api_retries() -> None:
           - name: out
             ref: ask
         """)
-    with pytest.raises(ValueError, match=r"LLMChatOp 'ask' config\.api: retries:"):
+    with pytest.raises(ValueError, match=r"LLMChatOp 'ask': config\.api\.retries:"):
         parse_yaml_payload(yaml_text)
 
 

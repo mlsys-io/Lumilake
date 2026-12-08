@@ -100,7 +100,7 @@ class LambdaDoc(LambdaEntry, OpEntry):
     def _uses_without_lambda(self) -> Self:
         if not self.uses:
             if not self.code:
-                raise ValueError("code: write the function source or name it in 'uses'")
+                raise ValueError("write the function source or name it in 'uses'")
             return self
         if self.code.strip().startswith("lambda"):
             raise ValueError(
@@ -109,7 +109,7 @@ class LambdaDoc(LambdaEntry, OpEntry):
             )
         for name in self.uses:
             if self.uses.count(name) > 1:
-                raise ValueError(f"uses: names the function {name!r} more than once")
+                raise ValueError(f"names the function {name!r} more than once")
         return self
 
 
@@ -213,7 +213,7 @@ class RepeatOp(BaseModel):
             raise ValueError(f"requires a non-empty '{info.field_name}'")
         stripped = value.strip()
         if INPUT_REF in stripped:
-            raise ValueError(f"may not use '{INPUT_REF}' in '{info.field_name}'")
+            raise ValueError(f"may not use '{INPUT_REF}'")
         return stripped
 
     @field_validator("body")
