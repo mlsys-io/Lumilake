@@ -24,7 +24,7 @@ from lumilake_server.dynamic.driver import (
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import OutputOp
-from lumilake_server.ops.entries import FormatOpEntry, MessageOpEntry
+from lumilake_server.ops.entries import FormatOpEntry, MessageOpEntry, RetrievalOpEntry
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
@@ -1704,3 +1704,47 @@ async def test_template_round_forwards_one_value_per_live_row(
     for slices in fake_server.workflow_slices_calls:
         (meta,) = slices.values()
         assert (meta.whole_set, meta.slice_length, meta.total_length) == (True, 1, 1)
+
+
+def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
+    # A dynamic library template declares param_bindings beside its params; the
+    # round that references it binds the slot and keeps the rest of the spec.
+    library = {
+        "top_peers": {
+            "op": "DataRetrievalOp",
+            "data_spec": {
+                "type": "lumid",
+                "mode": "sql",
+                "template": "SELECT symbol FROM peers WHERE s = {p} ORDER BY 1",
+                "params": [{"label": "p", "node": "Symbols"}],
+                "param_bindings": [{"label": "p", "input": 0}],
+            },
+        }
+    }
+    plan = [
+        {"id": "syms", "op": "DataOp", "data": ["AAPL"]},
+        {"id": "peers", "ref": "top_peers", "inputs": ["syms"]},
+    ]
+    round_build = build_round(
+        plan,
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        library=library,
+        include_proposer=False,
+    )
+    (retrieval_round,) = [
+        entry
+        for entry in round_build.graph.ops.values()
+        if entry.op == "DataRetrievalOp"
+    ]
+    assert isinstance(retrieval_round, RetrievalOpEntry)
+    assert retrieval_round.data_spec.params[0].node is not None
+    assert retrieval_round.data_spec.model_extra is not None
+    assert "param_bindings" in retrieval_round.data_spec.model_extra
