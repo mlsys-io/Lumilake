@@ -147,7 +147,6 @@ class RoundBuild(BaseModel):
     export_output_names: list[str] = []
     export_user_ids: list[str] = []
     forwarded_inputs: dict[str, list[str]] = {}
-    cleared_native_ids: list[str] = []
 
 
 def round_output_location(
@@ -1133,9 +1132,6 @@ def build_round(
     )
     export_ids = [internal for internal, _ in export_pairs]
     export_user_ids = [user for _, user in export_pairs]
-    cleared_native_ids = [
-        _internal_id(graph_name, "LambdaOp", user_id) for user_id in sorted(cleared_ids)
-    ]
     system, user = planner_messages(
         goal=goal,
         observations=observations,
@@ -1168,7 +1164,6 @@ def build_round(
         export_output_names=[f"export_{export_id}" for export_id in export_ids],
         export_user_ids=export_user_ids,
         forwarded_inputs=inputs,
-        cleared_native_ids=cleared_native_ids,
     )
 
 

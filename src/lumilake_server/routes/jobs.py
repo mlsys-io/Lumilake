@@ -106,7 +106,7 @@ from lumilake_server.hooks.security import (
     resolve_accessible_ids,
     run_submission_guards,
 )
-from lumilake_server.ops.entries import ChatOpEntry, LambdaOpEntry, OpEntry
+from lumilake_server.ops.entries import ChatOpEntry
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.ops.util_ops import CLEARS_KEY
 from lumilake_server.parser.common import ParsedGraph
@@ -309,20 +309,6 @@ def _effective_dynamic_output_location(
     return location
 
 
-def _slice_cleared(
-    ops: dict[str, OpEntry], cleared_ids: Collection[str]
-) -> dict[str, OpEntry]:
-    """The round's ops as one slice carries them, its branch lambdas marked."""
-    if not cleared_ids:
-        return dict(ops)
-    signed: dict[str, OpEntry] = {}
-    for op_id, entry in ops.items():
-        if isinstance(entry, LambdaOpEntry) and op_id in cleared_ids:
-            entry = entry.model_copy(update={"clears_markers": True})
-        signed[op_id] = entry
-    return signed
-
-
 def _parsed_payload(parsed: ParsedGraph) -> dict[str, Any]:
     """A graph as a JSON-shaped payload, for its template hash."""
     return {
@@ -522,8 +508,7 @@ def _dispatch_workflow_to_graph_specs(
     """
     if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
         graph_specs[graph_name] = ParsedGraph(
-            ops=_slice_cleared(workflow_payload.ops, cleared_ids),
-            inputs=batch_inputs,
+            ops=workflow_payload.ops, inputs=batch_inputs
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
@@ -1675,13 +1660,11 @@ async def _submit_dynamic_child(
     hardware_requirements: HardwareRequirements | None = None,
     job_timeout: float = 600.0,
     one_slice: bool = False,
-    cleared_ids: Collection[str] = (),
 ) -> str | None:
     """Create and dispatch one dynamic round as a child job, returning its id.
 
     The caller must check the child record's status after this returns,
-    because ``_run_job`` swallows failures. ``cleared_ids`` names the native ops this
-    round's own expansion set the marker-clearing flag on.
+    because ``_run_job`` swallows failures.
     """
     child_job_id = f"req-{unique_id()}"
     graph_name = f"round_{round_index}"
@@ -1719,10 +1702,7 @@ async def _submit_dynamic_child(
             varying_input_keys=varying_input_keys,
             whole_set=one_slice,
         )
-        graph_specs[slice_name] = ParsedGraph(
-            ops=_slice_cleared(graph.ops, cleared_ids),
-            inputs=batch_inputs,
-        )
+        graph_specs[slice_name] = ParsedGraph(ops=graph.ops, inputs=batch_inputs)
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
     child_graphs: dict[str, CompiledGraph] | None = None
@@ -2130,7 +2110,6 @@ async def _run_dynamic_job(
                     optimizer_type=optimizer_type,
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
-                    cleared_ids=round_build.cleared_native_ids,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2452,7 +2431,6 @@ async def _run_template_job(
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
                     one_slice=True,
-                    cleared_ids=round_build.cleared_native_ids,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
