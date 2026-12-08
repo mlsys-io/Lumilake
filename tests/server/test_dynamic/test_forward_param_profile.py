@@ -7,6 +7,7 @@ import pytest
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import forward_refs
 from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.parser.native import native_payload
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _chunk_inputs,
@@ -18,7 +19,6 @@ from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
 from tests.support.data_specs import llm_config
-from tests.support.graphs import native_payload
 from tests.support.workflows import compile_all
 
 pytestmark = pytest.mark.usefixtures("pinned_data_profile")

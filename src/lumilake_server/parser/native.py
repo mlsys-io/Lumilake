@@ -5,8 +5,10 @@ from typing import Annotated, Any, get_args
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Discriminator,
     Field,
     StrictStr,
+    Tag,
     ValidationError,
 )
 
@@ -140,60 +142,74 @@ class NativeParseOp(ParseOpEntry):
     model_config = _NATIVE
 
 
-_ENTRY_TYPES: tuple[type[OpEntry], ...] = (
-    NativeDataOp,
-    NativeInputOp,
-    NativeOutputOp,
-    NativeRetrievalOp,
-    NativeMessageOp,
-    NativeChatOp,
-    NativeCompletionOp,
-    NativeVisionOp,
-    NativeImageGenOp,
-    NativeEmbeddingOp,
-    NativeClassificationOp,
-    NativeHttpFetchOp,
-    NativeFormatOp,
-    NativeLambdaOp,
-    NativeJoinOp,
-    NativeParseOp,
-)
-"""One native op model per entry type."""
-
 type NativeOpKind = (
-    NativeDataOp
-    | NativeInputOp
-    | NativeOutputOp
-    | NativeRetrievalOp
-    | NativeMessageOp
-    | NativeChatOp
-    | NativeCompletionOp
-    | NativeVisionOp
-    | NativeImageGenOp
-    | NativeEmbeddingOp
-    | NativeClassificationOp
-    | NativeHttpFetchOp
-    | NativeFormatOp
-    | NativeLambdaOp
-    | NativeJoinOp
-    | NativeParseOp
+    Annotated[NativeDataOp, Tag("DataOp")]
+    | Annotated[NativeInputOp, Tag("InputOp")]
+    | Annotated[NativeOutputOp, Tag("OutputOp")]
+    | Annotated[NativeRetrievalOp, Tag("DataRetrievalOp")]
+    | Annotated[NativeMessageOp, Tag("MessageOp")]
+    | Annotated[NativeChatOp, Tag("LLMChatOp")]
+    | Annotated[NativeCompletionOp, Tag("LLMCompletionOp")]
+    | Annotated[NativeVisionOp, Tag("LLMVisionOp")]
+    | Annotated[NativeImageGenOp, Tag("ImageGenerationOp")]
+    | Annotated[NativeEmbeddingOp, Tag("EmbeddingOp")]
+    | Annotated[NativeClassificationOp, Tag("ClassificationOp")]
+    | Annotated[NativeHttpFetchOp, Tag("HttpFetchOp")]
+    | Annotated[NativeFormatOp, Tag("FormatOp")]
+    | Annotated[NativeLambdaOp, Tag("LambdaOp")]
+    | Annotated[NativeJoinOp, Tag("JoinOp")]
+    | Annotated[NativeParseOp, Tag("ParseOp")]
 )
-"""One native op payload of any kind; each is its entry in the native spelling."""
+"""One native op payload of any kind, each told apart by its own ``_op`` tag."""
 
-NativeOpKindField = Annotated[NativeOpKind, Field(discriminator="op")]
-"""One native op payload, told apart on ``op``."""
+
+def _tagged(member: Any) -> tuple[type[BaseModel], str]:
+    """The entry model and tag one member of :data:`NativeOpKind` carries."""
+    entry_type, tag = get_args(member)
+    if not isinstance(tag, Tag):
+        raise TypeError(f"{member!r} carries no tag")
+    return entry_type, tag.tag
+
+
+NATIVE_BY_TAG: dict[str, type[BaseModel]] = {
+    tag: entry_type
+    for entry_type, tag in map(_tagged, get_args(NativeOpKind.__value__))
+}
+"""The native op model for each ``_op`` tag."""
+
+_ENTRY_TAGS: frozenset[str] = frozenset(NATIVE_BY_TAG)
+"""The tags a native payload's ``_op`` may name."""
+
+
+def _native_tag(value: Any) -> str | None:
+    """The ``_op`` a native payload names, read before its model validates."""
+    if isinstance(value, dict):
+        op = value.get("_op")
+        return op if isinstance(op, str) else None
+    return getattr(value, "op", None)
+
+
+NativeOpKindField = Annotated[
+    NativeOpKind,
+    Discriminator(
+        _native_tag,
+        custom_error_type="op_type",
+        custom_error_message=f"'_op' must be one of {sorted(_ENTRY_TAGS)}",
+    ),
+]
+"""One native op payload, told apart on its ``_op`` tag."""
 
 
 class NativeGraphDocument(BaseModel):
     """A native graph submission: its ops by id, and its inputs.
 
-    A wrapped submission carries its graph under ``graph``; the submission
-    envelope's own keys beside it (a seed, a note) belong to the entry, not the
-    graph, so they are ignored here. A bare payload has no envelope: every
-    top-level key is an op, so a key that is not one is refused.
+    A wrapped submission carries its graph under ``graph``; the envelope's own
+    keys beside it (a seed, a note) belong to the entry, not the graph, so they
+    are not read here. A bare payload has no envelope: every top-level key is
+    an op, so a key that is not one is refused.
     """
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     graph: dict[StrictStr, NativeOpKindField]
     inputs: dict[StrictStr, list[StrictStr]] = Field(default_factory=dict)
@@ -201,21 +217,10 @@ class NativeGraphDocument(BaseModel):
 
 def native_payload(entry: OpEntry) -> dict[str, Any]:
     """One entry as the underscored payload a native graph names."""
-    native_type = next(
-        native
-        for native in _ENTRY_TYPES
-        if str(get_args(native.model_fields["op"].annotation)[0]) == entry.op
-    )
-    fields = entry.model_dump(exclude_none=True)
-    wire: dict[str, Any] = {
-        "_id": fields.pop("id"),
-        "_op": fields.pop("op"),
-        "_inputs": fields.pop("inputs"),
-    }
-    if "max_iter" in fields:
-        wire["_max_iter"] = fields.pop("max_iter")
-    return native_type.model_validate({**wire, **fields}).model_dump(
-        mode="json", by_alias=True, exclude_none=True
+    return (
+        NATIVE_BY_TAG[entry.op]
+        .model_validate(entry.model_dump(), by_name=True)
+        .model_dump(mode="json", by_alias=True, exclude_none=True)
     )
 
 
@@ -229,7 +234,12 @@ def read_native_graph(
     names = {} if authored is None else authored
     if not isinstance(payload, dict):
         raise ValueError(f"{where} must be an object")
-    document = payload if "graph" in payload else {"graph": payload}
+    wrapped = "graph" in payload
+    graph = payload["graph"] if wrapped else payload
+    document = {
+        "graph": graph,
+        "inputs": payload["inputs"] if wrapped and "inputs" in payload else {},
+    }
     try:
         parsed = NativeGraphDocument.model_validate(
             document, context={CHECK_ROW_ORDER: True}
@@ -261,10 +271,3 @@ def _problems(exc: ValidationError, authored: dict[str, str]) -> str:
         where = f"op '{op_id}': " if op_id is not None else ""
         parts.append(f"{where}{field}: {message}" if field else f"{where}{message}")
     return "; ".join(dict.fromkeys(parts))
-
-
-_ENTRY_TAGS: frozenset[str] = frozenset(
-    str(get_args(entry_type.model_fields["op"].annotation)[0])
-    for entry_type in _ENTRY_TYPES
-)
-"""The union tags Pydantic puts in a location beside the op's id."""

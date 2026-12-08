@@ -1,7 +1,6 @@
 """Building a runtime graph from a JSON-shaped graph payload in tests."""
 
 from lumilake_server.graphs import Graph
-from lumilake_server.parser.native import native_payload as native_payload
 from lumilake_server.parser.native import read_native_graph
 
 

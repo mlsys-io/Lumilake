@@ -325,7 +325,7 @@ def _entry_refs(entry: OpEntry) -> set[str]:
 
 
 def _value_refs(value: Any) -> set[str]:
-    """Every string a typed field holds, through nested models and lists."""
+    """Every string a dumped field holds, through lists and mappings."""
     if isinstance(value, str):
         return {value}
     if isinstance(value, list):

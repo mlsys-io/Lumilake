@@ -7,9 +7,8 @@ from typing import Any
 import pytest
 
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
-from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER
-from tests.support.graphs import native_payload
+from lumilake_server.parser.native import native_payload
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
@@ -73,11 +72,6 @@ def _has_rowwise_consumer(graph: dict[str, dict[str, Any]], msg_id: str) -> bool
         if downstream.get("messages") == msg_id and downstream.get("rowwise_template"):
             return True
     return False
-
-
-def _graph_payload(parsed: ParsedGraph) -> dict[str, dict[str, Any]]:
-    """Each native op as its serialized payload."""
-    return {op_id: native_payload(entry) for op_id, entry in parsed.ops.items()}
 
 
 def _canonicalize_op(
@@ -195,8 +189,14 @@ def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
     ), f"graph names differ: n8n={sorted(n8n_specs)} yaml={sorted(yaml_specs)}"
     (graph_name,) = n8n_specs.keys()
 
-    n8n_graph = _graph_payload(n8n_specs[graph_name])
-    yaml_graph = _graph_payload(yaml_specs[graph_name])
+    n8n_graph = {
+        op_id: native_payload(entry)
+        for op_id, entry in n8n_specs[graph_name].ops.items()
+    }
+    yaml_graph = {
+        op_id: native_payload(entry)
+        for op_id, entry in yaml_specs[graph_name].ops.items()
+    }
 
     assert set(n8n_graph) == set(yaml_graph), (
         f"_id sets differ for {graph_name}:\n"

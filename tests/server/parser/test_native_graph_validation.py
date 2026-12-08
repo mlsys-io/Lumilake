@@ -31,7 +31,7 @@ def _data(op_id: str = "rows") -> dict[str, object]:
                     "data": ["a"],
                 }
             },
-            "_id: Field required",
+            "'_op' must be one of",
         ),
         (
             {"rows": {**_data(), "authored_id": "x"}},
@@ -101,7 +101,7 @@ def test_a_document_level_error_names_its_field_not_an_op() -> None:
 
 def test_the_route_ignores_a_wrapped_bodys_inputs_sibling() -> None:
     # The submit route supplies the resolved inputs; a wrapped body's own
-    # `inputs` key is not an op and is not read, as on main.
+    # `inputs` key is not an op and is not read.
     (parsed,) = parse_workflow(
         "native",
         {"graph": {"rows": _data()}, "inputs": {"x": "notalist"}},

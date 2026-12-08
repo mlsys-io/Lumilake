@@ -11,8 +11,7 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.native import read_native_graph
-from tests.support.graphs import native_payload
+from lumilake_server.parser.native import native_payload, read_native_graph
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 _WORKFLOW = yaml.safe_load("""

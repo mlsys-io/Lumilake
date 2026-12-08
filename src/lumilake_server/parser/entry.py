@@ -126,9 +126,7 @@ def parse_workflow(
         return parse_yaml_payload(document)
     if not isinstance(workflow_payload, dict):
         raise WorkflowFormatError(f"workflow payload at index {idx} must be an object")
-    payload = workflow_payload
-    if "graph" in workflow_payload:
-        payload = {
-            key: value for key, value in workflow_payload.items() if key != "inputs"
-        }
-    return {graph_name: read_native_graph(payload, batch_inputs)}
+    graph = (
+        workflow_payload["graph"] if "graph" in workflow_payload else workflow_payload
+    )
+    return {graph_name: read_native_graph({"graph": graph}, batch_inputs)}
