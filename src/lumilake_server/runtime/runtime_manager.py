@@ -2420,18 +2420,19 @@ class FlowmeshRuntimeManager:
 
     async def _stored_steps(
         self, request_info: RequestInfo, node_ids: Collection[str]
-    ) -> tuple[dict[str, NodeRecords], RuntimeGraph]:
+    ) -> tuple[dict[str, NodeRecords], RuntimeGraph, dict[str, RecordEntry]]:
         """The steps among ``node_ids`` a plan over the whole graph answers from the
-        store, so a phase dispatches only the ones this run owes, and the
-        graph a partial run dispatches, so a kept step reads a stored producer's
-        values.
+        store, so a phase dispatches only the ones this run owes, the graph a
+        partial run dispatches, so a kept step reads a stored producer's values,
+        and the entries the plan read, so the phase's writer registers them
+        without probing again.
 
         The whole graph is planned, because a step's input identity names the
         inputs it reads, which a trimmed graph would not carry. That pass reads
         the store's index and entries once, which costs little next to the
         FlowMesh round trip the phase makes next."""
         if not node_ids:
-            return {}, request_info.runtime_graph
+            return {}, request_info.runtime_graph, {}
         plan, planned_graph = await asyncio.to_thread(
             ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
             runtime_graph=request_info.runtime_graph,
@@ -2443,7 +2444,7 @@ class FlowmeshRuntimeManager:
             for node_id, records in writer_records(plan, {}).items()
             if node_id in node_ids
         }
-        return stored, planned_graph
+        return stored, planned_graph, plan.held
 
     def _read_records(
         self,
@@ -2476,7 +2477,7 @@ class FlowmeshRuntimeManager:
             if node_id in structure
             or node_id in _sub_run_reads(request_info.runtime_graph)
         ]
-        stored, planned = await self._stored_steps(request_info, phase)
+        stored, planned, held = await self._stored_steps(request_info, phase)
         phase = [node_id for node_id in phase if node_id not in stored]
         if not phase:
             # Every structural step the store already answers: no task is worth it.
@@ -2496,6 +2497,7 @@ class FlowmeshRuntimeManager:
             node_task_map=node_task_map,
             results=results,
             served=stored,
+            held=held,
         )
         self.logger.info(
             "Record reuse ran %d step(s) of job %s before planning: %s",
