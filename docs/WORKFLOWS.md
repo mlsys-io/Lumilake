@@ -131,11 +131,7 @@ Paths traverse into table fields, so `items.table.symbol` projects the `symbol` 
 
 The path `items` (exactly, with no field) selects the whole result item rather than one field of it. Dynamic workflows use it to archive each leaf and each `export`ed op so later rounds can read any field of the stored item; see [`docs/SDK.md`](SDK.md#dynamic-workflows).
 
-> **n8n note.** n8n-imported workflows do **not** support the `path:`
-> selector — n8n's UI has no equivalent annotation. They fall back to the
-> mode-derived default automatically, which covers the common
-> case. To override the projection on an n8n-imported workflow, edit the
-> compiled native graph or re-export as YAML.
+> **n8n note.** n8n-imported workflows do **not** support the `path:` selector — n8n's UI has no equivalent annotation. They fall back to the mode-derived default automatically, which covers the common case. To override the projection on an n8n-imported workflow, edit the compiled native graph or re-export as YAML.
 
 ## References
 

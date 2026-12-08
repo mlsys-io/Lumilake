@@ -35,11 +35,7 @@ All three read from the same `lumilake_demo.*` Postgres schema; the image-genera
 The bundled demo workflows use locally-served open-weight models (`Qwen/Qwen3-8B` for text, `llava-hf/llava-1.5-7b-hf` for vision, `Tongyi-MAI/Z-Image-Turbo` for image gen) — no `OPENAI_API_KEY` is required. Set one only if you author workflows that call hosted providers.
 
 
-> **Working directory.** Step 1 and Step 2 commands use repo-relative
-> paths (`scripts/dev/...`). Run them from a Lumilake source checkout
-> root, or pass absolute paths. Step 3 commands use `lumilake deploy
-> -C <dir>` and `lumilake job submit <abs-path>` so they work from any
-> CWD once `lumilake` is installed.
+> **Working directory.** Step 1 and Step 2 commands use repo-relative paths (`scripts/dev/...`). Run them from a Lumilake source checkout root, or pass absolute paths. Step 3 commands use `lumilake deploy -C <dir>` and `lumilake job submit <abs-path>` so they work from any CWD once `lumilake` is installed.
 
 ---
 
