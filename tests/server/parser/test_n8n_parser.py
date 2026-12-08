@@ -1334,7 +1334,7 @@ def test_n8n_postgres_select_columns_keep_order_without_duplicates() -> None:
         notes={"rows": "one"},
     )
     assert retrieval.data_spec.template == (
-        "SELECT alpha, beta, gamma FROM s.t" " WHERE beta = 'x' AND gamma = 'y'"
+        "SELECT alpha, beta, gamma FROM s.t WHERE beta = 'x' AND gamma = 'y'"
     )
 
 
