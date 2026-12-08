@@ -2274,42 +2274,34 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
 
 @pytest.mark.asyncio
 async def test_a_held_record_is_registered_without_a_store_read() -> None:
-    """A demoted hit is dispatched, and the plan's own entry registers its record
-    with no read; the same flush without the entry reads it exactly once."""
+    """A demoted hit is dispatched: the plan's entries register its records with
+    no read, while a record this run drew otherwise reads once and forks."""
     graph = _chat_graph(_BASE_ROWS)
     join, mark = _node(graph, "Join"), _node(graph, "Mark")
-    assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
-    seeds = {"seeds": NodeRead(node=mark, path="value.items.value")}
-    graph.nodes[join] = graph.nodes[join].model_copy(
-        update={"data_spec": spec.model_copy(update=seeds)}
+    node = graph.nodes[join]
+    read = {"seeds": NodeRead(node=mark, path="value.items.value")}
+    graph.nodes[join] = node.model_copy(
+        update={"data_spec": node.data_spec.model_copy(update=read)}
     )
-    graph.record_keys.pop(mark)
     storage = _CountingStorage()
     items = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
-    await _run(
-        storage, _FOUR_OPS, {"Join": _ROWS["Join"]}, "req-1", graph=graph, items=items
-    )
-    graph.nodes[join] = graph.nodes[join].model_copy(
-        update={"model_spec": {"top_p": 0.9}}
-    )
+    await _run(storage, _FOUR_OPS, {"Join": []}, "req-1", graph=graph, items=items)
     plan, dispatched = _planned(storage, graph)
+    held = {e.address.record: e for e in plan.held.values() if e.address.op == "Mark"}
     assert _decisions(plan)["Mark"] == ("miss", "read by dispatched 'Join'")
-    keys = {
-        entry_object_name(entry.digest)
-        for entry in plan.held.values()
-        if entry.address.op == "Mark"
-    }
-    assert keys
-    results = {"Mark": [7, 9], "Join": ["A", "B"]}
-    for job, held, reads in (("req-2", plan.held, 0), ("req-3", None, 1)):
-        storage.read_threads.clear()
-        await _run(
-            storage,
-            graph,
-            results,
-            job,
-            graph=dispatched,
-            served=served_records(plan),
-            held=held,
-        )
-        assert {len(storage.read_threads.get(key, [])) for key in keys} == {reads}
+    storage.read_threads.clear()
+    await _run(
+        storage,
+        graph,
+        {"Mark": [7, 10], "Join": ["A", "B"]},
+        "req-2",
+        graph=dispatched,
+        served=served_records(plan),
+        held=plan.held,
+    )
+    assert entry_object_name(held["a"].digest) not in storage.read_threads
+    assert entry_object_name(held["b"].digest) in storage.read_threads
+    index = read_index(storage, "req-2")
+    assert index is not None
+    forked = {row.record: row.digest for row in index.entries if row.op == "Mark"}
+    assert forked["a"] == held["a"].digest and forked["b"] != held["b"].digest
