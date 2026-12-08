@@ -1,16 +1,16 @@
 """Unit tests for lumid_data_client blob and catalog methods.
 
-Tests mock the underlying HTTP layer; no network calls are made.
+Tests mock the HTTP layer; the reuse test opens a local socket.
 """
 
 import threading
-from http.server import BaseHTTPRequestHandler as Handler
-from http.server import ThreadingHTTPServer as Server
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, _patch, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import lumilake_server.utils.http_client as http_client
 import lumilake_server.utils.lumid_data_client as m
 from lumilake_server.utils.lumid_data_client import (
     BlobNotFound,
@@ -39,10 +39,10 @@ def _make_sync_response(
     return resp
 
 
-def _session() -> _patch:
-    s = MagicMock()
-    s.put = s.request
-    return patch("lumilake_server.utils.http_client._SESSION", s)
+def _session():
+    m = MagicMock()  # put_blob calls session.request("PUT", ...): alias put onto it
+    m.put = m.request
+    return patch.object(http_client, "_SESSION", m)
 
 
 class TestPutBlob:
@@ -111,18 +111,17 @@ class TestGetBlob:
         assert mock_req.get.call_args.kwargs.get("allow_redirects") is False
 
 
-def test_session_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shares_one_socket(monkeypatch: pytest.MonkeyPatch) -> None:
     peers: list[tuple[str, int]] = []
-    reply = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx"
 
-    class H(Handler):
+    class _H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:
             peers.append(self.client_address)
-            self.wfile.write(reply)
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
 
-    srv = Server(("127.0.0.1", 0), H)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setattr(m.envs, "LUMID_DATA_URL", f"http://localhost:{srv.server_port}")
     try:

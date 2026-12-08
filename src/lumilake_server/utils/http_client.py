@@ -1,3 +1,4 @@
+import http.cookiejar
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -7,16 +8,29 @@ import aiohttp
 import requests
 from requests.adapters import HTTPAdapter
 from requests.models import Response as SyncHTTPResponse
+from urllib3.util.retry import Retry
 
 from lumilake import envs
 
 _DEFAULT_TIMEOUT = envs.LUMILAKE_HTTP_TIMEOUT_SECONDS
 
-# asyncio.to_thread runs on the loop's default executor, which caps at min(32, cpu_count
-# + 4) threads, and a call holds at most one connection, so 32 pooled connections cover
-# the widest burst.
-_POOL = HTTPAdapter(pool_connections=32, pool_maxsize=32)
+# The server runs two event loops, each with its own default executor capped at
+# min(32, cpu_count + 4) threads, and a call holds one connection.
+_POOL = HTTPAdapter(
+    pool_maxsize=32,
+    # Every call through the sync helpers is a read or an idempotent blob PUT;
+    # one connection retry covers a keep-alive close racing reuse.
+    max_retries=Retry(
+        total=1,
+        connect=1,
+        read=1,
+        status=0,
+        allowed_methods=None,
+        raise_on_status=False,
+    ),
+)
 _SESSION = requests.Session()
+_SESSION.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
 _SESSION.mount("http://", _POOL)
 _SESSION.mount("https://", _POOL)
 
