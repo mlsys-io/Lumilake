@@ -355,6 +355,7 @@ class RecordWriter:
         served: Mapping[str, NodeRecords] | None = None,
         content_nodes: Collection[str] = (),
         alias: Mapping[str, str] | None = None,
+        held: Mapping[str, RecordEntry] | None = None,
     ) -> dict[str, list[RecordEntry]]:
         """Write the records of every node this batch produced and return the
         entries written for each producing node, by node id.
@@ -362,7 +363,10 @@ class RecordWriter:
         ``served`` holds the records a reuse plan answered without a task; they
         enter each storing member's index too. ``alias`` maps every generated step a
         partial run inserted to what it stands for: a merge step to its partially
-        served op, a pass-through to its producer."""
+        served op, a pass-through to its producer. ``held`` maps every digest the
+        plan kept to its entry, so a draft at one of them registers that entry
+        without reading the store."""
+        held_entries = {} if held is None else held
         if not self._enabled:
             return {}
         aliases = {} if alias is None else alias
@@ -430,7 +434,7 @@ class RecordWriter:
                     round_number=member_round,
                 )
                 _refuse_duplicate_keys(node_records, plan, drafts)
-                node_written = await self._commit_drafts(drafts)
+                node_written = await self._commit_drafts(drafts, held_entries)
                 per_node.setdefault(target, []).extend(node_written)
                 for entry in node_written:
                     _register(
@@ -514,29 +518,41 @@ class RecordWriter:
                     ],
                 )
 
-    async def _commit_drafts(self, drafts: Sequence[Draft]) -> list[RecordEntry]:
+    async def _commit_drafts(
+        self, drafts: Sequence[Draft], held: Mapping[str, RecordEntry]
+    ) -> list[RecordEntry]:
         """Save one node's drafts concurrently and return the entry each one
         registered, in draft order. Each draft holds its own digest's lock for
         its probe, fork decision and save, so a second writer of the same digest
         finds the first writer's object instead of storing a second value under
         one digest."""
-        return await asyncio.gather(*(self._commit_draft(draft) for draft in drafts))
+        return await asyncio.gather(
+            *(self._commit_draft(draft, held) for draft in drafts)
+        )
 
-    async def _commit_draft(self, draft: Draft) -> RecordEntry:
+    async def _commit_draft(
+        self, draft: Draft, held: Mapping[str, RecordEntry]
+    ) -> RecordEntry:
         """Save one draft under its digest's lock. The store is write-once: a
         draft whose digest already holds an object registers that stored entry,
         and one whose digest holds another value is re-signed with this
-        production's unique draw and stored at that digest instead."""
+        production's unique draw and stored at that digest instead. A digest the
+        plan holds at the draft's value registers the plan's entry, with no read."""
         async with _DIGEST_LOCKS.setdefault(draft.entry.digest, asyncio.Lock()):
-            held = await asyncio.to_thread(
+            plan_held = held.get(draft.entry.digest)
+            if plan_held is not None and (
+                draft.failed or plan_held.value_digest == draft.entry.value_digest
+            ):
+                return plan_held
+            stored = await asyncio.to_thread(
                 read_entry, self._storage, draft.entry.digest
             )
-            if held is not None and (
-                draft.failed or held.value_digest == draft.entry.value_digest
+            if stored is not None and (
+                draft.failed or stored.value_digest == draft.entry.value_digest
             ):
-                return held
+                return stored
             entry = draft.entry
-            if held is not None:
+            if stored is not None:
                 entry = draft.resigned(
                     _draw_unique_to(draft.entry.source, draft.entry.realization.seed)
                 )

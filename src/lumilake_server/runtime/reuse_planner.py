@@ -269,6 +269,9 @@ class ReusePlan(BaseModel):
     refused: set[str] = Field(default_factory=set)
     """The ops whose stored records a reader refuses, so the plan misses them
     though the store answers them; a level leaves each to the main run."""
+    held: dict[str, RecordEntry] = Field(default_factory=dict)
+    """Digest -> the entry the plan read at it, for every record it kept, so the
+    flush registers a held record without reading it again."""
 
     def served_nodes(self) -> set[str]:
         return {*self.hits, *self.content_served}
@@ -605,6 +608,7 @@ class ReusePlanner:
                 decision.output_shapes[node_id] = shape
             decision.hits[node_id] = hit
             stored[node_id] = hit
+        _with_answered_entries(decision)
         _keep_seed_nodes_dispatched(runtime_graph, decision)
         self.logger.info(
             "Record reuse plan for job %s: %d hit op(s), %d miss op(s)",
@@ -1025,6 +1029,7 @@ class ReusePlanner:
             found = None if reason is not None else entry
             if found is not None:
                 entries.append(found)
+                decision.held[found.digest] = found
                 slots.append(found.value)
                 outcomes.append(
                     RecordOutcome(record=record, decision=DecisionState.HIT)
@@ -1109,6 +1114,16 @@ def _content_parent_keys(plan: RecordPlan, decision: ReusePlan) -> list[str] | N
     if not keys or any(key is None for key in keys):
         return None
     return [str(key) for key in keys]
+
+
+def _with_answered_entries(decision: ReusePlan) -> None:
+    """Add every entry a hit or a partially served op answered to ``held``."""
+    for entries in decision.hits.values():
+        for entry in entries:
+            decision.held[entry.digest] = entry
+    for partial in decision.partial.values():
+        for entry in partial.stored:
+            decision.held[entry.digest] = entry
 
 
 def rebuilt_output(plan: ReusePlan, node_id: str) -> list[str]:
