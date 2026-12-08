@@ -152,11 +152,12 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
         op_type = entry.get("op")
         config_at = loc.index("config", 2) if "config" in loc[2:] else None
         body_at = int(loc[3]) if loc[2:3] == ["body"] and len(loc) > 3 else None
+        owner = entry if body_at is None else entry["body"][body_at]
         where = _entry_where(entry, index)
         if config_at is not None:
             field = _field_path(loc[config_at:])
             if body_at is not None:
-                where = _owner_where(entry, index, entry["body"][body_at], body_at)
+                where = _owner_where(entry, index, owner, body_at)
             if len(loc) == config_at + 1:
                 if error["type"] == "missing":
                     parts.append(f"{where} requires 'config' with a 'model' field")
@@ -168,7 +169,6 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 error["type"] in {"unexpected_keyword_argument", "extra_forbidden"}
                 and len(loc) == config_at + 2
             ):
-                owner = entry if body_at is None else entry["body"][body_at]
                 named = unknown_config.setdefault(
                     (index, body_at), (where, owner.get("op"), [])
                 )
@@ -186,8 +186,7 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
             continue
         if error["type"] == "missing" and error["loc"][-1:] == ("id",):
             if body_at is not None:
-                inner = entry["body"][body_at]
-                own_where = _owner_where(entry, index, inner, body_at)
+                own_where = _owner_where(entry, index, owner, body_at)
                 parts.append(f"{own_where}: missing 'id'")
             elif op_type == "RepeatOp":
                 parts.append(f"op entry at index {index}: missing 'id'")
