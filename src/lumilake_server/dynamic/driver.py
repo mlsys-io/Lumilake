@@ -184,6 +184,8 @@ class SubgraphPlan(BaseModel):
 
     ops: list[PlanOp]
     export: list[str] = []
+    authored: list[dict[str, Any]] = Field(default_factory=list, exclude=True)
+    """The op mappings as the planner wrote them, kept for the stored record."""
 
 
 class _RawPlan(BaseModel):
@@ -923,7 +925,7 @@ def validate_plan_text(value: str) -> SubgraphPlan | None:
     if raw.next == SUBGRAPH:
         if raw.ops is None:
             raise DriverProtocolError("subgraph plan requires an 'ops' list")
-        return SubgraphPlan(ops=raw.ops, export=raw.export)
+        return SubgraphPlan(ops=raw.ops, export=raw.export, authored=list(plan["ops"]))
     raise DriverProtocolError(
         f"plan 'next' must be one of {sorted([STOP, SUBGRAPH])}, got {raw.next!r}"
     )
@@ -935,7 +937,7 @@ def plan_to_dict(plan: SubgraphPlan | None) -> dict[str, Any]:
         return {"next": STOP}
     return {
         "next": SUBGRAPH,
-        "ops": [op.model_dump(exclude_unset=True) for op in plan.ops],
+        "ops": plan.authored,
         "export": plan.export,
     }
 

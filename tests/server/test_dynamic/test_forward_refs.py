@@ -15,6 +15,7 @@ from lumilake_server.dynamic.driver import (
     build_round,
     compute_observation,
     forward_refs,
+    plan_to_dict,
     validate_emitted_subgraph,
     validate_plan_text,
     walk_archived_items,
@@ -415,6 +416,34 @@ def test_a_model_op_behind_a_planned_router_builds():
     )
     compiled = Graph.from_entries(round_build.graph).compile(Symbols=["s"])
     RuntimeGraphBuilder().build(compiled)
+
+
+def test_a_planner_plan_is_stored_as_it_was_authored():
+    # The record keeps exactly the mappings the planner wrote.
+    plan = {
+        "next": "subgraph",
+        "ops": [
+            {
+                "id": "r",
+                "op": "RouterOp",
+                "inputs": ["Symbols"],
+                "path": "kind",
+                "default_branch": "ok",
+                "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+            },
+            {
+                "id": "c",
+                "op": "LLMChatOp",
+                "inputs": ["r.ok"],
+                "messages": [{"role": "user", "content": "x"}],
+                "config": {"model": "m"},
+            },
+        ],
+        "export": ["c"],
+    }
+    validated = validate_plan_text(json.dumps(plan))
+    assert validated is not None
+    assert plan_to_dict(validated)["ops"] == plan["ops"]
 
 
 def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
