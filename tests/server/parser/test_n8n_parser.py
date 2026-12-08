@@ -282,6 +282,59 @@ def test_image_generation_digest_uses_row_summary_aggregate_table(
     assert row_summary.id in digest_op.inputs
 
 
+@pytest.mark.parametrize(
+    ("op_type", "notes_extra", "op"),
+    [
+        ("image-generation", {}, "ImageGenerationOp"),
+        ("image-understanding", {"image-input": "{{ $('Input') }}"}, "LLMVisionOp"),
+    ],
+    ids=["image-generation", "image-understanding"],
+)
+@pytest.mark.parametrize("mode", ["rowwise", "aggregate"])
+def test_an_image_chain_with_a_mode_keeps_its_op_type(
+    op_type: str, notes_extra: dict, op: str, mode: str
+) -> None:
+    """A `mode` an image op type has no builder for still builds that op type,
+    as on main: the lookup falls back to the op type's own builder."""
+    workflow = {
+        "nodes": [
+            {
+                "parameters": {"options": {}},
+                "type": N8N_CHAT_TRIGGER,
+                "name": "Input",
+            },
+            {
+                "parameters": {"model": "m1", "options": {}},
+                "type": "@n8n/n8n-nodes-langchain.lmOpenHuggingFaceInference",
+                "name": "Model",
+            },
+            {
+                "parameters": {
+                    "text": "Do {{ $('Input') }}.",
+                    "messages": {"messageValues": []},
+                },
+                "type": "@n8n/n8n-nodes-langchain.chainLlm",
+                "name": "Chain",
+                "notes": json.dumps({"op-type": op_type, "mode": mode, **notes_extra}),
+            },
+        ],
+        "connections": {
+            "Input": {"main": [[{"node": "Chain", "type": "main", "index": 0}]]},
+            "Model": {
+                "ai_languageModel": [
+                    [{"node": "Chain", "type": "ai_languageModel", "index": 0}]
+                ]
+            },
+        },
+    }
+    payload = {
+        "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+    }
+    parsed = parse_n8n_payload(payload)["g"]
+    assert op in {entry.op for entry in parsed.ops.values()}
+    assert "LLMChatOp" not in {entry.op for entry in parsed.ops.values()}
+
+
 def test_referenced_op_path_agent_uses_table() -> None:
     assert items_path(N8N_AGENT_NODE, None) == "items.table"
     assert items_path(N8N_POSTGRES_NODE, "symbol") == "items.table.symbol"

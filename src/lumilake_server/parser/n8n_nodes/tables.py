@@ -66,7 +66,9 @@ def _make_chain(
 def _chain_builder(op_type: str | None, mode: str | None) -> ChainBuilder:
     if op_type is None:
         return llm.build_text_generation
-    return CHAIN_BUILDERS.get((op_type, mode), llm.build_text_generation)
+    return CHAIN_BUILDERS.get((op_type, mode)) or CHAIN_BUILDERS.get(
+        (op_type, None), llm.build_text_generation
+    )
 
 
 CHAIN_BUILDERS: dict[tuple[str, str | None], ChainBuilder] = {
