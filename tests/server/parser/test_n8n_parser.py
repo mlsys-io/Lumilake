@@ -2,12 +2,19 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import TypeAdapter
 
 from lumilake import envs
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, LLMChatOp, OutputOp
 from lumilake_server.ops.entries import ChatOpEntry, RetrievalOpEntry
 from lumilake_server.parser import parse_n8n_payload
+from lumilake_server.parser.n8n_models import (
+    Connection,
+    ModelConfig,
+    ModelSpec,
+    N8nNode,
+)
 from lumilake_server.parser.n8n_nodes.constants import (
     N8N_AGENT_NODE,
     N8N_CHAT_TRIGGER,
@@ -22,11 +29,18 @@ from lumilake_server.parser.n8n_nodes.llm import (
     _extract_rowwise_columns,
 )
 from lumilake_server.parser.n8n_nodes.references import items_path
-from lumilake_server.parser.n8n_nodes.tables import make_chain_node
+from lumilake_server.parser.n8n_nodes.tables import make_ops
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.lumid_envs import set_lumid_env
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "examples" / "templates" / "n8n"
+
+_NODE: TypeAdapter[N8nNode] = TypeAdapter(N8nNode)
+
+
+def read_node(data: dict) -> N8nNode:
+    """Validate one node through the union, as the export does."""
+    return _NODE.validate_python(data)
 
 
 def _load_template(path: Path) -> dict:
@@ -95,7 +109,14 @@ def test_parse_n8n_templates(template_path: Path, monkeypatch: pytest.MonkeyPatc
 
 def test_rowwise_agent_reference_uses_table_path() -> None:
     node_map = {
-        "Agent": {"type": N8N_AGENT_NODE},
+        "Agent": read_node(
+            {
+                "name": "Agent",
+                "type": N8N_AGENT_NODE,
+                "parameters": {},
+                "notes": {"schema-scope": "s.t"},
+            }
+        ),
     }
     op_ids = {"Agent": "op_agent"}
     columns = _extract_rowwise_columns(
@@ -173,7 +194,7 @@ def test_rowwise_trigger_column_keeps_its_input_ref_through_the_graph() -> None:
 
 def test_aggregate_upstream_sql_reference_uses_table_path() -> None:
     node_map = {
-        "SQL": {"type": N8N_POSTGRES_NODE},
+        "SQL": read_node({"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}}),
     }
     op_ids = {"Main": "op_main"}
     prompt = (
@@ -427,7 +448,7 @@ def test_n8n_code_node_rejects_an_unknown_mode() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    with pytest.raises(ValueError, match="Code node 'Code': mode"):
+    with pytest.raises(ValueError, match="n8n node 'Code': notes[.]mode:"):
         parse_n8n_payload(payload)
 
 
@@ -781,7 +802,11 @@ def test_aggregate_prompt_escapes_literal_braces() -> None:
         prompt,
         op_ids={"SQL": "op_sql"},
         upstream_main=None,
-        node_map={"SQL": {"type": "n8n-nodes-base.postgres"}},
+        node_map={
+            "SQL": read_node(
+                {"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}}
+            )
+        },
     )
     assert table_spec
     rendered = aggregate_prompt.format_map({"df": '{"summary": "the value"}'})
@@ -855,11 +880,11 @@ def test_prompt_content_whole_item_ref_has_no_path() -> None:
 
 
 def _chain_context(
-    incoming: dict,
-    node_map: dict,
-    op_ids: dict,
-    inputs: dict,
-    model_specs: dict,
+    incoming: dict[str, list[Connection]],
+    node_map: dict[str, N8nNode],
+    op_ids: dict[str, str],
+    inputs: dict[str, list[str]],
+    model_specs: dict[str, ModelSpec],
     scope: str,
 ) -> OpContext:
     return OpContext(
@@ -872,16 +897,18 @@ def _chain_context(
     )
 
 
-def _aggregate_chain_node(text: str) -> dict:
-    return {
-        "parameters": {
-            "text": text,
-            "messages": {"messageValues": []},
-        },
-        "type": "@n8n/n8n-nodes-langchain.chainLlm",
-        "name": "Digest",
-        "notes": '{"op-type": "text-generation", "mode": "aggregate"}',
-    }
+def _aggregate_chain_node(text: str) -> N8nNode:
+    return read_node(
+        {
+            "parameters": {
+                "text": text,
+                "messages": {"messageValues": []},
+            },
+            "type": "@n8n/n8n-nodes-langchain.chainLlm",
+            "name": "Digest",
+            "notes": '{"op-type": "text-generation", "mode": "aggregate"}',
+        }
+    )
 
 
 def _aggregate_message_content(ops: list[dict]) -> str:
@@ -919,14 +946,18 @@ def test_aggregate_chain_no_ref_escapes_once() -> None:
     node = _aggregate_chain_node(
         'Return JSON {"a": 1}.\n```table\nx: {{ $json.x }}\n```'
     )
-    ops, _ = make_chain_node(
+    ops, _ = make_ops(
         node,
         _chain_context(
-            incoming={"Digest": [{"type": "ai_languageModel", "node": "Model"}]},
+            incoming={
+                "Digest": [
+                    Connection(type="ai_languageModel", node="Model"),
+                ]
+            },
             node_map={},
             op_ids={},
             inputs={},
-            model_specs={"Model": {"config": {"model": "m"}, "vlm_config": None}},
+            model_specs={"Model": ModelSpec(config=ModelConfig(model="m"))},
             scope="g0",
         ),
         "Digest",
@@ -945,16 +976,22 @@ def test_aggregate_chain_with_ref_escapes_once() -> None:
         "Return JSON {\"a\": 1} for {{ $('Stock') }}.\n"
         "```table\nx: {{ $('SQL').item.x }}\n```"
     )
-    ops, _ = make_chain_node(
+    ops, _ = make_ops(
         node,
         _chain_context(
             incoming={
-                "Digest": [{"type": "ai_languageModel", "node": "Model"}],
+                "Digest": [
+                    Connection(type="ai_languageModel", node="Model"),
+                ],
             },
-            node_map={"SQL": {"type": N8N_POSTGRES_NODE}},
+            node_map={
+                "SQL": read_node(
+                    {"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}}
+                )
+            },
             op_ids={"Stock": "op_stock", "SQL": "op_sql"},
             inputs={},
-            model_specs={"Model": {"config": {"model": "m"}, "vlm_config": None}},
+            model_specs={"Model": ModelSpec(config=ModelConfig(model="m"))},
             scope="g0",
         ),
         "Digest",

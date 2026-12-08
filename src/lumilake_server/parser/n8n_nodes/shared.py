@@ -2,12 +2,12 @@
 code in its own module.
 """
 
-import json
 import re
 from typing import Any
 
 from lumilake_server.data_specs import NodeRead
 
+from ..n8n_models import N8nNode
 from . import references
 from .constants import (
     QUERY_EXPR_PATTERN,
@@ -15,22 +15,6 @@ from .constants import (
     REF_PATTERN,
     REF_TOKEN_PREFIX,
 )
-
-
-def parse_notes(notes: Any) -> dict[str, Any]:
-    if notes is None or notes == "":
-        return {}
-    if isinstance(notes, dict):
-        return notes
-    if not isinstance(notes, str):
-        raise ValueError("n8n notes must be a JSON string or object")
-    raw = notes.strip()
-    if not raw:
-        return {}
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON in n8n notes: {exc}") from exc
 
 
 def extract_refs(text: str) -> list[tuple[str, str]]:
@@ -198,7 +182,7 @@ def build_execute_query_template_and_params(
     query: str,
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
-    node_map: dict[str, dict[str, Any]],
+    node_map: dict[str, N8nNode],
 ) -> tuple[str, list[dict[str, Any]], list[str]]:
     template = strip_expr(query).strip()
     params: list[dict[str, Any]] = []
@@ -208,7 +192,7 @@ def build_execute_query_template_and_params(
         op_id: name for name, op_id in op_ids.items() if name in inputs
     }
     op_type_by_id = {
-        op_id: (node_map.get(name) or {}).get("type") for name, op_id in op_ids.items()
+        op_id: node_map[name].type for name, op_id in op_ids.items() if name in node_map
     }
 
     def add_param(label: str, payload: dict[str, Any]) -> None:

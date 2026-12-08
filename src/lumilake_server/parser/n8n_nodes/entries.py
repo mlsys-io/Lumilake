@@ -4,11 +4,19 @@ one node, what a node type maps to, and a chain prepared for its builder.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
-NodeDict = dict[str, Any]
-Incoming = dict[str, list[dict[str, str]]]
-NodeMap = dict[str, NodeDict]
+from ..n8n_models import (
+    ChainNotes,
+    ChainParams,
+    Connection,
+    ModelConfig,
+    ModelSpec,
+    N8nNode,
+)
+
+NodeDict = dict[str, object]
+Incoming = dict[str, list[Connection]]
+NodeMap = dict[str, N8nNode]
 
 
 @dataclass(frozen=True)
@@ -20,7 +28,7 @@ class OpContext:
     incoming: Incoming
     node_map: NodeMap
     op_ids: dict[str, str]
-    model_specs: dict[str, dict[str, Any]]
+    model_specs: dict[str, ModelSpec]
 
 
 @dataclass(frozen=True)
@@ -57,29 +65,19 @@ class NodeReference:
 
 
 @dataclass(frozen=True)
-class NodeTranslator:
-    """How one n8n node type is turned into Lumilake ops."""
-
-    make: Callable[[NodeDict, OpContext, str], tuple[list[NodeDict], str]]
-    dependencies: Callable[[str, OpContext], list[str]]
-    is_input: bool = False
-    can_be_output: bool = False
-    reference: NodeReference | None = None
-
-
-@dataclass(frozen=True)
 class ChainPlan:
     """A chain node whose shared fields are already read."""
 
-    node: NodeDict
+    node: N8nNode
+    params: ChainParams
     node_name: str
     ctx: OpContext
     prompt_text: str
     system_messages: list[str]
-    notes: dict[str, Any]
+    notes: ChainNotes
     upstream_main: str | None
-    model_config: dict[str, Any]
-    vlm_config: dict[str, Any] | None
+    model_config: ModelConfig
+    vlm_config: ModelConfig | None
     return_history: bool
 
 

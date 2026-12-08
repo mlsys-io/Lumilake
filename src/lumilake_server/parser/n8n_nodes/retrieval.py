@@ -9,8 +9,16 @@ from lumilake_server.data_specs import NodeRead
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 from ..common import make_id as _make_id
+from ..n8n_models import (
+    N8nPostgresNode,
+    N8nS3Node,
+    PostgresValue,
+    RetrievalNotes,
+    S3Params,
+    WhereClause,
+)
 from . import references, shared
-from .entries import NodeDict, OpContext
+from .entries import NodeDict, NodeMap, OpContext
 
 _BINARY_EXTENSIONS = (
     ".png",
@@ -24,12 +32,11 @@ _BINARY_EXTENSIONS = (
 )
 
 
-def _get_param_value(value: Any, field: str, node_name: str) -> str:
-    if isinstance(value, dict) and "value" in value:
-        value = value.get("value")
-    if not isinstance(value, str) or not value.strip():
+def _require(value: PostgresValue | None, field: str, node_name: str) -> str:
+    """A required postgres field's text, naming the node when it is absent."""
+    if value is None:
         raise ValueError(f"n8n postgres node '{node_name}' missing {field}")
-    return value.strip()
+    return value.text(field, node_name)
 
 
 def _normalize_limit(
@@ -56,33 +63,19 @@ def _normalize_limit(
 
 
 def _parse_postgres_filters(
-    where: Any, op_ids: dict[str, str], node_name: str
+    where: WhereClause | None, op_ids: dict[str, str], node_name: str
 ) -> tuple[list[list[list[Any]]], list[str]]:
-    if where in (None, {}):
+    if where is None:
         return _normalize_filters([], op_ids, 1)
-    if not isinstance(where, dict):
-        raise ValueError(f"n8n postgres node '{node_name}' where must be an object")
-    values = where.get("values") or []
-    if not isinstance(values, list):
-        raise ValueError(f"n8n postgres node '{node_name}' where.values must be a list")
     raw_filters: list[list[Any]] = []
-    for entry in values:
-        if not isinstance(entry, dict):
-            raise ValueError(
-                f"n8n postgres node '{node_name}' where.values entries must be objects"
-            )
-        column = entry.get("column")
+    for entry in where.entries:
+        column = entry.column
         if not isinstance(column, str) or not column.strip():
             raise ValueError(
                 f"n8n postgres node '{node_name}' where.values missing column"
             )
-        op = (
-            entry.get("operation")
-            or entry.get("operator")
-            or entry.get("condition")
-            or "="
-        )
-        value = entry.get("value")
+        op = entry.operation or entry.operator or entry.condition or "="
+        value = entry.value
         if isinstance(value, str):
             value = shared.strip_expr(value)
         raw_filters.append([column, op, value])
@@ -135,7 +128,7 @@ def _build_sql_template_and_params(
     limit: int | str | None,
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
-    node_map: dict[str, dict[str, Any]],
+    node_map: NodeMap,
 ) -> tuple[str, list[dict[str, Any]]]:
     select_cols = (
         ", ".join(shared.quote_column_ref(col) for col in locked_columns)
@@ -149,7 +142,7 @@ def _build_sql_template_and_params(
         op_id: name for name, op_id in op_ids.items() if name in inputs
     }
     op_type_by_id = {
-        op_id: (node_map.get(name) or {}).get("type") for name, op_id in op_ids.items()
+        op_id: node_map[name].type for name, op_id in op_ids.items() if name in node_map
     }
 
     def add_param(label: str, payload: dict[str, Any]) -> None:
@@ -231,7 +224,7 @@ def _build_sql_template_and_params(
 def _sql_data_spec(
     template: str,
     params: list[dict[str, Any]],
-    notes: dict[str, Any],
+    notes: RetrievalNotes,
     node_name: str,
     table: str | None = None,
 ) -> dict[str, Any]:
@@ -244,31 +237,31 @@ def _sql_data_spec(
     }
     if table is not None:
         raw["table"] = table
-    if notes.get("rows") is not None:
-        raw["rows"] = notes["rows"]
+    if notes.rows is not None:
+        raw["rows"] = notes.rows
     where = f"n8n postgres node '{node_name}' data_spec"
     return RetrievalSpec.load(raw, where).model_dump(exclude_none=True)
 
 
 def make_postgres(
-    node: NodeDict, ctx: OpContext, node_name: str
+    node: N8nPostgresNode, ctx: OpContext, node_name: str
 ) -> tuple[list[NodeDict], str]:
-    params = node.get("parameters", {})
-    if not params or (len(params) == 0):
+    params = node.parameters
+    if not params.model_fields_set:
         raise ValueError(
             f"n8n postgres node '{node_name}' has empty parameters; "
             "schema, table, and operation are required"
         )
-    operation = params.get("operation")
+    operation = params.operation
     main_inputs = [
         ctx.op_ids[dep]
         for dep in references.main_incoming(node_name, ctx.incoming, ctx.node_map)
         if dep in ctx.op_ids
     ]
-    notes = shared.parse_notes(node.get("notes", ""))
+    notes = node.notes
 
     if operation == "executeQuery":
-        query = _get_param_value(params.get("query"), "query", node_name)
+        query = _require(params.query, "query", node_name)
         sql_template, sql_params, extra_inputs = (
             shared.build_execute_query_template_and_params(
                 query=query,
@@ -291,17 +284,15 @@ def make_postgres(
         }
         return [query_op], query_op["_id"]
 
-    schema = _get_param_value(params.get("schema"), "schema", node_name)
-    table = _get_param_value(params.get("table"), "table", node_name)
+    schema = _require(params.schema_name, "schema", node_name)
+    table = _require(params.table, "table", node_name)
     full_table = f"{schema}.{table}"
 
-    limit, limit_inputs = _normalize_limit(params.get("limit"), node_name, ctx.op_ids)
-    filters, extra_inputs = _parse_postgres_filters(
-        params.get("where"), ctx.op_ids, node_name
-    )
+    limit, limit_inputs = _normalize_limit(params.limit, node_name, ctx.op_ids)
+    filters, extra_inputs = _parse_postgres_filters(params.where, ctx.op_ids, node_name)
 
-    options = params.get("options") or {}
-    output_columns = options.get("outputColumns")
+    options = params.options
+    output_columns = options.output_columns if options is not None else None
     if output_columns and not isinstance(output_columns, list):
         raise ValueError(
             f"n8n postgres node '{node_name}' options.outputColumns must be a list"
@@ -344,32 +335,28 @@ def make_postgres(
     return [op], op["_id"]
 
 
-def is_lake_retrieval_node(node: dict[str, Any]) -> bool:
-    return bool(node.get("parameters", {}).get("lakeRetrieval", False))
-
-
 def make_s3(
-    node: NodeDict, ctx: OpContext, node_name: str
+    node: N8nS3Node, ctx: OpContext, node_name: str
 ) -> tuple[list[NodeDict], str]:
-    if is_lake_retrieval_node(node):
+    if node.is_lake_retrieval:
         return make_lake_retrieval(node, ctx, node_name)
-    params = node.get("parameters", {})
-    if not params:
+    params = node.parameters
+    if not params.model_fields_set:
         raise ValueError(
             f"n8n s3 node '{node_name}' has empty parameters; "
             "bucketName and operation are required"
         )
     upstream_main = None
     for edge in ctx.incoming.get(node_name, []):
-        if edge.get("type") == "main" and edge.get("node"):
-            upstream_main = edge["node"]
+        if edge.type == "main" and edge.node:
+            upstream_main = edge.node
             break
     if not upstream_main or upstream_main not in ctx.op_ids:
         raise ValueError(
             f"n8n s3 node '{node_name}' missing upstream SQL retrieval dependency"
         )
     s3_template, s3_params, param_deps = _build_s3_template_and_params(
-        node=node,
+        params=params,
         node_name=node_name,
         node_map=ctx.node_map,
         op_ids=ctx.op_ids,
@@ -394,18 +381,17 @@ def make_s3(
 
 
 def make_lake_retrieval(
-    node: NodeDict, ctx: OpContext, node_name: str
+    node: N8nS3Node, ctx: OpContext, node_name: str
 ) -> tuple[list[NodeDict], str]:
-    params = node.get("parameters", {})
-    options = params.get("options") or {}
-    if not isinstance(options, dict):
+    params = node.parameters
+    if params.options is None:
         raise ValueError(
             f"n8n lake retrieval node for '{node_name}' options must be an object"
         )
     upstream_main = None
     for edge in ctx.incoming.get(node_name, []):
-        if edge.get("type") == "main" and edge.get("node"):
-            upstream_main = edge["node"]
+        if edge.type == "main" and edge.node:
+            upstream_main = edge.node
             break
     if not upstream_main or upstream_main not in ctx.op_ids:
         raise ValueError(
@@ -413,7 +399,7 @@ def make_lake_retrieval(
             " dependency"
         )
     s3_template, s3_params, param_deps = _build_s3_template_and_params(
-        node=node,
+        params=params,
         node_name=node_name,
         node_map=ctx.node_map,
         op_ids=ctx.op_ids,
@@ -447,20 +433,19 @@ def _encoding_for(s3_template: str) -> str:
 
 
 def _build_s3_template_and_params(
-    node: dict[str, Any],
+    params: S3Params,
     node_name: str,
-    node_map: dict[str, dict[str, Any]],
+    node_map: NodeMap,
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
 ) -> tuple[str, list[dict[str, Any]], list[str]]:
-    params = node.get("parameters", {})
-    prefix = params.get("bucketName")
+    prefix = params.bucket_name
     if not isinstance(prefix, str) or not prefix.strip():
         raise ValueError(f"n8n s3 node for '{node_name}' missing bucketName")
-    options = params.get("options") or {}
-    if not isinstance(options, dict):
+    options = params.options
+    if options is None:
         raise ValueError(f"n8n s3 node for '{node_name}' options must be an object")
-    folder_key = options.get("folderKey")
+    folder_key = options.folder_key
     if not isinstance(folder_key, str) or not folder_key.strip():
         raise ValueError(f"n8n s3 node for '{node_name}' missing options.folderKey")
 
@@ -482,7 +467,7 @@ def _build_s3_template_and_params(
 def _parse_s3_folder_key(
     folder_key: str,
     node_name: str,
-    node_map: dict[str, dict[str, Any]],
+    node_map: NodeMap,
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
 ) -> tuple[str, list[dict[str, Any]], list[str]]:
@@ -526,7 +511,7 @@ def _parse_s3_folder_key(
             )
             continue
 
-        node_type = (node_map.get(ref_name) or {}).get("type")
+        node_type = node_map[ref_name].type if ref_name in node_map else None
         read = NodeRead(node=node_id, path=references.items_path(node_type, ref_path))
         key_params.append({"label": label, **read.model_dump()})
         dependencies.append(node_id)
@@ -534,29 +519,28 @@ def _parse_s3_folder_key(
     return template.lstrip("/"), key_params, dependencies
 
 
-def postgres_dependencies(node_name: str, ctx: OpContext) -> list[str]:
-    node = ctx.node_map[node_name]
+def postgres_dependencies(node: N8nPostgresNode, ctx: OpContext) -> list[str]:
+    node_name = node.name
     deps: list[str] = []
-    params = node.get("parameters", {})
-    deps.extend(shared.extract_ref_names(params.get("limit")))
-    where = params.get("where", {})
-    if isinstance(where, dict):
-        deps.extend(shared.extract_ref_names(where))
-    deps.extend(shared.extract_ref_names(params.get("query")))
+    params = node.parameters
+    deps.extend(shared.extract_ref_names(params.limit))
+    if params.where is not None:
+        deps.extend(shared.extract_ref_names(params.where.values))
+    if params.query is not None:
+        deps.extend(shared.extract_ref_names(params.query.value))
     upstream_main = references.find_main_upstream(node_name, ctx.incoming, ctx.node_map)
     if upstream_main:
         deps.append(upstream_main)
     return [dep for dep in deps if isinstance(dep, str)]
 
 
-def s3_dependencies(node_name: str, ctx: OpContext) -> list[str]:
-    node = ctx.node_map[node_name]
+def s3_dependencies(node: N8nS3Node, ctx: OpContext) -> list[str]:
+    node_name = node.name
     deps: list[str] = []
-    params = node.get("parameters", {})
-    options = params.get("options")
-    if isinstance(options, dict):
-        deps.extend(shared.extract_ref_names(options.get("folderKey")))
+    options = node.parameters.options
+    if options is not None:
+        deps.extend(shared.extract_ref_names(options.folder_key))
     for edge in ctx.incoming.get(node_name, []):
-        if edge.get("type") == "main" and edge.get("node"):
-            deps.append(edge["node"])
+        if edge.type == "main" and edge.node:
+            deps.append(edge.node)
     return [dep for dep in deps if isinstance(dep, str)]

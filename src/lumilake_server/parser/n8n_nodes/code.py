@@ -7,23 +7,24 @@ from lumilake_server.data_specs import PythonMode
 from lumilake_server.ops.util_ops import build_lambda_spec
 
 from ..common import make_id as _make_id
+from ..n8n_models import N8nChatTriggerNode, N8nCodeNode
 from . import references, shared
 from .entries import NodeDict, OpContext
 
 
 def make_code(
-    node: NodeDict, ctx: OpContext, node_name: str
+    node: N8nCodeNode, ctx: OpContext, node_name: str
 ) -> tuple[list[NodeDict], str]:
-    notes = shared.parse_notes(node.get("notes", ""))
+    params = node.parameters
+    code = params.python_code
+    notes = node.notes
 
-    input_names = notes.get("inputs")
+    input_names = notes.input
     if input_names is None or input_names == []:
         input_names = references.main_incoming(node_name, ctx.incoming, ctx.node_map)
     if not isinstance(input_names, list) or not input_names:
         raise ValueError(f"Code node '{node_name}' missing inputs")
 
-    params = node.get("parameters", {})
-    code = params.get("pythonCode")
     if not isinstance(code, str) or not code.strip():
         raise ValueError(f"Code node '{node_name}' missing pythonCode")
 
@@ -39,13 +40,13 @@ def make_code(
         {
             "fn_name": fn_name,
             "code": fn_code,
-            "mode": notes.get("mode", PythonMode.ROW),
-            "by": notes.get("by"),
-            "image": notes.get("image"),
-            "timeout_s": notes.get("timeout-s"),
-            "memory_mb": notes.get("memory-mb"),
-            "expected_runtime_s": notes.get("expected-runtime-s"),
-            "cache": notes.get("cache"),
+            "mode": notes.mode if notes.mode is not None else PythonMode.ROW,
+            "by": notes.by,
+            "image": notes.image,
+            "timeout_s": notes.timeout_s,
+            "memory_mb": notes.memory_mb,
+            "expected_runtime_s": notes.expected_runtime_s,
+            "cache": notes.cache,
         },
         f"Code node '{node_name}'",
         names={"timeout_s": "timeout-s", "expected_runtime_s": "expected-runtime-s"},
@@ -57,19 +58,19 @@ def make_code(
         "_inputs": input_ids,
     }
     op.update(spec.model_dump(by_alias=True, exclude_none=True))
-    is_output = notes.get("is-output")
+    is_output = notes.is_output
     if is_output is not None and not isinstance(is_output, bool):
         raise ValueError(f"Code node '{node_name}' notes 'is-output' must be a bool")
-    output_field = notes.get("output-field")
+    output_field = notes.output_field
     if output_field is not None and (
         not isinstance(output_field, str) or not output_field.strip()
     ):
         raise ValueError(
             f"Code node '{node_name}' notes 'output-field' must be a non-empty string"
         )
-    sample_value = notes.get("sample-value")
+    sample_value = notes.sample_value
     if sample_value is None:
-        if "sample-value" in notes:
+        if notes.has_sample_value:
             raise ValueError(
                 f"Code node '{node_name}' notes 'sample-value' must be a "
                 "non-null JSON value"
@@ -80,7 +81,7 @@ def make_code(
 
 
 def make_trigger(
-    node: NodeDict, ctx: OpContext, node_name: str
+    node: N8nChatTriggerNode, ctx: OpContext, node_name: str
 ) -> tuple[list[NodeDict], str]:
     matched_key = shared.resolve_input_key(node_name, ctx.inputs)
     op: dict[str, Any] = {
@@ -93,16 +94,14 @@ def make_trigger(
     return [op], op["_id"]
 
 
-def code_dependencies(node_name: str, ctx: OpContext) -> list[str]:
-    node = ctx.node_map[node_name]
-    notes = shared.parse_notes(node.get("notes", ""))
-    deps = notes.get("inputs")
+def code_dependencies(node: N8nCodeNode, ctx: OpContext) -> list[str]:
+    deps = node.notes.input
     if deps is None or deps == []:
-        deps = references.main_incoming(node_name, ctx.incoming, ctx.node_map)
+        deps = references.main_incoming(node.name, ctx.incoming, ctx.node_map)
     return [dep for dep in deps if isinstance(dep, str)]
 
 
-def trigger_dependencies(node_name: str, ctx: OpContext) -> list[str]:
+def trigger_dependencies(node: N8nChatTriggerNode, ctx: OpContext) -> list[str]:
     return []
 
 

@@ -10,39 +10,42 @@ from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import NodeColumn, NodeRead, build_column_table
 
 from ..common import make_id as _make_id
+from ..n8n_models import (
+    AgentOptions,
+    ModelConfig,
+    ModelSpec,
+    N8nAgentNode,
+    N8nChainNode,
+)
 from . import references, shared
 from .constants import TABLE_BLOCK_PATTERN
-from .entries import ChainPlan, NodeDict, OpContext
+from .entries import ChainPlan, Incoming, NodeDict, NodeMap, OpContext
 
 
-def chain_plan(node: NodeDict, ctx: OpContext, node_name: str) -> ChainPlan:
-    params = node.get("parameters", {})
-    messages = params.get("messages", {}).get("messageValues", [])
-    notes = shared.parse_notes(node.get("notes", ""))
-    op_type = notes.get("op-type")
-    if not op_type:
+def chain_plan(node: N8nChainNode, ctx: OpContext, node_name: str) -> ChainPlan:
+    params = node.parameters
+    if node.notes.op_type is None:
         raise ValueError(f"Chain node '{node_name}' missing op-type in notes")
+    notes = node.notes
     model_config, vlm_config = _resolve_model_config(
         node_name, ctx.incoming, ctx.model_specs
     )
-    if op_type == "data-retrieval":
-        raise ValueError(
-            "op-type 'data-retrieval' is unsupported. "
-            "Use op-type 'text-generation' with notes.mode='rowwise' instead."
-        )
     return ChainPlan(
         node=node,
+        params=params,
         node_name=node_name,
         ctx=ctx,
-        prompt_text=params.get("text", ""),
-        system_messages=[m.get("message") for m in messages if m.get("message")],
+        prompt_text=params.text or "",
+        system_messages=[
+            m.message for m in params.messages.message_values if m.message
+        ],
         notes=notes,
         upstream_main=references.find_main_upstream(
             node_name, ctx.incoming, ctx.node_map
         ),
         model_config=model_config,
         vlm_config=vlm_config,
-        return_history=bool(notes.get("return-history")),
+        return_history=bool(notes.return_history),
     )
 
 
@@ -101,8 +104,8 @@ def build_image_generation(plan: ChainPlan) -> tuple[list[NodeDict], str]:
         content_op_id = data_op["_id"]
 
     img_config = plan.model_config
-    if "model" in plan.notes:
-        img_config = {"model": plan.notes["model"]}
+    if plan.notes.model is not None:
+        img_config = ModelConfig(model=plan.notes.model)
 
     llm_op = build_image_generation_op(
         ctx.scope, plan.node_name, content_op_id, img_config
@@ -113,14 +116,14 @@ def build_image_generation(plan: ChainPlan) -> tuple[list[NodeDict], str]:
 
 def build_image_understanding(plan: ChainPlan) -> tuple[list[NodeDict], str]:
     ctx = plan.ctx
-    image_ref = plan.notes.get("image-input")
+    image_ref = plan.notes.image_input
     if not image_ref:
         raise ValueError(f"Chain node '{plan.node_name}' missing image-input in notes")
     vision_config = (
         plan.vlm_config if plan.vlm_config is not None else plan.model_config
     )
     image_source, _ = _resolve_image_source(image_ref, ctx.op_ids, plan.node_name)
-    image_path = plan.notes.get("image-path")
+    image_path = plan.notes.image_path
     if not isinstance(image_path, str) or not image_path:
         image_path = "images"
     rowwise_columns = _extract_rowwise_columns(
@@ -185,7 +188,7 @@ def _build_chat_chain(
         msg_op["_id"],
         plan.model_config,
         plan.return_history,
-        structural_outputs=plan.notes.get("structural-outputs"),
+        structural_outputs=plan.notes.structural_outputs,
         aggregate_table=aggregate_table,
     )
     ops.append(llm_op)
@@ -193,53 +196,22 @@ def _build_chat_chain(
 
 
 def make_agent(
-    node: NodeDict, ctx: OpContext, node_name: str
+    node: N8nAgentNode, ctx: OpContext, node_name: str
 ) -> tuple[list[NodeDict], str]:
-    params = node.get("parameters", {})
-    text = params.get("text")
+    params = node.parameters
+    text = params.text
     if not isinstance(text, str) or not text.strip():
         raise ValueError(
             f"n8n agent node '{node_name}' missing parameters.text (the"
             " natural-language retrieval task)."
         )
-    options = params.get("options") or {}
-    if options and not isinstance(options, dict):
-        raise ValueError(
-            f"n8n agent node '{node_name}' parameters.options must be an object."
-        )
+    options = params.options if params.options is not None else AgentOptions()
+    notes = node.notes
+    schema_scope = notes.schema_scope
+    output_format = notes.output_format
+    max_steps = notes.max_steps or options.max_iterations
 
-    notes = shared.parse_notes(node.get("notes", ""))
-    schema_scope = notes.get("schema-scope") or notes.get("schema_scope")
-    if not isinstance(schema_scope, str) or not schema_scope.strip():
-        raise ValueError(
-            f"n8n agent node '{node_name}' notes missing 'schema-scope'"
-            " (comma-separated list of demo.* tables the agent may query)."
-        )
-    output_format = notes.get("output-format") or notes.get("output_format")
-    if output_format is None:
-        output_format = "jsonl"
-    if not isinstance(output_format, str):
-        raise ValueError(
-            f"n8n agent node '{node_name}' notes 'output-format' must be a string."
-        )
-
-    raw_max_steps = (
-        notes.get("max-steps")
-        or notes.get("max_steps")
-        or (options.get("maxIterations") if isinstance(options, dict) else None)
-    )
-    max_steps: int | None
-    if raw_max_steps is None:
-        max_steps = None
-    else:
-        try:
-            max_steps = int(raw_max_steps)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"n8n agent node '{node_name}' max_steps must be an integer."
-            ) from exc
-
-    verify_raw = notes.get("verify")
+    verify_raw = notes.verify
     verify: bool | None
     if verify_raw is None:
         verify = None
@@ -289,17 +261,17 @@ def make_agent(
     return [op], op["_id"]
 
 
-def chain_dependencies(node_name: str, ctx: OpContext) -> list[str]:
-    node = ctx.node_map[node_name]
+def chain_dependencies(node: N8nChainNode, ctx: OpContext) -> list[str]:
+    node_name = node.name
     deps: list[str] = []
     upstream_main = references.find_main_upstream(node_name, ctx.incoming, ctx.node_map)
     if upstream_main:
         deps.append(upstream_main)
-    params = node.get("parameters", {})
-    prompt_text = params.get("text", "")
-    refs = shared.extract_refs(shared.strip_expr(prompt_text or ""))
-    notes = shared.parse_notes(node.get("notes", ""))
-    mode = notes.get("mode")
+    params = node.parameters
+    prompt_text = params.text or ""
+    refs = shared.extract_refs(shared.strip_expr(prompt_text))
+    notes = node.notes
+    mode = notes.mode
     if mode in {"rowwise", "aggregate"}:
         deps.extend(ref for _, ref in refs)
     else:
@@ -308,36 +280,33 @@ def chain_dependencies(node_name: str, ctx: OpContext) -> list[str]:
             for _, ref in refs
             if not references.is_data_source_node(ctx.node_map, ref)
         )
-    if notes.get("op-type") == "text-generation" and notes.get("mode") == "rowwise":
+    if notes.op_type == "text-generation" and notes.mode == "rowwise":
         try:
             postgres_node, _ = references.resolve_data_nodes(
                 node_name, ctx.incoming, ctx.node_map
             )
-            pg_params = postgres_node.get("parameters", {})
-            deps.extend(shared.extract_ref_names(pg_params.get("limit")))
-            where = pg_params.get("where", {})
-            if isinstance(where, dict):
-                deps.extend(shared.extract_ref_names(where))
+            pg_params = postgres_node.parameters
+            deps.extend(shared.extract_ref_names(pg_params.limit))
+            if pg_params.where is not None:
+                deps.extend(shared.extract_ref_names(pg_params.where.values))
         except Exception:
             # Keep dep resolution permissive; strict validation happens later.
             pass
-    deps.extend(shared.extract_ref_names(notes.get("filters")))
-    deps.extend(shared.extract_ref_names(notes.get("input")))
-    image_ref = notes.get("image-input")
+    deps.extend(shared.extract_ref_names(notes.filters))
+    deps.extend(shared.extract_ref_names(notes.input))
+    image_ref = notes.image_input
     deps.extend(shared.extract_ref_names(image_ref))
     if isinstance(image_ref, str) and "$(" not in image_ref:
         deps.append(image_ref)
     return [dep for dep in deps if isinstance(dep, str)]
 
 
-def agent_dependencies(node_name: str, ctx: OpContext) -> list[str]:
-    node = ctx.node_map[node_name]
-    deps: list[str] = []
-    params = node.get("parameters", {})
-    deps.extend(shared.extract_ref_names(params.get("text")))
+def agent_dependencies(node: N8nAgentNode, ctx: OpContext) -> list[str]:
+    node_name = node.name
+    deps: list[str] = [*shared.extract_ref_names(node.parameters.text)]
     for edge in ctx.incoming.get(node_name, []):
-        if edge.get("type") == "main" and edge.get("node"):
-            deps.append(edge["node"])
+        if edge.type == "main" and edge.node:
+            deps.append(edge.node)
     return [dep for dep in deps if isinstance(dep, str)]
 
 
@@ -445,7 +414,7 @@ def _build_data_op(scope: str, node_name: str, content: str) -> dict[str, Any]:
 
 
 def build_image_generation_op(
-    scope: str, node_name: str, content_op_id: str, model_config: dict[str, Any]
+    scope: str, node_name: str, content_op_id: str, model_config: ModelConfig
 ) -> dict[str, Any]:
     return {
         "_id": _make_id(scope, "imagegen", node_name),
@@ -453,7 +422,7 @@ def build_image_generation_op(
         "_max_iter": None,
         "_inputs": [content_op_id],
         "content": content_op_id,
-        "config": model_config,
+        "config": model_config.to_dict(),
         "cacheable": False,
     }
 
@@ -462,7 +431,7 @@ def _build_llm_chat_op(
     scope: str,
     node_name: str,
     msg_op_id: str,
-    model_config: dict[str, Any],
+    model_config: ModelConfig,
     return_history: bool = False,
     structural_outputs: Any = None,
     aggregate_table: list[dict[str, Any]] | None = None,
@@ -492,7 +461,7 @@ def _build_llm_chat_op(
         "_max_iter": None,
         "_inputs": llm_inputs,
         "messages": msg_op_id,
-        "config": model_config,
+        "config": model_config.to_dict(),
         "return_history": return_history,
         "cacheable": False,
     }
@@ -523,7 +492,7 @@ def _build_llm_vision_op(
     scope: str,
     node_name: str,
     msg_op_id: str,
-    model_config: dict[str, Any],
+    model_config: ModelConfig,
     image_source: str,
     image_path: str,
     return_history: bool = False,
@@ -537,7 +506,7 @@ def _build_llm_vision_op(
         "_max_iter": None,
         "_inputs": [msg_op_id],
         "messages": msg_op_id,
-        "config": model_config,
+        "config": model_config.to_dict(),
         "return_history": return_history,
         "cacheable": False,
         "image_source": image_source,
@@ -598,7 +567,7 @@ def _build_rowwise_prompt_content(prompt_text: str) -> str:
 
 def _extract_rowwise_columns(
     prompt_text: str,
-    node_map: dict[str, Any],
+    node_map: NodeMap,
     op_ids: dict[str, str],
     inputs: dict[str, list[str]],
 ) -> list[dict[str, Any]]:
@@ -641,7 +610,7 @@ def _build_aggregate_prompt_content(
     prompt_text: str,
     op_ids: dict[str, str],
     upstream_main: str | None,
-    node_map: dict[str, Any],
+    node_map: NodeMap,
 ) -> tuple[str, list[dict[str, Any]]]:
     stripped = shared.strip_expr(prompt_text or "")
     table_spec: list[dict[str, Any]] = []
@@ -685,14 +654,14 @@ def _build_aggregate_prompt_content(
 
 def _resolve_model_config(
     node_name: str,
-    incoming: dict[str, list[dict[str, str]]],
-    model_specs: dict[str, dict[str, Any]],
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    incoming: Incoming,
+    model_specs: dict[str, ModelSpec],
+) -> tuple[ModelConfig, ModelConfig | None]:
     sources: list[str] = []
     for edge in incoming.get(node_name, []):
-        if edge.get("type") != "ai_languageModel":
+        if edge.type != "ai_languageModel":
             continue
-        model_node = edge.get("node")
+        model_node = edge.node
         if not model_node:
             continue
         if model_node not in model_specs:
@@ -707,4 +676,4 @@ def _resolve_model_config(
             f"Chain node '{node_name}' has multiple model connections: {sources}"
         )
     spec = model_specs[sources[0]]
-    return spec["config"], spec.get("vlm_config")
+    return spec.config, spec.vlm_config

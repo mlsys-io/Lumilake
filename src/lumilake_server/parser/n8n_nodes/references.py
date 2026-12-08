@@ -2,12 +2,11 @@
 by the type strings the walk uses.
 """
 
-from typing import Any
-
 from lumilake_server import paths
 from lumilake_server.common import InputRef, project_input_values, retrieval_items_path
 from lumilake_server.data_specs import NodeRead
 
+from ..n8n_models import N8nPostgresNode, N8nS3Node
 from .constants import N8N_AGENT_NODE, N8N_CHAT_TRIGGER, N8N_POSTGRES_NODE, N8N_S3_NODE
 from .entries import ColumnRef, Incoming, NodeDict, NodeMap, NodeReference
 
@@ -144,7 +143,7 @@ NODE_REFERENCES: dict[str, NodeReference] = {
 
 def _node_type(node_map: NodeMap, node_name: str) -> str | None:
     node = node_map.get(node_name)
-    return node.get("type") if isinstance(node, dict) else None
+    return node.type if node is not None else None
 
 
 def _generic_column(ref: ColumnRef) -> NodeDict:
@@ -213,9 +212,9 @@ def retrieval_mode_for_type(node_type: str | None) -> str | None:
 def is_data_source_node(node_map: NodeMap, name: str) -> bool:
     """Whether the named node is a data source rather than an upstream op."""
     node = node_map.get(name)
-    if not node:
+    if node is None:
         return False
-    reference = NODE_REFERENCES.get(node.get("type") or "")
+    reference = NODE_REFERENCES.get(node.type)
     return reference is not None and reference.data_source
 
 
@@ -225,9 +224,9 @@ def find_main_upstream(
     node_map: NodeMap,
 ) -> str | None:
     for edge in incoming.get(node_name, []):
-        if edge.get("type") != "main":
+        if edge.type != "main":
             continue
-        upstream = edge.get("node")
+        upstream = edge.node
         if not upstream:
             continue
         if is_data_source_node(node_map, upstream):
@@ -242,11 +241,11 @@ def main_incoming(
     node_map: NodeMap,
 ) -> list[str]:
     return [
-        edge["node"]
+        edge.node
         for edge in incoming.get(node_name, [])
-        if edge.get("type") == "main"
-        and edge.get("node")
-        and not is_data_source_node(node_map, edge["node"])
+        if edge.type == "main"
+        and edge.node
+        and not is_data_source_node(node_map, edge.node)
     ]
 
 
@@ -254,29 +253,29 @@ def resolve_data_nodes(
     node_name: str,
     incoming: Incoming,
     node_map: NodeMap,
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    postgres_nodes: list[dict[str, Any]] = []
-    s3_nodes: list[dict[str, Any]] = []
+) -> tuple[N8nPostgresNode, N8nS3Node | None]:
+    postgres_nodes: list[N8nPostgresNode] = []
+    s3_nodes: list[N8nS3Node] = []
     visited: set[str] = set()
     queue = [node_name]
     while queue:
         target = queue.pop(0)
         for edge in incoming.get(target, []):
-            if edge.get("type") != "main":
+            if edge.type != "main":
                 continue
-            src = edge.get("node")
+            src = edge.node
             if not src or src in visited:
                 continue
             visited.add(src)
             src_node = node_map.get(src)
-            if not src_node:
+            if src_node is None:
                 continue
-            mode = retrieval_mode_for_type(src_node.get("type"))
-            if mode == "sql":
+            mode = retrieval_mode_for_type(src_node.type)
+            if mode == "sql" and isinstance(src_node, N8nPostgresNode):
                 postgres_nodes.append(src_node)
-            else:
-                if mode == "s3":
-                    s3_nodes.append(src_node)
+            elif mode == "s3" and isinstance(src_node, N8nS3Node):
+                s3_nodes.append(src_node)
+            if mode != "sql":
                 queue.append(src)
     if len(postgres_nodes) != 1:
         raise ValueError(
