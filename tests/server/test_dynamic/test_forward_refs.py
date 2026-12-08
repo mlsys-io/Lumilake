@@ -28,6 +28,7 @@ from lumilake_server.routes.jobs import (
 )
 from lumilake_server.runtime import python_step
 from tests.support.data_specs import llm_config, plan_ops, sql_config
+from tests.support.graphs import entries_payload
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 
@@ -171,7 +172,7 @@ def test_forward_leaves_unknown_references_untouched():
         },
     ]
     ops, inputs = forward_refs(plan_ops(subgraph), {}, {})
-    assert [op.model_dump(exclude_unset=True) for op in ops] == subgraph
+    assert entries_payload(ops) == subgraph
     assert inputs == {}
 
 
@@ -653,7 +654,7 @@ def test_forward_grouped_list_materializer_parses_through_yaml_parser(
         {
             "name": "r1",
             "inputs": inputs,
-            "ops": [op.model_dump(exclude_unset=True) for op in ops],
+            "ops": entries_payload(ops),
         }
     )
     (node,) = [n for n in graph.nodes.values() if n.task_type == "python"]
@@ -931,7 +932,7 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
     assert ops[0].rowwise_seed == NodeRead(node=f"{seed_id} | items.output", path="")
     payload = {
         "inputs": inputs,
-        "ops": [op.model_dump(exclude_unset=True) for op in ops],
+        "ops": entries_payload(ops),
         "outputs": [{"name": "o", "ref": "q7"}],
     }
     graph = build_runtime_graph_from_yaml(payload)
@@ -1001,7 +1002,7 @@ def test_forward_aligned_materializers_are_row_cardinality():
     workflow = {
         "name": "r1",
         "inputs": inputs,
-        "ops": [op.model_dump(exclude_unset=True) for op in ops],
+        "ops": entries_payload(ops),
         "outputs": [{"name": "o", "ref": "q4"}],
     }
     graph = build_runtime_graph_from_yaml(workflow)
