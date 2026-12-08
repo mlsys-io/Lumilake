@@ -1,37 +1,13 @@
 import copy
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from enum import Enum
-from typing import Any, Self, TypeVar
+from typing import Any, Self
 
 from lumilake_server.data_specs import Message
 from lumilake_server.utils.utils import unique_id
 
-T = TypeVar("T")
 SingleDtype = str | list[Message]
 type AnyOp = Op
-
-
-class OpRegistry:
-    def __init__(self, name: str = "ops"):
-        self._name = name
-        self._registry: dict[str, type[AnyOp]] = {}
-
-    def register(self, name: str | None = None) -> Callable[[T], T]:
-        def _register(cls):
-            # Use provided name or default to class name
-            key = name if name is not None else cls.__name__
-            if key in self._registry:
-                raise ValueError(f"'{key}' is already registered in {self._name}")
-            self._registry[key] = cls
-            return cls
-
-        return _register
-
-    def get_class(self, key: Any) -> type[AnyOp]:
-        if key not in self._registry:
-            raise KeyError(f"'{key}' is not registered in {self._name}")
-        return self._registry[key]
 
 
 class RowShape(Enum):
@@ -45,7 +21,6 @@ class RowShape(Enum):
 class Op(ABC):
     id: str
     inputs: list[AnyOp]
-    registry: OpRegistry = OpRegistry()
 
     @property
     def row_shape(self) -> RowShape:

@@ -14,7 +14,6 @@ def build_parse_spec(fields: dict[str, Any], where: str) -> ParseSpec:
     return validate_fields(ParseSpec, fields, where)
 
 
-@Op.registry.register(PARSE_OP)
 class ParseOp(Op):
     """Parse each row's value with ``format`` or ``pattern``."""
 

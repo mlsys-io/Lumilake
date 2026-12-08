@@ -95,7 +95,6 @@ class HttpFetchSpec(BaseModel):
         return value.upper()
 
 
-@Op.registry.register("HttpFetchOp")
 class HttpFetchOp(Op):
     """Fetch JSON over HTTP once per input row.
 

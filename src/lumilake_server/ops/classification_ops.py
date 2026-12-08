@@ -89,7 +89,6 @@ def literal_pairs(
     ]
 
 
-@Op.registry.register("ClassificationOp")
 class ClassificationOp(Op):
     """Classify query/candidate pairs with a FlowMesh classification task.
 

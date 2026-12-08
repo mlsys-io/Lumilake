@@ -246,7 +246,6 @@ class RowwiseChatOp(LLMOp):
                     self.inputs.append(producer)
 
 
-@Op.registry.register("LLMChatOp")
 class LLMChatOp(RowwiseChatOp):
     spec: LLMChatSpec
     validates_output: ClassVar[bool] = True
@@ -330,17 +329,6 @@ class LLMChatOp(RowwiseChatOp):
         return payload
 
 
-def _built_before(other_ops: dict[str, Op], op_id: str, role: str) -> Op:
-    """The op a chat reads, from the ops the payload already built."""
-    op = other_ops.get(op_id)
-    if op is None:
-        raise ValueError(
-            f"LLMChatOp {role} references '{op_id}', which is not built before it; list"
-            " it in the op's inputs"
-        )
-    return op
-
-
 def llm_chat(
     messages: list[OpMessage] | Op,
     config: GenerationConfig | None = None,
@@ -374,7 +362,6 @@ def llm_chat(
     return LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op)
 
 
-@Op.registry.register("LLMCompletionOp")
 class LLMCompletionOp(LLMOp):
     """Generate from rendered string prompts without a chat template."""
 
@@ -423,7 +410,6 @@ def llm_completion(
     return LLMCompletionOp(prompt, spec)
 
 
-@Op.registry.register("LLMVisionOp")
 class LLMVisionOp(RowwiseChatOp):
     """A chat that reads an image through its embedding."""
 
@@ -489,7 +475,6 @@ def llm_vision(
     return LLMVisionOp(messages, spec, image_source_op)
 
 
-@Op.registry.register("ImageGenerationOp")
 class ImageGenerationOp(LLMOp):
     """Op for generating images from text content."""
 

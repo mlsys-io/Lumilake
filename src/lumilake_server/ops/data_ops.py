@@ -98,7 +98,6 @@ class OpMessage:
         return self.content.id if isinstance(self.content, Op) else self.content
 
 
-@Op.registry.register("DataOp")
 class DataOp(Op):
     spec: DataSpec
 
@@ -110,7 +109,6 @@ class DataOp(Op):
         return dict(data=self.spec.data)
 
 
-@Op.registry.register("DataRetrievalOp")
 class DataRetrievalOp(Op):
     spec: RetrievalSpec
 
@@ -126,7 +124,6 @@ class DataRetrievalOp(Op):
         return {"data_spec": self.spec.model_dump(exclude_none=True)}
 
 
-@Op.registry.register("MessageOp")
 class MessageOp(Op):
     spec: MessageSpec
 
@@ -171,7 +168,6 @@ def message_data(data: Sequence[Message | OpMessage]) -> MessageOp:
     return MessageOp(MessageSpec(messages=entries), inputs)
 
 
-@Op.registry.register("InputOp")
 class InputOp(Op):
     spec: InputSpec
 
@@ -187,7 +183,6 @@ def input_placeholder(name: str) -> InputOp:
     return InputOp(InputSpec(name=name))
 
 
-@Op.registry.register("OutputOp")
 class OutputOp(Op):
     spec: OutputSpec
 

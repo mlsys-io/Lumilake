@@ -236,7 +236,6 @@ class FormatSpec(BaseModel):
     format_paths: dict[str, str] = Field(default_factory=dict)
 
 
-@Op.registry.register("FormatOp")
 class FormatOp(Op):
     spec: FormatSpec
 
@@ -295,7 +294,6 @@ def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) ->
     return FormatOp(FormatSpec(template=template), *args, **kwargs)
 
 
-@Op.registry.register("LambdaOp")
 class LambdaOp(Op):
     fn: RowLambdaFn | ListLambdaFn | ExpandLambdaFn | ReduceLambdaFn
     spec: LambdaSpec

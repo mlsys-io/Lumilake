@@ -35,7 +35,6 @@ def _as_text_list(content: str | list[str]) -> list[str]:
     return items
 
 
-@Op.registry.register("EmbeddingOp")
 class EmbeddingOp(LLMOp):
     """Op that embeds text with a FlowMesh-served embedding model.
 

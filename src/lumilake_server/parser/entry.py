@@ -11,8 +11,6 @@ from lumilake_server.parser.n8n import parse_n8n_payload
 from lumilake_server.parser.native import read_native_graph
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 
-FORMATS = frozenset({"native", "yaml", "n8n"})
-
 
 class WorkflowFormatError(ValueError):
     """A body the declared format cannot decode."""
@@ -118,8 +116,6 @@ def parse_workflow(
         document["name"] = graph_name
         document["inputs"] = batch_inputs
         return parse_yaml_payload(document)
-    if isinstance(workflow_payload, ParsedGraph):
-        return {graph_name: workflow_payload}
     if not isinstance(workflow_payload, dict):
         raise WorkflowFormatError(f"workflow payload at index {idx} must be an object")
     return {graph_name: read_native_graph(workflow_payload, batch_inputs)}

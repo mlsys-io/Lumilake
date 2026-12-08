@@ -1,7 +1,7 @@
 """Format-agnostic typed op entries: one closed model per op type, each the op's
 own fields plus the references its builder wires."""
 
-from typing import Annotated, Any, Literal, get_args
+from typing import Any, Literal, get_args
 
 from pydantic import Field, StrictStr
 
@@ -186,9 +186,6 @@ type OpEntryKind = (
 )
 """One typed op entry of any kind; every member subclasses ``OpEntry``."""
 
-OpEntryKindAdapter = Annotated[OpEntryKind, Field(discriminator="op")]
-"""The union as a field validates it, told apart on ``op``."""
-
 
 def _op_tag(entry_type: type[OpEntry]) -> str:
     """The one ``op`` value an entry class accepts."""
@@ -197,25 +194,10 @@ def _op_tag(entry_type: type[OpEntry]) -> str:
 
 
 SUPPORTED_OPS: frozenset[str] = frozenset(
-    _op_tag(entry_type)
-    for entry_type in (
-        DataOpEntry,
-        RetrievalOpEntry,
-        MessageOpEntry,
-        ChatOpEntry,
-        CompletionOpEntry,
-        VisionOpEntry,
-        ImageGenOpEntry,
-        EmbeddingOpEntry,
-        ClassificationOpEntry,
-        HttpFetchOpEntry,
-        FormatOpEntry,
-        LambdaOpEntry,
-        JoinOpEntry,
-        ParseOpEntry,
-    )
+    _op_tag(entry_type) for entry_type in get_args(OpEntryKind.__value__)
 )
-"""The op types a workflow entry may name."""
+"""The op types an entry names, as the registry surface."""
+
 
 OP_PREFIXES: dict[str, str] = {
     "ClassificationOp": "classification",
@@ -239,5 +221,5 @@ OP_PREFIXES: dict[str, str] = {
 
 
 def op_id_prefix(op_type: str) -> str:
-    """Id prefix for an op type; falls back to the lowercased name."""
-    return OP_PREFIXES.get(op_type, op_type.lower())
+    """The id prefix of one op type."""
+    return OP_PREFIXES[op_type]
