@@ -50,7 +50,6 @@ from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.spec_validation import describe_errors
 from lumilake_server.ops.util_ops import LambdaOp
 from lumilake_server.parser.common import ParsedGraph, make_id
-from lumilake_server.parser.compile import compile_entries
 from lumilake_server.parser.constructs import (
     DocumentOp,
     DocumentOpKindField,
@@ -58,6 +57,7 @@ from lumilake_server.parser.constructs import (
     RouterOp,
 )
 from lumilake_server.parser.forwarding import forward_document_op
+from lumilake_server.parser.lowering import lower_workflow
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime.runtime_manager import (
     _coerce_output_value,
@@ -135,12 +135,7 @@ class DriverProtocolError(Exception):
 
 
 class LibraryRef(BaseModel):
-    """A plan op that names a library template instead of listing its fields.
-
-    It carries only what a reference may set: its own ``id``, the ``ref`` it
-    names, and the ``inputs`` that wire the template's param slots. ``op`` may
-    restate the template's type and is checked against it.
-    """
+    """A plan op naming a library template, with its id, ref and inputs."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -292,13 +287,8 @@ def _value_refs(value: Any) -> set[str]:
 
 
 def entries_of(ops: Sequence[DocumentOp]) -> list[OpEntry]:
-    """The concrete entries of an expanded document, a router already rewritten."""
-    entries: list[OpEntry] = []
-    for op in ops:
-        if not isinstance(op, OpEntry):
-            raise DriverProtocolError(f"subgraph op {op.id!r} is a router")
-        entries.append(op)
-    return entries
+    """The concrete entries of an expanded document."""
+    return [op for op in ops if isinstance(op, OpEntry)]
 
 
 def _default_forward_path(op: OpEntry) -> str:
@@ -361,9 +351,8 @@ def _forward_values_per_row(
         values.append(_coerce_output_value(walked))
     if len(values) != rows:
         raise DriverProtocolError(
-            f"op {consumer!r} references {ref!r}: its result has "
-            f"{len(values)} items for a {rows}-row run, so its items cannot "
-            "be matched to rows"
+            f"op {consumer!r} references {ref!r}: its result has {len(values)} items"
+            f" for a {rows}-row run, so its items cannot be matched to rows"
         )
     return values
 
@@ -389,9 +378,8 @@ def _walk_values_per_row(
     values = _explode_one_list(values, rows)
     if len(values) != rows:
         raise DriverProtocolError(
-            f"op {consumer!r} references {ref!r}: its result has "
-            f"{len(values)} items for a {rows}-row run, so its items cannot "
-            "be matched to rows"
+            f"op {consumer!r} references {ref!r}: its result has {len(values)} items"
+            f" for a {rows}-row run, so its items cannot be matched to rows"
         )
     return values
 
@@ -573,11 +561,10 @@ def _validate_declared_inputs(
     for ref in declared:
         add_probe(ref)
     try:
-        parsed = compile_entries([op, *probe_ops], {INPUT_NODE_ID: []}, "depcheck")
+        parsed = lower_workflow([op, *probe_ops], {INPUT_NODE_ID: []}, [], "depcheck")
     except ValueError as exc:
         raise DriverProtocolError(
-            f"subgraph op {op_id!r} references a node not in its declared "
-            f"inputs: {exc}"
+            f"subgraph op {op_id!r} references a node not in its declared inputs: {exc}"
         ) from exc
     graph_name = "depcheck"
     native = parsed.ops
@@ -639,12 +626,7 @@ def validate_emitted_subgraph(
     export: list[str] | None = None,
     results: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[OpEntry]:
-    """Structurally validate a planner-emitted subgraph, returning it rendered.
-
-    A router is dropped here: the caller expands it on the typed ops first, and
-    only its branches reach the graph. A reference to an earlier op without an
-    available result is rejected rather than recomputed.
-    """
+    """Validate a planner-emitted subgraph, returning its expanded entries."""
     if len(subgraph) > max_nodes:
         raise DriverProtocolError(
             f"subgraph exceeds max_nodes_per_round={max_nodes}: got {len(subgraph)}"
@@ -1003,7 +985,7 @@ def build_round(
     workflow_inputs: dict[str, list[str]] = {INPUT_NODE_ID: []}
     workflow_inputs.update(inputs)
     graph_name = f"round_{round_index}"
-    parsed = compile_entries(forwarded, workflow_inputs, graph_name)
+    parsed = lower_workflow(forwarded, workflow_inputs, [], graph_name)
     leaves = _current_leaves(resolved)
     leaf_pairs = sorted(
         (_internal_id(graph_name, op.op, op.id), op.id)

@@ -74,11 +74,7 @@ def _render_value(value: Any, suffix: int) -> Any:
 def render_body(
     body: TemplateBody, round_number: int
 ) -> tuple[SubgraphPlan, list[dict[str, Any]]]:
-    """Render a body for the one-based round, then validate its ops.
-
-    Returns the validated plan and the authored, rendered op mappings the
-    parent stores for the round.
-    """
+    """The one-based round's validated plan and its authored op mappings."""
     if round_number < 1:
         raise DriverProtocolError("template rounds start at 1")
     suffix = round_number - 1

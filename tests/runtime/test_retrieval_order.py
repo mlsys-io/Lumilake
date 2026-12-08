@@ -108,6 +108,12 @@ def test_a_library_entry_naming_an_output_is_refused() -> None:
             "by": "k",
             "attach": {},
         },
+        {
+            "op": "ClassificationOp",
+            "query": "Rows",
+            "candidates": ["a", "b"],
+            "config": {"model": "m"},
+        },
     ],
     ids=[
         "data",
@@ -118,6 +124,7 @@ def test_a_library_entry_naming_an_output_is_refused() -> None:
         "parse",
         "lambda",
         "join",
+        "classification",
     ],
 )
 def test_a_library_template_takes_every_document_op_kind(template: dict) -> None:

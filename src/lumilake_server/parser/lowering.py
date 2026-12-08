@@ -208,11 +208,28 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             raise ValueError(
                 f"ClassificationOp '{entry.id}' requires a 'query' reference"
             )
+        query = refs[entry.query]
+        if isinstance(entry.candidates, list):
+            literal_id = make_id(lowering.scope, "data", f"{entry.id}_candidates")
+            lowering.queue(
+                DataOpEntry(
+                    id=literal_id,
+                    op="DataOp",
+                    data=entry.candidates,
+                )
+            )
+            return ClassificationOpEntry(
+                id=internal,
+                op="ClassificationOp",
+                inputs=[query, literal_id],
+                query=query,
+                candidates=literal_id,
+                config=entry.config,
+            )
         if entry.candidates not in refs:
             raise ValueError(
                 f"ClassificationOp '{entry.id}' requires a 'candidates' reference"
             )
-        query = refs[entry.query]
         candidates = refs[entry.candidates]
         return ClassificationOpEntry(
             id=internal,

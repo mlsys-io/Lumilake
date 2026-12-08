@@ -18,9 +18,9 @@ from pydantic import (
     model_validator,
 )
 
+from lumilake_server.ops.classification_ops import ClassificationSpec
 from lumilake_server.ops.data_ops import MessagePayload
 from lumilake_server.ops.entries import (
-    ClassificationOpEntry,
     CompletionOpEntry,
     DataOpEntry,
     EmbeddingOpEntry,
@@ -170,13 +170,14 @@ class CompletionDoc(CompletionOpEntry):
         return self
 
 
-class ClassificationDoc(ClassificationOpEntry):
-    """A classification of the ``query`` and ``candidates`` references."""
+class ClassificationDoc(ClassificationSpec, OpEntry):
+    """A classification of a ``query`` reference and candidates."""
 
     model_config = _OPEN_YAML
 
+    op: Literal["ClassificationOp"]
     query: StrictStr
-    candidates: StrictStr
+    candidates: StrictStr | list[StrictStr]
 
 
 class HttpFetchDoc(HttpFetchOpEntry):
@@ -199,7 +200,7 @@ class FormatDoc(FormatOpEntry):
 class RepeatOp(BaseModel):
     """A fixed-count repeat over the op union, with no router or nested repeat."""
 
-    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     id: StrictStr
     op: Literal["RepeatOp"]
@@ -223,13 +224,6 @@ class RepeatOp(BaseModel):
         if not isinstance(value, list) or not value:
             raise ValueError("must be a non-empty list")
         return value
-
-    @model_validator(mode="after")
-    def _known_fields(self) -> Self:
-        unknown = sorted(self.model_extra or {})
-        if unknown:
-            raise ValueError(f"has unknown fields: {unknown}")
-        return self
 
     @field_validator("input", "output", mode="before")
     @classmethod
