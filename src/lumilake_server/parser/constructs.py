@@ -18,7 +18,9 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.ops.classification_ops import ClassificationSpec
+from lumilake_server.ops.classification_ops import (
+    ClassificationConfig,
+)
 from lumilake_server.ops.data_ops import MessagePayload
 from lumilake_server.ops.entries import (
     CompletionOpEntry,
@@ -156,7 +158,13 @@ class CompletionDoc(CompletionOpEntry, _NamedModel):
     prompt: StrictStr
 
 
-class ClassificationDoc(ClassificationSpec, OpEntry):
+class ClassificationDocConfig(ClassificationConfig):
+    """A classification op's document config: no key beyond its own."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ClassificationDoc(OpEntry):
     """A classification of a ``query`` reference and candidates."""
 
     model_config = _OPEN_YAML
@@ -164,6 +172,7 @@ class ClassificationDoc(ClassificationSpec, OpEntry):
     op: Literal["ClassificationOp"]
     query: StrictStr
     candidates: StrictStr | list[StrictStr]
+    config: ClassificationDocConfig
 
 
 class HttpFetchDoc(HttpFetchOpEntry):

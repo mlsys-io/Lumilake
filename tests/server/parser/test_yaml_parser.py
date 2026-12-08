@@ -523,7 +523,11 @@ def test_llm_config_rejects_unknown_field() -> None:
           - name: out
             ref: ask
         """)
-    with pytest.raises(ValueError, match="unknown fields"):
+    with pytest.raises(
+        ValueError,
+        match=r"config has unknown fields: \['not_a_real_sampler'\]\. Use"
+        " 'extra_sampling_params'",
+    ):
         parse_yaml_payload(yaml_text)
 
 

@@ -129,6 +129,7 @@ def _splice_entry(entry: Any, functions: WorkflowFunctions) -> Any:
 def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
     """Each error as the op it is about and the field path the user wrote."""
     parts: list[str] = []
+    unknown_config: dict[tuple[int, str], list[str]] = {}
     for error in exc.errors():
         loc = _named_location(error["loc"])
         message = error["msg"].removeprefix("Value error, ").strip()
@@ -166,7 +167,9 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
             parts.append(f"{where} {message}")
             continue
         if error["type"] == "unexpected_keyword_argument":
-            parts.append(f"{where} config has unknown fields")
+            unknown_config.setdefault((index, where), []).extend(
+                str(part) for part in error["loc"][4:]
+            )
             continue
         if (
             op_type == "LLMVisionOp"
@@ -204,7 +207,24 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 parts.append(f"{where}: body may not hold a '{held}'")
                 continue
         parts.append(f"{where}: {field}: {message}" if field else f"{where}: {message}")
+    for (index, where), names in unknown_config.items():
+        hint = (
+            ". Use 'extra_sampling_params' for keys not on GenerationConfig."
+            if _op_type_of(raw_ops, index)
+            in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}
+            else ""
+        )
+        parts.append(f"{where} config has unknown fields: {sorted(names)}{hint}")
     return "; ".join(dict.fromkeys(parts))
+
+
+def _op_type_of(raw_ops: Any, index: int) -> Any:
+    """The op type the raw entry at ``index`` declares, if it is a mapping."""
+    if isinstance(raw_ops, list) and index < len(raw_ops):
+        entry = raw_ops[index]
+        if isinstance(entry, dict):
+            return entry.get("op")
+    return None
 
 
 def _named_location(loc: tuple[Any, ...]) -> list[str]:
