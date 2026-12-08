@@ -216,6 +216,9 @@ class ReusePlan(BaseModel):
     output node the plan serves."""
     partial: dict[str, PartialRecords] = Field(default_factory=dict)
     """Node id -> the records a partially served op keeps and the ones it runs."""
+    held: dict[str, RecordEntry] = Field(default_factory=dict)
+    """Digest -> the entry the plan read at it, for every record it kept, so the
+    flush registers a held record without reading it again."""
 
     def served_nodes(self) -> set[str]:
         return {*self.hits, *self.content_served}
@@ -708,6 +711,7 @@ class ReusePlanner:
             found = None if reason is not None else entry
             if found is not None:
                 entries.append(found)
+                decision.held[found.digest] = found
                 slots.append(found.value)
                 continue
             if not served:
