@@ -146,6 +146,8 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 parts.append(f"op entry at index {index} must be a mapping")
                 continue
             field = _field_path(loc[2:])
+            if entry.get("op") == "RouterOp":
+                where = f"RouterOp '{entry.get('id')}'"
             repeat_named = _repeat_refusal(entry, error, field, loc[2:])
             if repeat_named is not None:
                 parts.append(repeat_named)
@@ -227,6 +229,8 @@ def _named_refusal(entry: dict[str, Any], error: Any) -> str | None:
     if op_type == "LLMVisionOp" and error["type"] == "extra_forbidden":
         return f"LLMVisionOp '{op_id}' does not support rowwise_messages"
     if op_type in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}:
+        if error["type"] == "missing" and error["loc"][-1:] == ("config",):
+            return f"{op_type} '{op_id}' requires 'config' with a 'model' field"
         if error["type"] == "value_error" and "model" in str(
             error.get("ctx", {}).get("error", "")
         ):
