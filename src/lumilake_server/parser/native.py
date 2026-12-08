@@ -253,8 +253,10 @@ def _problems(exc: ValidationError, authored: dict[str, str]) -> str:
     for error in exc.errors():
         loc = [str(part) for part in error["loc"]]
         message = error["msg"].removeprefix("Value error, ")
-        op_id = authored.get(loc[1], loc[1]) if len(loc) > 1 else None
-        path = [part for part in loc[2:] if part not in _ENTRY_TAGS]
+        in_graph = len(loc) > 1 and loc[0] == "graph"
+        op_id = authored.get(loc[1], loc[1]) if in_graph else None
+        named = loc[2:] if in_graph else loc
+        path = [part for part in named if part not in _ENTRY_TAGS]
         field = ".".join(path)
         where = f"op '{op_id}': " if op_id is not None else ""
         parts.append(f"{where}{field}: {message}" if field else f"{where}{message}")
