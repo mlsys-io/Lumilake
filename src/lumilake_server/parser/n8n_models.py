@@ -711,29 +711,6 @@ N8nNode = Annotated[
 """One node, already its typed model for its type."""
 
 
-class NodeNames(BaseModel):
-    """Every node's name, read before the nodes themselves are validated.
-
-    A node that fails validation has no model of its own, so its name is read
-    here first from the same list and used to name it in the refusal.
-    """
-
-    names: list[str | None] = Field(default_factory=list)
-
-    @field_validator("names", mode="before")
-    @classmethod
-    def _present(cls, value: Any) -> Any:
-        if not isinstance(value, list):
-            raise ValueError("n8n workflow must contain nodes list")
-        names: list[str | None] = []
-        for node in value:
-            if not isinstance(node, dict):
-                raise ValueError("n8n nodes must be objects")
-            name = node.get("name")
-            names.append(name if isinstance(name, str) and name else None)
-        return names
-
-
 class N8nExportWorkflow(BaseModel):
     """One n8n export workflow: its typed nodes and its connections."""
 
@@ -742,22 +719,32 @@ class N8nExportWorkflow(BaseModel):
     nodes: list[N8nNode]
     connections: Connections = Field(default_factory=Connections)
 
+    @field_validator("nodes", mode="before")
+    @classmethod
+    def _nodes_present(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            raise ValueError("n8n workflow must contain nodes list")
+        for node in value:
+            if not isinstance(node, dict):
+                raise ValueError("n8n nodes must be objects")
+        return value
+
     @field_validator("nodes", mode="wrap")
     @classmethod
     def _named_refusal(cls, value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
-        names = NodeNames.model_validate({"names": value}).names
+        """Name the node a validation error came from, since it has no model."""
         try:
             return handler(value)
         except ValidationError as exc:
             error = exc.errors()[0]
-            node_idx, _, *path = error["loc"]
-            node_name = names[int(node_idx)] or f"node {node_idx}"
+            loc = error["loc"]
+            if not loc or not isinstance(loc[0], int):
+                raise
+            node_idx, _, *path = loc
+            name = value[node_idx].get("name")
+            node_name = name if isinstance(name, str) and name else f"node {node_idx}"
             message = error["msg"].removeprefix("Value error, ")
             field = ".".join(str(part) for part in path)
-            if field.rsplit(".", 1)[-1] == "where" and message == "must be an object":
-                raise ValueError(
-                    f"n8n node '{node_name}' where must be an object"
-                ) from None
             raise ValueError(
                 f"n8n node '{node_name}': {field}: {message}"
                 if field

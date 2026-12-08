@@ -1309,7 +1309,9 @@ def test_n8n_postgres_where_must_be_an_object() -> None:
         "parameters": {"operation": "select", "schema": "s", "table": "t", "where": 3},
     }
     payload = {"graphs": [{"name": "g", "workflow": {"nodes": [node]}}]}
-    with pytest.raises(ValueError, match="n8n node 'SQL' where must be an object"):
+    with pytest.raises(
+        ValueError, match="n8n node 'SQL': parameters.where: must be an object"
+    ):
         parse_n8n_payload(payload)
 
 
