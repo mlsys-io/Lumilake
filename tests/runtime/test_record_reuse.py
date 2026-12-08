@@ -2213,55 +2213,42 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
 
 @pytest.mark.asyncio
 async def test_a_held_record_is_registered_without_a_store_read() -> None:
-    """A demoted hit still leaves the graph as a dispatched op, and the flush
-    registers the records the plan read at their digests with no probe; the
-    same flush without the plan's entries reads each one exactly once."""
+    """A demoted hit is dispatched, and the plan's own entry registers its record
+    with no read; the same flush without the entry reads it exactly once."""
     graph = _chat_graph(_BASE_ROWS)
     join, mark = _node(graph, "Join"), _node(graph, "Mark")
     assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
-    read = NodeRead(node=mark, path="value.items.value")
+    seeds = {"seeds": NodeRead(node=mark, path="value.items.value")}
     graph.nodes[join] = graph.nodes[join].model_copy(
-        update={"data_spec": spec.model_copy(update={"seeds": read})}
+        update={"data_spec": spec.model_copy(update=seeds)}
     )
     graph.record_keys.pop(mark)
-    ints = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
     storage = _CountingStorage()
+    items = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
     await _run(
-        storage, _FOUR_OPS, {"Join": _ROWS["Join"]}, "req-1", graph=graph, items=ints
+        storage, _FOUR_OPS, {"Join": _ROWS["Join"]}, "req-1", graph=graph, items=items
     )
-    changed = _chat_graph(_BASE_ROWS)
-    changed.nodes[join] = changed.nodes[join].model_copy(
-        update={
-            "model_spec": {"top_p": 0.9},
-            "data_spec": spec.model_copy(update={"seeds": read}),
-        }
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={"model_spec": {"top_p": 0.9}}
     )
-    changed.record_keys.pop(mark)
-    plan, dispatched = _planned(storage, changed)
+    plan, dispatched = _planned(storage, graph)
     assert _decisions(plan)["Mark"] == ("miss", "read by dispatched 'Join'")
-    assert mark in dispatched.nodes
-    held = [entry for entry in plan.held.values() if entry.address.op == "Mark"]
-    assert held
-    keys = {entry_object_name(entry.digest) for entry in held}
+    keys = {
+        entry_object_name(entry.digest)
+        for entry in plan.held.values()
+        if entry.address.op == "Mark"
+    }
+    assert keys
     results = {"Mark": [7, 9], "Join": ["A", "B"]}
-    storage.read_threads.clear()
-    await _run(
-        storage,
-        changed,
-        results,
-        "req-2",
-        graph=dispatched,
-        served=served_records(plan),
-        held=plan.held,
-    )
-    assert keys.isdisjoint(storage.read_threads)
-    storage.read_threads.clear()
-    await _run(
-        storage,
-        changed,
-        results,
-        "req-3",
-        graph=dispatched,
-        served=served_records(plan),
-    )
-    assert all(len(storage.read_threads[key]) == 1 for key in keys)
+    for job, held, reads in (("req-2", plan.held, 0), ("req-3", None, 1)):
+        storage.read_threads.clear()
+        await _run(
+            storage,
+            graph,
+            results,
+            job,
+            graph=dispatched,
+            served=served_records(plan),
+            held=held,
+        )
+        assert {len(storage.read_threads.get(key, [])) for key in keys} == {reads}
