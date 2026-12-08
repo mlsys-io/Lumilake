@@ -85,7 +85,12 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
         kwargs = {key: other_ops[value] for key, value in entry.format_kwargs.items()}
         return FormatOp(entry, *args, **kwargs)
     if isinstance(entry, LambdaOpEntry):
-        fn = SubmittedFunction(entry.code, entry.fn_name)
+        try:
+            fn = SubmittedFunction(entry.code, entry.fn_name)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid LambdaOp function '{entry.fn_name}': {exc}"
+            ) from exc
         return LambdaOp(
             inputs=_inputs(entry, other_ops),
             fn=fn,

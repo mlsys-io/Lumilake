@@ -15,6 +15,7 @@ from lumilake_server.ops import LambdaOp, LambdaSpec, as_output
 from lumilake_server.ops.entries import LambdaOpEntry
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.native import read_native_graph
 from lumilake_server.runtime.lambda_task_helpers import decode
 from lumilake_server.utils import lambda_runtime
 from tests.support.graphs import graph_from_dict
@@ -238,6 +239,27 @@ def test_standalone_source_accepts_provided_or_bound_names(code: str) -> None:
     assert lambda_runtime.validate_source(code, "f") == "f"
 
 
+def _read_lambda(payload: dict[str, Any]) -> LambdaOp:
+    """The op a native payload names, read through the one native reader."""
+    op_id = payload["_id"]
+    parsed = read_native_graph(
+        {
+            "graph": {
+                op_id: {"_op": "LambdaOp", **payload},
+                "out": {
+                    "_op": "OutputOp",
+                    "_id": "out",
+                    "_inputs": [op_id],
+                    "name": "out",
+                },
+            }
+        }
+    )
+    return next(
+        op for op in Graph.from_entries(parsed).iter_ops() if isinstance(op, LambdaOp)
+    )
+
+
 @pytest.mark.parametrize(
     "code, message",
     [
@@ -255,8 +277,8 @@ def test_invalid_source_is_rejected(code: str, message: str) -> None:
 
 def test_deserialized_lambda_op_never_runs_its_code() -> None:
     code = "def f(a):\n    return a[0]\n1/0"
-    op = LambdaOp._from_json(
-        {"_id": "f", "fn_name": "f", "_code": code, "_inputs": [], "timeout_s": 5}, {}
+    op = _read_lambda(
+        {"_id": "f", "fn_name": "f", "_code": code, "_inputs": [], "timeout_s": 5}
     )
     assert isinstance(op.fn, SubmittedFunction)
     assert op.spec.timeout_s == 5
@@ -267,12 +289,11 @@ def test_deserialized_lambda_op_never_runs_its_code() -> None:
 
 def test_deserialize_rejects_a_fn_name_the_code_does_not_define() -> None:
     with pytest.raises(ValueError, match="no top-level function named 'other'"):
-        LambdaOp._from_json(
-            {"_id": "other", "fn_name": "other", "_code": _SHOUT, "_inputs": []}, {}
+        _read_lambda(
+            {"_id": "other", "fn_name": "other", "_code": _SHOUT, "_inputs": []}
         )
-    op = LambdaOp._from_json(
-        {"_id": "label", "fn_name": "label", "_code": "lambda a: a[0]", "_inputs": []},
-        {},
+    op = _read_lambda(
+        {"_id": "label", "fn_name": "label", "_code": "lambda a: a[0]", "_inputs": []}
     )
     assert op._serialize()["fn_name"] == "label"
 
@@ -285,25 +306,23 @@ def test_yaml_fn_name_that_the_code_does_not_define_is_rejected() -> None:
 
 def test_deserialize_rejects_bad_source_and_limits() -> None:
     with pytest.raises(ValueError, match="Invalid LambdaOp function"):
-        LambdaOp._from_json(
+        _read_lambda(
             {
                 "_id": "f",
                 "fn_name": "f",
                 "_code": "def f(a, b):\n    return a",
                 "_inputs": [],
-            },
-            {},
+            }
         )
     with pytest.raises(ValueError, match="lambda_shout': memory_mb"):
-        LambdaOp._from_json(
+        _read_lambda(
             {
                 "_id": "lambda_shout",
                 "fn_name": "shout",
                 "_code": _SHOUT,
                 "_inputs": [],
                 "memory_mb": 10**9,
-            },
-            {},
+            }
         )
 
 
@@ -446,7 +465,7 @@ def test_yaml_rejects_a_policy_outside_its_mode() -> None:
 
 
 def test_native_graph_expected_runtime_round_trip() -> None:
-    op = LambdaOp._from_json(
+    op = _read_lambda(
         {
             "_id": "lambda_shout",
             "fn_name": "shout",
@@ -455,7 +474,6 @@ def test_native_graph_expected_runtime_round_trip() -> None:
             "timeout_s": 5,
             "expected_runtime_s": 3,
         },
-        {},
     )
     assert op.spec.expected_runtime_s == 3
     assert op._serialize()["expected_runtime_s"] == 3
@@ -487,7 +505,7 @@ def test_yaml_rejects_a_non_bool_cache() -> None:
 
 
 def test_native_graph_cache_round_trip() -> None:
-    op = LambdaOp._from_json(
+    op = _read_lambda(
         {
             "_id": "lambda_shout",
             "fn_name": "shout",
@@ -496,7 +514,6 @@ def test_native_graph_cache_round_trip() -> None:
             "timeout_s": 5,
             "cache": False,
         },
-        {},
     )
     assert op.spec.cache is False
     assert op._serialize()["cache"] is False

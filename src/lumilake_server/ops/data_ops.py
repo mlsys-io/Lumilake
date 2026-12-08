@@ -5,7 +5,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 from lumilake_server.data_specs import Message
 from lumilake_server.ops.ops import Op
-from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 from lumilake_server.utils.utils import check_and_cast_list
 
@@ -110,10 +109,6 @@ class DataOp(Op):
     def _serialize(self) -> dict[str, Any]:
         return dict(data=self.spec.data)
 
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        return cls(validate_fields(DataSpec, data, f"DataOp '{data['_id']}'"))
-
 
 @Op.registry.register("DataRetrievalOp")
 class DataRetrievalOp(Op):
@@ -129,14 +124,6 @@ class DataRetrievalOp(Op):
 
     def _serialize(self) -> dict[str, Any]:
         return {"data_spec": self.spec.model_dump(exclude_none=True)}
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        inputs = [other_ops[op_id] for op_id in data.get("_inputs", [])]
-        spec = RetrievalSpec.load(
-            data["data_spec"], f"DataRetrievalOp '{data['_id']}' data_spec"
-        )
-        return cls(spec, inputs)
 
 
 @Op.registry.register("MessageOp")
@@ -164,25 +151,6 @@ class MessageOp(Op):
                 for message in self.resolved()
             ]
         }
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        where = f"MessageOp '{data['_id']}'"
-        payload = validate_fields(MessagePayloadList, data, where)
-        entries: list[MessageEntry] = []
-        inputs: list[Op] = []
-        for message in payload.messages:
-            source = other_ops.get(message.content)
-            if source is None:
-                entries.append(MessageEntry(role=message.role, text=message.content))
-                continue
-            try:
-                index = inputs.index(source)
-            except ValueError:
-                index = len(inputs)
-                inputs.append(source)
-            entries.append(MessageEntry(role=message.role, input=index))
-        return cls(MessageSpec(messages=entries), inputs)
 
 
 def message_data(data: Sequence[Message | OpMessage]) -> MessageOp:
@@ -214,10 +182,6 @@ class InputOp(Op):
     def _serialize(self) -> dict[str, Any]:
         return dict(name=self.spec.name)
 
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        return cls(validate_fields(InputSpec, data, f"InputOp '{data['_id']}'"))
-
 
 def input_placeholder(name: str) -> InputOp:
     return InputOp(InputSpec(name=name))
@@ -241,14 +205,6 @@ class OutputOp(Op):
         if self.spec.path is not None:
             payload["path"] = self.spec.path
         return payload
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = validate_fields(OutputSpec, data, f"OutputOp '{data['_id']}'")
-        input_ids = data["_inputs"]
-        if len(input_ids) != 1:
-            raise ValueError("OutputOp must have exactly one input")
-        return cls(spec, other_ops[input_ids[0]])
 
 
 def as_output(name: str, output: list[str] | Op, path: str | None = None) -> OutputOp:

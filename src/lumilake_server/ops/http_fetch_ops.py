@@ -1,4 +1,4 @@
-from typing import Any, Self
+from typing import Any
 
 from pydantic import (
     BaseModel,
@@ -13,7 +13,6 @@ from pydantic import (
 from lumilake_server import paths
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op
-from lumilake_server.ops.spec_validation import validate_fields
 
 MAX_RETRIES = 10
 MAX_CONCURRENCY = 8
@@ -141,11 +140,6 @@ class HttpFetchOp(Op):
         if spec.body is not None:
             payload["body"] = spec.body
         return payload
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = validate_fields(HttpFetchSpec, data, f"HttpFetchOp '{data['_id']}'")
-        return cls(other_ops[data["query"]], spec)
 
 
 def _as_query_list(query: str | list[str]) -> list[str]:

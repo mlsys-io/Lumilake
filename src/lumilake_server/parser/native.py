@@ -75,5 +75,9 @@ def _problems(exc: ValidationError, op_type: str, op_id: str) -> str:
         if op_type == "DataRetrievalOp" and error["type"] == "value_error":
             parts.append(f"DataRetrievalOp '{op_id}' data_spec: {message}")
             continue
+        if op_type == "LambdaOp":
+            leaf = field.rsplit(".", 1)[-1]
+            parts.append(f"LambdaOp '{op_id}': {leaf}: {message}")
+            continue
         parts.append(f"{field}: {message}" if field else message)
     return "; ".join(dict.fromkeys(parts))

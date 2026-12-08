@@ -1,11 +1,10 @@
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.llm_ops import LLMOp, LLMSpec
 from lumilake_server.ops.ops import Op
-from lumilake_server.ops.spec_validation import validate_fields
 
 
 @dataclass(frozen=True)
@@ -65,11 +64,6 @@ class EmbeddingOp(LLMOp):
             config=self.spec.config.to_dict(),
             cacheable=self.spec.cacheable,
         )
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = validate_fields(LLMSpec, data, f"EmbeddingOp '{data['_id']}'")
-        return cls(other_ops[data["content"]], spec)
 
     @staticmethod
     def parse_response(result: dict[str, Any]) -> EmbeddingArtifact:

@@ -290,13 +290,6 @@ class FormatOp(Op):
             serialized["format_paths"] = self.spec.format_paths
         return serialized
 
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        format_args = [other_ops[arg] for arg in data["format_args"]]
-        format_kwargs = {k: other_ops[v] for k, v in data["format_kwargs"].items()}
-        spec = validate_fields(FormatSpec, data, f"FormatOp '{data['_id']}'")
-        return cls(spec, *format_args, **format_kwargs)
-
 
 def format_op(template: str, *args: list[str] | Op, **kwargs: list[str] | Op) -> Op:
     return FormatOp(FormatSpec(template=template), *args, **kwargs)
@@ -333,22 +326,6 @@ class LambdaOp(Op):
         if self.sample_value is not None:
             data["sample_value"] = self.sample_value
         return data
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_lambda_spec(data, f"LambdaOp '{data['_id']}'")
-        try:
-            fn: Callable[..., Any] = SubmittedFunction(spec.code, spec.fn_name)
-        except ValueError as exc:
-            raise ValueError(
-                f"Invalid LambdaOp function '{spec.fn_name}': {exc}"
-            ) from exc
-        return cls(
-            inputs=[other_ops[inp] for inp in data["_inputs"]],
-            fn=fn,
-            spec=spec,
-            sample_value=data.get("sample_value"),
-        )
 
 
 def lambda_op(
