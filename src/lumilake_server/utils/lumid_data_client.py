@@ -28,7 +28,13 @@ import requests
 
 from lumilake import envs
 from lumilake.log import trace_id_var
-from lumilake_server.utils.http_client import aget_json, arequest, get, post_json
+from lumilake_server.utils.http_client import (
+    aget_json,
+    arequest,
+    get,
+    post_json,
+    request,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +225,8 @@ def put_blob(key: str, body: bytes, content_type: str) -> None:
     start = time.monotonic()
     headers = {**_default_headers(job_scoped=False), "Content-Type": content_type}
     resp = _send_rate_limited(
-        lambda: requests.put(
+        lambda: request(
+            "PUT",
             url,
             data=body,
             headers=headers,
@@ -254,7 +261,7 @@ def get_blob(key: str) -> tuple[bytes, str]:
     start = time.monotonic()
     headers = _default_headers(job_scoped=False)
     resp = _send_rate_limited(
-        lambda: requests.get(
+        lambda: get(
             url,
             headers=headers,
             timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
