@@ -822,46 +822,57 @@ async def test_a_rerun_with_another_value_stores_its_own_entry() -> None:
     assert served_records(plan)[_node(graph, "Ask")].values[0] == "t1"
 
 
-def _seeded_text(rows: list[dict[str, Any]]) -> Any:
-    """The keyed chat workflow whose middle op re-reads ``Mark`` as a seed."""
-    items = ", ".join(json.dumps(json.dumps(row)) for row in rows)
-    workflow = yaml.safe_load(_PATIENT_TEXT % (items, '"tag"'))
-    workflow["outputs"] = []
-    return workflow
-
-
 @pytest.mark.asyncio
 async def test_a_held_record_is_registered_without_a_store_read() -> None:
-    """A dispatched op whose records the plan read registers their held entries
-    with no probe, while a draft of another value still reads and forks; a
-    digest the plan never read is probed as before."""
-    rows = [{"pid": f"p{n}", "nctid": f"N{n}", "tag": f"t{n}"} for n in (1, 2)]
-    workflow = _seeded_text(rows)
+    """A demoted hit still leaves the graph as a dispatched op, and the flush
+    registers the records the plan read at their digests with no probe; the
+    same flush without the plan's entries reads each one exactly once."""
+    graph = _chat_graph(_BASE_ROWS)
+    join, mark = _node(graph, "Join"), _node(graph, "Mark")
+    assert isinstance(spec := graph.nodes[join].data_spec, DataFrame)
+    read = NodeRead(node=mark, path="value.items.value")
+    graph.nodes[join] = graph.nodes[join].model_copy(
+        update={"data_spec": spec.model_copy(update={"seeds": read})}
+    )
+    graph.record_keys.pop(mark)
+    ints = {"Mark": [{"output": str(n), "value": n} for n in (7, 9)]}
     storage = _CountingStorage()
-    await _run(storage, workflow, {"Notes": rows, "Ask": ["t1", "t2"]}, "req-1")
-    graph = _runtime_graph(workflow)
-    plan, dispatched = _planned(storage, graph)
-    assert _decisions(plan)["Ask"] == ("hit", None), _decisions(plan)
-    (keep,) = [
-        entry
-        for entry in plan.held.values()
-        if entry.address.op == "Ask" and entry.address.record == "t1"
-    ]
-    key = entry_object_name(keep.digest)
+    await _run(
+        storage, _FOUR_OPS, {"Join": _ROWS["Join"]}, "req-1", graph=graph, items=ints
+    )
+    changed = _chat_graph(_BASE_ROWS)
+    changed.nodes[join] = changed.nodes[join].model_copy(
+        update={
+            "model_spec": {"top_p": 0.9},
+            "data_spec": spec.model_copy(update={"seeds": read}),
+        }
+    )
+    changed.record_keys.pop(mark)
+    plan, dispatched = _planned(storage, changed)
+    assert _decisions(plan)["Mark"] == ("miss", "read by dispatched 'Join'")
+    assert mark in dispatched.nodes
+    held = [entry for entry in plan.held.values() if entry.address.op == "Mark"]
+    assert held
+    keys = {entry_object_name(entry.digest) for entry in held}
+    results = {"Mark": [7, 9], "Join": ["A", "B"]}
     storage.read_threads.clear()
     await _run(
         storage,
-        workflow,
-        {},
-        "req-3",
+        changed,
+        results,
+        "req-2",
         graph=dispatched,
         served=served_records(plan),
         held=plan.held,
     )
-    assert key not in storage.read_threads
-    await _run(storage, workflow, {"Notes": rows, "Ask": ["T1", "T2"]}, "req-4")
-    assert len(storage.read_threads[key]) == 1
-    rerun = read_index(storage, "req-4")
-    assert rerun is not None
-    (forked,) = [row for row in rerun.entries if row.op == "Ask" and row.record == "t1"]
-    assert forked.digest != keep.digest
+    assert keys.isdisjoint(storage.read_threads)
+    storage.read_threads.clear()
+    await _run(
+        storage,
+        changed,
+        results,
+        "req-3",
+        graph=dispatched,
+        served=served_records(plan),
+    )
+    assert all(len(storage.read_threads[key]) == 1 for key in keys)
