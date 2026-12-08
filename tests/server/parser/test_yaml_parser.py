@@ -557,6 +557,66 @@ def test_a_static_classification_takes_a_literal_candidates_list() -> None:
     assert literal.data == ["one", "two"]
 
 
+def test_a_nested_config_key_names_its_own_path() -> None:
+    yaml_text = textwrap.dedent("""
+        name: nested_config
+        ops:
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "hello"
+            config:
+              model: dummy-model
+              api:
+                base_url: http://x
+                foo: 1
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"LLMChatOp 'c': config\.api\.base_url: Extra inputs are not permitted;"
+        r" LLMChatOp 'c': config\.api\.foo: Extra inputs are not permitted",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_repeat_body_config_groups_under_its_own_op() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_config
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - id: c
+                op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  foo: 1
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"LLMChatOp 'c' config has unknown fields: \['foo'\]\. Use"
+        " 'extra_sampling_params'",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
 def test_llm_config_rejects_unknown_field() -> None:
     """Unknown top-level keys still fail — extra_sampling_params is the
     escape hatch for vendor-specific samplers."""

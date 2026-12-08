@@ -129,7 +129,7 @@ def _splice_entry(entry: Any, functions: WorkflowFunctions) -> Any:
 def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
     """Each error as the op it is about and the field path the user wrote."""
     parts: list[str] = []
-    unknown_config: dict[tuple[int, str], list[str]] = {}
+    unknown_config: dict[tuple[str, Any], list[str]] = {}
     for error in exc.errors():
         loc = _named_location(error["loc"])
         message = error["msg"].removeprefix("Value error, ").strip()
@@ -156,23 +156,25 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
         )
         field = _field_path(loc[2:])
         op_type = entry.get("op")
-        if error["type"] == "missing" and error["loc"][-1:] == ("config",):
-            parts.append(f"{where} requires 'config' with a 'model' field")
-            continue
+        config_at = loc.index("config", 2) if "config" in loc[2:] else None
+        if config_at is not None and len(loc) == config_at + 1:
+            config_where, _ = _config_owner(entry, loc, index)
+            if error["type"] == "missing":
+                parts.append(f"{config_where} requires 'config' with a 'model' field")
+                continue
+            if (
+                error["type"] == "value_error"
+                and "requires 'config' with a 'model' field" in message
+            ):
+                parts.append(f"{config_where} {message}")
+                continue
         if (
-            error["type"] == "value_error"
-            and error["loc"][-1:] == ("config",)
-            and "requires 'config' with a 'model' field" in message
+            config_at is not None
+            and len(loc) == config_at + 2
+            and error["type"] in {"unexpected_keyword_argument", "extra_forbidden"}
         ):
-            parts.append(f"{where} {message}")
-            continue
-        if error["type"] in {
-            "unexpected_keyword_argument",
-            "extra_forbidden",
-        } and error["loc"][3:4] == ("config",):
-            unknown_config.setdefault((index, where), []).extend(
-                str(part) for part in error["loc"][4:]
-            )
+            owner_where, owner_type = _config_owner(entry, loc, index)
+            unknown_config.setdefault((owner_where, owner_type), []).append(loc[-1])
             continue
         if (
             op_type == "LLMVisionOp"
@@ -210,24 +212,35 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 parts.append(f"{where}: body may not hold a '{held}'")
                 continue
         parts.append(f"{where}: {field}: {message}" if field else f"{where}: {message}")
-    for (index, where), names in unknown_config.items():
+    for (where, op_type), names in unknown_config.items():
         hint = (
             ". Use 'extra_sampling_params' for keys not on GenerationConfig."
-            if _op_type_of(raw_ops, index)
-            in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}
+            if op_type in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}
             else ""
         )
         parts.append(f"{where} config has unknown fields: {sorted(names)}{hint}")
     return "; ".join(dict.fromkeys(parts))
 
 
-def _op_type_of(raw_ops: Any, index: int) -> Any:
-    """The op type the raw entry at ``index`` declares, if it is a mapping."""
-    if isinstance(raw_ops, list) and index < len(raw_ops):
-        entry = raw_ops[index]
-        if isinstance(entry, dict):
-            return entry.get("op")
-    return None
+def _config_owner(entry: dict[str, Any], loc: list[str], index: int) -> tuple[str, Any]:
+    """The op a config belongs to, named by its own id when it sits in a repeat body."""
+    if loc[2:3] != ["body"]:
+        return _entry_where(entry, index), entry.get("op")
+    body = entry.get("body")
+    position = int(loc[3])
+    items = body if isinstance(body, list) else []
+    inner = items[position] if position < len(items) else {}
+    if not isinstance(inner, dict):
+        return _entry_where(entry, index), entry.get("op")
+    return _entry_where(inner, index), inner.get("op")
+
+
+def _entry_where(entry: dict[str, Any], index: int) -> str:
+    """The op's own id, or the index before an id exists."""
+    op_id = entry.get("id")
+    if entry.get("op") and isinstance(op_id, str) and op_id.strip():
+        return f"{entry['op']} '{op_id}'"
+    return entry_where(entry, index)
 
 
 def _named_location(loc: tuple[Any, ...]) -> list[str]:
