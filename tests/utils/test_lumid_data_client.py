@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import lumilake_server.utils.http_client as http_client
 import lumilake_server.utils.lumid_data_client as m
 from lumilake import envs
 from lumilake_server.utils.lumid_data_client import (
@@ -42,36 +43,36 @@ def _make_sync_response(
 class TestPutBlob:
     def test_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resp = _make_sync_response(200)
-        with patch.object(m, "_SESSION") as mock_req:
-            mock_req.put.return_value = resp
+        with patch.object(http_client, "_SESSION") as mock_req:
+            mock_req.request.return_value = resp
             put_blob("archive/job1/record.json", b'{"ok":1}', "application/json")
-        mock_req.put.assert_called_once()
-        call_kwargs = mock_req.put.call_args
+        mock_req.request.assert_called_once()
+        call_kwargs = mock_req.request.call_args
         assert "http://lumid-data/blobs/archive/job1/record.json" in call_kwargs.args
 
     def test_413_raises_runtime_error_naming_quota(self) -> None:
         resp = _make_sync_response(413)
         resp.raise_for_status = MagicMock()
-        with patch.object(m, "_SESSION") as mock_req:
-            mock_req.put.return_value = resp
+        with patch.object(http_client, "_SESSION") as mock_req:
+            mock_req.request.return_value = resp
             with pytest.raises(RuntimeError, match="blob_max_bytes"):
                 put_blob("big/file.bin", b"x" * 1000, "application/octet-stream")
 
     def test_url_encodes_special_chars(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Spaces, ``#``, ``?`` in keys are URL-encoded; ``/`` is preserved."""
         resp = _make_sync_response(200)
-        with patch.object(m, "_SESSION") as mock_req:
-            mock_req.put.return_value = resp
+        with patch.object(http_client, "_SESSION") as mock_req:
+            mock_req.request.return_value = resp
             put_blob("dir a/b#c?d.txt", b"x", "text/plain")
-        url = mock_req.put.call_args.args[0]
+        _, url = mock_req.request.call_args.args
         assert url == "http://lumid-data/blobs/dir%20a/b%23c%3Fd.txt"
 
     def test_allow_redirects_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resp = _make_sync_response(200)
-        with patch.object(m, "_SESSION") as mock_req:
-            mock_req.put.return_value = resp
+        with patch.object(http_client, "_SESSION") as mock_req:
+            mock_req.request.return_value = resp
             put_blob("k.txt", b"x", "text/plain")
-        assert mock_req.put.call_args.kwargs.get("allow_redirects") is False
+        assert mock_req.request.call_args.kwargs.get("allow_redirects") is False
 
 
 class TestGetBlob:
@@ -81,7 +82,7 @@ class TestGetBlob:
             content=b"hello bytes",
             headers={"Content-Type": "text/plain"},
         )
-        with patch.object(m, "_SESSION") as mock_req:
+        with patch.object(http_client, "_SESSION") as mock_req:
             mock_req.get.return_value = resp
             body, ct = get_blob("some/key.txt")
         assert body == b"hello bytes"
@@ -90,7 +91,7 @@ class TestGetBlob:
     def test_404_raises_blob_not_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resp = _make_sync_response(404)
         resp.raise_for_status = MagicMock()
-        with patch.object(m, "_SESSION") as mock_req:
+        with patch.object(http_client, "_SESSION") as mock_req:
             mock_req.get.return_value = resp
             with pytest.raises(BlobNotFound):
                 get_blob("missing/key.json")
@@ -99,7 +100,7 @@ class TestGetBlob:
         resp = _make_sync_response(
             200, content=b"x", headers={"Content-Type": "text/plain"}
         )
-        with patch.object(m, "_SESSION") as mock_req:
+        with patch.object(http_client, "_SESSION") as mock_req:
             mock_req.get.return_value = resp
             get_blob("k.txt")
         assert mock_req.get.call_args.kwargs.get("allow_redirects") is False
@@ -305,10 +306,10 @@ class TestRateLimitRetry:
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429, headers={"Retry-After": "7"})
         ok = _make_sync_response(200)
-        with patch.object(m, "_SESSION") as mock_req:
-            mock_req.put.side_effect = [limited, ok]
+        with patch.object(http_client, "_SESSION") as mock_req:
+            mock_req.request.side_effect = [limited, ok]
             put_blob("k.json", b"{}", "application/json")
-        assert mock_req.put.call_count == 2
+        assert mock_req.request.call_count == 2
         assert sleeps == [7.0]
         ok.raise_for_status.assert_called_once()
 
@@ -319,7 +320,7 @@ class TestRateLimitRetry:
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429)
         ok = _make_sync_response(200, content=b"x", headers={"Content-Type": "a/b"})
-        with patch.object(m, "_SESSION") as mock_req:
+        with patch.object(http_client, "_SESSION") as mock_req:
             mock_req.get.side_effect = [limited, limited, ok]
             assert get_blob("k.txt") == (b"x", "a/b")
         assert sleeps == [1.0, 2.0]
@@ -330,11 +331,11 @@ class TestRateLimitRetry:
         sleeps: list[float] = []
         monkeypatch.setattr(m.time, "sleep", sleeps.append)
         limited = _make_sync_response(429, headers={"Retry-After": "600"})
-        with patch.object(m, "_SESSION") as mock_req:
-            mock_req.put.return_value = limited
+        with patch.object(http_client, "_SESSION") as mock_req:
+            mock_req.request.return_value = limited
             with pytest.raises(RuntimeError, match="HTTP 429"):
                 put_blob("k.json", b"{}", "application/json")
-        assert mock_req.put.call_count == m._RATE_LIMIT_RETRIES + 1
+        assert mock_req.request.call_count == m._RATE_LIMIT_RETRIES + 1
         assert sleeps == [m._RATE_LIMIT_MAX_WAIT_S] * m._RATE_LIMIT_RETRIES
 
 
@@ -343,10 +344,10 @@ class TestRequestIdForwarding:
         token = m.trace_id_var.set("trace-abc-123")
         try:
             resp = _make_sync_response(200)
-            with patch.object(m, "_SESSION") as mock_req:
-                mock_req.put.return_value = resp
+            with patch.object(http_client, "_SESSION") as mock_req:
+                mock_req.request.return_value = resp
                 put_blob("k.txt", b"x", "text/plain")
-            headers = mock_req.put.call_args.kwargs.get("headers", {})
+            headers = mock_req.request.call_args.kwargs.get("headers", {})
             assert headers.get("X-Request-ID") == "trace-abc-123"
             assert headers.get("Authorization") == "Bearer test-token"
         finally:
@@ -354,10 +355,10 @@ class TestRequestIdForwarding:
 
     def test_put_blob_omits_x_request_id_when_unset(self) -> None:
         resp = _make_sync_response(200)
-        with patch.object(m, "_SESSION") as mock_req:
-            mock_req.put.return_value = resp
+        with patch.object(http_client, "_SESSION") as mock_req:
+            mock_req.request.return_value = resp
             put_blob("k.txt", b"x", "text/plain")
-        headers = mock_req.put.call_args.kwargs.get("headers", {})
+        headers = mock_req.request.call_args.kwargs.get("headers", {})
         assert "X-Request-ID" not in headers
 
     def test_get_blob_forwards_x_request_id(self) -> None:
@@ -366,7 +367,7 @@ class TestRequestIdForwarding:
             resp = _make_sync_response(
                 200, content=b"x", headers={"Content-Type": "text/plain"}
             )
-            with patch.object(m, "_SESSION") as mock_req:
+            with patch.object(http_client, "_SESSION") as mock_req:
                 mock_req.get.return_value = resp
                 get_blob("k.txt")
             headers = mock_req.get.call_args.kwargs.get("headers", {})

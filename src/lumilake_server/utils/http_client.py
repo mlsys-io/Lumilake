@@ -5,11 +5,20 @@ from typing import Any
 
 import aiohttp
 import requests
+from requests.adapters import HTTPAdapter
 from requests.models import Response as SyncHTTPResponse
 
 from lumilake import envs
 
 _DEFAULT_TIMEOUT = envs.LUMILAKE_HTTP_TIMEOUT_SECONDS
+
+# ``asyncio.to_thread`` runs on the loop's default executor, capped at
+# ``min(32, cpu_count + 4)`` threads, and a call holds at most one connection,
+# so 32 pooled connections cover the widest burst the server can issue.
+_POOL = HTTPAdapter(pool_connections=32, pool_maxsize=32)
+_SESSION = requests.Session()
+_SESSION.mount("http://", _POOL)
+_SESSION.mount("https://", _POOL)
 
 __all__ = [
     "AsyncHTTPResponse",
@@ -54,19 +63,19 @@ class AsyncHTTPResponse:
 def request(method: str, url: str, **kwargs) -> requests.Response:
     timeout = kwargs.pop("timeout", _DEFAULT_TIMEOUT)
     kwargs.setdefault("allow_redirects", False)
-    return requests.request(method.upper(), url, timeout=timeout, **kwargs)
+    return _SESSION.request(method.upper(), url, timeout=timeout, **kwargs)
 
 
 def get(url: str, **kwargs) -> requests.Response:
     timeout = kwargs.pop("timeout", _DEFAULT_TIMEOUT)
     kwargs.setdefault("allow_redirects", False)
-    return requests.get(url, timeout=timeout, **kwargs)
+    return _SESSION.get(url, timeout=timeout, **kwargs)
 
 
 def post(url: str, **kwargs) -> requests.Response:
     timeout = kwargs.pop("timeout", _DEFAULT_TIMEOUT)
     kwargs.setdefault("allow_redirects", False)
-    return requests.post(url, timeout=timeout, **kwargs)
+    return _SESSION.post(url, timeout=timeout, **kwargs)
 
 
 def get_json(url: str, json: Any = None, **kwargs) -> Any:
