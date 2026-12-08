@@ -66,7 +66,7 @@ def parse_n8n_payload(payload: Any) -> dict[str, ParsedGraph]:
     try:
         request = N8nGraphRequest.model_validate(payload)
     except ValidationError as exc:
-        raise ValueError(request_error(payload, exc)) from exc
+        raise ValueError(request_error(exc)) from exc
 
     graphs: dict[str, ParsedGraph] = {}
     for idx, item in enumerate(request.graphs):

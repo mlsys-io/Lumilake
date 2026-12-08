@@ -1202,3 +1202,34 @@ def test_n8n_non_object_source_group_is_skipped() -> None:
     input_op = next(op for op in spec.ops.values() if op.op == "InputOp")
     assert code_op.inputs == [input_op.id]
     assert Graph.from_entries(spec) is not None
+
+
+def test_n8n_connection_slot_shapes_are_read_typed() -> None:
+    """A null output slot, a null edge and a malformed edge carry no connection."""
+    workflow = {
+        "nodes": [
+            {"name": "Input", "type": N8N_CHAT_TRIGGER, "parameters": {}},
+            {
+                "name": "Code",
+                "type": "n8n-nodes-base.code",
+                "parameters": {"pythonCode": "return 'hi'"},
+                "notes": '{"is-output": true}',
+            },
+        ],
+        "connections": {
+            "Input": {
+                "main": [
+                    [{"node": "Code", "type": "main", "index": 0}, None, 5],
+                    None,
+                ]
+            },
+            "Ghost": {"main": None},
+        },
+    }
+    payload = {
+        "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+    }
+    spec = parse_n8n_payload(payload)["g"]
+    code_op = next(op for op in spec.ops.values() if op.op == "LambdaOp")
+    input_op = next(op for op in spec.ops.values() if op.op == "InputOp")
+    assert code_op.inputs == [input_op.id]

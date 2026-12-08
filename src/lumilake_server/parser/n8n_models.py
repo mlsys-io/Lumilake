@@ -21,6 +21,7 @@ from pydantic import (
     StrictStr,
     Tag,
     ValidationError,
+    ValidatorFunctionWrapHandler,
     field_validator,
     model_validator,
 )
@@ -496,6 +497,73 @@ class Connection(BaseModel):
     index: StrictInt | None = None
 
 
+class Connections(BaseModel):
+    """The connections object: each source's edge groups, keyed by edge type.
+
+    A source group may be written as an empty list or ``null``; both carry no
+    edges. An edge group holds one slot per output, each a list of targets, or
+    ``null`` when the output is unconnected. A slot that is not a list, or a
+    target that is not an object, is not an edge and is dropped.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    groups: dict[str, dict[str, list[list[Connection] | None]]] = Field(
+        default_factory=dict
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_groups(cls, value: Any) -> Any:
+        if value is None:
+            return {"groups": {}}
+        if not isinstance(value, dict):
+            raise ValueError("n8n workflow connections must be an object")
+        groups: dict[str, dict[str, list[list[Connection] | None]]] = {}
+        for source, edge_groups in value.items():
+            if not isinstance(edge_groups, dict):
+                continue
+            slots: dict[str, list[list[Connection] | None]] = {}
+            for edge_type, slot_list in edge_groups.items():
+                if not isinstance(slot_list, list):
+                    continue
+                slots[str(edge_type)] = [
+                    _targets(slot) if isinstance(slot, list) else None
+                    for slot in slot_list
+                ]
+            groups[str(source)] = slots
+        return {"groups": groups}
+
+    def edges(self) -> list[tuple[str, str, list[Connection]]]:
+        """Each source's connected slots, as ``(source, edge type, targets)``."""
+        edges: list[tuple[str, str, list[Connection]]] = []
+        for source, slots in self.groups.items():
+            for edge_type, slot_list in slots.items():
+                targets = [
+                    target
+                    for slot in slot_list
+                    for target in (slot or [])
+                    if target.node
+                ]
+                if targets:
+                    edges.append((source, edge_type, targets))
+        return edges
+
+
+def _targets(slot: list[Any]) -> list[Connection]:
+    """The targets one slot names, each read as a connection."""
+    targets: list[Connection] = []
+    for item in slot:
+        if not isinstance(item, dict):
+            continue
+        try:
+            target = Connection.model_validate(item)
+        except ValidationError:
+            continue
+        targets.append(target)
+    return targets
+
+
 class N8nBaseNode(BaseModel):
     """The keys every n8n node carries; a node family narrows parameters and notes."""
 
@@ -628,32 +696,58 @@ N8nNode = Annotated[
 """One node, already its typed model for its type."""
 
 
+class NodeNames(BaseModel):
+    """Every node's name, read before the nodes themselves are validated.
+
+    A node that fails validation has no model of its own, so its name is read
+    here first from the same list and used to name it in the refusal.
+    """
+
+    names: list[str | None] = Field(default_factory=list)
+
+    @field_validator("names", mode="before")
+    @classmethod
+    def _present(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            raise ValueError("n8n workflow must contain nodes list")
+        names: list[str | None] = []
+        for node in value:
+            if not isinstance(node, dict):
+                raise ValueError("n8n nodes must be objects")
+            name = node.get("name")
+            names.append(name if isinstance(name, str) and name else None)
+        return names
+
+
 class N8nExportWorkflow(BaseModel):
     """One n8n export workflow: its typed nodes and its connections."""
 
     model_config = ConfigDict(extra="ignore")
 
     nodes: list[N8nNode]
-    connections: dict[str, Any] = {}
+    connections: Connections = Field(default_factory=Connections)
 
-    @field_validator("nodes", mode="before")
+    @field_validator("nodes", mode="wrap")
     @classmethod
-    def _nodes_present(cls, value: Any) -> Any:
-        if not isinstance(value, list):
-            raise ValueError("n8n workflow must contain nodes list")
-        for node in value:
-            if not isinstance(node, dict):
-                raise ValueError("n8n nodes must be objects")
-        return value
-
-    @field_validator("connections", mode="before")
-    @classmethod
-    def _connections_present(cls, value: Any) -> Any:
-        if value is None:
-            return {}
-        if not isinstance(value, dict):
-            raise ValueError("n8n workflow connections must be an object")
-        return value
+    def _named_refusal(cls, value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+        names = NodeNames.model_validate({"names": value}).names
+        try:
+            return handler(value)
+        except ValidationError as exc:
+            error = exc.errors()[0]
+            node_idx, _, *path = error["loc"]
+            node_name = names[int(node_idx)] or f"node {node_idx}"
+            message = error["msg"].removeprefix("Value error, ")
+            field = ".".join(str(part) for part in path)
+            if field.rsplit(".", 1)[-1] == "where" and message == "must be an object":
+                raise ValueError(
+                    f"n8n node '{node_name}' where must be an object"
+                ) from None
+            raise ValueError(
+                f"n8n node '{node_name}': {field}: {message}"
+                if field
+                else f"n8n node '{node_name}': {message}"
+            ) from None
 
     @model_validator(mode="after")
     def _unique_names(self) -> Self:
@@ -671,40 +765,12 @@ class N8nExportWorkflow(BaseModel):
     def incoming_edges(self) -> dict[str, list[Connection]]:
         """Every node's incoming edges, keyed by the destination node name."""
         incoming: dict[str, list[Connection]] = {node.name: [] for node in self.nodes}
-        for src, groups in self.connections.items():
-            if not isinstance(groups, dict):
-                continue
-            for edge_type, edge_list in groups.items():
-                if not isinstance(edge_list, list):
-                    continue
-                for conn in _edges(edge_list):
-                    if conn.node:
-                        incoming.setdefault(conn.node, []).append(
-                            Connection(node=src, type=edge_type)
-                        )
+        for src, edge_type, targets in self.connections.edges():
+            for target in targets:
+                incoming.setdefault(str(target.node), []).append(
+                    Connection(node=src, type=edge_type)
+                )
         return incoming
-
-
-def _edges(edge_list: list[Any]) -> list[Connection]:
-    """Each well-formed edge of one group; a malformed entry is skipped."""
-    return [
-        conn
-        for entry in edge_list
-        if isinstance(entry, list)
-        for conn in _connection(entry)
-    ]
-
-
-def _connection(entry: list[Any]) -> list[Connection]:
-    """The typed connections in one edge list, skipping a malformed entry."""
-    connections: list[Connection] = []
-    for item in entry:
-        if isinstance(item, dict):
-            try:
-                connections.append(Connection.model_validate(item))
-            except ValidationError:
-                continue
-    return connections
 
 
 class N8nGraphItem(BaseModel):
@@ -736,8 +802,12 @@ class N8nGraphRequest(BaseModel):
 _WORKFLOW_ALIASES = frozenset({"workflow", "graph", "template"})
 
 
-def request_error(payload: Any, exc: ValidationError) -> str:
-    """One n8n request refusal, in the parser's wording."""
+def request_error(exc: ValidationError) -> str:
+    """One n8n request refusal, in the parser's wording.
+
+    A node refusal is already formatted against its node's name by the workflow
+    model, so it is returned as it stands.
+    """
     error = exc.errors()[0]
     message = error["msg"].removeprefix("Value error, ")
     loc = error["loc"]
@@ -754,33 +824,12 @@ def request_error(payload: Any, exc: ValidationError) -> str:
             return f"graph {graph_idx} missing workflow json"
         return message
     if is_workflow and loc[3:4] == ("nodes",):
-        if len(loc) == 4:
-            if error["type"] == "missing":
-                return "n8n workflow must contain nodes list"
-            return message
-        node_name = _payload_node_name(payload, graph_idx, int(loc[4]))
-        path = ".".join(str(part) for part in loc[6:])
-        if path.rsplit(".", 1)[-1] == "where" and message == "must be an object":
-            return f"n8n node '{node_name}' where must be an object"
-        return (
-            f"n8n node '{node_name}': {path}: {message}"
-            if path
-            else f"n8n node '{node_name}': {message}"
-        )
+        if error["type"] == "missing":
+            return "n8n workflow must contain nodes list"
+        return message
     if loc[2] == "inputs":
         return f"graph {graph_idx} inputs must be an object"
     if error["type"] == "value_error":
         return message
     path = ".".join(str(part) for part in loc[2:])
     return f"graph {graph_idx}: {path}: {message}"
-
-
-def _payload_node_name(payload: Any, graph_idx: int, node_idx: int) -> str:
-    """The node name at ``graph_idx``/``node_idx`` in the raw payload, if it has one."""
-    try:
-        item = payload["graphs"][graph_idx]
-        workflow = item.get("workflow") or item.get("graph") or item.get("template")
-        name = workflow["nodes"][node_idx].get("name")
-    except (KeyError, IndexError, TypeError, AttributeError):
-        name = None
-    return name or f"node {node_idx}"
