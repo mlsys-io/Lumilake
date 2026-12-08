@@ -2,9 +2,8 @@
 
 import re
 
-from lumilake_server.data_specs import PythonMode
 from lumilake_server.ops.entries import InputOpEntry, LambdaOpEntry, OpEntry
-from lumilake_server.ops.util_ops import build_lambda_spec
+from lumilake_server.ops.util_ops import LambdaMode, build_lambda_spec
 
 from ..common import make_id as _make_id
 from ..n8n_models import N8nChatTriggerNode, N8nCodeNode
@@ -37,7 +36,7 @@ def make_code(
         {
             "fn_name": fn_name,
             "code": fn_code,
-            "mode": notes.mode if notes.mode is not None else PythonMode.ROW,
+            "mode": (notes.mode or LambdaMode.ROW).value,
             "by": notes.by,
             "image": notes.image,
             "timeout_s": notes.timeout_s,

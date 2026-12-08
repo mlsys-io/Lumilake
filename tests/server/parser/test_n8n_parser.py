@@ -1244,40 +1244,26 @@ def test_n8n_notes_main_accepted_are_refused(payload: dict, message: str) -> Non
     assert str(excinfo.value) == message
 
 
-@pytest.mark.parametrize(
-    ("payload", "expected"),
-    [
-        (
-            _agent_node_payload({"schema-scope": "s", "max-steps": "3"}, {"text": "f"}),
-            3,
-        ),
-        (_agent_node_payload({"schema-scope": "s", "max-steps": 3}, {"text": "f"}), 3),
-        (
-            _chain_with_model_payload(
-                {"op-type": "text-generation"}, {"maxTokens": "10"}
-            ),
-            10,
-        ),
-        (
-            _chain_with_model_payload(
-                {"op-type": "text-generation"}, {"maxTokens": 10}
-            ),
-            10,
-        ),
-    ],
-    ids=["max-steps-string", "max-steps-int", "maxTokens-string", "maxTokens-int"],
-)
-def test_n8n_counts_accept_a_numeric_string(payload: dict, expected: int) -> None:
-    """`max-steps` and `maxTokens` accept the numeric string n8n's UI writes."""
+@pytest.mark.parametrize("steps", ["3", 3], ids=["string", "int"])
+def test_n8n_max_steps_accepts_a_numeric_string(steps: object) -> None:
+    """`max-steps` accepts the numeric string n8n's UI writes."""
+    payload = _agent_node_payload(
+        {"schema-scope": "s", "max-steps": steps}, {"text": "f"}
+    )
     entries = list(parse_n8n_payload(payload)["g"].ops.values())
-    if expected == 10:
-        (chat,) = [entry for entry in entries if isinstance(entry, ChatOpEntry)]
-        assert chat.config.max_tokens == expected
-    else:
-        (retrieval,) = [
-            entry for entry in entries if isinstance(entry, RetrievalOpEntry)
-        ]
-        assert retrieval.data_spec.max_steps == expected
+    (retrieval,) = [entry for entry in entries if isinstance(entry, RetrievalOpEntry)]
+    assert retrieval.data_spec.max_steps == 3
+
+
+@pytest.mark.parametrize("max_tokens", ["10", 10], ids=["string", "int"])
+def test_n8n_max_tokens_accepts_a_numeric_string(max_tokens: object) -> None:
+    """`maxTokens` accepts the numeric string n8n's UI writes."""
+    payload = _chain_with_model_payload(
+        {"op-type": "text-generation"}, {"maxTokens": max_tokens}
+    )
+    entries = list(parse_n8n_payload(payload)["g"].ops.values())
+    (chat,) = [entry for entry in entries if isinstance(entry, ChatOpEntry)]
+    assert chat.config.max_tokens == 10
 
 
 @pytest.mark.parametrize(

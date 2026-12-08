@@ -140,9 +140,8 @@ NODE_REFERENCES: dict[type[N8nNode], NodeReference] = {
 }
 
 
-def _reference_for(node_map: NodeMap, node_name: str) -> NodeReference | None:
-    """The reference rule of the node ``node_name`` names, by its class."""
-    node = node_map.get(node_name)
+def _reference_for(node: N8nNode | None) -> NodeReference | None:
+    """The reference rule of a node, by its class."""
     return NODE_REFERENCES.get(type(node)) if node is not None else None
 
 
@@ -154,7 +153,7 @@ def _generic_column(ref: ColumnRef) -> NodeColumn:
 
 def items_path(node: N8nNode | None, ref_path: str | None) -> str:
     """Resolve the items path for a node referenced as a query parameter."""
-    reference = NODE_REFERENCES.get(type(node)) if node is not None else None
+    reference = _reference_for(node)
     if reference is not None and reference.items_path is not None:
         resolved = reference.items_path(ref_path)
         if resolved is not None:
@@ -175,7 +174,7 @@ def column(
     ref = ColumnRef(
         node_name=node_name, label=label, path=path, op_ids=op_ids, inputs=inputs
     )
-    reference = _reference_for(node_map, node_name)
+    reference = _reference_for(node_map.get(node_name))
     rule = reference.column if reference is not None else None
     return rule(ref) if rule is not None else _generic_column(ref)
 
@@ -191,22 +190,20 @@ def table_column(
     ref = ColumnRef(
         node_name=node_name, label=label, path=path, op_ids=op_ids, inputs={}
     )
-    reference = _reference_for(node_map, node_name)
+    reference = _reference_for(node_map.get(node_name))
     rule = reference.table_column if reference is not None else None
     return rule(ref) if rule is not None else _generic_column(ref)
 
 
 def retrieval_mode(node_map: NodeMap, node_name: str) -> str | None:
     """The retrieval mode a referenced node carries, when it is a source."""
-    node = node_map.get(node_name)
-    reference = NODE_REFERENCES.get(type(node)) if node is not None else None
+    reference = _reference_for(node_map.get(node_name))
     return reference.retrieval_mode if reference is not None else None
 
 
 def is_data_source_node(node_map: NodeMap, name: str) -> bool:
     """Whether the named node is a data source rather than an upstream op."""
-    node = node_map.get(name)
-    reference = NODE_REFERENCES.get(type(node)) if node is not None else None
+    reference = _reference_for(node_map.get(name))
     return reference is not None and reference.data_source
 
 

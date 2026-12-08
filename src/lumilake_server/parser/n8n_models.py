@@ -27,7 +27,8 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import PythonMode, RetrievalRows
+from lumilake_server.data_specs import RetrievalRows
+from lumilake_server.ops.util_ops import LambdaMode
 
 from .n8n_nodes.constants import (
     N8N_AGENT_NODE,
@@ -189,7 +190,7 @@ class CodeNotes(N8nNotes):
     input: list[StrictStr] | None = Field(
         default=None, validation_alias=AliasChoices("inputs", "input")
     )
-    mode: PythonMode | None = None
+    mode: LambdaMode | None = None
     by: StrictStr | None = None
     image: StrictStr | None = None
     timeout_s: StrictFloat | None = Field(

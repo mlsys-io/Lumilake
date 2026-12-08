@@ -324,12 +324,7 @@ def make_s3(
             f"n8n s3 node '{node_name}' has empty parameters; "
             "bucketName and operation are required"
         )
-    return _s3_op(
-        node,
-        ctx,
-        node_name,
-        "n8n s3 node '{name}' missing upstream SQL retrieval dependency",
-    )
+    return _s3_op(node, ctx, node_name, "s3 node")
 
 
 def make_lake_retrieval(
@@ -339,16 +334,11 @@ def make_lake_retrieval(
         raise ValueError(
             f"n8n lake retrieval node for '{node_name}' options must be an object"
         )
-    return _s3_op(
-        node,
-        ctx,
-        node_name,
-        "n8n lake retrieval node '{name}' missing upstream SQL retrieval dependency",
-    )
+    return _s3_op(node, ctx, node_name, "lake retrieval node")
 
 
 def _s3_op(
-    node: N8nS3Node, ctx: OpContext, node_name: str, missing_upstream: str
+    node: N8nS3Node, ctx: OpContext, node_name: str, label: str
 ) -> tuple[list[OpEntry], str]:
     """One s3 retrieval op, from the node's bucket and folder template."""
     upstream_main = None
@@ -357,7 +347,9 @@ def _s3_op(
             upstream_main = edge.node
             break
     if not upstream_main or upstream_main not in ctx.op_ids:
-        raise ValueError(missing_upstream.format(name=node_name))
+        raise ValueError(
+            f"n8n {label} '{node_name}' missing upstream SQL retrieval dependency"
+        )
     template, params, param_deps = _build_s3_template_and_params(
         params=node.parameters,
         node_name=node_name,
