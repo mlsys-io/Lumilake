@@ -10,6 +10,8 @@ Pass the format with the CLI `--format` option or the `Workflow-Format` HTTP hea
 
 The server validates each input once, through one model of the whole thing, and reads typed fields afterwards. An n8n export is validated as it arrives (the request envelope, each workflow, each node with its notes, and each node type's `parameters`); a payload that fails names the node and the field.
 
+An n8n node's notes are typed too: a boolean note is a JSON boolean (`true`, not `"true"` or `1`), and `op-type` and `mode` take the listed values. A numeric note such as `max-steps` or `maxTokens` may be a JSON number or the numeric string the n8n editor writes.
+
 ## Native graph JSON
 
 A native graph is a mapping of op id to op payload, each payload naming `_id`, `_op`, `_inputs` and `_max_iter`, and the rest of its fields by the name the operation document gives them.

@@ -1122,6 +1122,175 @@ def test_n8n_notes_are_typed() -> None:
         parse_n8n_payload(payload)
 
 
+def _code_node_with_notes(notes: dict) -> dict:
+    workflow = _code_node_workflow(json.dumps(notes))
+    workflow["nodes"].insert(
+        1,
+        {
+            "name": "Pre",
+            "type": "n8n-nodes-base.code",
+            "parameters": {"pythonCode": "return 1"},
+        },
+    )
+    workflow["connections"] = {
+        "Input": {"main": [[{"node": "Pre", "type": "main", "index": 0}]]},
+        "Pre": {"main": [[{"node": "Code", "type": "main", "index": 0}]]},
+    }
+    return {"graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]}
+
+
+def _agent_node_payload(notes: dict, parameters: dict) -> dict:
+    node = {
+        "name": "A",
+        "type": N8N_AGENT_NODE,
+        "parameters": parameters,
+        "notes": json.dumps(notes),
+    }
+    return {"graphs": [{"name": "g", "workflow": {"nodes": [node]}}]}
+
+
+def _chain_with_model_payload(
+    chain_notes: dict, model_options: dict, text: str = "Answer."
+) -> dict:
+    workflow = {
+        "nodes": [
+            {"name": "Input", "type": N8N_CHAT_TRIGGER, "parameters": {}},
+            {
+                "name": "Model",
+                "type": "@n8n/n8n-nodes-langchain.lmOpenHuggingFaceInference",
+                "parameters": {"model": "m1", "options": model_options},
+            },
+            {
+                "name": "Chain",
+                "type": "@n8n/n8n-nodes-langchain.chainLlm",
+                "parameters": {"text": text, "messages": {"messageValues": []}},
+                "notes": json.dumps(chain_notes),
+            },
+        ],
+        "connections": {
+            "Input": {"main": [[{"node": "Chain", "type": "main", "index": 0}]]},
+            "Model": {
+                "ai_languageModel": [
+                    [{"node": "Chain", "type": "ai_languageModel", "index": 0}]
+                ]
+            },
+        },
+    }
+    return {"graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]}
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "is-output": "true"}, {}
+            ),
+            "n8n node 'Chain': notes.is-output: Input should be a valid boolean",
+        ),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "is-output": True, "return-history": 1},
+                {},
+            ),
+            "n8n node 'Chain': notes.return-history: Input should be a valid boolean",
+        ),
+        (
+            _chain_with_model_payload({"op-type": "summarize", "is-output": True}, {}),
+            "n8n node 'Chain': notes.op-type: Input should be "
+            "'text-generation', 'image-generation' or 'image-understanding'",
+        ),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "mode": "batch", "is-output": True}, {}
+            ),
+            "n8n node 'Chain': notes.mode: Input should be 'rowwise' or 'aggregate'",
+        ),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "is-output": True, "output-field": " "},
+                {},
+            ),
+            "n8n node 'Chain': notes.output-field: must be a non-empty string",
+        ),
+        (
+            _code_node_with_notes({"is-output": True, "input": "C"}),
+            "n8n node 'Code': notes.input: Input should be a valid list",
+        ),
+    ],
+    ids=[
+        "is-output-string",
+        "return-history-number",
+        "unknown-op-type",
+        "unknown-mode",
+        "blank-output-field",
+        "code-input-string",
+    ],
+)
+def test_n8n_notes_main_accepted_are_refused(payload: dict, message: str) -> None:
+    """A note `main` read loosely is refused, naming the node and the field."""
+    with pytest.raises(ValueError) as excinfo:
+        parse_n8n_payload(payload)
+    assert str(excinfo.value) == message
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (
+            _agent_node_payload({"schema-scope": "s", "max-steps": "3"}, {"text": "f"}),
+            3,
+        ),
+        (_agent_node_payload({"schema-scope": "s", "max-steps": 3}, {"text": "f"}), 3),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation"}, {"maxTokens": "10"}
+            ),
+            10,
+        ),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation"}, {"maxTokens": 10}
+            ),
+            10,
+        ),
+    ],
+    ids=["max-steps-string", "max-steps-int", "maxTokens-string", "maxTokens-int"],
+)
+def test_n8n_counts_accept_a_numeric_string(payload: dict, expected: int) -> None:
+    """`max-steps` and `maxTokens` accept the numeric string n8n's UI writes."""
+    entries = list(parse_n8n_payload(payload)["g"].ops.values())
+    if expected == 10:
+        (chat,) = [entry for entry in entries if isinstance(entry, ChatOpEntry)]
+        assert chat.config.max_tokens == expected
+    else:
+        (retrieval,) = [
+            entry for entry in entries if isinstance(entry, RetrievalOpEntry)
+        ]
+        assert retrieval.data_spec.max_steps == expected
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _agent_node_payload({"schema-scope": "s", "max-steps": 0}, {"text": "f"}),
+        _agent_node_payload({"schema-scope": "s", "max-steps": "0"}, {"text": "f"}),
+        _chain_with_model_payload({"op-type": "text-generation"}, {"maxTokens": 0}),
+        _chain_with_model_payload({"op-type": "text-generation"}, {"maxTokens": "0"}),
+    ],
+    ids=[
+        "max-steps-zero",
+        "max-steps-zero-string",
+        "maxTokens-zero",
+        "maxTokens-zero-string",
+    ],
+)
+def test_n8n_counts_refuse_zero(payload: dict) -> None:
+    """A count of zero is refused, whether written as a number or a string."""
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        parse_n8n_payload(payload)
+
+
 def test_n8n_postgres_where_must_be_an_object() -> None:
     """A non-object ``where`` is refused, naming the node and the field."""
     node = {

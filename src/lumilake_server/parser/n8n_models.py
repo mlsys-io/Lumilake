@@ -12,6 +12,7 @@ from typing import Annotated, Any, Self
 from pydantic import (
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Discriminator,
     Field,
@@ -59,6 +60,22 @@ class ChainMode(StrEnum):
 
     ROWWISE = "rowwise"
     AGGREGATE = "aggregate"
+
+
+def _positive_int(value: Any) -> int:
+    """A positive integer, from a JSON number or the numeric string n8n writes."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.isdigit():
+            raise ValueError("must be a positive integer")
+        value = int(text)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("must be a positive integer")
+    return value
+
+
+PositiveInt = Annotated[StrictInt, BeforeValidator(_positive_int)]
+"""A positive count: a JSON integer or a numeric string such as ``"3"``."""
 
 
 def _notes_object(value: JsonValue) -> JsonValue:
@@ -151,8 +168,8 @@ class AgentNotes(N8nNotes):
     output_format: StrictStr = Field(
         default="jsonl", validation_alias=AliasChoices("output-format", "output_format")
     )
-    max_steps: StrictInt | None = Field(
-        default=None, gt=0, validation_alias=AliasChoices("max-steps", "max_steps")
+    max_steps: PositiveInt | None = Field(
+        default=None, validation_alias=AliasChoices("max-steps", "max_steps")
     )
     verify: StrictBool | StrictStr | None = None
     filters: JsonValue = None
@@ -232,8 +249,8 @@ class ModelOptions(BaseModel):
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    max_tokens: StrictInt | None = Field(
-        default=None, gt=0, validation_alias=AliasChoices("maxTokens", "max_tokens")
+    max_tokens: PositiveInt | None = Field(
+        default=None, validation_alias=AliasChoices("maxTokens", "max_tokens")
     )
     temperature: StrictFloat | None = None
     top_p: StrictFloat | None = Field(
