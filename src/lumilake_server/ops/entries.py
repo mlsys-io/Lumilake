@@ -193,9 +193,11 @@ def _op_tag(entry_type: type[OpEntry]) -> str:
 
 
 SUPPORTED_OPS: frozenset[str] = frozenset(
-    _op_tag(entry_type) for entry_type in get_args(OpEntryKind.__value__)
+    _op_tag(entry_type)
+    for entry_type in get_args(OpEntryKind.__value__)
+    if entry_type not in (InputOpEntry, OutputOpEntry)
 )
-"""The op types an entry names, as the registry surface."""
+"""The op types a workflow entry may name."""
 
 
 OP_PREFIXES: dict[str, str] = {

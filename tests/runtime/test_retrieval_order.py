@@ -64,6 +64,11 @@ def test_the_refusals_name_the_library_entry_and_the_field() -> None:
         RetrievalSpec.load({"mode": "sql"}, "where")
 
 
+def test_a_library_entry_naming_an_output_is_refused() -> None:
+    with pytest.raises(DriverProtocolError, match="unsupported op type 'OutputOp'"):
+        validate_library({"out": {"op": "OutputOp"}})
+
+
 def test_rows_one_checks_its_bound() -> None:
     with pytest.raises(ValueError, match="rows: Input should be 'one' or 'table'"):
         _graph("SELECT a FROM t", "      rows: all\n")
