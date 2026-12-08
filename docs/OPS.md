@@ -120,7 +120,7 @@ The `vectors` output is a per-row list — one entry per input text, not an inli
 
 ### ClassificationOp
 
-`ClassificationOp` classifies query/candidate pairs and returns one `items[]` entry per pair, carrying the pair's `index` and the classifier's output. `config` is required and supplies `model` and `backend` (`vllm` or `transformers`); the optional `vllm` mapping sets engine options. A `vllm` backend reports the head's sigmoid probability; setting `config.vllm.apply_sigmoid: false` reports the raw logit instead. A `transformers` backend returns its single-label class prediction.
+`ClassificationOp` classifies query/candidate pairs and returns one `items[]` entry per pair, carrying the pair's `index` and the classifier's output. `config` is required and supplies `model` and `backend` (`vllm` or `transformers`); the optional `vllm` mapping sets engine options. Both backends need a single-label classifier (one output logit) and report its sigmoid probability; `config.vllm.apply_sigmoid: false` reports the raw logit instead. A model with more than one label fails the task.
 
 A single literal query broadcasts across the candidates; otherwise the two lists must have equal lengths. An upstream query or candidate column follows the same rule: a single query broadcasts, unequal lengths are refused. Empty query or candidate inputs, empty candidate lists, and mismatched literal pair counts raise with the `ClassificationOp` id in the message; an op built in Python without an id raises before one exists.
 
@@ -148,7 +148,7 @@ outputs:
 
 ### HttpFetchOp
 
-`HttpFetchOp` makes one HTTP request per row of its `query` input. The `{query}` placeholder must appear in `url`, `params`, or a POST `body`. Values in `params` are URL-encoded with the same form encoding as `requests`. `config.headers` carries the request headers, including credentials such as an API key: keep credentials there rather than in `url`, `params`, or `body`, which are archived as written. `config.timeout_sec`, `config.retries` (at most 10), and `config.max_concurrency` bound the request. Every header value is redacted in the archived graph. Each input row produces one output row. `config.request_delay_sec` spaces actual request starts, including retries.
+`HttpFetchOp` makes one HTTP request per row of its `query` input. The `{query}` placeholder must appear in `url`, `params`, or a POST `body`. Values substituted into `url` and `params` are URL-encoded (form encoding, as `requests` does); headers are sent as written. `config.headers` carries the request headers, including credentials such as an API key: keep credentials there rather than in `url`, `params`, or `body`, which are archived as written. `config.timeout_sec`, `config.retries` (at most 10), and `config.max_concurrency` bound the request. Every header value is redacted in the archived graph. Each input row produces one output row. `config.request_delay_sec` spaces actual request starts, including retries.
 
 With `config.fail_open: true`, a failed fetch yields an error row whose content is null and whose error carries the failure text, instead of failing the task.
 
@@ -359,7 +359,7 @@ These fields apply to the standalone task only:
 
 A `LambdaOp` with `gpu` is placed on a GPU worker that advertises the `python` task type by HALO and by `topological-sort`; every other `python` step runs on a CPU worker. The job waits while every GPU worker that can carry the step is busy and fails when the cluster has none; when the claimed GPU workers cannot carry it, HALO and `topological-sort` fail the job naming the node, and a remote optimizer refuses such a graph before submitting it. The step's own `gpu` request decides the workers it may land on, so `count`, `type` and `memory` choose the device; the job-level `hardware.gpu` hint does not override it. `memory` is a per-device floor in `Ki`, `Mi`, `Gi` or `Ti` units, so `24Gi` accepts a 24 GiB card or larger; a bare `24G` or `24GB` is rejected at submit. `type` is a case-insensitive substring of the device name, and `any`, `auto` or `*` means no type constraint. Use an `image` that provides the GPU libraries the code imports, for example `gpu: {count: 1, memory: 24Gi}` with a CUDA image.
 
-When a job's input slices run as one workflow, the task runs their rows in sequence, so slices are combined only while `expected_runtime_s` times the rows stays within `timeout_s`; the rest run separately in the same batch. A slice whose row count is unknown before it runs never runs as part of a combined workflow.
+When a job's input slices run as one workflow, the task runs their rows in sequence, so slices are combined only while `expected_runtime_s` times the rows stays within `timeout_s`; the rest run separately in the same batch. When `expected_runtime_s` is set, a slice whose row count is unknown before it runs is never combined.
 
 ### RouterOp
 

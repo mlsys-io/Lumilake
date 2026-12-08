@@ -11,11 +11,7 @@ This page is the reproduction recipe for the three demo workflow pairs shipped u
    skip if BYO lumid-data-app    skip if BYO data already         everyone does this
 ```
 
-> **One HTTP boundary.** Step 2's `load_demo_data.py` writes Postgres
-> via `pg_restore` directly against the bundled database, but uploads
-> blobs through lumid-data-app's `PUT /blobs/<key>` API — the same
-> boundary the lumilake server uses. See
-> [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for the control-plane overview.
+> **One HTTP boundary.** Step 2's `load_demo_data.py` restores Postgres with `pg_restore` and uploads blobs through lumid-data-app's `PUT /blobs/<key>`. See [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for the control-plane overview.
 
 ## What you get
 

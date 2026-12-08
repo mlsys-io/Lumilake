@@ -11,7 +11,7 @@ lumilake --help
 uv run lumilake --help
 ```
 
-`pip install lumilake-cli` (no extra) omits the deploy lifecycle — install the extra if you need `lumilake deploy`.
+`pip install lumilake-cli` (no extra) omits `lumilake deploy`; install `lumilake-cli[deploy]` (or `lumilake[cli]`) for it. Running `lumilake deploy` without it prints that hint.
 
 ## Configuration
 
