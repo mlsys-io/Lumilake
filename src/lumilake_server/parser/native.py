@@ -287,8 +287,10 @@ def read_native_graph(
     payload: Any,
     inputs: dict[str, list[str]] | None = None,
     where: str = "workflow",
+    authored: dict[str, str] | None = None,
 ) -> ParsedGraph:
     """Read a native graph payload once, naming the op and field on failure."""
+    names = {} if authored is None else authored
     if not isinstance(payload, dict):
         raise ValueError(f"{where} must be an object")
     document = payload if "graph" in payload else {"graph": payload}
@@ -297,7 +299,7 @@ def read_native_graph(
             document, context={CHECK_ROW_ORDER: True}
         )
     except ValidationError as exc:
-        raise ValueError(f"{where}: {_problems(exc)}") from None
+        raise ValueError(f"{where}: {_problems(exc, names)}") from None
     for op_id, entry in parsed.graph.items():
         if entry.id != op_id:
             raise ValueError(
@@ -309,7 +311,7 @@ def read_native_graph(
     return ParsedGraph(ops=ops, inputs=effective_inputs)
 
 
-def _problems(exc: ValidationError) -> str:
+def _problems(exc: ValidationError, authored: dict[str, str]) -> str:
     """Each error as the op, the user's field path and the message."""
     parts: list[str] = []
     for error in exc.errors():
@@ -318,6 +320,8 @@ def _problems(exc: ValidationError) -> str:
         if error["type"] in {"union_tag_invalid", "union_tag_not_found"}:
             message = message.replace(" found using 'op' | '_op'", " found using 'op'")
         op_id = loc[1] if len(loc) > 1 else None
+        if isinstance(op_id, str):
+            op_id = authored.get(op_id, op_id)
         path = [part for part in loc[2:] if part not in _ENTRY_TAGS]
         field = ".".join(path)
         where = f"op '{op_id}': " if op_id is not None else ""

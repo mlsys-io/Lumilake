@@ -140,6 +140,7 @@ def parse_yaml_payload(
     return {
         graph_name: read_native_graph(
             {"graph": compiled_ops.graph, "inputs": compiled_ops.inputs},
+            authored=compiled_ops.authored,
         )
     }
 
@@ -305,7 +306,11 @@ def _compile_workflow(
             out_dict["path"] = out.path
         graph_ops[op_id] = out_dict
 
-    return ParsedGraphSpec(graph=graph_ops, inputs=inputs)
+    return ParsedGraphSpec(
+        graph=graph_ops,
+        inputs=inputs,
+        authored={internal: user for user, internal in user_id_to_internal.items()},
+    )
 
 
 def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:

@@ -13,6 +13,7 @@ Anything that is specific to the n8n wire format lives in
 import hashlib
 import re
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import Any
 
 from lumilake_server.ops.entries import OpEntry
@@ -20,10 +21,11 @@ from lumilake_server.ops.entries import OpEntry
 
 @dataclass
 class ParsedGraphSpec:
-    """One graph a parser produced: its serialized op dict and its inputs."""
+    """One parser graph: its serialized ops, its inputs and its authored op ids."""
 
     graph: dict[str, dict[str, Any]]
     inputs: dict[str, list[str]]
+    authored: dict[str, str] = dataclass_field(default_factory=dict)
 
 
 @dataclass

@@ -16,6 +16,8 @@ class OpEntry(BaseModel):
     op: StrictStr
     inputs: list[StrictStr] = Field(default_factory=list)
     max_iter: StrictInt | None = None
+    authored_id: StrictStr | None = Field(default=None, exclude=True)
+    """The id a YAML or n8n document wrote, which a refusal names."""
 
     @field_validator("id", "op")
     @classmethod

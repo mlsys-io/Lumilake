@@ -77,6 +77,7 @@ def parse_n8n_payload(payload: dict[str, Any]) -> dict[str, ParsedGraph]:
         compiled = _parse_n8n_workflow(workflow, inputs, scope)
         graph_specs[graph_name] = read_native_graph(
             {"graph": compiled.graph, "inputs": compiled.inputs},
+            authored=compiled.authored,
         )
 
     return graph_specs
@@ -177,7 +178,8 @@ def _parse_n8n_workflow(
         add_op(output_op)
 
     graph = {op["_id"]: op for op in ordered_ops}
-    return ParsedGraphSpec(graph=graph, inputs=inputs)
+    authored = {internal: user for user, internal in op_ids.items()}
+    return ParsedGraphSpec(graph=graph, inputs=inputs, authored=authored)
 
 
 def make_output_op(scope: str, name: str, upstream_id: str) -> dict[str, Any]:

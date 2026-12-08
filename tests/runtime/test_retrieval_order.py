@@ -47,6 +47,13 @@ def test_only_a_top_level_order_counts(template: str, accepted: bool) -> None:
         _graph(template)
 
 
+def test_a_yaml_retrieval_refusal_names_the_id_the_document_wrote() -> None:
+    # The row-order rule runs when the parser's graph is read into entries; a
+    # YAML author must see the id they wrote, not the generated one.
+    with pytest.raises(ValueError, match=r"workflow: op 'Retrieve': data_spec:"):
+        _graph("SELECT a FROM t")
+
+
 def test_the_refusals_name_the_library_entry_and_the_field() -> None:
     spec = {"type": "lumid", "mode": "sql", "template": "SELECT 1"}
     with pytest.raises(DriverProtocolError, match="peers.*top-level ORDER BY"):
