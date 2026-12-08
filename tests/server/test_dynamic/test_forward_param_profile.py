@@ -6,6 +6,7 @@ import pytest
 
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import forward_refs
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _chunk_inputs,
@@ -42,14 +43,17 @@ def _build_child_submission(
     }
     parsed = parse_yaml_payload(workflow)
     graph_name = next(iter(parsed))
-    native = parsed[graph_name]["graph"]
+    round_graph = parsed[graph_name]
 
     inputs = {INPUT_NODE_ID: list(symbols)}
     inputs.update(forwarded_inputs)
     total_length, varying_input_keys = _input_shape(inputs)
     input_batches = _chunk_inputs(inputs, 1)
-    template_hash = _workflow_template_hash({"graph": native}, "native")
-    graph_specs: dict[str, dict[str, Any]] = {}
+    template_hash = _workflow_template_hash(
+        {"graph": {op_id: e.payload() for op_id, e in round_graph.ops.items()}},
+        "native",
+    )
+    graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     slice_start = 0
     for batch_idx, batch_inputs in enumerate(input_batches):
@@ -70,7 +74,7 @@ def _build_child_submission(
         )
         _dispatch_workflow_to_graph_specs(
             workflow_format="native",
-            workflow_payload={"graph": native},
+            workflow_payload=round_graph,
             batch_inputs=batch_inputs,
             graph_name=slice_name,
             graph_specs=graph_specs,

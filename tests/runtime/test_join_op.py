@@ -8,6 +8,7 @@ import pytest
 
 from lumilake_server.data_specs import ColumnPlanEntry, DataFrame, PlanKind, PythonData
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.runtime import join_step, python_step
 from tests.support.workflows import build_runtime_graph, compile_spec
 
@@ -45,7 +46,7 @@ _REPLY = """
 """
 
 
-def _parse(ops: str) -> dict[str, Any]:
+def _parse(ops: str) -> ParsedGraph:
     return parse_yaml_payload(_PRELUDE + ops)["j"]
 
 

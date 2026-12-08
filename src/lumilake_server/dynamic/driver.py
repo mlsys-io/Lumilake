@@ -34,7 +34,7 @@ from lumilake_server.ops.data_ops import DataRetrievalOp
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.util_ops import LambdaOp
-from lumilake_server.parser.common import make_id
+from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
 from lumilake_server.parser.yaml_parser import SUPPORTED_OPS, parse_yaml_payload
 from lumilake_server.runtime.runtime_manager import (
@@ -141,7 +141,7 @@ class RoundBuild(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    graph: dict[str, Any]
+    graph: ParsedGraph
     leaf_output_names: list[str]
     leaf_user_ids: list[str]
     export_output_names: list[str] = []
@@ -650,8 +650,7 @@ def _validate_declared_inputs(
             f"inputs: {exc}"
         ) from exc
     graph_name = next(iter(parsed))
-    spec = parsed[graph_name]
-    native = spec["graph"]
+    native = parsed[graph_name].ops
     internal_to_user: dict[str, str] = {}
     for probe_op in [op, *probe_ops]:
         uid = probe_op.get("id")
@@ -690,15 +689,14 @@ def _validate_declared_inputs(
         if implicit is None:
             return set()
         resolved: set[str] = set()
-        for dep in implicit.get("_inputs", []):
-            if isinstance(dep, str):
-                resolved.update(resolve_to_user(dep))
+        for dep in implicit.inputs:
+            resolved.update(resolve_to_user(dep))
         return resolved
 
-    config_refs = collect_config_refs(native_op)
+    config_refs = collect_config_refs(native_op.payload())
     if op_type == "JoinOp":
         # A join consumes every input it declares.
-        config_refs.update(ref for ref in native_op["_inputs"] if isinstance(ref, str))
+        config_refs.update(native_op.inputs)
     if not any(internal in native for internal in config_refs):
         return
     native_deps: set[str] = set()
@@ -1116,7 +1114,7 @@ def build_round(
     }
     parsed = parse_yaml_payload(workflow, cleared_ids=cleared_ids)
     graph_name = next(iter(parsed))
-    native = parsed[graph_name]["graph"]
+    round_graph = parsed[graph_name]
     leaves = _current_leaves(subgraph)
     leaf_pairs = sorted(
         (_internal_id(graph_name, op["op"], op["id"]), op["id"])
@@ -1144,7 +1142,7 @@ def build_round(
         has_subgraph=bool(subgraph),
     )
     graph = fused_round_graph(
-        native,
+        round_graph,
         leaf_ids=leaf_ids,
         export_ids=export_ids,
         proposer_system=system,

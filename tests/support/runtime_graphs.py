@@ -12,6 +12,7 @@ from lumilake_server.ops import (
     input_placeholder,
     llm_chat,
 )
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -51,10 +52,10 @@ class StubCompiledServer:
     _runtime_builder = _EmptyBuilder()
 
     def parse_query(
-        self, graph_specs: dict[str, dict[str, Any]]
+        self, graph_specs: dict[str, ParsedGraph]
     ) -> dict[str, CompiledGraph]:
         return {
-            name: CompiledGraph(Graph({}), spec["inputs"])
+            name: CompiledGraph(Graph({}), spec.inputs)
             for name, spec in graph_specs.items()
         }
 

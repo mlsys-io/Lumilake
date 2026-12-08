@@ -107,9 +107,15 @@ from lumilake_server.hooks.security import (
     resolve_accessible_ids,
     run_submission_guards,
 )
+from lumilake_server.ops.entries import ChatOpEntry, LambdaOpEntry, OpEntry
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.ops.util_ops import CLEARS_KEY
-from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
+from lumilake_server.parser import (
+    parse_n8n_payload,
+    parse_yaml_payload,
+    read_native_graph,
+)
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     TERMINAL_JOB_STATUSES,
@@ -363,9 +369,34 @@ def _effective_dynamic_output_location(
     return location
 
 
+def _slice_cleared(
+    ops: dict[str, OpEntry], cleared_ids: Collection[str]
+) -> dict[str, OpEntry]:
+    """The round's ops as one slice carries them, its branch lambdas marked."""
+    if not cleared_ids:
+        return dict(ops)
+    signed: dict[str, OpEntry] = {}
+    for op_id, entry in ops.items():
+        if isinstance(entry, LambdaOpEntry) and op_id in cleared_ids:
+            entry = entry.model_copy(update={"clears_markers": True})
+        signed[op_id] = entry
+    return signed
+
+
+def _parsed_payload(parsed: ParsedGraph) -> dict[str, Any]:
+    """A graph as a JSON-shaped payload, for its template hash."""
+    return {
+        "graph": {
+            op_id: entry.model_dump(by_alias=True, exclude_none=True)
+            for op_id, entry in parsed.ops.items()
+        },
+        "inputs": parsed.inputs,
+    }
+
+
 def _render_dynamic_round0(
     spec: DynamicSpec,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[ParsedGraph | None, dict[str, Any] | None]:
     """Render the round-0 native graph for a validated dynamic spec.
 
     With ``api`` set the graph is ``None`` because round 0 dispatches no graph.
@@ -511,7 +542,7 @@ def _dispatch_workflow_to_graph_specs(
     workflow_payload: Any,
     batch_inputs: dict[str, list[str]],
     graph_name: str,
-    graph_specs: dict[str, dict[str, Any]],
+    graph_specs: dict[str, ParsedGraph],
     idx: int,
     parser_scope: str | None = None,
     cleared_ids: Collection[str] = (),
@@ -595,6 +626,12 @@ def _dispatch_workflow_to_graph_specs(
         graph_specs.update(parsed_graphs)
         return
     # native
+    if isinstance(workflow_payload, ParsedGraph):
+        graph_specs[graph_name] = ParsedGraph(
+            ops=_slice_cleared(workflow_payload.ops, cleared_ids),
+            inputs=batch_inputs,
+        )
+        return
     if not isinstance(workflow_payload, dict):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -615,10 +652,15 @@ def _dispatch_workflow_to_graph_specs(
                     " workflow field"
                 ),
             )
-    graph_specs[graph_name] = {
-        "graph": graph_payload,
-        "inputs": batch_inputs,
-    }
+    try:
+        graph_specs[graph_name] = read_native_graph(
+            {"graph": graph_payload, "inputs": batch_inputs}
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
 
 
 class JobStatusPayload(JobListItem):
@@ -1712,7 +1754,7 @@ async def _resolve_input_values_raw(
 async def _submit_dynamic_child(
     *,
     parent_job_id: str,
-    graph: dict[str, Any],
+    graph: ParsedGraph,
     symbols: list[str],
     forwarded_inputs: dict[str, list[str]],
     output_location: IOLocation,
@@ -1748,8 +1790,8 @@ async def _submit_dynamic_child(
     else:
         total_length, varying_input_keys = _input_shape(inputs)
         input_batches = _chunk_inputs(inputs, 1)
-    template_hash = _workflow_template_hash(graph, "native")
-    graph_specs: dict[str, dict[str, Any]] = {}
+    template_hash = _workflow_template_hash(_parsed_payload(graph), "native")
+    graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     slice_start = 0
     for batch_idx, batch_inputs in enumerate(input_batches):
@@ -1769,14 +1811,9 @@ async def _submit_dynamic_child(
             varying_input_keys=varying_input_keys,
             whole_set=one_slice,
         )
-        _dispatch_workflow_to_graph_specs(
-            workflow_format="native",
-            workflow_payload=graph,
-            batch_inputs=batch_inputs,
-            graph_name=slice_name,
-            graph_specs=graph_specs,
-            idx=0,
-            cleared_ids=cleared_ids,
+        graph_specs[slice_name] = ParsedGraph(
+            ops=_slice_cleared(graph.ops, cleared_ids),
+            inputs=batch_inputs,
         )
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
@@ -2648,7 +2685,7 @@ async def _run_template_job(
         )
 
 
-def _collect_api_credential(graph_specs: dict[str, dict[str, Any]]) -> str | None:
+def _collect_api_credential(graph_specs: dict[str, ParsedGraph]) -> str | None:
     """Return the caller-supplied API credential for a job, if any. The
     credential is stored in the in-process dispatch-token store keyed by job id
     and resolved at dispatch time, so it never enters the persisted graph.
@@ -2657,14 +2694,14 @@ def _collect_api_credential(graph_specs: dict[str, dict[str, Any]]) -> str | Non
     store holds one credential per job, so silently keeping only the first
     would send one endpoint's secret to another."""
     credential: str | None = None
-    for spec in graph_specs.values():
-        for op in spec["graph"].values():
-            if op.get("_op") != "LLMChatOp":
+    for parsed in graph_specs.values():
+        for entry in parsed.ops.values():
+            if not isinstance(entry, ChatOpEntry):
                 continue
-            api_config = op.get("config", {}).get("api")
-            if api_config is None or not api_config.get("authorization"):
+            api_config = entry.config.api
+            if api_config is None or not api_config.authorization:
                 continue
-            op_credential = api_config["authorization"]
+            op_credential = api_config.authorization
             if credential is not None and op_credential != credential:
                 raise ValueError(
                     "job carries two distinct API credentials; a job may use "
@@ -2685,7 +2722,7 @@ def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -
 
 async def _run_job(
     job_id: str,
-    graph_specs: dict[str, dict[str, Any]],
+    graph_specs: dict[str, ParsedGraph],
     workflow_slices: dict[str, WorkflowSliceMeta],
     record: JobRecord,
     priority: Priority,
@@ -3087,7 +3124,7 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="data must contain at least one entry",
         )
-    graph_specs: dict[str, dict[str, Any]] = {}
+    graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     seen_public_names: set[str] = set()
     preview_request_id = f"preview-{unique_id()}"
@@ -3457,7 +3494,7 @@ async def submit_job(
     if data_credential is not None:
         data_token_var.set(data_credential.token)
     job_id = f"req-{unique_id()}"
-    graph_specs: dict[str, dict[str, Any]] = {}
+    graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     resolved_inputs: dict[str, dict[str, list[str]]] = {}
     output_locations: dict[str, IOLocation] = {}

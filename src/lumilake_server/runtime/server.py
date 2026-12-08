@@ -41,6 +41,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.ops import DataRetrievalOp, RowwiseChatOp
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.runtime.capacity import FreeCapacity
 from lumilake_server.runtime.data_profile_utils import (
     DataProfileSource,
@@ -4005,12 +4006,11 @@ class LumilakeServer:
         )
         return await self._process_request(handler)
 
-    def parse_query(self, query: dict[str, dict[str, Any]]) -> dict[str, CompiledGraph]:
-        parsed_query = {
-            name: Graph.from_json(graph["graph"]).compile(**graph["inputs"])
-            for name, graph in query.items()
+    def parse_query(self, query: dict[str, ParsedGraph]) -> dict[str, CompiledGraph]:
+        return {
+            name: Graph.from_entries(parsed).compile(**parsed.inputs)
+            for name, parsed in query.items()
         }
-        return parsed_query
 
     @classmethod
     def get_instance(cls, *args, **kwargs) -> Self:

@@ -1153,11 +1153,7 @@ _YAML_SINGLE_HOP_TWO_ROWS = textwrap.dedent("""
 def _build_yaml_two_row_graph() -> tuple[RuntimeGraph, str]:
     specs = parse_yaml_payload(_YAML_SINGLE_HOP_TWO_ROWS)
     spec = specs["yaml-api-two-rows"]
-    llm_id = next(
-        op_id
-        for op_id, op_dict in spec["graph"].items()
-        if op_dict.get("_op") == "LLMChatOp"
-    )
+    llm_id = next(op_id for op_id, entry in spec.ops.items() if entry.op == "LLMChatOp")
     return build_runtime_graph(compile_spec(spec)), llm_id
 
 
@@ -1308,7 +1304,7 @@ def test_api_node_feeding_single_row_local_upstream_builds() -> None:
     spec = specs["local-node-feeds-api-node"]
 
     runtime_graph = build_runtime_graph(
-        Graph.from_json(spec["graph"]).compile(Topic=["a database index"])
+        Graph.from_entries(spec).compile(Topic=["a database index"])
     )
     api_node = next(
         node for node in runtime_graph.nodes.values() if node.task_type == "api"

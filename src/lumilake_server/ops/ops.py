@@ -136,11 +136,6 @@ class Op(ABC):
     def _serialize(self) -> dict[str, Any]:
         pass
 
-    @classmethod
-    @abstractmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, AnyOp]) -> Self:
-        pass
-
     def serialize(self) -> dict[str, Any]:
         serialized = self._serialize()
         serialized["_id"] = self.id
@@ -148,14 +143,6 @@ class Op(ABC):
         serialized["_max_iter"] = self._max_iter
         serialized["_inputs"] = [op.id for op in self.inputs]
         return serialized
-
-    @classmethod
-    def from_json(cls, data: dict[str, Any], other_ops: dict[str, AnyOp]) -> Self:
-        op = cls._from_json(data, other_ops)
-        op.id = data["_id"]
-        max_iter = data["_max_iter"]
-        op.set_looping(max_iter is not None, max_iter)
-        return op
 
     def __hash__(self) -> int:
         return hash(self.id)

@@ -14,6 +14,12 @@ from lumilake_server.ops import (
     MessageOp,
     OutputOp,
 )
+from lumilake_server.ops.entries import (
+    ChatOpEntry,
+    FormatOpEntry,
+    MessageOpEntry,
+    RetrievalOpEntry,
+)
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 
@@ -36,7 +42,7 @@ def test_single_data_op_compiles() -> None:
     specs = parse_yaml_payload(yaml_text)
     assert set(specs) == {"single_data"}
     spec = specs["single_data"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     assert any(isinstance(op, OutputOp) for op in graph.iter_ops(OutputOp))
 
 
@@ -58,7 +64,7 @@ def test_inputs_and_outputs_wiring() -> None:
         """)
     specs = parse_yaml_payload(yaml_text)
     spec = specs["echo"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
 
     input_ops = list(graph.iter_ops(InputOp))
     output_ops = list(graph.iter_ops(OutputOp))
@@ -67,7 +73,7 @@ def test_inputs_and_outputs_wiring() -> None:
     assert len(output_ops) == 1
     assert output_ops[0].spec.name == "result"
 
-    compiled = graph.compile(**spec["inputs"])
+    compiled = graph.compile(**spec.inputs)
     assert compiled is not None
 
 
@@ -101,10 +107,10 @@ def test_multi_op_topology_inputs() -> None:
 
     # Find the LLM op dict (there should be exactly one). Each LLMChatOp has an
     # implicit MessageOp input.
-    graph_dict = spec["graph"]
-    llm_ops = [op for op in graph_dict.values() if op["_op"] == "LLMChatOp"]
-    msg_ops = [op for op in graph_dict.values() if op["_op"] == "MessageOp"]
-    fmt_ops = [op for op in graph_dict.values() if op["_op"] == "FormatOp"]
+    graph_dict = spec.ops
+    llm_ops = [op for op in graph_dict.values() if op.op == "LLMChatOp"]
+    msg_ops = [op for op in graph_dict.values() if op.op == "MessageOp"]
+    fmt_ops = [op for op in graph_dict.values() if op.op == "FormatOp"]
     assert len(llm_ops) == 1
     assert len(msg_ops) == 1
     assert len(fmt_ops) == 1
@@ -114,13 +120,13 @@ def test_multi_op_topology_inputs() -> None:
     fmt_op = fmt_ops[0]
 
     # LLM -> Message -> Format -> Input.
-    assert llm_op["_inputs"] == [msg_op["_id"]]
-    assert fmt_op["_id"] in msg_op["_inputs"]
-    input_op_ids = [op["_id"] for op in graph_dict.values() if op["_op"] == "InputOp"]
+    assert llm_op.inputs == [msg_op.id]
+    assert fmt_op.id in msg_op.inputs
+    input_op_ids = [op.id for op in graph_dict.values() if op.op == "InputOp"]
     assert len(input_op_ids) == 1
-    assert input_op_ids[0] in fmt_op["_inputs"]
+    assert input_op_ids[0] in fmt_op.inputs
 
-    graph = Graph.from_json(graph_dict)
+    graph = Graph.from_entries(spec)
     assert list(graph.iter_ops(LLMChatOp))
     assert list(graph.iter_ops(MessageOp))
 
@@ -150,18 +156,19 @@ def test_data_retrieval_op_resolves_node_refs() -> None:
         """)
     specs = parse_yaml_payload(yaml_text)
     spec = specs["retrieve"]
-    graph_dict = spec["graph"]
+    graph_dict = spec.ops
 
-    retrieval_ops = [op for op in graph_dict.values() if op["_op"] == "DataRetrievalOp"]
+    retrieval_ops = [op for op in graph_dict.values() if op.op == "DataRetrievalOp"]
     assert len(retrieval_ops) == 1
     retrieval_op = retrieval_ops[0]
+    assert isinstance(retrieval_op, RetrievalOpEntry)
     # node ref rewritten from 'entity' to the internal input op id.
-    internal_node = retrieval_op["data_spec"]["params"][0]["node"]
-    input_ops = [op for op in graph_dict.values() if op["_op"] == "InputOp"]
-    assert internal_node == input_ops[0]["_id"]
+    internal_node = retrieval_op.params[0].node
+    input_ops = [op for op in graph_dict.values() if op.op == "InputOp"]
+    assert internal_node == input_ops[0].id
 
-    graph = Graph.from_json(graph_dict)
-    compiled = graph.compile(**spec["inputs"])
+    graph = Graph.from_entries(spec)
+    compiled = graph.compile(**spec.inputs)
     assert compiled is not None
 
 
@@ -326,28 +333,28 @@ def test_llm_chat_bare_user_id_content_wraps_in_implicit_format_op() -> None:
           - { name: out, ref: summarize }
         """)
     specs = parse_yaml_payload(yaml_text)
-    graph = specs["ex"]["graph"]
-    op_types = {op["_op"] for op in graph.values()}
+    graph = specs["ex"].ops
+    op_types = {op.op for op in graph.values()}
     # An implicit FormatOp must have been synthesized for the bare ref.
     assert "FormatOp" in op_types
-    format_ops = [op for op in graph.values() if op["_op"] == "FormatOp"]
+    format_ops = [op for op in graph.values() if op.op == "FormatOp"]
     assert len(format_ops) == 1
     fmt = format_ops[0]
-    retrieve_id = next(
-        op["_id"] for op in graph.values() if op["_op"] == "DataRetrievalOp"
-    )
-    assert fmt["_inputs"] == [retrieve_id]
-    assert fmt["template"] == "{ref0}"
-    assert fmt["format_kwargs"] == {"ref0": retrieve_id}
+    assert isinstance(fmt, FormatOpEntry)
+    retrieve_id = next(op.id for op in graph.values() if op.op == "DataRetrievalOp")
+    assert fmt.inputs == [retrieve_id]
+    assert fmt.template == "{ref0}"
+    assert fmt.format_kwargs == {"ref0": retrieve_id}
 
     # MessageOp's user message now points at the FormatOp (not the literal
     # "retrieve" string, and not the DataRetrievalOp directly).
-    msg_op = next(op for op in graph.values() if op["_op"] == "MessageOp")
-    user_msg = next(m for m in msg_op["messages"] if m["role"] == "user")
-    assert user_msg["content"] == fmt["_id"]
+    msg_op = next(op for op in graph.values() if op.op == "MessageOp")
+    assert isinstance(msg_op, MessageOpEntry)
+    user_msg = next(m for m in msg_op.messages if m.role == "user")
+    assert user_msg.content == fmt.id
     # The literal system-message stays as-is, no wrapping.
-    sys_msg = next(m for m in msg_op["messages"] if m["role"] == "system")
-    assert sys_msg["content"] == "You summarize documents."
+    sys_msg = next(m for m in msg_op.messages if m.role == "system")
+    assert sys_msg.content == "You summarize documents."
 
 
 def test_llm_config_accepts_extended_sampler_fields() -> None:
@@ -381,17 +388,19 @@ def test_llm_config_accepts_extended_sampler_fields() -> None:
             ref: ask
         """)
     specs = parse_yaml_payload(yaml_text)
-    graph_dict = specs["extended_sampler"]["graph"]
-    llm_op = next(op for op in graph_dict.values() if op["_op"] == "LLMChatOp")
-    cfg = llm_op["config"]
-    assert cfg["top_k"] == 20
-    assert cfg["min_p"] == 0.0
-    assert cfg["repetition_penalty"] == 1.0
-    assert cfg["min_tokens"] == 4
-    assert cfg["chat_template_kwargs"] == {"enable_thinking": False}
-    assert cfg["extra_sampling_params"] == {"length_penalty": 1.1}
-    (llm,) = list(Graph.from_json(graph_dict).iter_ops(LLMChatOp))
-    built = RuntimeGraphBuilder().build(Graph.from_json(graph_dict).compile())
+    graph_dict = specs["extended_sampler"].ops
+    llm_op = next(op for op in graph_dict.values() if op.op == "LLMChatOp")
+    assert isinstance(llm_op, ChatOpEntry)
+    cfg = llm_op.config
+    assert cfg.top_k == 20
+    assert cfg.min_p == 0.0
+    assert cfg.repetition_penalty == 1.0
+    assert cfg.min_tokens == 4
+    assert cfg.chat_template_kwargs == {"enable_thinking": False}
+    assert cfg.extra_sampling_params == {"length_penalty": 1.1}
+    parsed = specs["extended_sampler"]
+    (llm,) = list(Graph.from_entries(parsed).iter_ops(LLMChatOp))
+    built = RuntimeGraphBuilder().build(Graph.from_entries(parsed).compile())
     assert built.nodes[llm.id].inference_spec["num_beams"] == 3
     assert (built.nodes[llm.id].output_enforcement or {})["text_regex"] == "^ok$"
 
@@ -416,9 +425,11 @@ def test_llm_config_accepts_api_block() -> None:
             ref: ask
         """)
     specs = parse_yaml_payload(yaml_text)
-    graph_dict = specs["api_llm"]["graph"]
-    llm_op = next(op for op in graph_dict.values() if op["_op"] == "LLMChatOp")
-    assert llm_op["config"]["api"] == {
+    graph_dict = specs["api_llm"].ops
+    llm_op = next(op for op in graph_dict.values() if op.op == "LLMChatOp")
+    assert isinstance(llm_op, ChatOpEntry)
+    assert llm_op.config.api is not None
+    assert llm_op.config.api.model_dump(exclude_none=True) == {
         "url": "https://api.example.com/v1/chat/completions",
         "model": "gpt-4o",
     }
@@ -500,7 +511,7 @@ def test_api_chat_api_template_names_a_model_on_every_llm_op() -> None:
     yaml_text = Path("examples/templates/yaml/hybrid-api-chat-chain.yaml").read_text()
     specs = parse_yaml_payload(yaml_text)
     spec = specs["hybrid-api-chat-chain"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     llm_ops = list(graph.iter_ops(LLMChatOp))
     assert len(llm_ops) == 3
     for op in llm_ops:
@@ -536,11 +547,11 @@ def test_api_concurrency_yaml_round_trip() -> None:
             ref: Ask
         """)
     spec = parse_yaml_payload(yaml_text)["api_concurrency"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     (llm,) = list(graph.iter_ops(LLMChatOp))
     assert llm.spec.config.api is not None
     assert llm.spec.config.api.concurrency == 8
-    compiled = graph.compile(**spec["inputs"])
+    compiled = graph.compile(**spec.inputs)
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     node = runtime_graph.nodes[llm.id]
     assert node.to_flowmesh_node()["spec"]["api"]["concurrency"] == 8
@@ -600,7 +611,7 @@ def test_lambda_op_mode_round_trip() -> None:
         """)
     specs = parse_yaml_payload(yaml_text)
     spec = specs["lambda_mode"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     lambda_ops = [op for op in graph.iter_ops() if isinstance(op, LambdaOp)]
     assert len(lambda_ops) == 1
     assert lambda_ops[0].spec.mode == "list"
@@ -656,10 +667,9 @@ def test_messages_column_parses_into_a_list_fed_chat_op() -> None:
     """The column's producer becomes an input of the model, and the empty
     MessageOp stands in for the prompt the column replaces."""
     column = {"rowwise_messages": {"node": "prompts", "path": "items.output"}}
-    graph_dict = parse_yaml_payload(_messages_payload(**column))["messages_column"][
-        "graph"
-    ]
-    graph = Graph.from_json(graph_dict)
+    graph = Graph.from_entries(
+        parse_yaml_payload(_messages_payload(**column))["messages_column"]
+    )
     (turn,) = graph.iter_ops(LLMChatOp)
     (prompts,) = graph.iter_ops(LambdaOp)
     assert turn.rowwise_messages_op is prompts
@@ -694,8 +704,8 @@ def test_messages_column_is_refused_beside_prompt_fields_and_outside_chat(
     )
     payload["ops"][1] = {**payload["ops"][1], **fields}
     with pytest.raises(ValueError, match=message):
-        graph_dict = parse_yaml_payload(payload)["messages_column"]["graph"]
-        Graph.from_json(graph_dict)
+        graph = parse_yaml_payload(payload)["messages_column"]
+        Graph.from_entries(graph)
 
 
 def _gpu_lambda_yaml(gpu: str) -> str:
@@ -720,7 +730,7 @@ def _gpu_lambda_yaml(gpu: str) -> str:
 
 def test_lambda_op_gpu_request_round_trips_and_rejects_a_bad_count() -> None:
     specs = parse_yaml_payload(_gpu_lambda_yaml("{count: 1, memory: 24Gi}"))
-    graph = Graph.from_json(specs["lambda_gpu"]["graph"])
+    graph = Graph.from_entries(specs["lambda_gpu"])
     (op,) = [op for op in graph.iter_ops() if isinstance(op, LambdaOp)]
     assert op.spec.gpu == GpuRequest(count=1, memory="24Gi")
     with pytest.raises(ValueError, match="gpu.count: Input should be greater"):

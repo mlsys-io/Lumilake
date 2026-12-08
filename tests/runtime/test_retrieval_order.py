@@ -21,7 +21,7 @@ def _graph(template: str, extra: str = "") -> Graph:
         f'  mode: sql\n{extra}      template: "{template}"\n      params:\n        -'
         ' label: symbol\n          node: "Stock"\n'
     )
-    return Graph.from_json(parse_yaml_payload(doc)["order"]["graph"])
+    return Graph.from_entries(parse_yaml_payload(doc)["order"])
 
 
 @pytest.mark.parametrize(
@@ -104,5 +104,5 @@ def _reader_graph(path: str, mode: str = "sql") -> RuntimeGraph:
         ' "Read {close}"\n    rowwise_columns: [{label: close, node: Retrieve, path:'
         f' "{path}"}}]\n'
     )
-    graph = Graph.from_json(parse_yaml_payload(doc)["order"]["graph"])
+    graph = Graph.from_entries(parse_yaml_payload(doc)["order"])
     return RuntimeGraphBuilder().build(graph.compile(Stock=["NVDA"]))

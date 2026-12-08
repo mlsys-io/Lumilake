@@ -8,7 +8,7 @@ ordering and output wiring. What each node type turns into lives in
 
 from typing import Any
 
-from .common import ParsedGraphSpec
+from .common import ParsedGraph, ParsedGraphSpec
 from .common import make_id as _make_id
 from .n8n_nodes import shared
 from .n8n_nodes.constants import N8N_CHAT_TRIGGER, N8N_MODEL_SPEC
@@ -20,6 +20,7 @@ from .n8n_nodes.tables import (
     OUTPUT_TYPES,
     WORK_TYPES,
 )
+from .native import read_native_graph
 
 
 def extract_chat_trigger_inputs(workflow: dict[str, Any]) -> dict[str, list[str]]:
@@ -40,7 +41,7 @@ def extract_chat_trigger_inputs(workflow: dict[str, Any]) -> dict[str, list[str]
     return inputs
 
 
-def parse_n8n_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def parse_n8n_payload(payload: dict[str, Any]) -> dict[str, ParsedGraph]:
     """Parse an n8n request payload into Lumilake-style graph specs.
 
     Expected payload (flexible):
@@ -60,7 +61,7 @@ def parse_n8n_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     if not isinstance(graphs, list):
         raise ValueError("n8n payload must contain 'graphs' list")
 
-    graph_specs: dict[str, dict[str, Any]] = {}
+    graph_specs: dict[str, ParsedGraph] = {}
     for idx, item in enumerate(graphs):
         if not isinstance(item, dict):
             raise ValueError("each graph must be an object")
@@ -74,10 +75,9 @@ def parse_n8n_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         graph_name = item.get("name") or f"graph_{idx}"
         scope = item.get("scope") or graph_name
         compiled = _parse_n8n_workflow(workflow, inputs, scope)
-        graph_specs[graph_name] = {
-            "graph": compiled.graph,
-            "inputs": compiled.inputs,
-        }
+        graph_specs[graph_name] = read_native_graph(
+            {"graph": compiled.graph, "inputs": compiled.inputs},
+        )
 
     return graph_specs
 

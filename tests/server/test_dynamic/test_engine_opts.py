@@ -10,9 +10,12 @@ proposer ``LLMChatOp``'s ``config``.
 import pytest
 from pydantic import ValidationError
 
+from lumilake_server.common import GenerationConfig
 from lumilake_server.dynamic.blocks import PROPOSER_NODE_ID, fused_round_graph
 from lumilake_server.dynamic.driver import build_round
 from lumilake_server.dynamic.spec import DriverSettings
+from lumilake_server.ops.entries import ChatOpEntry
+from lumilake_server.parser.common import ParsedGraph
 
 
 def _proposer_config(
@@ -21,7 +24,7 @@ def _proposer_config(
     gpu_memory_utilization: float | None = None,
     dtype: str | None = None,
     extra_engine_kwargs: dict[str, object] | None = None,
-) -> dict[str, object]:
+) -> GenerationConfig:
     driver = DriverSettings(
         model="Qwen/Qwen3-8B",
         max_model_len=max_model_len,
@@ -48,36 +51,41 @@ def _proposer_config(
         dtype=driver.dtype,
         extra_engine_kwargs=driver.extra_engine_kwargs,
     )
-    return round_build.graph[PROPOSER_NODE_ID]["config"]
+    proposer = round_build.graph.ops[PROPOSER_NODE_ID]
+    assert isinstance(proposer, ChatOpEntry)
+    return proposer.config
 
 
 def test_no_engine_opts_matches_default_proposer() -> None:
     """A spec with no engine options produces the default proposer config."""
-    default = fused_round_graph(
-        {},
+    assembled = fused_round_graph(
+        ParsedGraph(ops={}, inputs={}),
         leaf_ids=[],
         proposer_system="system",
         proposer_user="user",
         lambda_code="",
-    )[PROPOSER_NODE_ID]["config"]
+    )
+    proposer = assembled.ops[PROPOSER_NODE_ID]
+    assert isinstance(proposer, ChatOpEntry)
+    default = proposer.config
     config = _proposer_config()
     assert config == default
-    assert config["max_model_len"] is None
-    assert config["gpu_memory_utilization"] is None
-    assert config["dtype"] is None
-    assert config["extra_engine_kwargs"] is None
+    assert config.max_model_len is None
+    assert config.gpu_memory_utilization is None
+    assert config.dtype is None
+    assert config.extra_engine_kwargs is None
 
 
 def test_max_model_len_lands_on_proposer() -> None:
     config = _proposer_config(max_model_len=4096)
-    assert config["max_model_len"] == 4096
-    assert config["gpu_memory_utilization"] is None
+    assert config.max_model_len == 4096
+    assert config.gpu_memory_utilization is None
 
 
 def test_gpu_memory_utilization_lands_on_proposer() -> None:
     config = _proposer_config(gpu_memory_utilization=0.9)
-    assert config["gpu_memory_utilization"] == 0.9
-    assert config["max_model_len"] is None
+    assert config.gpu_memory_utilization == 0.9
+    assert config.max_model_len is None
 
 
 @pytest.mark.parametrize("bad", [0, -1, -4096])
@@ -99,14 +107,14 @@ def test_gpu_memory_utilization_upper_bound_inclusive() -> None:
 
 def test_dtype_lands_on_proposer() -> None:
     config = _proposer_config(dtype="fp8")
-    assert config["dtype"] == "fp8"
-    assert config["extra_engine_kwargs"] is None
+    assert config.dtype == "fp8"
+    assert config.extra_engine_kwargs is None
 
 
 def test_extra_engine_kwargs_lands_on_proposer() -> None:
     config = _proposer_config(extra_engine_kwargs={"quantization": "fp8"})
-    assert config["extra_engine_kwargs"] == {"quantization": "fp8"}
-    assert config["dtype"] is None
+    assert config.extra_engine_kwargs == {"quantization": "fp8"}
+    assert config.dtype is None
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "\t"])

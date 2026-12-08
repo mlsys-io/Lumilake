@@ -13,20 +13,17 @@ from typing import Any
 
 from lumilake_server import paths
 from lumilake_server.common import GenerationConfig
-from lumilake_server.ops import (
-    DataOp,
-    DataSpec,
-    FormatOp,
-    FormatSpec,
-    LambdaOp,
-    LambdaSpec,
-    OpMessage,
-    OutputOp,
-    OutputSpec,
-    llm_chat,
-    message_data,
-    serialize_fn,
+from lumilake_server.ops.data_ops import MessagePayload
+from lumilake_server.ops.entries import (
+    ChatOpEntry,
+    FormatOpEntry,
+    LambdaOpEntry,
+    MessageOpEntry,
+    OpEntry,
+    OutputOpEntry,
 )
+from lumilake_server.ops.util_ops import serialize_fn
+from lumilake_server.parser.common import ParsedGraph
 
 INPUT_NODE_ID = "Symbols"
 OBSERVATION_NODE_ID = "observation"
@@ -53,7 +50,7 @@ def observe(args):
 
 
 def fused_round_graph(
-    subgraph: dict[str, dict[str, Any]],
+    subgraph: ParsedGraph,
     *,
     leaf_ids: list[str],
     export_ids: Sequence[str] = (),
@@ -69,89 +66,81 @@ def fused_round_graph(
     dtype: str | None = None,
     extra_engine_kwargs: dict[str, Any] | None = None,
     include_proposer: bool = True,
-) -> dict[str, Any]:
-    """Assemble the native graph for one fused round.
-
-    Each leaf and exported op gets an ``OutputOp`` with ``path: items`` so its
-    whole result item is archived.
-    """
+) -> ParsedGraph:
+    """Assemble the round graph: the emitted ops plus its output, observation
+    and proposer ops, as typed entries."""
     for leaf_id in leaf_ids:
-        if leaf_id not in subgraph:
+        if leaf_id not in subgraph.ops:
             raise ValueError(f"leaf id {leaf_id!r} not present in the subgraph")
     for export_id in export_ids:
-        if export_id not in subgraph:
+        if export_id not in subgraph.ops:
             raise ValueError(f"export id {export_id!r} not present in the subgraph")
 
-    ordered: dict[str, Any] = {}
-    for node_id, node in subgraph.items():
-        ordered[node_id] = node
-
-    leaf_outputs: dict[str, dict[str, Any]] = {}
+    ops: dict[str, OpEntry] = dict(subgraph.ops)
     for leaf_id in leaf_ids:
-        leaf_ref = DataOp(DataSpec(data=[]))
-        leaf_ref.id = leaf_id
-        output = OutputOp(
-            OutputSpec(name=f"leaf_{leaf_id}", path=paths.ITEMS.as_dotted()), leaf_ref
+        ops[f"output_{leaf_id}"] = OutputOpEntry(
+            id=f"output_{leaf_id}",
+            op="OutputOp",
+            inputs=[leaf_id],
+            name=f"leaf_{leaf_id}",
+            path=paths.ITEMS.as_dotted(),
         )
-        output.id = f"output_{leaf_id}"
-        leaf_outputs[output.id] = output.serialize()
     for export_id in export_ids:
-        export_ref = DataOp(DataSpec(data=[]))
-        export_ref.id = export_id
-        output = OutputOp(
-            OutputSpec(name=f"export_{export_id}", path=paths.ITEMS.as_dotted()),
-            export_ref,
+        ops[f"output_export_{export_id}"] = OutputOpEntry(
+            id=f"output_export_{export_id}",
+            op="OutputOp",
+            inputs=[export_id],
+            name=f"export_{export_id}",
+            path=paths.ITEMS.as_dotted(),
         )
-        output.id = f"output_export_{export_id}"
-        leaf_outputs[output.id] = output.serialize()
-    for node_id, node in leaf_outputs.items():
-        ordered[node_id] = node
 
     if not include_proposer:
-        return ordered
+        return ParsedGraph(ops=ops, inputs=subgraph.inputs)
 
     if leaf_ids:
-        leaf_refs = [DataOp(DataSpec(data=[])) for _ in leaf_ids]
-        for ref, leaf_id in zip(leaf_refs, leaf_ids):
-            ref.id = leaf_id
-
-        rendered_leaves = []
-        for ref, leaf_id in zip(leaf_refs, leaf_ids):
-            render_op = FormatOp(FormatSpec(template="{ref0}"), ref0=ref)
-            render_op.id = f"render_{leaf_id}"
-            ordered[render_op.id] = render_op.serialize()
-            rendered_leaves.append(render_op)
-
-        observation = LambdaOp(
-            rendered_leaves,
-            observe,
-            spec=LambdaSpec(
-                fn_name=observe.__name__, code=lambda_code or serialize_fn(observe)
-            ),
+        rendered_leaves: list[str] = []
+        for leaf_id in leaf_ids:
+            render_id = f"render_{leaf_id}"
+            ops[render_id] = FormatOpEntry(
+                id=render_id,
+                op="FormatOp",
+                inputs=[leaf_id],
+                template="{ref0}",
+                format_kwargs={"ref0": leaf_id},
+            )
+            rendered_leaves.append(render_id)
+        ops[OBSERVATION_NODE_ID] = LambdaOpEntry(
+            id=OBSERVATION_NODE_ID,
+            op="LambdaOp",
+            inputs=rendered_leaves,
+            fn_name=observe.__name__,
+            code=lambda_code or serialize_fn(observe),
         )
-        observation.id = OBSERVATION_NODE_ID
-        ordered[OBSERVATION_NODE_ID] = observation.serialize()
-
-        format_op = FormatOp(
-            FormatSpec(template=f"{proposer_user}\n\n{{ref0}}"), ref0=observation
+        ops[FORMAT_NODE_ID] = FormatOpEntry(
+            id=FORMAT_NODE_ID,
+            op="FormatOp",
+            inputs=[OBSERVATION_NODE_ID],
+            template=f"{proposer_user}\n\n{{ref0}}",
+            format_kwargs={"ref0": OBSERVATION_NODE_ID},
         )
-        format_op.id = FORMAT_NODE_ID
-        ordered[FORMAT_NODE_ID] = format_op.serialize()
-        user_content: Any = format_op
+        message_content = FORMAT_NODE_ID
     else:
-        user_content = _escape_braces(proposer_user)
+        message_content = _escape_braces(proposer_user)
 
-    message_op = message_data(
-        [
-            OpMessage("system", _escape_braces(proposer_system)),
-            OpMessage("user", user_content),
-        ]
+    ops[MESSAGE_NODE_ID] = MessageOpEntry(
+        id=MESSAGE_NODE_ID,
+        op="MessageOp",
+        inputs=[message_content] if leaf_ids else [],
+        messages=[
+            MessagePayload(role="system", content=_escape_braces(proposer_system)),
+            MessagePayload(role="user", content=message_content),
+        ],
     )
-    message_op.id = MESSAGE_NODE_ID
-    ordered[MESSAGE_NODE_ID] = message_op.serialize()
-
-    proposer = llm_chat(
-        message_op,
+    ops[PROPOSER_NODE_ID] = ChatOpEntry(
+        id=PROPOSER_NODE_ID,
+        op="LLMChatOp",
+        inputs=[MESSAGE_NODE_ID],
+        messages=MESSAGE_NODE_ID,
         config=GenerationConfig(
             model=model,
             max_tokens=max_tokens,
@@ -162,15 +151,12 @@ def fused_round_graph(
             dtype=dtype,
             extra_engine_kwargs=extra_engine_kwargs,
         ),
-        return_history=False,
-        cacheable=False,
     )
-    proposer.id = PROPOSER_NODE_ID
-    ordered[PROPOSER_NODE_ID] = proposer.serialize()
-
-    output = OutputOp(
-        OutputSpec(name="plan", path=paths.WHOLE_OUTPUT.as_dotted()), proposer
+    ops[OUTPUT_NODE_ID] = OutputOpEntry(
+        id=OUTPUT_NODE_ID,
+        op="OutputOp",
+        inputs=[PROPOSER_NODE_ID],
+        name="plan",
+        path=paths.WHOLE_OUTPUT.as_dotted(),
     )
-    output.id = OUTPUT_NODE_ID
-    ordered[OUTPUT_NODE_ID] = output.serialize()
-    return ordered
+    return ParsedGraph(ops=ops, inputs=subgraph.inputs)

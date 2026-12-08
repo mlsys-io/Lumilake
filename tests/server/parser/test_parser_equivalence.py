@@ -6,7 +6,9 @@ from typing import Any
 
 import pytest
 
+from lumilake_server.ops.entries import RetrievalOpEntry
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
@@ -71,6 +73,24 @@ def _has_rowwise_consumer(graph: dict[str, dict[str, Any]], msg_id: str) -> bool
         if downstream.get("messages") == msg_id and downstream.get("rowwise_template"):
             return True
     return False
+
+
+def _graph_payload(parsed: ParsedGraph) -> dict[str, dict[str, Any]]:
+    """Each op as its payload, a retrieval's spec nested under ``data_spec``."""
+    graph: dict[str, dict[str, Any]] = {}
+    for op_id, entry in parsed.ops.items():
+        payload = entry.payload()
+        if isinstance(entry, RetrievalOpEntry):
+            spec = entry.model_dump(exclude_none=True)
+            for key in list(payload):
+                if key not in {"_id", "_op", "_inputs", "_max_iter"}:
+                    payload.pop(key)
+            for key in ("id", "op", "inputs", "_id", "_op", "_inputs", "_max_iter"):
+                spec.pop(key, None)
+            payload.pop("data_spec", None)
+            payload["data_spec"] = spec
+        graph[op_id] = payload
+    return graph
 
 
 def _canonicalize_op(
@@ -188,8 +208,8 @@ def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
     ), f"graph names differ: n8n={sorted(n8n_specs)} yaml={sorted(yaml_specs)}"
     (graph_name,) = n8n_specs.keys()
 
-    n8n_graph = n8n_specs[graph_name]["graph"]
-    yaml_graph = yaml_specs[graph_name]["graph"]
+    n8n_graph = _graph_payload(n8n_specs[graph_name])
+    yaml_graph = _graph_payload(yaml_specs[graph_name])
 
     assert set(n8n_graph) == set(yaml_graph), (
         f"_id sets differ for {graph_name}:\n"
@@ -197,8 +217,8 @@ def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
         f"  only in yaml: {sorted(set(yaml_graph) - set(n8n_graph))}"
     )
 
-    yaml_inputs = yaml_specs[graph_name]["inputs"]
-    n8n_inputs = n8n_specs[graph_name]["inputs"]
+    yaml_inputs = yaml_specs[graph_name].inputs
+    n8n_inputs = n8n_specs[graph_name].inputs
     for op_id in sorted(n8n_graph):
         n8n_op = _canonicalize_op(n8n_graph[op_id], n8n_graph, n8n_inputs)
         yaml_op = _canonicalize_op(yaml_graph[op_id], yaml_graph, yaml_inputs)

@@ -24,6 +24,8 @@ from lumilake_server.dynamic.driver import (
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import OutputOp
+from lumilake_server.ops.entries import FormatOpEntry, MessageOpEntry
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
@@ -148,7 +150,7 @@ class _FakeRuntimeServer:
 
     def __init__(self) -> None:
         self.cancel_calls: list[str] = []
-        self.parse_query_calls: list[dict[str, dict[str, Any]]] = []
+        self.parse_query_calls: list[dict[str, ParsedGraph]] = []
         self.execute_calls: list[str] = []
         self.executed_graphs: list[dict[str, Any]] = []
         self.configs: list[Any] = []
@@ -171,7 +173,7 @@ class _FakeRuntimeServer:
         self.runtime_manager = _FakeRuntimeManager()
         self._runtime_builder = RuntimeGraphBuilder()
 
-    def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    def parse_query(self, graph_specs: dict[str, ParsedGraph]) -> dict[str, Any]:
         self.parse_query_calls.append(graph_specs)
         return compile_all(graph_specs)
 
@@ -1350,9 +1352,12 @@ def test_planner_messages_match_in_graph_proposer() -> None:
         **kwargs,
     )
     system, user = planner_messages(topology=["q1"], has_subgraph=True, **kwargs)
-    message = build.graph["message"]["messages"]
-    assert message[0]["content"].format_map({}) == system
-    assert build.graph["format"]["template"] == f"{user}\n\n{{ref0}}"
+    message_op = build.graph.ops["message"]
+    assert isinstance(message_op, MessageOpEntry)
+    assert message_op.messages[0].content.format_map({}) == system
+    format_op = build.graph.ops["format"]
+    assert isinstance(format_op, FormatOpEntry)
+    assert format_op.template == f"{user}\n\n{{ref0}}"
 
     api_build = build_round(
         ops,
@@ -1367,13 +1372,13 @@ def test_planner_messages_match_in_graph_proposer() -> None:
         include_proposer=False,
         **kwargs,
     )
-    assert set(api_build.graph) == set(build.graph) - {
+    assert set(api_build.graph.ops) == set(build.graph.ops) - {
         "observation",
         "format",
         "message",
         "proposer",
         "output",
-    } - {key for key in build.graph if key.startswith("render_")}
+    } - {key for key in build.graph.ops if key.startswith("render_")}
 
 
 _MULTI_SYMBOL_BODY_INPUTS = {"Symbols": ["NVDA", "MSFT", "AAPL"]}

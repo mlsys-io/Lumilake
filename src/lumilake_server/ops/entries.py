@@ -3,14 +3,7 @@ own fields plus the references its builder wires."""
 
 from typing import Annotated, Any, Literal
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictInt,
-    StrictStr,
-    field_validator,
-)
+from pydantic import Field, StrictStr
 
 from lumilake_server.data_specs import ParseSpec
 from lumilake_server.ops.classification_ops import ClassificationSpec
@@ -20,6 +13,7 @@ from lumilake_server.ops.data_ops import (
     MessagePayloadList,
     OutputSpec,
 )
+from lumilake_server.ops.entry_base import CLOSED, OpEntry
 from lumilake_server.ops.http_fetch_ops import HttpFetchSpec
 from lumilake_server.ops.join_ops import JoinSpec
 from lumilake_server.ops.llm_ops import (
@@ -30,31 +24,6 @@ from lumilake_server.ops.llm_ops import (
 )
 from lumilake_server.ops.util_ops import FormatSpec, LambdaSpec
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
-
-CLOSED = ConfigDict(extra="forbid", populate_by_name=True)
-
-
-class OpEntry(BaseModel):
-    """The wiring every op entry carries: its ids, its inputs and its loop cap."""
-
-    model_config = CLOSED
-
-    id: StrictStr
-    op: StrictStr
-    inputs: list[StrictStr] = Field(default_factory=list)
-    max_iter: StrictInt | None = None
-
-    @field_validator("id", "op")
-    @classmethod
-    def _named(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must be a non-empty string")
-        return value.strip()
-
-    @field_validator("inputs", mode="before")
-    @classmethod
-    def _none_as_empty(cls, value: Any) -> Any:
-        return [] if value is None else value
 
 
 class DataOpEntry(DataSpec, OpEntry):

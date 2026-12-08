@@ -16,6 +16,7 @@ from fastapi import FastAPI
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server.graphs import CompiledGraph
 from lumilake_server.middleware import TraceIdMiddleware
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -94,7 +95,7 @@ class _GraphServer(_FakeRuntimeServer):
         self._runtime_builder: Any = RuntimeGraphBuilder()
 
     def parse_query(
-        self, graph_specs: dict[str, dict[str, Any]]
+        self, graph_specs: dict[str, ParsedGraph]
     ) -> dict[str, CompiledGraph]:
         return compile_all(graph_specs)
 

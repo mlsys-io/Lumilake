@@ -25,7 +25,6 @@ _ENTRY: TypeAdapter[OpEntry] = TypeAdapter(
 def read_native_graph(
     payload: Any,
     where: str = "workflow",
-    check_row_order: bool = True,
 ) -> ParsedGraph:
     """Read a native graph payload once, naming the op and field on failure."""
     if not isinstance(payload, dict):
@@ -36,19 +35,27 @@ def read_native_graph(
     inputs = payload.get("inputs", {})
     if "graph" in payload and not isinstance(inputs, dict):
         raise ValueError(f"{where} 'inputs' must map names to value lists")
-    context = {"check_row_order": True} if check_row_order else None
+    context = {"check_row_order": True}
     ops: dict[str, OpEntry] = {}
     for op_id, op_payload in ops_payload.items():
         if not isinstance(op_payload, dict):
             raise ValueError(f"{where}: op '{op_id}' must be an object")
         fields = {_WIRING.get(key, key): value for key, value in op_payload.items()}
+        if op_payload.get("_op") == "DataRetrievalOp":
+            spec = op_payload.get("data_spec")
+            if isinstance(spec, dict):
+                fields.pop("data_spec", None)
+                fields.update(spec)
         fields.setdefault("id", op_id)
-        if _WIRING["_inputs"] not in op_payload and "inputs" not in op_payload:
+        if "_inputs" not in op_payload and "inputs" not in op_payload:
             fields["inputs"] = []
         try:
             entry = _ENTRY.validate_python(fields, context=context)
         except ValidationError as exc:
-            raise ValueError(f"{where}: op '{op_id}': {_problems(exc)}") from None
+            op_type = op_payload.get("_op", "")
+            raise ValueError(
+                f"{where}: op '{op_id}': {_problems(exc, str(op_type), op_id)}"
+            ) from None
         if entry.id != op_id:
             raise ValueError(
                 f"{where}: op '{op_id}' carries the id '{entry.id}'; a graph key and"
@@ -59,11 +66,14 @@ def read_native_graph(
     return ParsedGraph(ops=ops, inputs=stored_inputs)
 
 
-def _problems(exc: ValidationError) -> str:
-    """Each error as ``field: message``."""
+def _problems(exc: ValidationError, op_type: str, op_id: str) -> str:
+    """Each error as ``field: message``, a retrieval's spec named by its op."""
     parts: list[str] = []
     for error in exc.errors():
         field = ".".join(str(part) for part in error["loc"])
         message = error["msg"].removeprefix("Value error, ")
+        if op_type == "DataRetrievalOp" and error["type"] == "value_error":
+            parts.append(f"DataRetrievalOp '{op_id}' data_spec: {message}")
+            continue
         parts.append(f"{field}: {message}" if field else message)
     return "; ".join(dict.fromkeys(parts))

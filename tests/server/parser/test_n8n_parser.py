@@ -6,6 +6,7 @@ import pytest
 from lumilake import envs
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, LLMChatOp, OutputOp
+from lumilake_server.ops.entries import ChatOpEntry, RetrievalOpEntry
 from lumilake_server.parser import parse_n8n_payload
 from lumilake_server.parser.n8n_nodes.constants import (
     N8N_AGENT_NODE,
@@ -73,8 +74,8 @@ def test_parse_n8n_templates(template_path: Path, monkeypatch: pytest.MonkeyPatc
     assert len(graph_specs) == 1
 
     spec = graph_specs[template_path.stem]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
+    graph = Graph.from_entries(spec)
+    compiled = graph.compile(**spec.inputs)
     assert compiled is not None
     assert list(graph.iter_ops(OutputOp)), "expected at least one output op"
 
@@ -163,7 +164,7 @@ def test_rowwise_trigger_column_keeps_its_input_ref_through_the_graph() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["trigger_column"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     (llm_op,) = (op for op in graph.iter_ops(LLMChatOp) if op.spec.rowwise_columns)
     (column,) = llm_op.spec.rowwise_columns or []
     assert column.label == "Topic"
@@ -206,7 +207,7 @@ def test_parse_n8n_templates_agent_missing_lumid_data_url_raises(
     }
     graph_specs = parse_n8n_payload(payload)
     spec = graph_specs[agent_template.stem]
-    compiled = Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+    compiled = Graph.from_entries(spec).compile(**spec.inputs)
     with pytest.raises(ValueError, match="LUMID_DATA_URL"):
         RuntimeGraphBuilder().build(compiled)
 
@@ -228,43 +229,37 @@ def test_image_generation_digest_uses_row_summary_aggregate_table(
         ]
     }
     graph_specs = parse_n8n_payload(payload)
-    graph_json = graph_specs["image-generation"]["graph"]
-    llm_ops = [
-        op
-        for op in graph_json.values()
-        if isinstance(op, dict) and op.get("_op") == "LLMChatOp"
-    ]
+    graph_json = graph_specs["image-generation"].ops
+    llm_ops = [op for op in graph_json.values() if op.op == "LLMChatOp"]
     assert llm_ops
 
     row_summary = next(
         op
         for op in llm_ops
-        if isinstance(op.get("rowwise_template"), str)
-        and "Summarize one article" in op["rowwise_template"]
+        if isinstance(op, ChatOpEntry)
+        and isinstance(op.rowwise_template, str)
+        and "Summarize one article" in op.rowwise_template
     )
-    rowwise_columns = row_summary.get("rowwise_columns")
-    assert isinstance(rowwise_columns, list) and rowwise_columns
+    rowwise_columns = row_summary.rowwise_columns
+    assert rowwise_columns
     assert any(
-        isinstance(col, dict)
-        and col.get("label") == "symbol"
-        and col.get("path") == "items.table.symbol"
+        col.label == "symbol" and col.path == "items.table.symbol"
         for col in rowwise_columns
     )
 
     digest_op = next(
         op
         for op in llm_ops
-        if isinstance(op.get("aggregate_table"), list)
-        and any(
-            isinstance(col, dict) and col.get("label") == "summary"
-            for col in op["aggregate_table"]
-        )
+        if isinstance(op, ChatOpEntry)
+        and op.aggregate_table
+        and any(col.label == "summary" for col in op.aggregate_table)
     )
-    aggregate_table = digest_op["aggregate_table"]
-    summary_col = next(col for col in aggregate_table if col["label"] == "summary")
-    assert summary_col["path"] == "items.output"
-    assert summary_col["node"] == row_summary["_id"]
-    assert row_summary["_id"] in digest_op["_inputs"]
+    aggregate_table = digest_op.aggregate_table
+    assert aggregate_table is not None
+    summary_col = next(col for col in aggregate_table if col.label == "summary")
+    assert summary_col.path == "items.output"
+    assert summary_col.node == row_summary.id
+    assert row_summary.id in digest_op.inputs
 
 
 def test_referenced_op_path_agent_uses_table() -> None:
@@ -364,16 +359,16 @@ def test_n8n_code_node_inputs_follow_the_upstream_type(
             parse_n8n_payload(payload)
         return
 
-    parsed = parse_n8n_payload(payload)["g0"]["graph"]
-    code_id = next(op_id for op_id, op in parsed.items() if op["_op"] == "LambdaOp")
+    parsed = parse_n8n_payload(payload)["g0"].ops
+    code_id = next(op_id for op_id, op in parsed.items() if op.op == "LambdaOp")
     upstream_id = next(
         op_id
         for op_id, op in parsed.items()
-        if op["_op"] == "DataRetrievalOp" and op["data_spec"]["mode"] != "sql"
+        if isinstance(op, RetrievalOpEntry) and op.mode != "sql"
     )
-    assert upstream_id in parsed[code_id]["_inputs"]
+    assert upstream_id in parsed[code_id].inputs
 
-    graph = Graph.from_json(parsed)
+    graph = Graph.from_entries(parse_n8n_payload(payload)["g0"])
     lambdas = list(graph.iter_ops(LambdaOp))
     assert len(lambdas) == 1
     assert upstream_id in {op.id for op in lambdas[0].inputs}
@@ -387,7 +382,7 @@ def test_n8n_code_node_image_reaches_the_op() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
@@ -402,7 +397,7 @@ def test_n8n_code_node_expected_runtime_reaches_the_op() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
@@ -417,7 +412,7 @@ def test_n8n_code_node_mode_reaches_the_op() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
@@ -446,7 +441,7 @@ def test_n8n_code_node_limits_reach_the_op() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
@@ -473,7 +468,7 @@ def test_n8n_code_node_timeout_without_image_is_capped() -> None:
         ]
     }
     with pytest.raises(ValueError, match="timeout_s"):
-        Graph.from_json(parse_n8n_payload(payload)["graph"]["graph"])
+        Graph.from_entries(parse_n8n_payload(payload)["graph"])
 
 
 def test_n8n_code_node_rejects_a_bad_expected_runtime() -> None:
@@ -495,7 +490,7 @@ def test_n8n_code_node_cache_reaches_the_op() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
@@ -521,7 +516,7 @@ def test_n8n_code_node_sample_value_reaches_the_op() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
     (op,) = [o for o in graph.iter_ops() if isinstance(o, _LambdaOp)]
@@ -560,7 +555,7 @@ def test_n8n_code_node_is_output_emits_output_op() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(output_ops) == 1
     assert output_ops[0].spec.name == "selected_papers"
@@ -576,8 +571,8 @@ def test_n8n_code_node_is_output_maps_through_runtime_builder() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
-    compiled = graph.compile(**spec["inputs"])
+    graph = Graph.from_entries(spec)
+    compiled = graph.compile(**spec.inputs)
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     from lumilake_server.ops import LambdaOp as _LambdaOp
 
@@ -638,7 +633,7 @@ def test_n8n_code_node_is_output_defaults_to_node_name() -> None:
         ]
     }
     spec = parse_n8n_payload(payload)["graph"]
-    graph = Graph.from_json(spec["graph"])
+    graph = Graph.from_entries(spec)
     output_ops = list(graph.iter_ops(OutputOp))
     assert len(output_ops) == 1
     assert output_ops[0].spec.name == "Code"

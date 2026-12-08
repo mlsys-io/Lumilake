@@ -4,7 +4,9 @@ import pytest
 
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp
+from lumilake_server.ops.entries import ChatOpEntry, MessageOpEntry, OpEntry
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.common import ParsedGraph
 
 _HEADER = "name: repeat\ninputs:\n  Start: ['seed']\n"
 _OUTPUT = "outputs:\n  - name: result\n    ref: R\n"
@@ -37,13 +39,13 @@ def _repeat(
     )
 
 
-def _graph(ops: str, outputs: str = "") -> dict:
-    return parse_yaml_payload(f"{_HEADER}ops:\n{ops}{outputs}")["repeat"]["graph"]
+def _graph(ops: str, outputs: str = "") -> ParsedGraph:
+    return parse_yaml_payload(f"{_HEADER}ops:\n{ops}{outputs}")["repeat"]
 
 
-def _named(graph: dict, name: str) -> dict:
+def _named(graph: ParsedGraph, name: str) -> OpEntry:
     start = f"lambda_repeat_{name}_"
-    return next(op for op in graph.values() if op["_id"].startswith(start))
+    return next(op for op in graph.ops.values() if op.id.startswith(start))
 
 
 def _second(source: str, body: str = "") -> str:
@@ -53,13 +55,13 @@ def _second(source: str, body: str = "") -> str:
 
 def test_a_repeat_reads_another_by_its_last_output() -> None:
     chained = _graph(_repeat(times="2") + _second("R"), _OUTPUT.replace("R", "S"))
-    last_of_r = _named(chained, "R_2_Second")["_id"]
-    assert _named(chained, "S_1_A")["_inputs"] == [last_of_r]
-    output = next(op for op in chained.values() if op["_op"] == "OutputOp")
-    assert output["_inputs"] == [_named(chained, "S_2_B")["_id"]]
+    last_of_r = _named(chained, "R_2_Second").id
+    assert _named(chained, "S_1_A").inputs == [last_of_r]
+    output = next(op for op in chained.ops.values() if op.op == "OutputOp")
+    assert output.inputs == [_named(chained, "S_2_B").id]
     body = _op("A", "[R]", "      ") + _op("B", "[A]", "      ")
     in_body = _graph(_repeat(times="2") + _second("Start", body))
-    assert _named(in_body, "S_1_A")["_inputs"] == [_named(in_body, "R_2_Second")["_id"]]
+    assert _named(in_body, "S_1_A").inputs == [_named(in_body, "R_2_Second").id]
 
 
 def test_a_message_starting_with_a_body_id_is_read_as_text() -> None:
@@ -67,23 +69,27 @@ def test_a_message_starting_with_a_body_id_is_read_as_text() -> None:
     chat = "  - {id: Ask, op: LLMChatOp, inputs: [Start], config: {model: m},"
     chat += " messages: [{role: user, content: 'Step. Then rewrite it.'}]}\n"
     graph = _graph(_repeat(output="Step", body=body) + chat)
-    op = next(op for op in graph.values() if op["_op"] == "LLMChatOp")
-    message = graph[op["messages"]]["messages"]
-    assert message == [{"role": "user", "content": "Step. Then rewrite it."}]
+    chat_op = next(op for op in graph.ops.values() if op.op == "LLMChatOp")
+    assert isinstance(chat_op, ChatOpEntry)
+    message_op = graph.ops[chat_op.messages]
+    assert isinstance(message_op, MessageOpEntry)
+    assert [dict(m) for m in message_op.messages] == [
+        {"role": "user", "content": "Step. Then rewrite it."}
+    ]
 
 
 def test_a_two_op_body_runs_three_times_with_each_iteration_feeding_the_next() -> None:
     graph = _graph(_repeat(), _OUTPUT)
     lambdas = sorted(
-        (op for op in graph.values() if op["_op"] == "LambdaOp"),
-        key=lambda op: op["_id"].removeprefix("lambda_repeat_"),
+        (op for op in graph.ops.values() if op.op == "LambdaOp"),
+        key=lambda op: op.id.removeprefix("lambda_repeat_"),
     )
-    source = next(op["_id"] for op in graph.values() if op["_op"] == "InputOp")
-    assert lambdas[0]["_inputs"] == [source]
-    assert [op["_inputs"] for op in lambdas[1:]] == [[p["_id"]] for p in lambdas[:-1]]
-    output = next(op for op in graph.values() if op["_op"] == "OutputOp")
-    assert output["_inputs"] == [lambdas[-1]["_id"]]
-    compiled = Graph.from_json(graph).compile(Start=["seed"])
+    source = next(op.id for op in graph.ops.values() if op.op == "InputOp")
+    assert lambdas[0].inputs == [source]
+    assert [op.inputs for op in lambdas[1:]] == [[p.id] for p in lambdas[:-1]]
+    output = next(op for op in graph.ops.values() if op.op == "OutputOp")
+    assert output.inputs == [lambdas[-1].id]
+    compiled = Graph.from_entries(graph).compile(Start=["seed"])
     assert len(list(compiled.iter_ops(LambdaOp))) == 6
 
 
