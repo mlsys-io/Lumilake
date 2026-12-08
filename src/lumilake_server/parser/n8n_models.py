@@ -89,6 +89,13 @@ class N8nNotes(BaseModel):
         default=None, validation_alias=AliasChoices("output-field", "output_field")
     )
 
+    @field_validator("output_field")
+    @classmethod
+    def _output_field_named(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value
+
     @model_validator(mode="before")
     @classmethod
     def _decode(cls, value: Any) -> Any:
