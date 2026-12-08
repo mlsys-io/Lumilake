@@ -126,6 +126,9 @@ class ReusePlan(BaseModel):
     output_shapes: dict[str, OutputShape] = Field(default_factory=dict)
     """Node id -> how its archived output reads its stored values, for every
     output node the plan serves."""
+    held: dict[str, RecordEntry] = Field(default_factory=dict)
+    """Digest -> the entry the plan read at it, for every record it kept, so the
+    flush registers a held record without reading it again."""
 
     def served_nodes(self) -> set[str]:
         return {*self.hits, *self.content_served}
@@ -314,6 +317,7 @@ class ReusePlanner:
             if reason is not None or entry is None:
                 return reason, None
             entries.append(entry)
+            decision.held[entry.digest] = entry
         return None, entries
 
 
