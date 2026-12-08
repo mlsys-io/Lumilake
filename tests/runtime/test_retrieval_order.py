@@ -48,9 +48,9 @@ def test_only_a_top_level_order_counts(template: str, accepted: bool) -> None:
 
 
 def test_a_yaml_retrieval_refusal_names_the_id_the_document_wrote() -> None:
-    # The row-order rule runs when the parser's graph is read into entries; a
-    # YAML author must see the id they wrote, not the generated one.
-    with pytest.raises(ValueError, match=r"workflow: op 'Retrieve': data_spec:"):
+    # The row-order rule runs in the document's one validation; a YAML author
+    # must see the id they wrote, not the generated one.
+    with pytest.raises(ValueError, match=r"op 'Retrieve': data_spec:"):
         _graph("SELECT a FROM t")
 
 

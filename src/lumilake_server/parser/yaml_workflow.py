@@ -133,7 +133,7 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
     """The document's refusals, each naming the op and the field the user wrote."""
     parts: list[str] = []
     for error in exc.errors():
-        loc = [str(part) for part in error["loc"]]
+        loc = _named_location(error["loc"])
         message = error["msg"].removeprefix("Value error, ").strip()
         entry = _raw_entry(raw_ops, loc)
         if entry is not None:
@@ -146,9 +146,26 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 parts.append(f"op entry at index {index} must be a mapping")
                 continue
             field = _field_path(loc[2:])
-            named = _named_refusal(entry, message)
+            repeat_named = _repeat_refusal(entry, error, field, loc[2:])
+            if repeat_named is not None:
+                parts.append(repeat_named)
+                continue
+            named_op = False
+            if error["type"] == "greater_than_equal" and entry.get("op") in {
+                "LLMChatOp",
+                "LLMVisionOp",
+                "LLMCompletionOp",
+                "EmbeddingOp",
+            }:
+                where = f"{entry['op']} '{entry.get('id')}'"
+                named_op = True
+            named = _named_refusal(entry, error)
             if named is not None:
                 parts.append(named)
+            elif field and named_op:
+                parent, _, leaf = field.rpartition(".")
+                path = f"{parent}: {leaf}" if parent else leaf
+                parts.append(f"{where} {path}: {message}")
             elif field:
                 parts.append(f"{where}: {field}: {message}")
             else:
@@ -165,12 +182,67 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
     return "; ".join(dict.fromkeys(parts))
 
 
-def _named_refusal(entry: dict[str, Any], message: str) -> str | None:
-    """A chat entry's own wording for the config cases it refuses."""
-    op_type = entry.get("op")
-    if op_type in {"LLMChatOp", "LLMVisionOp"} and "model" in message:
-        return f"{op_type} '{entry.get('id')}' requires 'config' with a 'model' field"
+def _repeat_refusal(
+    entry: dict[str, Any], error: Any, field: str, path: list[str]
+) -> str | None:
+    """A repeat's own wording for its shape, before the field path is shown."""
+    if entry.get("op") != "RepeatOp":
+        return None
+    where = entry_where(entry, 0)
+    message = str(error.get("ctx", {}).get("error", ""))
+    if error["type"] == "value_error" and "must be a positive integer" in message:
+        return f"{where}: 'times' must be a positive integer"
+    if error["type"] == "missing" and error["loc"][-1:] == ("id",):
+        return f"{where}: missing 'id'"
+    if error["type"] == "extra_forbidden":
+        return f"{where}: has unknown fields: {[str(error['loc'][-1])]}"
+    body_entries = entry.get("body")
+    if len(path) >= 2 and path[0] == "body" and path[1].isdigit():
+        index = int(path[1])
+        if isinstance(body_entries, list) and index < len(body_entries):
+            body_op = body_entries[index].get("op")
+            if (
+                body_op in {"RouterOp", "RepeatOp"}
+                and "takes exactly one input" not in message
+            ):
+                return f"{where}: body may not hold a '{body_op}'"
+            if error["type"] == "missing" and str(error["loc"][-1]) == "id":
+                return f"{where}: body entry {index} missing 'id'"
+            if "may not contain" in message:
+                return f"{where}: body id may not contain '.'"
     return None
+
+
+def _named_refusal(entry: dict[str, Any], error: Any) -> str | None:
+    """An op's own wording for the cases its constructor names the op in."""
+    op_type = entry.get("op")
+    op_id = entry.get("id")
+    if error["type"] == "extra_forbidden" and error["loc"][-1:] == ("_clears_markers",):
+        return f"op '{op_id}': _clears_markers: Extra inputs are not permitted"
+    if error["type"] == "extra_forbidden" and error["loc"][-1:] == ("uses",):
+        return f"op '{op_id}': declares 'uses', which only a LambdaOp accepts"
+    if error["type"] == "value_error" and op_type == "ParseOp":
+        message = str(error.get("ctx", {}).get("error", ""))
+        return f"ParseOp '{op_id}': {message}"
+    if op_type == "LLMVisionOp" and error["type"] == "extra_forbidden":
+        return f"LLMVisionOp '{op_id}' does not support rowwise_messages"
+    if op_type in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}:
+        if error["type"] == "value_error" and "model" in str(
+            error.get("ctx", {}).get("error", "")
+        ):
+            return f"{op_type} '{op_id}' requires 'config' with a 'model' field"
+        if error["type"] == "unexpected_keyword_argument" and error["loc"][-2] == (
+            "config"
+        ):
+            return f"{op_type} '{op_id}' config has unknown fields"
+    if op_type == "HttpFetchOp" and error["type"] == "extra_forbidden":
+        return f"HttpFetchOp '{op_id}' config has unknown fields"
+    return None
+
+
+def _named_location(loc: tuple[Any, ...]) -> list[str]:
+    """The location with each union branch's model name dropped."""
+    return [str(part) for part in loc if str(part) not in _BRANCH_FIELDS]
 
 
 def _raw_entry(raw_ops: Any, loc: list[str]) -> dict[str, Any] | None:

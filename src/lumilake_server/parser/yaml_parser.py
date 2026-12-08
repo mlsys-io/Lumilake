@@ -1,10 +1,8 @@
-"""Parse a Lumilake-native YAML workflow spec into ``graph_specs``.
+"""Parse a Lumilake-native YAML workflow spec into typed graphs.
 
-The YAML format is a declarative alternative to the Python DSL. Each
-list entry under ``ops:`` maps directly to a registered Lumilake op
-(``DataOp``, ``LLMChatOp``, ``FormatOp``, ...). The resulting dict has
-the same shape :func:`lumilake_server.parser.n8n.parse_n8n_payload`
-produces, which :meth:`lumilake_server.graphs.Graph.from_entries` then consumes.
+Each list entry under ``ops:`` maps directly to a Lumilake op (``DataOp``,
+``LLMChatOp``, ``FormatOp``, ...). The document is validated once, lowered
+into the shared op entries, and returned as ``{graph_name: ParsedGraph}``.
 
 ```yaml
 name: example_workflow            # optional top-level name
@@ -43,7 +41,7 @@ outputs:
 
 Inline `messages:` content is either:
 
-1. **Literal text** — passed through verbatim, no placeholder substitution.
+1. **Literal text**: passed through verbatim, no placeholder substitution.
 2. **A bare user-facing id** (as in the example above: `content: retrieve`).
    The parser recognises that the string resolves to another op in the
    workflow and synthesizes an implicit `FormatOp` that wires that op's
@@ -70,79 +68,68 @@ ops:
     config: { model: meta-llama/Llama-3.1-8B-Instruct }
 ```
 
-`LLMChatOp` has no `{placeholder}` substitution of its own — all
-templating is done by upstream `FormatOp`s.
+`LLMChatOp` has no `{placeholder}` substitution of its own; all templating is
+done by upstream `FormatOp`s.
 
 Supported op types: ``InputOp`` (auto-generated from ``inputs:`` block),
 ``DataOp``, ``DataRetrievalOp``, ``MessageOp``, ``LLMChatOp``,
 ``LLMCompletionOp``, ``LLMVisionOp``, ``ImageGenerationOp``, ``EmbeddingOp``,
 ``FormatOp``, ``LambdaOp``, ``RouterOp``, ``JoinOp``, ``RepeatOp``, ``OutputOp``
-(auto-generated from ``outputs:`` block). ``RouterOp`` and ``RepeatOp`` are expanded
-before any graph is built.
+(auto-generated from ``outputs:`` block). ``RouterOp`` and ``RepeatOp`` are
+expanded before any graph is built.
 
 Users with an existing n8n workflow should submit it as
-``Workflow-Format: n8n`` rather than transliterating it into YAML — no
+``Workflow-Format: n8n`` rather than transliterating it into YAML; no
 YAML equivalent of the n8n wire format exists in this parser.
 """
 
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
 from typing import Any
 
 import yaml
 
-from ..ops.router_ops import expand_routers
-from ..ops.spec_validation import validate_fields
-from ..ops.util_ops import CLEARS_KEY
-from .common import ParsedGraph, ParsedGraphSpec
-from .common import make_id as _make_id
-from .native import read_native_graph
-from .repeat import unroll_repeats
-from .yaml_functions import WorkflowFunctions, parse_functions
-from .yaml_ops.common import EmitContext, OpEntry
-from .yaml_ops.emitters import EMITTERS, op_id_prefix
-
-SUPPORTED_OPS: frozenset[str] = frozenset(EMITTERS)
-
-
-@dataclass
-class _OutputEntry:
-    name: str
-    ref: str
-    path: str | None = None
+from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.parser.constructs import DocumentOp
+from lumilake_server.parser.lowering import lower_workflow
+from lumilake_server.parser.yaml_workflow import YamlOutput, read_workflow
 
 
 def parse_yaml_payload(
     payload: dict | str,
-    *,
     cleared_ids: Collection[str] = (),
 ) -> dict[str, ParsedGraph]:
     """Parse a Lumilake YAML workflow spec into typed graphs.
 
     Args:
         payload: Either the raw YAML text, or an already-parsed dict.
-        cleared_ids: The ids ``expand_routers`` returned as cleared, so a round that
-            re-parses its own expansion keeps the flag on those branches.
+        cleared_ids: The ids ``expand_routers`` returned as cleared, so a round
+            that re-parses its own expansion keeps the flag on those branches.
 
     Returns:
         ``{graph_name: ParsedGraph}``, matching ``parse_n8n_payload``.
 
     Raises:
-        ValueError: on any schema / reference / duplicate id problem.
+        ValueError: on any schema, reference or duplicate id problem.
     """
-    spec_dict = _coerce_to_dict(payload)
-    graph_name = _get_graph_name(spec_dict)
+    workflow = read_workflow(_coerce_to_dict(payload))
+    graph = lower_workflow(
+        workflow.ops,
+        workflow.inputs,
+        workflow.outputs,
+        workflow.graph_name,
+        cleared_ids,
+    )
+    return {workflow.graph_name: graph}
 
-    if "ops" not in spec_dict:
-        raise ValueError("YAML workflow must declare an 'ops:' list at the top level")
 
-    compiled_ops = _compile_workflow(spec_dict, graph_name, cleared_ids=cleared_ids)
-    return {
-        graph_name: read_native_graph(
-            {"graph": compiled_ops.graph, "inputs": compiled_ops.inputs},
-            authored=compiled_ops.authored,
-        )
-    }
+def compile_entries(
+    ops: Sequence[DocumentOp],
+    inputs: dict[str, list[str]],
+    name: str,
+    outputs: Sequence[YamlOutput] = (),
+) -> ParsedGraph:
+    """A round's typed document ops as one graph, its routers and repeats rewritten."""
+    return lower_workflow(ops, inputs, outputs, name)
 
 
 class YamlParseError(ValueError):
@@ -150,9 +137,8 @@ class YamlParseError(ValueError):
 
     ``MarkedYAMLError`` (PyYAML's error superclass for parse-time failures)
     carries a ``problem_mark`` with one-based ``line`` / ``column`` indices
-    pointing at the offending token. We expose both as structured fields so
-    callers (HTTP routes, the CLI) can surface them in error responses
-    without re-parsing the YAML error message.
+    pointing at the offending token. The caller can surface both in an error
+    response without re-parsing the message.
     """
 
     def __init__(self, message: str, *, line: int | None, column: int | None) -> None:
@@ -185,206 +171,3 @@ def _coerce_to_dict(payload: dict | str) -> dict[str, Any]:
     if isinstance(payload, dict):
         return payload
     raise ValueError("YAML workflow payload must be a string or dict")
-
-
-def _get_graph_name(spec: dict[str, Any]) -> str:
-    name = spec.get("name")
-    if name is None:
-        return "yaml_workflow"
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError("workflow 'name' must be a non-empty string")
-    return name.strip()
-
-
-def _compile_workflow(
-    spec: dict[str, Any],
-    scope: str,
-    *,
-    cleared_ids: Collection[str] = (),
-) -> ParsedGraphSpec:
-    inputs_block = spec.get("inputs", {}) or {}
-    ops_block = spec.get("ops", []) or []
-    outputs_block = spec.get("outputs", []) or []
-
-    if not isinstance(inputs_block, dict):
-        raise ValueError("'inputs' must be a mapping of name -> list[str]")
-    if not isinstance(ops_block, list):
-        raise ValueError("'ops' must be a list")
-    if not isinstance(outputs_block, list):
-        raise ValueError("'outputs' must be a list")
-
-    inputs = _validate_inputs(inputs_block)
-    functions = parse_functions(spec.get("functions"))
-    ops_block, unroll = unroll_repeats(ops_block, set(inputs))
-    expanded, cleared = expand_routers(ops_block)
-    cleared = cleared | frozenset(cleared_ids)
-    op_entries = [
-        _parse_op_entry(entry, idx, functions) for idx, entry in enumerate(expanded)
-    ]
-    output_entries = [
-        _parse_output_entry(entry, idx) for idx, entry in enumerate(outputs_block)
-    ]
-
-    # Build the registry of user-facing ids -> internal op ids.
-    user_id_to_internal: dict[str, str] = {}
-    graph_ops: dict[str, dict[str, Any]] = {}
-
-    # 1. InputOps from the workflow-level inputs block.
-    for input_name in inputs:
-        if input_name in user_id_to_internal:
-            raise ValueError(f"duplicate id '{input_name}' (input collides with op)")
-        op_id = _make_id(scope, "input", input_name)
-        graph_ops[op_id] = {
-            "_id": op_id,
-            "_op": "InputOp",
-            "_max_iter": None,
-            "_inputs": [],
-            "name": input_name,
-        }
-        user_id_to_internal[input_name] = op_id
-
-    # 2. Workflow ops. Register ids first so forward references in inputs
-    #    can be resolved regardless of order.
-    for entry in op_entries:
-        if entry.id in user_id_to_internal:
-            raise ValueError(f"duplicate id '{entry.id}'")
-        if entry.op not in SUPPORTED_OPS:
-            raise ValueError(
-                f"unsupported op type '{entry.op}' for id '{entry.id}'. "
-                f"Supported: {sorted(SUPPORTED_OPS)}"
-            )
-        user_id_to_internal[entry.id] = _make_id(
-            scope, op_id_prefix(entry.op), entry.id
-        )
-
-    # Topological order: emit ops whose dependencies are already resolved.
-    pending = {entry.id: entry for entry in op_entries}
-    while pending:
-        progress = False
-        for user_id, entry in list(pending.items()):
-            refs = unroll(user_id_to_internal, f"op '{user_id}'", user_id)
-            missing = [ref for ref in entry.inputs if ref not in refs]
-            if missing:
-                raise ValueError(f"op '{user_id}' references unknown id(s): {missing}")
-            unresolved = [ref for ref in entry.inputs if refs.target(ref) in pending]
-            if unresolved:
-                continue
-            op_dict = _build_op_dict(
-                entry,
-                refs,
-                scope,
-                graph_ops,
-            )
-            if user_id in cleared:
-                op_dict[CLEARS_KEY] = True
-            for implicit in op_dict.pop("__implicit_ops__", []):
-                graph_ops[implicit["_id"]] = implicit
-            graph_ops[op_dict["_id"]] = op_dict
-            pending.pop(user_id)
-            progress = True
-        if not progress:
-            cycle = sorted(pending)
-            raise ValueError(f"cycle detected in YAML workflow ops: {cycle}")
-
-    # 3. OutputOps.
-    for out in output_entries:
-        where = f"output '{out.name}'"
-        refs = unroll(user_id_to_internal, where, where)
-        if out.ref not in refs:
-            raise ValueError(f"output '{out.name}' references unknown id '{out.ref}'")
-        op_id = _make_id(scope, "output", out.name)
-        if op_id in graph_ops:
-            raise ValueError(f"duplicate output id derived for '{out.name}'")
-        out_dict: dict[str, Any] = {
-            "_id": op_id,
-            "_op": "OutputOp",
-            "_max_iter": None,
-            "_inputs": [refs[out.ref]],
-            "name": out.name,
-        }
-        if out.path is not None:
-            out_dict["path"] = out.path
-        graph_ops[op_id] = out_dict
-
-    return ParsedGraphSpec(
-        graph=graph_ops,
-        inputs=inputs,
-        authored={internal: user for user, internal in user_id_to_internal.items()},
-    )
-
-
-def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:
-    if not isinstance(inputs_block, dict):
-        raise ValueError("'inputs' must be a mapping of name -> list[str]")
-    inputs: dict[str, list[str]] = {}
-    for name, value in inputs_block.items():
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("input names must be non-empty strings")
-        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-            raise ValueError(
-                f"input '{name}' must be a list of strings, got {type(value).__name__}"
-            )
-        inputs[name] = list(value)
-    return inputs
-
-
-def _parse_op_entry(entry: Any, idx: int, functions: WorkflowFunctions) -> OpEntry:
-    if not isinstance(entry, dict):
-        raise ValueError(f"op entry at index {idx} must be a mapping")
-    spec = validate_fields(OpEntry, entry, _entry_where(entry, idx))
-    if spec.uses:
-        spec.code = functions.include(spec.uses, spec.id, spec.code)
-    return spec
-
-
-def _entry_where(entry: dict[str, Any], idx: int) -> str:
-    """Name an op entry by its id once it gives one, and by its index before."""
-    user_id = entry.get("id")
-    if isinstance(user_id, str) and user_id.strip():
-        return f"op '{user_id.strip()}'"
-    return f"op entry at index {idx}"
-
-
-def _parse_output_entry(entry: Any, idx: int) -> _OutputEntry:
-    if not isinstance(entry, dict):
-        raise ValueError(f"output entry at index {idx} must be a mapping")
-    name = entry.get("name")
-    ref = entry.get("ref")
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError(f"output entry at index {idx} missing 'name'")
-    if not isinstance(ref, str) or not ref.strip():
-        raise ValueError(f"output entry '{name}' missing 'ref'")
-    path = entry.get("path")
-    if path is not None and (not isinstance(path, str) or not path.strip()):
-        raise ValueError(f"output entry '{name}' path must be a non-empty string")
-    return _OutputEntry(
-        name=name.strip(),
-        ref=ref.strip(),
-        path=path.strip() if isinstance(path, str) else None,
-    )
-
-
-def _build_op_dict(
-    entry: OpEntry,
-    user_id_to_internal: Mapping[str, str],
-    scope: str,
-    graph_ops: dict[str, dict[str, Any]],
-) -> dict[str, Any]:
-    internal_id = user_id_to_internal[entry.id]
-    input_ids = [user_id_to_internal[ref] for ref in entry.inputs]
-
-    op_dict: dict[str, Any] = {
-        "_id": internal_id,
-        "_op": entry.op,
-        "_max_iter": entry.max_iter,
-        "_inputs": input_ids,
-    }
-
-    ctx = EmitContext(
-        entry=entry,
-        user_id_to_internal=user_id_to_internal,
-        scope=scope,
-        graph_ops=graph_ops,
-    )
-    EMITTERS[entry.op].emit(op_dict, ctx)
-    return op_dict

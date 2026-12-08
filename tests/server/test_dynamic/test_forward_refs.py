@@ -18,8 +18,8 @@ from lumilake_server.dynamic.driver import (
     validate_emitted_subgraph,
     walk_archived_items,
 )
+from lumilake_server.ops.entries import op_id_prefix
 from lumilake_server.parser.common import ParsedGraph, make_id
-from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _admit_subgraph,

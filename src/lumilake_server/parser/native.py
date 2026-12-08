@@ -221,7 +221,7 @@ def native_payload(entry: OpEntry) -> dict[str, Any]:
     """One entry as the underscored payload a native graph names."""
     return (
         NATIVE_BY_TAG[entry.op]
-        .model_validate(entry.model_dump(), by_name=True)
+        .model_validate(entry.model_dump(exclude={"uses"}), by_name=True)
         .model_dump(mode="json", by_alias=True, exclude_none=True)
     )
 

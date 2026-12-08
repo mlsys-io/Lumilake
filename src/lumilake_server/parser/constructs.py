@@ -4,7 +4,7 @@ Each is rewritten into ordinary entries before any graph is built, so no
 shared entry names them and nothing after the parser sees them.
 """
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -27,7 +27,6 @@ from lumilake_server.ops.entries import (
     HttpFetchOpEntry,
     ImageGenOpEntry,
     JoinOpEntry,
-    LambdaOpEntry,
     MessageOpEntry,
     OpEntry,
     ParseOpEntry,
@@ -38,6 +37,7 @@ from lumilake_server.ops.llm_ops import (
     LLMVisionSpec,
 )
 from lumilake_server.ops.router_ops import RouterSpec
+from lumilake_server.ops.util_ops import LambdaEntry
 
 INPUT_REF = "$in"
 MAX_UNROLLED = 1000
@@ -84,16 +84,19 @@ class YamlVisionOp(LLMVisionSpec, OpEntry):
     prompt: PromptSpec | None = None
 
 
-class LambdaDoc(LambdaOpEntry):
+class LambdaDoc(LambdaEntry, OpEntry):
     """A Python step, with the shared ``functions`` blocks it ``uses``."""
 
-    model_config = _OPEN_YAML
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    op: Literal["LambdaOp"]
     code: StrictStr = ""
     uses: list[StrictStr] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _uses_without_lambda(self) -> Self:
+        if self.op != "LambdaOp":
+            raise ValueError("declares 'uses', which only a LambdaOp accepts")
         if not self.uses:
             if not self.code:
                 raise ValueError("code: write the function source or name it in 'uses'")
@@ -109,38 +112,118 @@ class LambdaDoc(LambdaOpEntry):
         return self
 
 
+class YamlEmbeddingOp(EmbeddingOpEntry):
+    """An embedding of the ``input`` reference's text."""
+
+    model_config = _OPEN_YAML
+
+    input: StrictStr
+    content: StrictStr = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _content_from_input(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "content" not in value:
+            return {**value, "content": value.get("input", "")}
+        return value
+
+
+class YamlImageGenOp(ImageGenOpEntry):
+    """An image generation from the ``content`` reference's value."""
+
+    model_config = _OPEN_YAML
+
+    content: StrictStr
+
+
+class YamlCompletionOp(CompletionOpEntry):
+    """A raw-prompt completion of the ``prompt`` reference's value."""
+
+    model_config = _OPEN_YAML
+
+    prompt: StrictStr
+
+
+class YamlClassificationOp(ClassificationOpEntry):
+    """A classification of the ``query`` and ``candidates`` references."""
+
+    model_config = _OPEN_YAML
+
+    query: StrictStr
+    candidates: StrictStr
+
+
+class YamlHttpFetchOp(HttpFetchOpEntry):
+    """A per-row fetch of the ``query`` reference's value."""
+
+    model_config = _OPEN_YAML
+
+    query: StrictStr
+
+
+class YamlFormatOp(FormatOpEntry):
+    """A ``str.format`` template over the references it names."""
+
+    model_config = _OPEN_YAML
+
+    format_args: list[StrictStr] = Field(default_factory=list)
+    format_kwargs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+
+
 class RepeatOp(BaseModel):
     """A fixed-count repeat over the op union, with no router or nested repeat."""
 
-    model_config = _OPEN_YAML
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
 
     id: StrictStr
     op: Literal["RepeatOp"]
     inputs: list[StrictStr] = Field(default_factory=list)
     max_iter: StrictInt | None = None
-    times: StrictInt = Field(ge=1)
+    times: StrictInt
     input: StrictStr
     output: StrictStr
-    body: list["DocumentOpKindField"] = Field(min_length=1)
+    body: list["DocumentOpKindField"]
 
-    @field_validator("input", "output")
+    @field_validator("times", mode="before")
     @classmethod
-    def _ref(cls, value: str, info: ValidationInfo) -> str:
-        stripped = value.strip()
-        if not stripped:
+    def _times(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("'times' must be a positive integer")
+        return value
+
+    @field_validator("body", mode="before")
+    @classmethod
+    def _body(cls, value: Any) -> Any:
+        if not isinstance(value, list) or not value:
+            raise ValueError("requires a non-empty 'body' list")
+        return value
+
+    @model_validator(mode="after")
+    def _known_fields(self) -> Self:
+        unknown = sorted(self.model_extra or {})
+        if unknown:
+            raise ValueError(f"has unknown fields: {unknown}")
+        return self
+
+    @field_validator("input", "output", mode="before")
+    @classmethod
+    def _ref(cls, value: Any, info: ValidationInfo) -> str:
+        if not isinstance(value, str) or not value.strip():
             raise ValueError(f"requires a non-empty '{info.field_name}'")
+        stripped = value.strip()
         if INPUT_REF in stripped:
             raise ValueError(f"may not use '{INPUT_REF}' in '{info.field_name}'")
         return stripped
 
-    @model_validator(mode="after")
-    def _body_shapes(self) -> Self:
-        for entry in self.body:
+    @field_validator("body")
+    @classmethod
+    def _body_shapes(cls, body: list[Any]) -> list[Any]:
+        for entry in body:
             if entry.op in {"RouterOp", "RepeatOp"}:
                 raise ValueError(f"body may not hold a '{entry.op}'")
             if "." in entry.id:
                 raise ValueError(f"body id '{entry.id}' may not contain '.'")
-        return self
+        return body
 
     @property
     def body_ids(self) -> list[str]:
@@ -152,13 +235,13 @@ type DocumentOpKind = (
     | RetrievalOpEntry
     | MessageOpEntry
     | YamlChatOp
-    | CompletionOpEntry
+    | YamlCompletionOp
     | YamlVisionOp
-    | ImageGenOpEntry
-    | EmbeddingOpEntry
-    | ClassificationOpEntry
-    | HttpFetchOpEntry
-    | FormatOpEntry
+    | YamlImageGenOp
+    | YamlEmbeddingOp
+    | YamlClassificationOp
+    | YamlHttpFetchOp
+    | YamlFormatOp
     | LambdaDoc
     | JoinOpEntry
     | ParseOpEntry
