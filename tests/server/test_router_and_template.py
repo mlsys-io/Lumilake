@@ -24,6 +24,7 @@ from lumilake_server.dynamic.template import (
 )
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.constructs import LambdaDoc
 from lumilake_server.runtime import python_step
 
 _ROWS = [
@@ -234,13 +235,14 @@ def test_template_renders_the_round_suffix_and_the_stop_export() -> None:
     assert template is not None
     (op,) = plan_for_round(template, 1).ops
     assert plan_for_round(template, 1).export == ["Live_r0"]
-    assert plan_for_round(template, 2).ops[0]["inputs"] == ["Live_r0"]
+    assert plan_for_round(template, 2).ops[0].inputs == ["Live_r0"]
     assert (stop_export(template, 2), stop_export(template, 3)) == (
         "Live_r0",
         "Live_r1",
     )
     # A Lambda's ``code`` is Python source, not a node reference, so it is kept.
-    assert (op["id"], op["code"]) == ("Live_r0", "# {{round}}\ndef echo(c):\n")
+    assert isinstance(op, LambdaDoc)
+    assert (op.id, op.code) == ("Live_r0", "# {{round}}\ndef echo(c):\n")
 
 
 def test_template_and_api_are_mutually_exclusive() -> None:

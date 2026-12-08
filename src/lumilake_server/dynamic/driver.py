@@ -6,23 +6,32 @@ with it, the server computes the observation and calls the external planner.
 """
 
 import ast
-import copy
 import json
 import re
 from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializeAsAny,
+    StrictStr,
+    TypeAdapter,
+    ValidationError,
+    WrapValidator,
+)
 
 from lumilake_server import ops as ops_pkg
 from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import (
+    Column,
+    ColumnTable,
+    NodeColumn,
     NodeRead,
     PythonMode,
-    RefTableEntry,
-    SubgraphOpRefs,
 )
 from lumilake_server.dynamic.blocks import (
     INPUT_NODE_ID,
@@ -30,19 +39,38 @@ from lumilake_server.dynamic.blocks import (
     PROPOSER_NODE_ID,
     fused_round_graph,
 )
+from lumilake_server.dynamic.library import LibraryEntry, _read_template
 from lumilake_server.ops.data_ops import DataRetrievalOp
-from lumilake_server.ops.entries import SUPPORTED_OPS, OpEntry, op_id_prefix
+from lumilake_server.ops.entries import (
+    SUPPORTED_OPS,
+    DataOpEntry,
+    FormatOpEntry,
+    LambdaOpEntry,
+    OpEntry,
+    RetrievalOpEntry,
+    op_id_prefix,
+)
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
+from lumilake_server.ops.spec_validation import describe_errors
 from lumilake_server.ops.util_ops import LambdaOp
 from lumilake_server.parser.common import ParsedGraph, make_id
-from lumilake_server.parser.entry import lower_plan_entries
+from lumilake_server.parser.constructs import (
+    DocumentOp,
+    DocumentOpKind,
+    PromptSpec,
+    RepeatOp,
+    RouterOp,
+    YamlChatOp,
+    YamlVisionOp,
+)
+from lumilake_server.parser.routers import expand_routers
+from lumilake_server.parser.yaml_parser import compile_entries
 from lumilake_server.runtime.runtime_manager import (
     _coerce_output_value,
     _walk_output_path,
 )
 from lumilake_server.schemas.io import IOLocation, S3Location
-from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 _OBSERVATION_TEMPLATE_FILE = Path(__file__).with_name("observation_template.py.tpl")
 
@@ -113,22 +141,70 @@ class DriverProtocolError(Exception):
     """
 
 
+class LibraryRef(BaseModel):
+    """A plan op that names a library template instead of listing its fields.
+
+    It carries only what a reference may set: its own ``id``, the ``ref`` it
+    names, and the ``inputs`` that wire the template's param slots. ``op`` may
+    restate the template's type and is checked against it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr
+    ref: StrictStr
+    inputs: list[StrictStr] = Field(default_factory=list)
+    op: StrictStr | None = None
+
+
+_PLAN_OP: TypeAdapter[DocumentOpKind] = TypeAdapter(DocumentOpKind)
+
+
+def _route_plan_op(value: Any, _handler: Any) -> OpEntry | RouterOp | LibraryRef:
+    """Validate a plan op as a library reference, or as a concrete entry."""
+    if isinstance(value, (LibraryRef, OpEntry, RouterOp)):
+        return value
+    if isinstance(value, dict) and "ref" in value:
+        return LibraryRef.model_validate(value)
+    try:
+        op = _PLAN_OP.validate_python(value)
+    except ValidationError as exc:
+        raise ValueError(_entry_error(value, exc)) from None
+    if isinstance(op, RepeatOp):
+        raise ValueError("a plan op may not be a RepeatOp")
+    return op
+
+
+type PlanOp = Annotated[
+    SerializeAsAny[OpEntry | RouterOp] | LibraryRef, WrapValidator(_route_plan_op)
+]
+"""One plan op: a concrete typed entry, or a reference to a library template."""
+
+
+def _entry_error(value: Any, exc: ValidationError) -> str:
+    """A plan-op refusal, naming the op id and the field the planner wrote."""
+    op_id = value.get("id") if isinstance(value, dict) else None
+    if isinstance(op_id, str) and op_id:
+        return f"subgraph op {op_id!r}: {describe_errors(exc)}"
+    return f"plan op: {describe_errors(exc)}"
+
+
 class SubgraphPlan(BaseModel):
     """Validated plan selecting the next round's subgraph."""
 
     model_config = ConfigDict(extra="forbid")
 
-    ops: list[dict[str, Any]]
+    ops: list[PlanOp]
     export: list[str] = []
 
 
 class _RawPlan(BaseModel):
-    """Structural shape of an untrusted plan dict."""
+    """An untrusted plan dict, its ops already the typed plan union."""
 
     model_config = ConfigDict(extra="forbid")
 
     next: str
-    ops: list[dict[str, Any]] | None = None
+    ops: list[PlanOp] | None = None
     export: list[str] = []
 
 
@@ -147,6 +223,7 @@ class RoundBuild(BaseModel):
     export_output_names: list[str] = []
     export_user_ids: list[str] = []
     forwarded_inputs: dict[str, list[str]] = {}
+    cleared_native_ids: list[str] = []
 
 
 def round_output_location(
@@ -165,162 +242,61 @@ def round_output_location(
     )
 
 
-def validate_library(library: dict[str, dict[str, Any]] | None) -> None:
-    """Validate the reference library of pre-configured op templates.
-
-    Each entry must be a mapping whose ``op`` type is a known op type. Raises
-    :class:`DriverProtocolError` on any violation.
-    """
+def validate_library(
+    library: dict[str, dict[str, Any]] | None,
+) -> dict[str, LibraryEntry]:
+    """Read the reference library once at submit, refusing a bad template."""
     if not library:
-        return
+        return {}
+    templates: dict[str, LibraryEntry] = {}
     for ref, template in library.items():
         if not isinstance(template, dict):
             raise DriverProtocolError(f"library entry {ref!r} must be a mapping")
-        op_type = template.get("op")
-        if not isinstance(op_type, str) or op_type not in SUPPORTED_OPS:
-            raise DriverProtocolError(
-                f"library entry {ref!r} has unsupported op type {op_type!r}; "
-                f"supported: {sorted(SUPPORTED_OPS)}"
-            )
-        if op_type != "DataRetrievalOp":
-            continue
-        data_spec = template.get("data_spec")
-        if data_spec is None:
-            continue
         try:
-            RetrievalSpec.load(data_spec, f"library entry {ref!r} data_spec")
+            templates[ref] = _read_template(template)
         except ValueError as exc:
-            raise DriverProtocolError(str(exc)) from None
-
-
-_LIBRARY_REF_OVERRIDES = frozenset({"id", "inputs", "op"})
-
-
-def _apply_param_bindings(
-    template: dict[str, Any], ref: str, inputs: list[Any]
-) -> dict[str, Any]:
-    """Substitute the planner's ``inputs`` into the template's param slots.
-
-    A library retrieval template declares ``param_bindings``: a list of
-    ``{"label": <param label>, "input": <index into inputs>}``. Each binding
-    sets the named param's ``node`` to the corresponding input, so the planner
-    wires a retrieval to a prior-round node purely through ``inputs`` without
-    mutating the template's config. The input count must match the declared
-    binding count exactly, and every binding label must exist in the template's
-    params.
-    """
-    data_spec = template.get("data_spec")
-    if not isinstance(data_spec, dict):
-        raise DriverProtocolError(
-            f"library entry {ref!r} is not a retrieval op; only retrieval ops "
-            "declare param bindings"
-        )
-    bindings = data_spec.get("param_bindings")
-    if not isinstance(bindings, list):
-        return data_spec
-    if len(inputs) != len(bindings):
-        raise DriverProtocolError(
-            f"library entry {ref!r} declares {len(bindings)} param binding(s) "
-            f"but got {len(inputs)} input(s)"
-        )
-    params = data_spec.get("params")
-    if not isinstance(params, list):
-        raise DriverProtocolError(
-            f"library entry {ref!r} has param_bindings but no params"
-        )
-    by_label = {param.get("label"): dict(param) for param in params}
-    for binding in bindings:
-        if not isinstance(binding, dict):
-            raise DriverProtocolError(
-                f"library entry {ref!r} param_bindings entries must be mappings"
-            )
-        label = binding.get("label")
-        slot = binding.get("input")
-        if label not in by_label:
-            raise DriverProtocolError(
-                f"library entry {ref!r} param_binding references unknown "
-                f"label {label!r}; params: {sorted(by_label)}"
-            )
-        if not isinstance(slot, int) or not 0 <= slot < len(inputs):
-            raise DriverProtocolError(
-                f"library entry {ref!r} param_binding for {label!r} has "
-                f"invalid input slot {slot!r}"
-            )
-        by_label[label]["node"] = inputs[slot]
-    return {**data_spec, "params": list(by_label.values())}
+            raise DriverProtocolError(f"library entry {ref!r}: {exc}") from None
+    return templates
 
 
 def resolve_subgraph(
-    subgraph: list[dict[str, Any]],
-    library: dict[str, dict[str, Any]] | None,
-) -> list[dict[str, Any]]:
-    """Expand library references in an emitted subgraph into full op configs.
+    subgraph: Sequence[PlanOp],
+    library: dict[str, LibraryEntry] | None,
+) -> list[OpEntry | RouterOp]:
+    """Render a round's plan ops into concrete typed entries.
 
-    An op that carries a ``ref`` key names a library template; the resolved op
-    is the template's config with the emitted op's ``id`` and ``inputs`` applied
-    on top. ``inputs`` wires the template's declared param slots (see
-    :func:`_apply_param_bindings`); a declared ``op`` is asserted to match the
-    template and ignored during merge. The planner may not override the
-    template's other config (``data_spec``, ``model``, etc.). Ops without a
-    ``ref`` pass through unchanged (fully-inline ops are allowed), so this is
-    idempotent.
+    A concrete entry passes through. A library reference is rendered from its
+    template: the template body with the reference's ``id`` and ``inputs``
+    applied, then validated once into the op-entry union. The planner may not
+    override the template's other config, which the reference model already
+    refuses as an unknown key.
     """
-    resolved: list[dict[str, Any]] = []
+    resolved: list[OpEntry | RouterOp] = []
     for op in subgraph:
-        if "ref" not in op:
+        if not isinstance(op, LibraryRef):
             resolved.append(op)
             continue
-        ref = op["ref"]
-        if not isinstance(ref, str):
+        if not library or op.ref not in library:
             raise DriverProtocolError(
-                f"subgraph op {op.get('id')!r} 'ref' must be a string"
+                f"subgraph op {op.id!r} references unknown library entry {op.ref!r}"
             )
-        if not library or ref not in library:
+        template = library[op.ref]
+        if op.op is not None and template.template.op != op.op:
             raise DriverProtocolError(
-                f"subgraph op {op.get('id')!r} references unknown library "
-                f"entry {ref!r}"
+                f"subgraph op {op.id!r} declares op {op.op!r} but library entry "
+                f"{op.ref!r} is {template.template.op!r}"
             )
-        template = library[ref]
-        merged = dict(template)
-        declared_op = op.get("op")
-        if declared_op is not None and merged.get("op") != declared_op:
-            raise DriverProtocolError(
-                f"subgraph op {op.get('id')!r} declares op {declared_op!r} "
-                f"but library entry {ref!r} is {merged.get('op')!r}"
-            )
-        for key, value in op.items():
-            if key == "ref" or key == "op":
-                continue
-            if key not in _LIBRARY_REF_OVERRIDES:
-                raise DriverProtocolError(
-                    f"subgraph op {op.get('id')!r} may not override "
-                    f"{key!r} when referencing library entry {ref!r}; only "
-                    "id and inputs may vary"
-                )
-            if key == "inputs":
-                if not isinstance(value, list) or not all(
-                    isinstance(v, str) for v in value
-                ):
-                    raise DriverProtocolError(
-                        f"subgraph op {op.get('id')!r} inputs must be a list "
-                        "of node ids"
-                    )
-                merged["inputs"] = value
-                if isinstance(template.get("data_spec"), dict):
-                    merged["data_spec"] = _apply_param_bindings(template, ref, value)
-                continue
-            merged[key] = value
-        resolved.append(merged)
+        try:
+            resolved.append(template.render(op.ref, op.id, op.inputs))
+        except ValueError as exc:
+            raise DriverProtocolError(str(exc)) from None
     return resolved
 
 
 def _entry_refs(entry: OpEntry) -> set[str]:
     """Every node id an entry's own fields name."""
     return _value_refs(
-        entry.model_dump(
-            exclude_unset=True,
-            exclude={"id", "op", "inputs", "max_iter"},
-        )
+        entry.model_dump(exclude_unset=True, exclude={"id", "op", "inputs", "max_iter"})
     )
 
 
@@ -335,19 +311,22 @@ def _value_refs(value: Any) -> set[str]:
     return set()
 
 
-def _default_forward_path(op_type: str, op: dict[str, Any]) -> str:
+def _concrete(ops: Sequence[OpEntry | RouterOp]) -> list[OpEntry]:
+    """A validated subgraph's concrete entries; a router is expanded before it."""
+    entries: list[OpEntry] = []
+    for op in ops:
+        if not isinstance(op, OpEntry):
+            raise DriverProtocolError(
+                f"subgraph op {op.id!r} is a router and was not expanded"
+            )
+        entries.append(op)
+    return entries
+
+
+def _default_forward_path(op_type: str, op: OpEntry) -> str:
     """The result path the runtime reads for an implicit reference to an op."""
-    if op_type == "DataRetrievalOp":
-        mode = (
-            op.get("data_spec", {}).get("mode")
-            if isinstance(op.get("data_spec"), dict)
-            else None
-        )
-        return (
-            retrieval_items_path(mode).as_dotted()
-            if isinstance(mode, str)
-            else paths.WHOLE_OUTPUT.as_dotted()
-        )
+    if op_type == "DataRetrievalOp" and isinstance(op, RetrievalOpEntry):
+        return retrieval_items_path(op.data_spec.mode).as_dotted()
     return paths.WHOLE_OUTPUT.as_dotted()
 
 
@@ -448,7 +427,7 @@ def _explode_one_list(values: list[Any], rows: int) -> list[Any]:
 
 def walk_archived_items(
     archived: dict[str, list[str]],
-    configs: dict[str, dict[str, Any]],
+    configs: dict[str, OpEntry],
 ) -> dict[str, list[str]]:
     """Walk each archived whole item with its producer's default forward path.
 
@@ -457,9 +436,12 @@ def walk_archived_items(
     """
     walked: dict[str, list[str]] = {}
     for node_id, values in archived.items():
-        config = configs.get(node_id, {})
-        op_type = config.get("op", "")
-        default_path = _default_forward_path(op_type, config)
+        producer = configs.get(node_id)
+        default_path = (
+            paths.WHOLE_OUTPUT.as_dotted()
+            if producer is None
+            else _default_forward_path(producer.op, producer)
+        )
         parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         items: list[dict[str, Any]] = []
         for value in values:
@@ -474,18 +456,18 @@ def walk_archived_items(
 
 
 def forward_refs(
-    subgraph: list[dict[str, Any]],
+    subgraph: Sequence[DocumentOp],
     results: dict[str, list[dict[str, Any]]],
-    configs: dict[str, dict[str, Any]],
+    configs: dict[str, OpEntry],
     rows: int = 1,
-) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+) -> tuple[list[DocumentOp], dict[str, list[str]]]:
     """Rewrite a round's subgraph so references to earlier-round ops bind as
     workflow inputs carrying exactly the value the in-graph reference would
     have read. With ``rows > 1`` every bound input holds exactly one value per row.
     """
     inputs: dict[str, list[str]] = {}
-    ops: list[dict[str, Any]] = []
-    materializers: list[dict[str, Any]] = []
+    ops: list[DocumentOp] = []
+    materializers: list[OpEntry] = []
     materialized: set[str] = set()
 
     def bind_input(input_id: str, walked: list[Any]) -> None:
@@ -497,14 +479,14 @@ def forward_refs(
         if input_id not in materialized:
             bind_input(input_id, walked)
             materializers.append(
-                {
-                    "id": f"{input_id} | rows",
-                    "op": "LambdaOp",
-                    "inputs": [input_id],
-                    "fn_name": "decode_rows",
-                    "code": "def decode_rows(columns):\n    return columns[0]\n",
-                    "mode": PythonMode.ALIGNED,
-                }
+                LambdaOpEntry(
+                    id=f"{input_id} | rows",
+                    op="LambdaOp",
+                    inputs=[input_id],
+                    fn_name="decode_rows",
+                    code="def decode_rows(columns):\n    return columns[0]\n",
+                    mode=PythonMode.ALIGNED,
+                )
             )
             materialized.add(input_id)
         return f"{input_id} | rows"
@@ -517,8 +499,8 @@ def forward_refs(
         unchanged."""
         if ref not in results:
             return None
-        op_type = configs[ref].get("op", "")
-        default_path = _default_forward_path(op_type, configs[ref])
+        producer = configs[ref]
+        default_path = _default_forward_path(producer.op, producer)
         parts = paths.DotPath(default_path).relative_to(paths.ITEMS).parts
         if rows > 1:
             walked = _walk_values_per_row(results[ref], parts, ref, consumer, rows)
@@ -570,73 +552,137 @@ def forward_refs(
         return input_id, ""
 
     for op in subgraph:
-        op = copy.deepcopy(op)
-        consumer = str(op.get("id"))
-        for index, ref in enumerate(op.get("inputs", [])):
-            if isinstance(ref, str):
-                rewritten = bind_implicit(ref, consumer)
-                if rewritten is not None:
-                    op["inputs"][index] = rewritten
-        prompt = op.get("prompt")
-        if isinstance(prompt, dict):
-            format_kwargs = prompt.get("format_kwargs")
-            if isinstance(format_kwargs, dict):
-                for key, ref in format_kwargs.items():
-                    if isinstance(ref, str):
-                        rewritten = bind_implicit(ref, consumer)
-                        if rewritten is not None:
-                            format_kwargs[key] = rewritten
-        format_kwargs = op.get("format_kwargs")
-        if isinstance(format_kwargs, dict):
-            for key, ref in format_kwargs.items():
-                if isinstance(ref, str):
-                    rewritten = bind_implicit(ref, consumer)
-                    if rewritten is not None:
-                        format_kwargs[key] = rewritten
-        image_source = op.get("image_source")
-        if isinstance(image_source, str):
-            bind_implicit(image_source, consumer, image_source=True)
-        refs = SubgraphOpRefs.model_validate(op)
-        for ref in refs.ref_entries():
-            _bind_ref(ref, results, consumer, bind_explicit)
-        if isinstance(refs.rowwise_seed, RefTableEntry):
-            _bind_ref(refs.rowwise_seed, results, consumer, bind_explicit)
-        ops.append(refs.model_dump(exclude_unset=True))
+        rewritten = _forward_op(op, bind_implicit, bind_explicit, results, configs)
+        ops.append(rewritten)
     ops.extend(materializers)
     return ops, inputs
 
 
-def _bind_ref(
-    ref: NodeRead,
+def _forward_op(
+    op: DocumentOp,
+    bind_implicit: Callable[..., str | None],
+    bind_explicit: Callable[[str, str, str], tuple[str, str]],
     results: dict[str, list[dict[str, Any]]],
+    configs: dict[str, OpEntry],
+) -> DocumentOp:
+    """Rewrite one op's inputs, references and image source on a copy through
+    the binders, reading its typed fields."""
+    consumer = op.id
+    update: dict[str, Any] = {
+        "inputs": [bind_implicit(ref, consumer) or ref for ref in op.inputs]
+    }
+    if isinstance(op, YamlChatOp):
+        if op.prompt is not None:
+            update["prompt"] = _bind_prompt(op.prompt, consumer, bind_implicit)
+        update["aggregate_table"] = _bind_table(
+            op.aggregate_table, consumer, bind_explicit, results
+        )
+        update["rowwise_columns"] = _bind_table(
+            op.rowwise_columns, consumer, bind_explicit, results
+        )
+        if op.rowwise_seed is not None:
+            update["rowwise_seed"] = _bind_read(
+                op.rowwise_seed, consumer, bind_explicit, results
+            )
+    elif isinstance(op, YamlVisionOp):
+        if op.prompt is not None:
+            update["prompt"] = _bind_prompt(op.prompt, consumer, bind_implicit)
+        update["rowwise_columns"] = _bind_table(
+            op.rowwise_columns, consumer, bind_explicit, results
+        )
+        bind_implicit(op.image_source, consumer, image_source=True)
+    elif isinstance(op, FormatOpEntry):
+        update["format_kwargs"] = {
+            key: bind_implicit(ref, consumer) or ref
+            for key, ref in op.format_kwargs.items()
+        }
+    elif isinstance(op, RetrievalOpEntry):
+        params = [
+            _bind_column(param, consumer, bind_explicit, results)
+            for param in op.data_spec.params
+        ]
+        update["data_spec"] = op.data_spec.model_copy(update={"params": params})
+    return op.model_copy(update=update)
+
+
+def _bind_prompt(
+    prompt: PromptSpec, consumer: str, bind_implicit: Callable[..., str | None]
+) -> PromptSpec:
+    """A prompt template whose format kwargs are forwarded."""
+    return prompt.model_copy(
+        update={
+            "format_kwargs": {
+                key: bind_implicit(ref, consumer) or ref
+                for key, ref in prompt.format_kwargs.items()
+            }
+        }
+    )
+
+
+def _bind_table(
+    table: ColumnTable | None,
     consumer: str,
     bind_explicit: Callable[[str, str, str], tuple[str, str]],
-) -> None:
-    """Forward one reference, in place, when its node is an earlier result."""
-    if ref.node in results:
-        ref.node, ref.path = bind_explicit(ref.node, ref.path, consumer)
+    results: dict[str, list[dict[str, Any]]],
+) -> ColumnTable | None:
+    if table is None:
+        return None
+    return [
+        (
+            _bind_column(column, consumer, bind_explicit, results)
+            if isinstance(column, NodeColumn)
+            else column
+        )
+        for column in table
+    ]
+
+
+def _bind_column[ColT: Column](
+    column: ColT,
+    consumer: str,
+    bind_explicit: Callable[[str, str, str], tuple[str, str]],
+    results: dict[str, list[dict[str, Any]]],
+) -> ColT:
+    """Forward one column read, when its node is an earlier result and it names
+    a path."""
+    if not column.path or column.node is None or column.node not in results:
+        return column
+    node, path = bind_explicit(column.node, column.path, consumer)
+    return column.model_copy(update={"node": node, "path": path})
+
+
+def _bind_read[ReadT: NodeRead](
+    read: ReadT,
+    consumer: str,
+    bind_explicit: Callable[[str, str, str], tuple[str, str]],
+    results: dict[str, list[dict[str, Any]]],
+) -> ReadT:
+    """Forward one ``(node, path)`` read, when its node is an earlier result and
+    it names a path; a read with no path takes the whole output, which the
+    producer's own input literal carries."""
+    if not read.path or read.node not in results:
+        return read
+    node, path = bind_explicit(read.node, read.path, consumer)
+    return read.model_copy(update={"node": node, "path": path})
 
 
 def _validate_declared_inputs(
-    op_id: str,
-    op_type: str,
-    op: dict[str, Any],
-    inputs: list[Any],
-    available_ops: dict[str, dict[str, Any]],
+    op: OpEntry,
+    available_ops: dict[str, OpEntry],
 ) -> None:
     """Reject a mismatch between declared inputs and the native dependency set.
 
     The parser is the source of truth for what an op consumes. We build the op
-    through the same compile ``build_round`` uses, then
-    compare the declared ``inputs`` set against the parser-derived native
-    dependency set in BOTH directions: a declared input the native config does
-    not consume is rejected, and a native reference missing from declared
-    inputs is rejected. If the op config references an undeclared node, the
-    parser raises ``unknown id``, which we surface as a native-but-undeclared
-    rejection.
+    through the same compile ``build_round`` uses, then compare the declared
+    ``inputs`` set against the parser-derived native dependency set in BOTH
+    directions: a declared input the native config does not consume is rejected,
+    and a native reference missing from declared inputs is rejected. If the op
+    config references an undeclared node, the parser raises ``unknown id``, which
+    we surface as a native-but-undeclared rejection.
     """
-    declared = {ref for ref in inputs if ref != INPUT_NODE_ID}
-    probe_ops: list[dict[str, Any]] = []
+    op_id, op_type = op.id, op.op
+    declared = {ref for ref in op.inputs if ref != INPUT_NODE_ID}
+    probe_ops: list[OpEntry] = []
     seen: set[str] = set()
 
     def add_probe(ref: str) -> None:
@@ -645,34 +691,31 @@ def _validate_declared_inputs(
         seen.add(ref)
         real = available_ops.get(ref)
         if real is None:
-            probe_ops.append({"id": ref, "op": "DataOp", "inputs": [], "data": ["x"]})
+            probe_ops.append(DataOpEntry(id=ref, op="DataOp", data=["x"]))
             return
-        probe_op = dict(real)
-        probe_op["inputs"] = [dep for dep in real.get("inputs", []) if dep != op_id]
+        probe_op = real.model_copy(
+            update={"inputs": [dep for dep in real.inputs if dep != op_id]}
+        )
         probe_ops.append(probe_op)
-        for dep in probe_op["inputs"]:
-            if isinstance(dep, str):
-                add_probe(dep)
+        for dep in probe_op.inputs:
+            add_probe(dep)
 
     for ref in declared:
         add_probe(ref)
     try:
-        parsed_graph = lower_plan_entries(
-            [op, *probe_ops], {INPUT_NODE_ID: []}, "depcheck"
-        )
+        parsed = compile_entries([op, *probe_ops], {INPUT_NODE_ID: []}, "depcheck")
     except ValueError as exc:
         raise DriverProtocolError(
             f"subgraph op {op_id!r} references a node not in its declared "
             f"inputs: {exc}"
         ) from exc
     graph_name = "depcheck"
-    native = parsed_graph.ops
+    native = parsed.ops
     internal_to_user: dict[str, str] = {}
     for probe_op in [op, *probe_ops]:
-        uid = probe_op.get("id")
-        otype = probe_op.get("op")
-        if isinstance(uid, str) and isinstance(otype, str):
-            internal_to_user[_internal_id(graph_name, otype, uid)] = uid
+        internal_to_user[_internal_id(graph_name, probe_op.op, probe_op.id)] = (
+            probe_op.id
+        )
 
     native_op = native.get(_internal_id(graph_name, op_type, op_id))
     if native_op is None:
@@ -718,18 +761,19 @@ def _validate_declared_inputs(
 
 
 def validate_emitted_subgraph(
-    subgraph: list[dict[str, Any]],
-    node_registry: dict[str, dict[str, Any]],
+    subgraph: Sequence[OpEntry | RouterOp],
+    node_registry: dict[str, OpEntry],
     max_nodes: int,
-    library: dict[str, dict[str, Any]] | None = None,
+    library: dict[str, LibraryEntry] | None = None,
     *,
     export: list[str] | None = None,
     results: dict[str, list[dict[str, Any]]] | None = None,
-) -> None:
-    """Structurally validate a planner-emitted subgraph.
+) -> list[OpEntry]:
+    """Structurally validate a planner-emitted subgraph, returning it rendered.
 
-    A reference to an earlier op without an available result is rejected rather
-    than recomputed. Raises :class:`DriverProtocolError`.
+    A router is dropped here: the caller expands it on the typed ops first, and
+    only its branches reach the graph. A reference to an earlier op without an
+    available result is rejected rather than recomputed.
     """
     if len(subgraph) > max_nodes:
         raise DriverProtocolError(
@@ -738,22 +782,14 @@ def validate_emitted_subgraph(
     if not subgraph:
         raise DriverProtocolError("subgraph must not be empty")
 
-    resolved = resolve_subgraph(subgraph, library)
+    resolved = _concrete(resolve_subgraph(subgraph, library))
 
     ids: set[str] = set()
     types: dict[str, str] = {}
-    available_ops: dict[str, dict[str, Any]] = {
-        op["id"]: op for op in resolved if isinstance(op.get("id"), str)
-    }
+    available_ops: dict[str, OpEntry] = {op.id: op for op in resolved}
     available_ops.update(node_registry)
-    for index, op in enumerate(resolved):
-        if not isinstance(op, dict):
-            raise DriverProtocolError(f"subgraph op at index {index} must be a mapping")
-        op_id = op.get("id")
-        if not isinstance(op_id, str) or not op_id:
-            raise DriverProtocolError(
-                f"subgraph op at index {index} requires a non-empty 'id'"
-            )
+    for op in resolved:
+        op_id = op.id
         if op_id in FIXED_ROUND_NODE_IDS:
             raise DriverProtocolError(
                 f"subgraph op id {op_id!r} is reserved for the fused round graph"
@@ -766,25 +802,15 @@ def validate_emitted_subgraph(
         if op_id in ids:
             raise DriverProtocolError(f"duplicate subgraph op id {op_id!r}")
         ids.add(op_id)
-        op_type = op.get("op")
-        if not isinstance(op_type, str) or op_type not in SUPPORTED_OPS:
+        if op.op not in SUPPORTED_OPS:
             raise DriverProtocolError(
-                f"subgraph op {op_id!r} has unsupported op type {op_type!r}; "
+                f"subgraph op {op_id!r} has unsupported op type {op.op!r}; "
                 f"supported: {sorted(SUPPORTED_OPS)}"
             )
-        types[op_id] = op_type
-        raw_inputs = op.get("inputs", [])
-        if not isinstance(raw_inputs, list) or not all(
-            isinstance(ref, str) for ref in raw_inputs
-        ):
-            raise DriverProtocolError(
-                f"subgraph op {op_id!r} inputs must be a list of node ids"
-            )
-        _validate_declared_inputs(op_id, op_type, op, raw_inputs, available_ops)
+        types[op_id] = op.op
+        _validate_declared_inputs(op, available_ops)
 
     if export is not None:
-        if not isinstance(export, list) or not all(isinstance(e, str) for e in export):
-            raise DriverProtocolError("'export' must be a list of op ids")
         for exported_id in export:
             if exported_id not in ids:
                 raise DriverProtocolError(
@@ -794,8 +820,8 @@ def validate_emitted_subgraph(
     available_results = set(results) if results is not None else None
     seen: set[str] = set()
     for op in resolved:
-        op_id = op["id"]
-        for ref in op.get("inputs", []):
+        op_id = op.id
+        for ref in op.inputs:
             if ref == INPUT_NODE_ID:
                 continue
             if ref in node_registry:
@@ -819,19 +845,17 @@ def validate_emitted_subgraph(
 
     consumed: set[str] = set()
     for op in resolved:
-        for ref in op.get("inputs", []):
-            if isinstance(ref, str):
-                consumed.add(ref)
+        consumed.update(op.inputs)
     for op in resolved:
-        op_id = op["id"]
-        if op_id in consumed:
+        if op.id in consumed:
             continue
-        if types[op_id] not in _OUTPUT_SOURCE_OPS:
+        if types[op.id] not in _OUTPUT_SOURCE_OPS:
             raise DriverProtocolError(
-                f"subgraph leaf {op_id!r} is a {types[op_id]}, which cannot be"
+                f"subgraph leaf {op.id!r} is a {types[op.id]}, which cannot be"
                 " archived; every leaf must be an LLMOp, DataRetrievalOp, LambdaOp or"
                 " JoinOp"
             )
+    return resolved
 
 
 _THINK_BLOCK_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
@@ -854,7 +878,7 @@ def system_message(
     observations: list[str],
     topology: list[str],
     threshold: float | None = None,
-    library: dict[str, dict[str, Any]] | None = None,
+    library: dict[str, LibraryEntry] | None = None,
 ) -> str:
     """Render the proposer system message: goal + prior observations + topology."""
     lines = [
@@ -899,11 +923,10 @@ def system_message(
         lines.append("")
         lines.append("REFERENCE LIBRARY (pre-configured op templates):")
         for ref, template in library.items():
-            op_type = template.get("op", "?")
-            lines.append(f"- {ref}: {op_type}")
-            for key, value in template.items():
-                if key == "op":
-                    continue
+            lines.append(f"- {ref}: {template.template.op}")
+            for key, value in template.template.model_dump(
+                exclude_unset=True, exclude={"id", "op", "inputs"}
+            ).items():
                 rendered = str(value).replace("\n", " ")
                 lines.append(f"    {key}: {rendered[:200]}")
             lines.append(
@@ -911,8 +934,7 @@ def system_message(
                 '"inputs": [<node ids>]} — key "ref", never "op"; the '
                 "template fills in the rest."
             )
-            bindings = template.get("data_spec", {}).get("param_bindings")
-            if isinstance(bindings, list) and bindings:
+            if template.param_bindings:
                 lines.append(
                     "    Its inputs wire its declared param slots in order; "
                     "the template config is otherwise immutable."
@@ -932,7 +954,7 @@ def planner_messages(
     observations: list[str],
     topology: list[str],
     threshold: float | None,
-    library: dict[str, dict[str, Any]] | None,
+    library: dict[str, LibraryEntry] | None,
     has_subgraph: bool,
     round_observation: str | None = None,
 ) -> tuple[str, str]:
@@ -1036,8 +1058,8 @@ def validate_plan_text(value: str) -> SubgraphPlan | None:
         )
     try:
         raw = _RawPlan.model_validate(plan)
-    except Exception as exc:
-        raise DriverProtocolError(f"malformed plan: {exc}") from exc
+    except ValidationError as exc:
+        raise DriverProtocolError(f"malformed plan: {describe_errors(exc)}") from exc
 
     if raw.next == STOP:
         if raw.ops:
@@ -1056,23 +1078,25 @@ def plan_to_dict(plan: SubgraphPlan | None) -> dict[str, Any]:
     """Render a validated plan back to a plain dict; ``None`` renders as STOP."""
     if plan is None:
         return {"next": STOP}
-    return {"next": SUBGRAPH, "ops": plan.ops, "export": plan.export}
+    return {
+        "next": SUBGRAPH,
+        "ops": [op.model_dump(exclude_unset=True) for op in plan.ops],
+        "export": plan.export,
+    }
 
 
-def _current_leaves(subgraph: list[dict[str, Any]]) -> list[str]:
+def _current_leaves(subgraph: Sequence[OpEntry]) -> list[str]:
     """Return the ids of current-subgraph nodes no other current node consumes."""
     consumed: set[str] = set()
     for op in subgraph:
-        for ref in op.get("inputs", []):
-            if isinstance(ref, str):
-                consumed.add(ref)
-    return [op["id"] for op in subgraph if op["id"] not in consumed]
+        consumed.update(op.inputs)
+    return [op.id for op in subgraph if op.id not in consumed]
 
 
 def build_round(
-    subgraph: list[dict[str, Any]],
+    subgraph: Sequence[PlanOp],
     *,
-    node_registry: dict[str, dict[str, Any]],
+    node_registry: dict[str, OpEntry],
     round_index: int,
     goal: str,
     observations: list[str],
@@ -1082,7 +1106,7 @@ def build_round(
     max_tokens: int,
     temperature: float,
     threshold: float | None = None,
-    library: dict[str, dict[str, Any]] | None = None,
+    library: dict[str, LibraryEntry] | None = None,
     results: dict[str, list[dict[str, Any]]] | None = None,
     export: Sequence[str] = (),
     chat_template_kwargs: dict[str, Any] | None = None,
@@ -1099,41 +1123,44 @@ def build_round(
     References to earlier-round ops are forwarded as workflow inputs from
     ``results``, so no earlier op is pulled back into this round's graph.
     """
-    subgraph = resolve_subgraph(subgraph, library)
+    expanded, cleared = expand_routers(resolve_subgraph(subgraph, library))
+    cleared = cleared | frozenset(cleared_ids)
+    resolved = _concrete(expanded)
     forwarded, inputs = forward_refs(
-        subgraph, results if results is not None else {}, node_registry, rows
+        resolved, results if results is not None else {}, node_registry, rows
     )
     workflow_inputs: dict[str, list[str]] = {INPUT_NODE_ID: []}
     workflow_inputs.update(inputs)
     graph_name = f"round_{round_index}"
-    round_graph = lower_plan_entries(
-        forwarded, workflow_inputs, graph_name, tuple(cleared_ids)
-    )
-    leaves = _current_leaves(subgraph)
+    parsed = compile_entries(forwarded, workflow_inputs, graph_name)
+    leaves = _current_leaves(resolved)
     leaf_pairs = sorted(
-        (_internal_id(graph_name, op["op"], op["id"]), op["id"])
-        for op in subgraph
-        if op["id"] in leaves
+        (_internal_id(graph_name, op.op, op.id), op.id)
+        for op in resolved
+        if op.id in leaves
     )
     leaf_ids = [internal for internal, _ in leaf_pairs]
     leaf_user_ids = [user for _, user in leaf_pairs]
     export_pairs = sorted(
-        (_internal_id(graph_name, op["op"], op["id"]), op["id"])
-        for op in subgraph
-        if op["id"] in export and op["id"] not in leaves
+        (_internal_id(graph_name, op.op, op.id), op.id)
+        for op in resolved
+        if op.id in export and op.id not in leaves
     )
     export_ids = [internal for internal, _ in export_pairs]
     export_user_ids = [user for _, user in export_pairs]
+    cleared_native_ids = [
+        _internal_id(graph_name, "LambdaOp", user_id) for user_id in sorted(cleared)
+    ]
     system, user = planner_messages(
         goal=goal,
         observations=observations,
         topology=topology,
         threshold=threshold,
         library=library,
-        has_subgraph=bool(subgraph),
+        has_subgraph=bool(resolved),
     )
     graph = fused_round_graph(
-        round_graph,
+        parsed,
         leaf_ids=leaf_ids,
         export_ids=export_ids,
         proposer_system=system,
@@ -1156,9 +1183,10 @@ def build_round(
         export_output_names=[f"export_{export_id}" for export_id in export_ids],
         export_user_ids=export_user_ids,
         forwarded_inputs=inputs,
+        cleared_native_ids=cleared_native_ids,
     )
 
 
 def _internal_id(scope: str, op_type: str, user_id: str) -> str:
-    """The graph id a round gives the op a plan names ``user_id``."""
+    """Derive the native op id the YAML parser assigns for ``(scope, op, id)``."""
     return make_id(scope, op_id_prefix(op_type), user_id)

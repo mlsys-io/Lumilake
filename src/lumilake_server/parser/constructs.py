@@ -92,6 +92,7 @@ class LambdaDoc(LambdaEntry, OpEntry):
     op: Literal["LambdaOp"]
     code: StrictStr = ""
     uses: list[StrictStr] = Field(default_factory=list)
+    sample_value: Any = None
 
     @model_validator(mode="after")
     def _uses_without_lambda(self) -> Self:
