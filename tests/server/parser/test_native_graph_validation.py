@@ -23,6 +23,21 @@ def _data(op_id: str = "rows") -> dict[str, object]:
         ),
         (
             {
+                "rows": {
+                    "id": "rows",
+                    "op": "DataOp",
+                    "inputs": [],
+                    "data": ["a"],
+                }
+            },
+            "_id: Field required",
+        ),
+        (
+            {"rows": {**_data(), "authored_id": "x"}},
+            "authored_id: Extra inputs are not permitted",
+        ),
+        (
+            {
                 "get": {
                     "_id": "get",
                     "_op": "DataRetrievalOp",
@@ -61,7 +76,15 @@ def _data(op_id: str = "rows") -> dict[str, object]:
             "cycle detected in graph ops",
         ),
     ],
-    ids=["id-mismatch", "unknown-key", "spec-not-a-mapping", "unknown-input", "cycle"],
+    ids=[
+        "id-mismatch",
+        "unknown-key",
+        "plain-spelled-id",
+        "authored-id-key",
+        "spec-not-a-mapping",
+        "unknown-input",
+        "cycle",
+    ],
 )
 def test_a_native_submission_is_refused(graph: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):

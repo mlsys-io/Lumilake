@@ -116,6 +116,7 @@ from lumilake_server.parser.entry import (
     decode_dynamic_spec,
     parse_workflow,
 )
+from lumilake_server.parser.native import native_payload
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     TERMINAL_JOB_STATUSES,
@@ -309,19 +310,7 @@ def _effective_dynamic_output_location(
 def _parsed_payload(parsed: ParsedGraph) -> dict[str, Any]:
     """A graph as a JSON-shaped payload, for its template hash."""
     return {
-        "graph": {
-            op_id: {
-                "_id": entry.id,
-                "_op": entry.op,
-                "_inputs": entry.inputs,
-                "_max_iter": entry.max_iter,
-                **entry.model_dump(
-                    exclude_none=True,
-                    exclude={"id", "op", "inputs", "max_iter"},
-                ),
-            }
-            for op_id, entry in parsed.ops.items()
-        },
+        "graph": {op_id: native_payload(entry) for op_id, entry in parsed.ops.items()},
         "inputs": parsed.inputs,
     }
 

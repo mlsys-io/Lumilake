@@ -10,9 +10,9 @@ Pass the format with the CLI `--format` option or the `Workflow-Format` HTTP hea
 
 ## Native graph JSON
 
-A native graph is a mapping of op id to op payload, each payload naming its id, type, inputs and iteration cap.
+A native graph is a mapping of op id to op payload, each payload naming `_id`, `_op`, `_inputs` and `_max_iter`, and the rest of its fields by the name the operation document gives them.
 
-An op key the op type does not name is refused at submit, and the refusal names the op and the key.
+An op key the op type does not name is refused at submit, and the refusal names the op and the key. The wiring keys are underscored: a payload that spells `id`, `op`, `inputs` or `max_iter` plainly is refused.
 
 A graph key that differs from its op's `_id` is refused at submit.
 

@@ -9,6 +9,7 @@ import pytest
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER
+from tests.support.graphs import native_payload
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
@@ -76,19 +77,7 @@ def _has_rowwise_consumer(graph: dict[str, dict[str, Any]], msg_id: str) -> bool
 
 def _graph_payload(parsed: ParsedGraph) -> dict[str, dict[str, Any]]:
     """Each native op as its serialized payload."""
-    return {
-        op_id: {
-            "_id": entry.id,
-            "_op": entry.op,
-            "_inputs": entry.inputs,
-            "_max_iter": entry.max_iter,
-            **entry.model_dump(
-                exclude_none=True,
-                exclude={"id", "op", "inputs", "max_iter"},
-            ),
-        }
-        for op_id, entry in parsed.ops.items()
-    }
+    return {op_id: native_payload(entry) for op_id, entry in parsed.ops.items()}
 
 
 def _canonicalize_op(
