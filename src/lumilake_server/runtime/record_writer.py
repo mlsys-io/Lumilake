@@ -365,10 +365,10 @@ class RecordWriter:
         served op, a pass-through to its producer. ``held`` maps every digest the
         plan kept to its entry, so a draft at one of them registers that entry
         without reading the store."""
-        held_entries = {} if held is None else held
         if not self._enabled:
             return 0
         aliases = {} if alias is None else alias
+        held_entries = {} if held is None else held
         order = runtime_graph.topological_order()
         plans = _resolve_plans(runtime_graph, order, served)
         records, items_of = _collect_node_records(
