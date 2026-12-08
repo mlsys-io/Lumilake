@@ -1207,8 +1207,8 @@ def _chain_with_model_payload(
         ),
         (
             _chain_with_model_payload({"op-type": "summarize", "is-output": True}, {}),
-            "n8n node 'Chain': notes.op-type: Input should be "
-            "'text-generation', 'image-generation' or 'image-understanding'",
+            "n8n node 'Chain': notes.op-type: Input should be 'text-generation', "
+            "'image-generation' or 'image-understanding'",
         ),
         (
             _chain_with_model_payload(

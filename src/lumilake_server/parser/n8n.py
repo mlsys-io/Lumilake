@@ -130,8 +130,8 @@ def _parse_n8n_workflow(
             missing = ", ".join(sorted(pending))
             raise ValueError(f"Unresolved n8n dependencies: {missing}")
 
-    # Outputs last, chain outputs before code outputs whatever order the nodes
-    # are declared in.
+    # Outputs last, chain outputs before code outputs whatever order the nodes are
+    # declared in.
     output_owners: dict[str, str] = {}
     for node_name, node in (
         (name, node)

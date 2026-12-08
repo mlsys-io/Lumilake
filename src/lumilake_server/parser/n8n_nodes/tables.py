@@ -35,8 +35,8 @@ def make_ops(
         case N8nS3Node():
             return retrieval.make_s3(node, ctx, node_name)
         case N8nModelNode() | N8nUnknownNode():
-            # Neither reaches the walk: a model node is a connection target and
-            # an unknown node type is refused before dispatch.
+            # Neither reaches the walk: a model node is a connection target and an
+            # unknown node type is refused before dispatch.
             raise ValueError(f"Unsupported n8n node types: ['{node.type}']")
 
 

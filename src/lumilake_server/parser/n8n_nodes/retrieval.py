@@ -285,11 +285,8 @@ def make_postgres(
     filters, extra_inputs = _parse_postgres_filters(params.where, ctx.op_ids, node_name)
 
     columns = params.options.output_columns if params.options is not None else None
-    locked_columns = list(columns) if columns else []
     filter_columns = [str(f[0]) for f in (filters[0] if filters else []) if f]
-    for col in filter_columns:
-        if col not in locked_columns:
-            locked_columns.append(col)
+    locked_columns = [*dict.fromkeys(*(columns or []), *filter_columns)]
     sql_template, sql_params = _build_sql_template_and_params(
         table=full_table,
         filters=filters[0] if filters else [],
