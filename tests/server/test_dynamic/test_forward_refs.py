@@ -16,6 +16,7 @@ from lumilake_server.dynamic.driver import (
     compute_observation,
     forward_refs,
     validate_emitted_subgraph,
+    validate_plan_text,
     walk_archived_items,
 )
 from lumilake_server.ops.entries import op_id_prefix
@@ -316,6 +317,54 @@ def test_admit_subgraph_forwards_export_to_validation():
         SubgraphPlan(ops=[op], export=["q1"]), {}, 4, None, {}
     )
     assert [r.id for r in resolved] == ["q1"]
+
+
+def test_a_plan_router_reaches_the_rounds_cleared_ids():
+    # A planner may emit a router: it is expanded on the typed plan ops, so
+    # every non-error branch id reaches the round's cleared marker set.
+    plan = {
+        "next": "subgraph",
+        "ops": [
+            {"id": "src", "op": "DataOp", "data": ["x"]},
+            {
+                "id": "route",
+                "op": "RouterOp",
+                "inputs": ["src"],
+                "path": "kind",
+                "default_branch": "ok",
+                "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+            },
+            {
+                "id": "tail",
+                "op": "LambdaOp",
+                "inputs": ["route.ok"],
+                "fn_name": "tail",
+                "code": "def tail(c):\n    return c[0]\n",
+            },
+        ],
+    }
+    admitted = validate_plan_text(json.dumps(plan))
+    assert admitted is not None
+    subgraph, cleared = _admit_subgraph(admitted, {}, 8, None, {})
+    assert cleared == frozenset({"route.ok", "route.no"})
+    round_build = build_round(
+        subgraph,
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        include_proposer=False,
+        cleared_ids=cleared,
+    )
+    assert sorted(round_build.cleared_native_ids) == [
+        make_id("round_1", "lambda", "route.no"),
+        make_id("round_1", "lambda", "route.ok"),
+    ]
 
 
 def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
