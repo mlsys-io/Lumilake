@@ -63,7 +63,18 @@ class PromptSpec(BaseModel):
     format_kwargs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
 
 
-class ChatDoc(LLMChatSpec, OpEntry):
+class _NamedModel:
+    """Refuses a config mapping that does not name a model, before its dataclass."""
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _config_named(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or not value.get("model"):
+            raise ValueError("requires 'config' with a 'model' field")
+        return value
+
+
+class ChatDoc(LLMChatSpec, _NamedModel, OpEntry):
     """A text chat: its inline or referenced messages, or a prompt template."""
 
     model_config = _OPEN_YAML
@@ -73,15 +84,8 @@ class ChatDoc(LLMChatSpec, OpEntry):
     messages_ref: StrictStr | None = None
     prompt: PromptSpec | None = None
 
-    @model_validator(mode="after")
-    def _config_named(self) -> Self:
-        """The config names its model, so a refusal is the op's own."""
-        if not self.config.model:
-            raise ValueError("requires 'config' with a 'model' field")
-        return self
 
-
-class VisionDoc(LLMVisionSpec, OpEntry):
+class VisionDoc(LLMVisionSpec, _NamedModel, OpEntry):
     """A vision chat: its messages, or a prompt template, beside its image source."""
 
     model_config = _OPEN_YAML
@@ -90,12 +94,6 @@ class VisionDoc(LLMVisionSpec, OpEntry):
     messages: list[MessagePayload] | None = None
     messages_ref: StrictStr | None = None
     prompt: PromptSpec | None = None
-
-    @model_validator(mode="after")
-    def _config_named(self) -> Self:
-        if not self.config.model:
-            raise ValueError("requires 'config' with a 'model' field")
-        return self
 
 
 class LambdaDoc(LambdaEntry, OpEntry):
@@ -126,19 +124,13 @@ class LambdaDoc(LambdaEntry, OpEntry):
         return self
 
 
-class EmbeddingDoc(EmbeddingOpEntry):
+class EmbeddingDoc(EmbeddingOpEntry, _NamedModel):
     """An embedding of the ``input`` reference's text."""
 
     model_config = _OPEN_YAML
 
     input: StrictStr
     content: StrictStr = ""
-
-    @model_validator(mode="after")
-    def _config_named(self) -> Self:
-        if not self.config.model:
-            raise ValueError("requires 'config' with a 'model' field")
-        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -156,18 +148,12 @@ class ImageGenDoc(ImageGenOpEntry):
     content: StrictStr
 
 
-class CompletionDoc(CompletionOpEntry):
+class CompletionDoc(CompletionOpEntry, _NamedModel):
     """A raw-prompt completion of the ``prompt`` reference's value."""
 
     model_config = _OPEN_YAML
 
     prompt: StrictStr
-
-    @model_validator(mode="after")
-    def _config_named(self) -> Self:
-        if not self.config.model:
-            raise ValueError("requires 'config' with a 'model' field")
-        return self
 
 
 class ClassificationDoc(ClassificationSpec, OpEntry):

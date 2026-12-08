@@ -482,6 +482,29 @@ def test_llm_vision_config_still_requires_model_even_with_api_set() -> None:
         parse_yaml_payload(yaml_text)
 
 
+def test_a_non_model_config_error_keeps_its_own_message() -> None:
+    # A missing model reads the op's wording; other config refusals do not.
+    yaml_text = textwrap.dedent("""
+        name: bad_beams
+        ops:
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "hello"
+            config:
+              model: dummy-model
+              num_beams: 0
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError, match=r"LLMChatOp 'c': config: num_beams must be at least 1"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
 def test_llm_config_rejects_unknown_field() -> None:
     """Unknown top-level keys still fail — extra_sampling_params is the
     escape hatch for vendor-specific samplers."""
