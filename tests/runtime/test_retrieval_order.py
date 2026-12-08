@@ -129,6 +129,20 @@ def test_a_library_template_takes_every_document_op_kind(template: dict) -> None
     assert entry.inputs == ["Rows"]
 
 
+def test_a_library_chat_template_takes_the_document_syntax() -> None:
+    entries = read_library(
+        {
+            "ask": {
+                "op": "LLMChatOp",
+                "messages": [{"role": "user", "content": "Rows"}],
+                "config": {"model": "m"},
+            }
+        }
+    )
+    entry = entries["ask"].render("ask", "ask_r1", ["Rows"])
+    assert entry.op == "LLMChatOp"
+
+
 def test_rows_one_checks_its_bound() -> None:
     with pytest.raises(ValueError, match="rows: Input should be 'one' or 'table'"):
         _graph("SELECT a FROM t", "      rows: all\n")

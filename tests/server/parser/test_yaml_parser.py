@@ -504,6 +504,23 @@ def test_llm_config_rejects_unknown_field() -> None:
         parse_yaml_payload(yaml_text)
 
 
+def test_an_unknown_key_on_a_non_lambda_entry_is_refused() -> None:
+    # Main ignored it; a key no op type names is refused, naming op and field.
+    yaml_text = textwrap.dedent("""
+        name: unknown_key
+        ops:
+          - id: d
+            op: DataOp
+            data: ["x"]
+            bogus: 1
+        outputs:
+          - name: out
+            ref: d
+        """)
+    with pytest.raises(ValueError, match=r"DataOp 'd': bogus: Extra inputs"):
+        parse_yaml_payload(yaml_text)
+
+
 def test_api_chat_api_template_names_a_model_on_every_llm_op() -> None:
     """The committed hybrid-api-chat-chain.yaml example must parse under the parity
     contract: every LLMChatOp - API-backed or local - names a ``config.model``,

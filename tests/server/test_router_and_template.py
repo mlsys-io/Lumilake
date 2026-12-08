@@ -274,6 +274,27 @@ def test_template_renders_the_round_suffix_and_the_stop_export() -> None:
     assert (op.id, op.code) == ("Live_r0", "# 0\ndef echo(c):\n")
 
 
+def test_a_template_round_may_hold_a_router_with_a_rendered_id() -> None:
+    # The body is kept as authored, so `{{round}}` is still in the router's id
+    # when the spec is read; rendering it first makes the round valid.
+    state = _state("Live_r{{round}}", ["Symbols"])
+    router = {
+        "id": "route_r{{round}}",
+        "op": "RouterOp",
+        "inputs": ["Live_r{{round}}"],
+        "path": "kind",
+        "default_branch": "ok",
+        "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+    }
+    spec = _spec([state, router], [_state("Live_r{{round}}", ["Live_r{{prev}}"])])
+    template = spec.driver.template
+    assert template is not None
+    plan = plan_for_round(template, 1)
+    assert [op.id for op in plan.ops] == ["Live_r0", "route_r0"]
+    assert plan_for_round(template, 2).ops[0].inputs == ["Live_r0"]
+    validate_template(template, None, max_nodes_per_round=8)
+
+
 def test_template_and_api_are_mutually_exclusive() -> None:
     body = _spec([_state("Live_r{{round}}", ["Symbols"])], []).model_dump()
     body["driver"]["api"] = {"url": "http://planner.test"}
