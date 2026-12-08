@@ -15,7 +15,9 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
+from lumilake_server.dynamic import driver
 from lumilake_server.dynamic.driver import DriverProtocolError
+from lumilake_server.dynamic.library import read_library
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
     archived_element_count,
@@ -292,6 +294,28 @@ def test_a_template_round_may_hold_a_router_with_a_rendered_id() -> None:
     assert [op.id for op in plan.ops] == ["Live_r0", "route_r0"]
     assert plan_for_round(template, 2).ops[0].inputs == ["Live_r0"]
     validate_template(template, None, max_nodes_per_round=8)
+
+
+def test_the_planner_library_block_prints_values_and_the_binding_hint() -> None:
+    library = read_library(
+        {
+            "T": {
+                "op": "DataRetrievalOp",
+                "data_spec": {
+                    "type": "lumid",
+                    "mode": "sql",
+                    "rows": "one",
+                    "template": "select 1",
+                    "param_bindings": [{"label": "a", "input": 0}],
+                },
+            }
+        }
+    )
+    prompt = driver.system_message(
+        goal="g", observations=[], topology=[], threshold=None, library=library
+    )
+    assert "'type': 'lumid', 'mode': 'sql', 'rows': 'one'" in prompt
+    assert "Its inputs wire its declared param slots in order" in prompt
 
 
 def test_template_and_api_are_mutually_exclusive() -> None:

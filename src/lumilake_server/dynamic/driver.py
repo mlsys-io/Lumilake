@@ -35,7 +35,7 @@ from lumilake_server.dynamic.blocks import (
     PROPOSER_NODE_ID,
     fused_round_graph,
 )
-from lumilake_server.dynamic.library import LibraryEntry, read_library
+from lumilake_server.dynamic.library import LibraryEntry, RetrievalDoc, read_library
 from lumilake_server.ops.data_ops import DataRetrievalOp
 from lumilake_server.ops.entries import (
     SUPPORTED_OPS,
@@ -795,7 +795,7 @@ def system_message(
         for ref, template in library.items():
             lines.append(f"- {ref}: {template.template.op}")
             for key, value in template.template.model_dump(
-                exclude_unset=True, exclude={"id", "op", "inputs"}
+                mode="json", exclude_unset=True, exclude={"id", "op", "inputs"}
             ).items():
                 rendered = str(value).replace("\n", " ")
                 lines.append(f"    {key}: {rendered[:200]}")
@@ -804,8 +804,10 @@ def system_message(
                 '"inputs": [<node ids>]} — key "ref", never "op"; the '
                 "template fills in the rest."
             )
-            bindings = getattr(template.template, "param_bindings", None)
-            if bindings:
+            if (
+                isinstance(template.template, RetrievalDoc)
+                and template.template.data_spec.param_bindings
+            ):
                 lines.append(
                     "    Its inputs wire its declared param slots in order; "
                     "the template config is otherwise immutable."
