@@ -39,16 +39,16 @@ from lumilake_server.ops.entries import (
 from lumilake_server.ops.llm_ops import RowwiseMessages
 from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.constructs import (
+    ChatDoc,
+    ClassificationDoc,
+    CompletionDoc,
     DocumentOp,
+    EmbeddingDoc,
+    FormatDoc,
+    HttpFetchDoc,
+    ImageGenDoc,
     LambdaDoc,
-    YamlChatOp,
-    YamlClassificationOp,
-    YamlCompletionOp,
-    YamlEmbeddingOp,
-    YamlFormatOp,
-    YamlHttpFetchOp,
-    YamlImageGenOp,
-    YamlVisionOp,
+    VisionDoc,
 )
 from lumilake_server.parser.repeat import _Scoped, unroll_repeats
 from lumilake_server.parser.routers import expand_routers
@@ -175,11 +175,11 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
         return entry.model_copy(
             update={"id": internal, "inputs": input_ids, "messages": messages}
         )
-    if isinstance(entry, YamlChatOp):
+    if isinstance(entry, ChatDoc):
         return _chat(entry, refs, lowering)
-    if isinstance(entry, YamlVisionOp):
+    if isinstance(entry, VisionDoc):
         return _vision(entry, refs, lowering)
-    if isinstance(entry, YamlCompletionOp):
+    if isinstance(entry, CompletionDoc):
         return CompletionOpEntry(
             id=internal,
             op="LLMCompletionOp",
@@ -188,7 +188,7 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
             config=entry.config,
             cacheable=entry.cacheable,
         )
-    if isinstance(entry, YamlImageGenOp):
+    if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
         return ImageGenOpEntry(
             id=internal,
@@ -198,7 +198,7 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
             config=entry.config,
             cacheable=entry.cacheable,
         )
-    if isinstance(entry, YamlEmbeddingOp):
+    if isinstance(entry, EmbeddingDoc):
         if entry.input not in refs:
             raise ValueError(
                 f"EmbeddingOp '{entry.id}' input references unknown id"
@@ -213,7 +213,7 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
             config=entry.config,
             cacheable=entry.cacheable,
         )
-    if isinstance(entry, YamlClassificationOp):
+    if isinstance(entry, ClassificationDoc):
         if entry.query not in refs:
             raise ValueError(
                 f"ClassificationOp '{entry.id}' requires a 'query' reference"
@@ -232,7 +232,7 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
             candidates=candidates,
             config=entry.config,
         )
-    if isinstance(entry, YamlHttpFetchOp):
+    if isinstance(entry, HttpFetchDoc):
         if entry.query not in refs:
             raise ValueError(
                 f"HttpFetchOp '{entry.id}' requires a 'query' reference to an op"
@@ -250,7 +250,7 @@ def _lower(entry: DocumentOp, refs: _Scoped, lowering: _Lowering) -> OpEntry:
             body=entry.body,
             config=entry.config,
         )
-    if isinstance(entry, YamlFormatOp):
+    if isinstance(entry, FormatDoc):
         return FormatOpEntry(
             id=internal,
             op="FormatOp",
@@ -347,7 +347,7 @@ def _content_producer(
     return fmt_id
 
 
-def _chat(entry: YamlChatOp, refs: _Scoped, lowering: _Lowering) -> ChatOpEntry:
+def _chat(entry: ChatDoc, refs: _Scoped, lowering: _Lowering) -> ChatOpEntry:
     """A text chat entry, its message producer and column refs bound."""
     messages = _messages(entry, refs, lowering, "LLMChatOp")
     aggregate = _bind_table(entry.aggregate_table, refs)
@@ -379,7 +379,7 @@ def _chat(entry: YamlChatOp, refs: _Scoped, lowering: _Lowering) -> ChatOpEntry:
     )
 
 
-def _vision(entry: YamlVisionOp, refs: _Scoped, lowering: _Lowering) -> VisionOpEntry:
+def _vision(entry: VisionDoc, refs: _Scoped, lowering: _Lowering) -> VisionOpEntry:
     """A vision chat entry, its message producer and image source bound."""
     messages = _messages(entry, refs, lowering, "LLMVisionOp")
     if entry.image_source not in refs:
@@ -416,7 +416,7 @@ def _bind_table(table: ColumnTable | None, refs: _Scoped) -> ColumnTable | None:
     return resolved
 
 
-def _bind_rowwise_messages(entry: YamlChatOp, refs: _Scoped) -> RowwiseMessages | None:
+def _bind_rowwise_messages(entry: ChatDoc, refs: _Scoped) -> RowwiseMessages | None:
     """The messages column, its node bound, refused when it reads an unlisted op."""
     column = entry.rowwise_messages
     if column is None:
@@ -464,7 +464,7 @@ def _bind_seed(
 
 
 def _system_messages(
-    entry: YamlChatOp | YamlVisionOp, messages: list[MessagePayload]
+    entry: ChatDoc | VisionDoc, messages: list[MessagePayload]
 ) -> list[str] | None:
     """The system messages: the field written, else the inline system contents."""
     if entry.system_messages is not None:
@@ -476,10 +476,10 @@ def _system_messages(
 
 
 def _messages(
-    entry: YamlChatOp | YamlVisionOp, refs: _Scoped, lowering: _Lowering, op_kind: str
+    entry: ChatDoc | VisionDoc, refs: _Scoped, lowering: _Lowering, op_kind: str
 ) -> str:
     """The MessageOp internal id a chat reads, queued for inline messages."""
-    rowwise_messages = entry.rowwise_messages if isinstance(entry, YamlChatOp) else None
+    rowwise_messages = entry.rowwise_messages if isinstance(entry, ChatDoc) else None
     if rowwise_messages is not None and entry.messages_ref is None:
         if entry.messages is None:
             return _queue_empty_message(entry.id, lowering)
@@ -518,7 +518,7 @@ def _queue_empty_message(entry_id: str, lowering: _Lowering) -> str:
 
 
 def _queue_message(
-    entry: YamlChatOp | YamlVisionOp,
+    entry: ChatDoc | VisionDoc,
     prepared: list[MessagePayload],
     formats: list[FormatOpEntry],
     refs: _Scoped,
@@ -560,7 +560,7 @@ def _queue_message(
 
 
 def _inline_messages(
-    entry: YamlChatOp | YamlVisionOp, refs: _Scoped, lowering: _Lowering
+    entry: ChatDoc | VisionDoc, refs: _Scoped, lowering: _Lowering
 ) -> tuple[list[MessagePayload], list[FormatOpEntry]]:
     """The inline messages prepared, and the FormatOps a prompt or bare ref adds."""
     messages = list(entry.messages or [])

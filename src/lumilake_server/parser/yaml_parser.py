@@ -83,15 +83,14 @@ Users with an existing n8n workflow should submit it as
 YAML equivalent of the n8n wire format exists in this parser.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection
 from typing import Any
 
 import yaml
 
 from lumilake_server.parser.common import ParsedGraph
-from lumilake_server.parser.constructs import DocumentOp
 from lumilake_server.parser.lowering import lower_workflow
-from lumilake_server.parser.yaml_workflow import YamlOutput, read_workflow
+from lumilake_server.parser.yaml_workflow import read_workflow
 
 
 def parse_yaml_payload(
@@ -120,16 +119,6 @@ def parse_yaml_payload(
         cleared_ids,
     )
     return {workflow.graph_name: graph}
-
-
-def compile_entries(
-    ops: Sequence[DocumentOp],
-    inputs: dict[str, list[str]],
-    name: str,
-    outputs: Sequence[YamlOutput] = (),
-) -> ParsedGraph:
-    """A round's typed document ops as one graph, its routers and repeats rewritten."""
-    return lower_workflow(ops, inputs, outputs, name)
 
 
 class YamlParseError(ValueError):

@@ -62,7 +62,7 @@ class PromptSpec(BaseModel):
     format_kwargs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
 
 
-class YamlChatOp(LLMChatSpec, OpEntry):
+class ChatDoc(LLMChatSpec, OpEntry):
     """A text chat: its inline or referenced messages, or a prompt template."""
 
     model_config = _OPEN_YAML
@@ -73,7 +73,7 @@ class YamlChatOp(LLMChatSpec, OpEntry):
     prompt: PromptSpec | None = None
 
 
-class YamlVisionOp(LLMVisionSpec, OpEntry):
+class VisionDoc(LLMVisionSpec, OpEntry):
     """A vision chat: its messages, or a prompt template, beside its image source."""
 
     model_config = _OPEN_YAML
@@ -113,7 +113,7 @@ class LambdaDoc(LambdaEntry, OpEntry):
         return self
 
 
-class YamlEmbeddingOp(EmbeddingOpEntry):
+class EmbeddingDoc(EmbeddingOpEntry):
     """An embedding of the ``input`` reference's text."""
 
     model_config = _OPEN_YAML
@@ -129,7 +129,7 @@ class YamlEmbeddingOp(EmbeddingOpEntry):
         return value
 
 
-class YamlImageGenOp(ImageGenOpEntry):
+class ImageGenDoc(ImageGenOpEntry):
     """An image generation from the ``content`` reference's value."""
 
     model_config = _OPEN_YAML
@@ -137,7 +137,7 @@ class YamlImageGenOp(ImageGenOpEntry):
     content: StrictStr
 
 
-class YamlCompletionOp(CompletionOpEntry):
+class CompletionDoc(CompletionOpEntry):
     """A raw-prompt completion of the ``prompt`` reference's value."""
 
     model_config = _OPEN_YAML
@@ -145,7 +145,7 @@ class YamlCompletionOp(CompletionOpEntry):
     prompt: StrictStr
 
 
-class YamlClassificationOp(ClassificationOpEntry):
+class ClassificationDoc(ClassificationOpEntry):
     """A classification of the ``query`` and ``candidates`` references."""
 
     model_config = _OPEN_YAML
@@ -154,7 +154,7 @@ class YamlClassificationOp(ClassificationOpEntry):
     candidates: StrictStr
 
 
-class YamlHttpFetchOp(HttpFetchOpEntry):
+class HttpFetchDoc(HttpFetchOpEntry):
     """A per-row fetch of the ``query`` reference's value."""
 
     model_config = _OPEN_YAML
@@ -162,7 +162,7 @@ class YamlHttpFetchOp(HttpFetchOpEntry):
     query: StrictStr
 
 
-class YamlFormatOp(FormatOpEntry):
+class FormatDoc(FormatOpEntry):
     """A ``str.format`` template over the references it names."""
 
     model_config = _OPEN_YAML
@@ -235,14 +235,14 @@ type DocumentOpKind = (
     DataOpEntry
     | RetrievalOpEntry
     | MessageOpEntry
-    | YamlChatOp
-    | YamlCompletionOp
-    | YamlVisionOp
-    | YamlImageGenOp
-    | YamlEmbeddingOp
-    | YamlClassificationOp
-    | YamlHttpFetchOp
-    | YamlFormatOp
+    | ChatDoc
+    | CompletionDoc
+    | VisionDoc
+    | ImageGenDoc
+    | EmbeddingDoc
+    | ClassificationDoc
+    | HttpFetchDoc
+    | FormatDoc
     | LambdaDoc
     | JoinOpEntry
     | ParseOpEntry

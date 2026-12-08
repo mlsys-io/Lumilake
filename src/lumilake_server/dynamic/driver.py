@@ -8,7 +8,7 @@ with it, the server computes the observation and calls the external planner.
 import ast
 import json
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -27,10 +27,6 @@ from lumilake_server import ops as ops_pkg
 from lumilake_server import paths
 from lumilake_server.common import retrieval_items_path
 from lumilake_server.data_specs import (
-    Column,
-    ColumnTable,
-    NodeColumn,
-    NodeRead,
     PythonMode,
 )
 from lumilake_server.dynamic.blocks import (
@@ -44,7 +40,6 @@ from lumilake_server.ops.data_ops import DataRetrievalOp
 from lumilake_server.ops.entries import (
     SUPPORTED_OPS,
     DataOpEntry,
-    FormatOpEntry,
     LambdaOpEntry,
     OpEntry,
     RetrievalOpEntry,
@@ -55,17 +50,15 @@ from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.spec_validation import describe_errors
 from lumilake_server.ops.util_ops import LambdaOp
 from lumilake_server.parser.common import ParsedGraph, make_id
+from lumilake_server.parser.compile import compile_entries
 from lumilake_server.parser.constructs import (
     DocumentOp,
     DocumentOpKind,
-    PromptSpec,
     RepeatOp,
     RouterOp,
-    YamlChatOp,
-    YamlVisionOp,
 )
+from lumilake_server.parser.forwarding import forward_document_op
 from lumilake_server.parser.routers import expand_routers
-from lumilake_server.parser.yaml_parser import compile_entries
 from lumilake_server.runtime.runtime_manager import (
     _coerce_output_value,
     _walk_output_path,
@@ -552,118 +545,10 @@ def forward_refs(
         return input_id, ""
 
     for op in subgraph:
-        rewritten = _forward_op(op, bind_implicit, bind_explicit, results, configs)
+        rewritten = forward_document_op(op, bind_implicit, bind_explicit, results)
         ops.append(rewritten)
     ops.extend(materializers)
     return ops, inputs
-
-
-def _forward_op(
-    op: DocumentOp,
-    bind_implicit: Callable[..., str | None],
-    bind_explicit: Callable[[str, str, str], tuple[str, str]],
-    results: dict[str, list[dict[str, Any]]],
-    configs: dict[str, OpEntry],
-) -> DocumentOp:
-    """Rewrite one op's inputs, references and image source on a copy through
-    the binders, reading its typed fields."""
-    consumer = op.id
-    update: dict[str, Any] = {
-        "inputs": [bind_implicit(ref, consumer) or ref for ref in op.inputs]
-    }
-    if isinstance(op, YamlChatOp):
-        if op.prompt is not None:
-            update["prompt"] = _bind_prompt(op.prompt, consumer, bind_implicit)
-        update["aggregate_table"] = _bind_table(
-            op.aggregate_table, consumer, bind_explicit, results
-        )
-        update["rowwise_columns"] = _bind_table(
-            op.rowwise_columns, consumer, bind_explicit, results
-        )
-        if op.rowwise_seed is not None:
-            update["rowwise_seed"] = _bind_read(
-                op.rowwise_seed, consumer, bind_explicit, results
-            )
-    elif isinstance(op, YamlVisionOp):
-        if op.prompt is not None:
-            update["prompt"] = _bind_prompt(op.prompt, consumer, bind_implicit)
-        update["rowwise_columns"] = _bind_table(
-            op.rowwise_columns, consumer, bind_explicit, results
-        )
-        bind_implicit(op.image_source, consumer, image_source=True)
-    elif isinstance(op, FormatOpEntry):
-        update["format_kwargs"] = {
-            key: bind_implicit(ref, consumer) or ref
-            for key, ref in op.format_kwargs.items()
-        }
-    elif isinstance(op, RetrievalOpEntry):
-        params = [
-            _bind_column(param, consumer, bind_explicit, results)
-            for param in op.data_spec.params
-        ]
-        update["data_spec"] = op.data_spec.model_copy(update={"params": params})
-    return op.model_copy(update=update)
-
-
-def _bind_prompt(
-    prompt: PromptSpec, consumer: str, bind_implicit: Callable[..., str | None]
-) -> PromptSpec:
-    """A prompt template whose format kwargs are forwarded."""
-    return prompt.model_copy(
-        update={
-            "format_kwargs": {
-                key: bind_implicit(ref, consumer) or ref
-                for key, ref in prompt.format_kwargs.items()
-            }
-        }
-    )
-
-
-def _bind_table(
-    table: ColumnTable | None,
-    consumer: str,
-    bind_explicit: Callable[[str, str, str], tuple[str, str]],
-    results: dict[str, list[dict[str, Any]]],
-) -> ColumnTable | None:
-    if table is None:
-        return None
-    return [
-        (
-            _bind_column(column, consumer, bind_explicit, results)
-            if isinstance(column, NodeColumn)
-            else column
-        )
-        for column in table
-    ]
-
-
-def _bind_column[ColT: Column](
-    column: ColT,
-    consumer: str,
-    bind_explicit: Callable[[str, str, str], tuple[str, str]],
-    results: dict[str, list[dict[str, Any]]],
-) -> ColT:
-    """Forward one column read, when its node is an earlier result and it names
-    a path."""
-    if not column.path or column.node is None or column.node not in results:
-        return column
-    node, path = bind_explicit(column.node, column.path, consumer)
-    return column.model_copy(update={"node": node, "path": path})
-
-
-def _bind_read[ReadT: NodeRead](
-    read: ReadT,
-    consumer: str,
-    bind_explicit: Callable[[str, str, str], tuple[str, str]],
-    results: dict[str, list[dict[str, Any]]],
-) -> ReadT:
-    """Forward one ``(node, path)`` read, when its node is an earlier result and
-    it names a path; a read with no path takes the whole output, which the
-    producer's own input literal carries."""
-    if not read.path or read.node not in results:
-        return read
-    node, path = bind_explicit(read.node, read.path, consumer)
-    return read.model_copy(update={"node": node, "path": path})
 
 
 def _validate_declared_inputs(
