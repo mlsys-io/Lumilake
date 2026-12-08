@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from lumilake_server.ops.entries import OpEntry
+
 
 @dataclass
 class ParsedGraphSpec:
@@ -22,6 +24,29 @@ class ParsedGraphSpec:
 
     graph: dict[str, dict[str, Any]]
     inputs: dict[str, list[str]]
+
+
+class ParsedGraph:
+    """One graph a parser produced: its typed ops by internal id, and its inputs."""
+
+    def __init__(self, ops: dict[str, OpEntry], inputs: dict[str, list[str]]) -> None:
+        self.ops = ops
+        self.inputs = inputs
+
+
+def read_parsed_specs(
+    specs: dict[str, dict[str, Any]],
+) -> dict[str, ParsedGraph]:
+    """Each parser graph as typed entries, read once at the parser exit."""
+    from .native import read_native_graph
+
+    return {
+        name: read_native_graph(
+            {"graph": spec["graph"], "inputs": spec["inputs"]},
+            check_row_order=False,
+        )
+        for name, spec in specs.items()
+    }
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:

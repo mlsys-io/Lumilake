@@ -13,7 +13,6 @@ from lumilake_server.ops import (
     LLMChatOp,
     MessageOp,
     OutputOp,
-    RowwiseMessages,
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -664,7 +663,8 @@ def test_messages_column_parses_into_a_list_fed_chat_op() -> None:
     (turn,) = graph.iter_ops(LLMChatOp)
     (prompts,) = graph.iter_ops(LambdaOp)
     assert turn.rowwise_messages_op is prompts
-    assert turn.spec.rowwise_messages == RowwiseMessages(path="items.output")
+    assert turn.spec.rowwise_messages is not None
+    assert turn.spec.rowwise_messages.path == "items.output"
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,7 @@ class RowwiseMessages(BaseModel):
 
     # A serialized payload names the producer node beside the path; the op resolves that
     # node from its inputs, so the key is ignored.
+    node: str | None = None
     path: str | None = None
 
     @field_validator("path")
