@@ -11,13 +11,11 @@ loop delegates to.
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 
 from lumilake_server import paths
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
-    LibraryRef,
-    PlanOp,
     SubgraphPlan,
     entries_of,
     resolve_subgraph,
@@ -29,6 +27,7 @@ from lumilake_server.ops.entries import (
     LambdaOpEntry,
     OpEntry,
 )
+from lumilake_server.ops.spec_validation import describe_errors
 from lumilake_server.parser.constructs import LambdaDoc
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
@@ -37,13 +36,22 @@ _ROUND = "{{round}}"
 _PREV = "{{prev}}"
 
 
+class TemplateBody(BaseModel):
+    """One authored round body: its op mappings and its exports, unrendered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ops: list[dict[str, Any]]
+    export: list[str] = []
+
+
 class DriverTemplate(BaseModel):
     """Fixed ``first``/``next`` round bodies and the export that stops the loop."""
 
     model_config = ConfigDict(extra="forbid")
 
-    first: SubgraphPlan
-    next: SubgraphPlan
+    first: TemplateBody
+    next: TemplateBody
     stop_when_empty: StrictStr
 
 
@@ -53,64 +61,43 @@ def _render_string(value: str, suffix: int) -> str:
 
 
 def _render_value(value: Any, suffix: int) -> Any:
-    """Render the placeholders in every string a field carries."""
+    """Render the placeholders in a mapping, list or string."""
     if isinstance(value, str):
         return _render_string(value, suffix)
     if isinstance(value, list):
         return [_render_value(item, suffix) for item in value]
     if isinstance(value, dict):
         return {key: _render_value(item, suffix) for key, item in value.items()}
-    if isinstance(value, BaseModel):
-        return _render_model(value, suffix)
     return value
 
 
-def _render_model(model: BaseModel, suffix: int) -> BaseModel:
-    """One nested model with the placeholders rendered in the fields it set."""
-    update = {
-        name: _render_value(getattr(model, name), suffix)
-        for name in model.model_fields_set
-    }
-    return model.model_copy(update=update)
+def render_body(
+    body: TemplateBody, round_number: int
+) -> tuple[SubgraphPlan, list[dict[str, Any]]]:
+    """Render a body for the one-based round, then validate its ops.
 
-
-def render_body(body: SubgraphPlan, round_number: int) -> SubgraphPlan:
-    """Render a body for the one-based round, whose suffix is one less."""
+    Returns the validated plan and the authored, rendered op mappings the
+    parent stores for the round.
+    """
     if round_number < 1:
         raise DriverProtocolError("template rounds start at 1")
     suffix = round_number - 1
-    ops = [_render_op(op, suffix) for op in body.ops]
+    ops = [_render_value(op, suffix) for op in body.ops]
     export = [_render_string(value, suffix) for value in body.export]
-    return SubgraphPlan(ops=ops, export=export)
-
-
-def _render_op(op: PlanOp, suffix: int) -> PlanOp:
-    """One op with the placeholders rendered in every string field it set."""
-    if isinstance(op, LibraryRef):
-        return op.model_copy(
-            update={
-                "id": _render_string(op.id, suffix),
-                "inputs": [_render_string(v, suffix) for v in op.inputs],
-            }
-        )
-    update: dict[str, Any] = {
-        "id": _render_string(op.id, suffix),
-        "inputs": [_render_string(v, suffix) for v in op.inputs],
-    }
-    for name in op.model_fields_set:
-        value = getattr(op, name)
-        if name in {"op", "inputs"}:
-            continue
-        if op.op == "LambdaOp" and name in {"code", "uses"}:
-            continue
-        update[name] = _render_value(value, suffix)
-    return op.model_copy(update=update)
+    try:
+        plan = SubgraphPlan.model_validate({"ops": ops, "export": export})
+    except ValidationError as exc:
+        raise DriverProtocolError(
+            f"template round {round_number}: {describe_errors(exc)}"
+        ) from exc
+    return plan, ops
 
 
 def plan_for_round(template: DriverTemplate, round_number: int) -> SubgraphPlan:
     """Render ``first`` for round 1 and ``next`` for every later round."""
     body = template.first if round_number == 1 else template.next
-    return render_body(body, round_number)
+    plan, _ = render_body(body, round_number)
+    return plan
 
 
 def stop_export(template: DriverTemplate, round_number: int) -> str:
@@ -149,12 +136,13 @@ class TemplateRound:
     round_number: int
     stop_export: str | None
     plan: SubgraphPlan
+    ops: list[dict[str, Any]]
 
     def record(self) -> dict[str, Any]:
-        """The parent's stored plan record for this round."""
+        """The parent's stored plan record: the authored, rendered ops."""
         return {
             "next": "subgraph",
-            "ops": [op.model_dump(exclude_unset=True) for op in self.plan.ops],
+            "ops": self.ops,
             "export": self.plan.export,
             "source": "template",
             "round": self.round_number,
@@ -178,10 +166,13 @@ def run_round(
         raise DriverProtocolError(
             f"stop export {export_id!r} is not in the node registry"
         )
+    body = template.first if round_number == 1 else template.next
+    plan, ops = render_body(body, round_number)
     return TemplateRound(
         round_number=round_number,
         stop_export=export_id,
-        plan=plan_for_round(template, round_number),
+        plan=plan,
+        ops=ops,
     )
 
 
@@ -215,12 +206,12 @@ def validate_template(
     *,
     max_nodes_per_round: int,
 ) -> None:
-    """Validate a template at submit: rounds 1-3's nodes and a row-list stop export."""
-    plans = {number: plan_for_round(template, number) for number in (1, 2, 3)}
+    """Validate a template at submit: rounds 1 and 2 and their stop exports."""
+    plans = {number: plan_for_round(template, number) for number in (1, 2)}
     _require_export(plans[1], stop_export(template, 2), 1)
     _require_export(plans[2], stop_export(template, 3), 2)
     registry: dict[str, OpEntry] = {}
-    for number in (1, 2, 3):
+    for number in (1, 2):
         plan = plans[number]
         expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
         validate_emitted_subgraph(

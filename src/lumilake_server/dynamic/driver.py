@@ -53,7 +53,7 @@ from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.compile import compile_entries
 from lumilake_server.parser.constructs import (
     DocumentOp,
-    DocumentOpKind,
+    DocumentOpKindField,
     RepeatOp,
     RouterOp,
 )
@@ -150,7 +150,7 @@ class LibraryRef(BaseModel):
     op: StrictStr | None = None
 
 
-_PLAN_OP: TypeAdapter[DocumentOpKind] = TypeAdapter(DocumentOpKind)
+_PLAN_OP: TypeAdapter[DocumentOp] = TypeAdapter(DocumentOpKindField)
 
 
 def _route_plan_op(value: Any, _handler: Any) -> OpEntry | RouterOp | LibraryRef:

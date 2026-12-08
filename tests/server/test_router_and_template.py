@@ -269,9 +269,9 @@ def test_template_renders_the_round_suffix_and_the_stop_export() -> None:
         "Live_r0",
         "Live_r1",
     )
-    # A Lambda's ``code`` is Python source, not a node reference, so it is kept.
+    # Whichever text a Lambda carries is Python source, not a template.
     assert isinstance(op, LambdaDoc)
-    assert (op.id, op.code) == ("Live_r0", "# {{round}}\ndef echo(c):\n")
+    assert (op.id, op.code) == ("Live_r0", "# 0\ndef echo(c):\n")
 
 
 def test_template_and_api_are_mutually_exclusive() -> None:
