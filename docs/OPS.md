@@ -1,6 +1,6 @@
 # Ops Reference
 
-Lumilake workflows are DAGs of operation classes registered under `lumilake_server.ops`. YAML `op:` values and native graph `_op` values use these class names. The op registry lives inside the Lumilake server image; YAML and native workflow submitters reach it through the HTTP / SDK surface, not by importing the module directly.
+Lumilake workflows are DAGs of operation types. YAML `op:` values and native graph `_op` values use these names.
 
 | Op | Purpose |
 |----|---------|
@@ -13,14 +13,14 @@ Lumilake workflows are DAGs of operation classes registered under `lumilake_serv
 | `LLMCompletionOp` | Run rendered string prompts through local generation without a chat template. |
 | `LLMVisionOp` | Run vision-language generation over image inputs. |
 | `ImageGenerationOp` | Generate images from text prompts. |
-| `EmbeddingOp` | Embed text with a FlowMesh-served embedding model and return one vector per input text. |
-| `ClassificationOp` | Classify query/candidate pairs with a FlowMesh classification task and return the classifier's output per pair. |
+| `EmbeddingOp` | Embed text with an embedding model and return one vector per input text. |
+| `ClassificationOp` | Classify query/candidate pairs and return the classifier's output per pair. |
 | `HttpFetchOp` | Fetch JSON over HTTP once per query row, with bounded timeout, retries, concurrency, and headers. |
 | `FormatOp` | Template upstream outputs into strings for downstream ops. |
 | `LambdaOp` | Execute a serialized Python function over upstream values. |
 | `RouterOp` | Partition one source op's rows into named branches, one ordinary node per branch. |
 | `JoinOp` | Merge keyed row columns and 1:1 outputs back onto the rows they came from. |
-| `RepeatOp` | Run an op body a fixed number of times; the parser unrolls it into ordinary nodes. |
+| `RepeatOp` | Run an op body a fixed number of times. |
 
 ## YAML Use
 
@@ -97,7 +97,7 @@ outputs:
 
 `EmbeddingOp` embeds text with a FlowMesh-served embedding model and returns one vector per input text. `config.model` is the embedding model id; the optional `gpu_memory_utilization` / `tensor_parallel_size` config fields are passed through to the vLLM engine. `input` references the upstream op (or workflow input) whose text is embedded — declare a `DataOp` for literal text, or point at an `InputOp` / upstream op output. Wire the reference into `inputs:` to keep the DAG explicit.
 
-The op dispatches a FlowMesh `embedding` task whose `model.vllm.convert` is `embed`; that routes the task to the vLLM embedding executor. Vectors are returned as an artifact, not inline: the response carries `model`, `embedding_file` (`embeddings.safetensors`, tensor key `embeddings`, shape `[count, dim]` float32, row-aligned to the input texts), and a `usage` block whose `num_requests` / `embedding_dim` give the row count and vector dimension. The op surfaces the archived embedding artifact ref the same way `ImageGenerationOp` surfaces produced images; a consumer that needs raw vectors loads `embeddings.safetensors`.
+Vectors are returned as an artifact, not inline: the response carries `model`, `embedding_file` (`embeddings.safetensors`, tensor key `embeddings`, shape `[count, dim]` float32, row-aligned to the input texts), and a `usage` block whose `num_requests` / `embedding_dim` give the row count and vector dimension. The embedding artifact ref is surfaced the same way `ImageGenerationOp` surfaces produced images; a consumer that needs raw vectors loads `embeddings.safetensors`.
 
 ```yaml
 inputs:
@@ -120,9 +120,9 @@ The `vectors` output is a per-row list — one entry per input text, not an inli
 
 ### ClassificationOp
 
-`ClassificationOp` classifies query/candidate pairs with a FlowMesh `classification` task and returns one `items[]` entry per pair, carrying the pair's `index` and the classifier's output. `config` is required and supplies `model` and `backend` (`vllm` or `transformers`); the optional `vllm` mapping is passed to the vLLM engine. A vLLM node uses `model.vllm.convert: classify` and reports the head's sigmoid probability; setting `config.vllm.apply_sigmoid: false` reports the raw logit instead. A Transformers node uses its single-label sequence-classification path.
+`ClassificationOp` classifies query/candidate pairs and returns one `items[]` entry per pair, carrying the pair's `index` and the classifier's output. `config` is required and supplies `model` and `backend` (`vllm` or `transformers`); the optional `vllm` mapping sets engine options. Both backends need a single-label classifier (one output logit) and report its sigmoid probability; `config.vllm.apply_sigmoid: false` reports the raw logit instead. A model with more than one label fails the task.
 
-Literal queries and candidates lower to a non-empty `data.items` list of `{text, text_pair}` mappings, the query as `text`. A single literal query broadcasts across the candidates; otherwise the two lists must have equal lengths. When either side comes from an upstream op, Lumilake first runs the internal `pairs` Python step, which broadcasts a single query or rejects unequal lengths, then passes its `value.items` list to the classification task. Empty query or candidate inputs, empty candidate lists, and mismatched literal pair counts of a graph built from YAML raise with the `ClassificationOp` id in the message; the Python constructor raises before an id exists.
+A single literal query broadcasts across the candidates; otherwise the two lists must have equal lengths. An upstream query or candidate column follows the same rule: a single query broadcasts, unequal lengths are refused. Empty query or candidate inputs, empty candidate lists, and mismatched literal pair counts raise with the `ClassificationOp` id in the message; an op built in Python without an id raises before one exists.
 
 An `LLMChatOp` message may reference the classification, and the chat renders one `items[]` entry per pair as that message's content.
 
@@ -148,7 +148,7 @@ outputs:
 
 ### HttpFetchOp
 
-`HttpFetchOp` dispatches one FlowMesh `api` request per row of its `query` input. The `{query}` placeholder must appear in `url`, `params`, or a POST `body`; the runtime converts it to FlowMesh's `{{prompt}}` placeholder. The API executor URL-encodes a `{{prompt}}` in a URL and passes `params` to `httpx`, so query values in `params` use the same form encoding as `requests`. `config.headers` carries the request headers, including credentials such as an API key: keep credentials there rather than in `url`, `params`, or `body`, which are archived as written. `config.timeout_sec`, `config.retries` (at most 10), and `config.max_concurrency` bound the request. Headers are sent as written, and every header value is redacted in the archived graph. Each input row produces one output row. `config.request_delay_sec` spaces actual request starts, including retries.
+`HttpFetchOp` makes one HTTP request per row of its `query` input. The `{query}` placeholder must appear in `url`, `params`, or a POST `body`. Values substituted into `url` and `params` are URL-encoded (form encoding, as `requests` does); headers are sent as written. `config.headers` carries the request headers, including credentials such as an API key: keep credentials there rather than in `url`, `params`, or `body`, which are archived as written. `config.timeout_sec`, `config.retries` (at most 10), and `config.max_concurrency` bound the request. Every header value is redacted in the archived graph. Each input row produces one output row. `config.request_delay_sec` spaces actual request starts, including retries.
 
 With `config.fail_open: true`, a failed fetch yields an error row whose content is null and whose error carries the failure text, instead of failing the task.
 
@@ -156,9 +156,9 @@ An `LLMChatOp` message may reference the fetch; the chat renders each row's JSON
 
 ### LLMChatOp output enforcement and beam search
 
-`config.output_enforcement` validates generated text for both API-backed and local `LLMChatOp` runs. Set exactly one of `json_schema` or `text_regex` and `max_attempts` (default `1`, maximum `10`). Retry mode leaves decoding untouched and re-asks only the rows that failed. A local deterministic decode is not retried: beam search and `temperature: 0` produce the same text again, so the vLLM worker runs one attempt and still records the outcome. Constrained mode asks local vLLM inference to constrain decoding to the requested format, so it is not available for API ops.
+`config.output_enforcement` validates generated text for both API-backed and local `LLMChatOp` runs. Set exactly one of `json_schema` or `text_regex` and `max_attempts` (default `1`, maximum `10`). Retry mode leaves decoding untouched and re-asks only the rows that failed. A local deterministic decode is not retried: beam search and `temperature: 0` produce the same text again, so the vLLM worker runs one attempt and still records the outcome. Constrained mode constrains decoding to the requested format, so it is not available for API ops.
 
-FlowMesh records each row's attempts and validation outcome in the task result; the Lumilake job output carries the final text only.
+The job output carries the final text only.
 
 `config.num_beams` selects local beam search when it is greater than `1`. The highest-scoring sequence is returned, and API-backed ops reject the setting. `max_tokens` is the per-prompt ceiling. The beam path does not implement `stop`, `stop_token_ids`, `n`, `logprobs`, `min_tokens`, `presence_penalty`, `frequency_penalty`, `bad_words` or `seed`, so a non-default value for any of them fails at dispatch. A `repetition_penalty` other than `1.0` also fails unless `extra_sampling_params.renormalize_logits` is `true`, which ranks beams the way Transformers `generate` does.
 
@@ -180,7 +180,7 @@ ops:
 
 ### LLMChatOp via external API
 
-By default `LLMChatOp` runs against a locally-loaded model (vLLM / transformers) on a FlowMesh worker. Setting `config.api` routes the op to an external LLM API endpoint instead: the runtime builds a FlowMesh `api` task whose body is an OpenAI-style `{model, messages, ...samplers}` chat completion request, and the worker's `api_executor` performs the HTTP call.
+By default `LLMChatOp` runs against a locally-loaded model (vLLM / transformers) on a FlowMesh worker. Setting `config.api` routes the op to an external LLM API endpoint instead: the op sends an OpenAI-style `{model, messages, ...samplers}` chat-completion request to it.
 
 ```yaml
 ops:
@@ -197,25 +197,25 @@ ops:
 
 `config.api.url` is optional and defaults to `LUMILAKE_API_DEFAULT_URL`, whose own default is the serving endpoint `https://lum.id/llm/v1/chat/completions`. An operator can point every API-mode op that leaves the URL unset at a local OpenAI-compatible endpoint by setting `LUMILAKE_API_DEFAULT_URL`; an explicit `config.api.url` always wins over it. `config.model` is required in both local and API mode — `config.api` is a backend switch and does not relax the model requirement, so the workflow spec reads the same either way. The request model resolves from `config.api.model`, then the top-level `config.model`. Sampler fields on `config` (e.g. `max_tokens`, `temperature`) are merged into the request body.
 
-`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds; it must be a number greater than 0. When set, it is emitted into the FlowMesh `api` task spec and overrides the executor's default; when unset, no timeout key is emitted and the executor's own default applies. Use it for long-running extractions over large documents, which can exceed the executor's default.
+`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds; it must be a number greater than 0. When set, it overrides the default request timeout; when unset, that default applies. Use it for long-running extractions over large documents, which can exceed the default timeout.
 
-`config.api.retries` sets the number of extra attempts after a failed request; it must be an integer of at least 0, and when unset the executor makes one attempt.
+`config.api.retries` sets the number of extra attempts after a failed request; it must be an integer of at least 0, and when unset one attempt is made.
 
 `config.api.concurrency` sets the number of in-flight requests for the API task. It must be a positive integer no greater than 8, the cap FlowMesh sets; when unset, FlowMesh uses 8.
 
-Every `config.api` field is typed and checked at parse time: `url`, `model` and `authorization` are strings, `timeout_sec` is a number, and `retries` and `concurrency` are integers as stated above. A key `config.api` does not name is refused. In a YAML workflow the error names the op and the field.
+Each `config.api` field takes the stated type: `url`, `model` and `authorization` are strings, `timeout_sec` is a number, and `retries` and `concurrency` are integers as stated above. An unknown key under `config.api` is refused, and in a YAML workflow the error names the op and the field.
 
-The credential is resolved server-side, not supplied by the caller. If `config.api.url`'s origin is on the trusted-origin allowlist (the default `https://lum.id`, the origin of `LUMILAKE_API_DEFAULT_URL`, and everything listed in `LUMILAKE_API_TRUSTED_ORIGINS`), the server attaches `Authorization: Bearer <LUMILAKE_RUNTIME_TOKEN>` itself; for any other origin the caller must set `config.api.authorization` explicitly, or the request is rejected before dispatch. This header does become part of the FlowMesh task spec that is actually submitted for execution — it is not kept out of the spec — but it is redacted (replaced with `***REDACTED***`) before the job is archived or an error body is logged.
+The credential is supplied by the server, not the caller. If `config.api.url`'s origin is on the trusted-origin allowlist (the default `https://lum.id`, the origin of `LUMILAKE_API_DEFAULT_URL`, and everything listed in `LUMILAKE_API_TRUSTED_ORIGINS`), the server attaches `Authorization: Bearer <LUMILAKE_RUNTIME_TOKEN>` itself; for any other origin the caller must set `config.api.authorization` explicitly, or the request is rejected before dispatch. The header is sent to the worker that runs the request, and it is redacted (replaced with `***REDACTED***`) before the job is archived or an error body is logged.
 
-A message may also reference an upstream node's runtime output — the same way the local backend does, via `inputs:` plus that op's id in `messages:` (directly for a non-`LLMChatOp` upstream such as `DataRetrievalOp`, or through `FormatOp` when relaying another `LLMChatOp`'s output) — and API mode is not restricted to literal, build-time content. Such a reference renders as a FlowMesh `${node.path}` dispatch-time placeholder instead of a literal value: FlowMesh's dispatcher resolves it against the referenced node's real result immediately before the `api` executor runs, and the referenced node is added to this op's FlowMesh dependencies so dispatch waits for it. An upstream `LLMChatOp` (local or API-backed) renders as its text output; an upstream `DataRetrievalOp` renders per its mode (e.g. `sql` renders the retrieved table). A reference is always single-valued: an upstream `LLMChatOp` that produces multiple rows — whether by fanning out into several row-aligned nodes (see below) or by emitting several rows from a single node (a local rowwise op) — cannot be referenced this way; building the graph rejects it up front, since only this op's own message columns can carry that per-row alignment. The one exception is an API-mode consumer of an API-mode upstream: both are dispatched as `api` tasks, so the consumer fans out one node per upstream row, each referencing its own upstream row node (`${<row>.text}`) and declaring every upstream row node as a dependency. This includes an API rowwise upstream, which fans out into one node per row and is consumed per-row like any other fanned API upstream. Any other multi-row shape — a local consumer, a local upstream, a local rowwise upstream, or a `return_history` upstream — still fails closed at build time, because API mode cannot carry per-row alignment (or reconstruct per-row history) for it. An upstream `LLMChatOp` with `return_history` enabled is referenced the same way whether it ran locally or against an API: an API result carries no `metadata.prompt`, so the runtime inlines the literal prior prompt (the user message that was sent) at build time; a runtime-derived prior prompt cannot be reconstructed and fails closed.
+A message may also reference an upstream node's runtime output — the same way the local backend does, via `inputs:` plus that op's id in `messages:` (directly for a non-`LLMChatOp` upstream such as `DataRetrievalOp`, or through `FormatOp` when relaying another `LLMChatOp`'s output) — and API mode is not restricted to literal, build-time content. Such a reference is resolved at run time against the referenced node's actual result, and the op waits for that node. An upstream `LLMChatOp` (local or API-backed) renders as its text output; an upstream `DataRetrievalOp` renders per its mode (e.g. `sql` renders the retrieved table). A reference is always single-valued: an upstream `LLMChatOp` that produces multiple rows — whether by fanning out into several row-aligned nodes or by emitting several rows from a single node (a local rowwise op) — cannot be referenced this way; building the graph rejects it up front, since only this op's own message columns can carry that per-row alignment. The one exception is an API-mode consumer of an API-mode upstream: the consumer runs one node per upstream row, each reading its own upstream row. This includes an API rowwise upstream. Any other multi-row shape — a local consumer, a local upstream, a local rowwise upstream, or a `return_history` upstream — still fails closed at build time, because API mode cannot carry per-row alignment (or reconstruct per-row history) for it. An upstream `LLMChatOp` with `return_history` enabled is referenced the same way whether it ran locally or against an API: an API result carries no prior prompt text, so the prior prompt is inlined at build time; a prior prompt produced at run time cannot be reconstructed and fails closed.
 
-When a message's literal content resolves to a multi-row input column (e.g. `Stock: ["NVDA", "AAPL"]`), the op fans out into one FlowMesh `api` task per row instead of one aggregate call: row 0 keeps the op's own id, and row `i` (`i >= 1`) runs as `<op id>__row<i>`, each with that row's value substituted into the message content and each mapped back to the same declared output. Rows dispatch and complete independently, but within a single FlowMesh workflow request the failure semantics are all-or-nothing: if any row's task fails, that workflow request fails and no partial per-row results are returned for it, even for rows that already completed successfully. Lumilake then cancels that FlowMesh workflow, so its tasks still pending or running stop holding workers; the same happens when the request times out or fails for any other reason after FlowMesh accepted it.
+When a message's literal content resolves to a multi-row input column (e.g. `Stock: ["NVDA", "AAPL"]`), the op runs one request per row instead of one aggregate call: row 0 keeps the op's own id, and row `i` (`i >= 1`) runs as `<op id>__row<i>`, each with that row's value substituted into the message content and each mapped back to the same declared output. Rows dispatch and complete independently, but within a single FlowMesh workflow request the failure semantics are all-or-nothing: if any row's task fails, that workflow request fails and no partial per-row results are returned for it, even for rows that already completed successfully. Lumilake then cancels that FlowMesh workflow, so its tasks still pending or running stop holding workers; the same happens when the request times out or fails for any other reason after FlowMesh accepted it.
 
 This guarantee holds per FlowMesh workflow request, not per job. A job's input rows can be split across multiple `input_batch_size` slices, each dispatched as its own independent workflow request; one slice's failure does not roll back another slice's already-merged results. The job's final response mixes the failed slice's rows (empty output plus an error entry) with the other slice's real per-row values.
 
-A local `LLMChatOp` with a `rowwise_template` runs one generation per input row. When it is the workflow output, its per-row results are returned as one output value per input row (FlowMesh groups them back into one item per table internally; the runtime flattens that back to per-row values at aggregation).
+A local `LLMChatOp` with a `rowwise_template` runs one generation per input row. When it is the workflow output, its per-row results are returned as one output value per input row.
 
-An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{node, path}` shape as a rowwise column and must resolve to one integer (or null) per row; the runtime passes the column to FlowMesh as `spec.data.seeds`, so each row's generation carries its own seed on a vLLM worker. A null entry keeps the op's own `seed` for that row. `rowwise_seed` requires `rowwise_template`, is rejected with `num_beams > 1` and in API mode, and its producer must emit one integer per row: a `LambdaOp`, a local per-row `LLMChatOp` with `structural_outputs` that holds an integer field, or a literal input. A retrieval, an API LLM, or any op that groups rows emits one list per group instead, a completion op emits text, and a chat op without `structural_outputs` emits text, so all of them are refused at build time. The seed's producer must be listed in the op's `inputs:`; a literal input's values are inlined as the seed list and take no `path`.
+An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{node, path}` shape as a rowwise column and must resolve to one integer (or null) per row, so each row's generation carries its own seed. A null entry keeps the op's own `seed` for that row. `rowwise_seed` requires `rowwise_template`, is rejected with `num_beams > 1` and in API mode, and its producer must emit one integer per row: a `LambdaOp`, a local per-row `LLMChatOp` with `structural_outputs` that holds an integer field, or a literal input. A retrieval, an API LLM, or any op that groups rows emits one list per group instead, a completion op emits text, and a chat op without `structural_outputs` emits text, so all of them are refused at build time. The seed's producer must be listed in the op's `inputs:`; a literal input's values are inlined as the seed list and take no `path`.
 
 ```yaml
 - id: Answer
@@ -228,13 +228,13 @@ An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{no
   rowwise_seed: {node: Seeds, path: items.output.seed}
 ```
 
-When every upstream column a per-row chat reads is empty, FlowMesh completes the task with an empty result without dispatching a worker.
+When every upstream column a per-row chat reads is empty, the task completes with an empty result instead of running the model.
 
 A `rowwise_messages` column replaces the rendered prompt with each row's whole conversation: `node` names the op whose output holds one message list per row, and `path` drills into that output (the whole output when omitted). Only `LLMChatOp` accepts it, it takes no `messages`, `system_messages`, `return_history`, `rowwise_template`, `rowwise_columns`, `aggregate_table` or `condition`, and its node must be listed in `inputs:`. The node is a list-mode `LambdaOp`, a data retrieval, or a literal input whose values are JSON message lists and which takes no `path`. Use it when the number of turns varies between rows.
 
 ### LLMCompletionOp
 
-`LLMCompletionOp` generates from rendered string prompts without the model chat template. `prompt` references a workflow input, a `LambdaOp`, or a local LLM op that produces one prompt string per row; render a templated prompt with a `LambdaOp`. Use it when the prompt already carries the model's own chat control tokens. Sampling fields are the same as `LLMChatOp`'s. `config.api` and `config.chat_template_kwargs` are not accepted: the task never applies a chat template, so both would have no effect. The same holds for a prompt read from an upstream op: when that op's output column is empty the task completes with an empty result without dispatching a worker.
+`LLMCompletionOp` generates from rendered string prompts without the model chat template. `prompt` references a workflow input, a `LambdaOp`, or a local LLM op that produces one prompt string per row; render a templated prompt with a `LambdaOp`. Use it when the prompt already carries the model's own chat control tokens. Sampling fields are the same as `LLMChatOp`'s. `config.api` and `config.chat_template_kwargs` are not accepted: the task never applies a chat template, so both would have no effect. The same holds for a prompt read from an upstream op: when that op's output column is empty the task completes with an empty result.
 
 ```yaml
 ops:
@@ -249,7 +249,7 @@ ops:
 
 ### LLMVisionOp
 
-`LLMVisionOp` runs vision-language generation over images. When it declares a `rowwise_template` and its `image_source` is a `DataRetrievalOp`, the runtime compiles it as a flat per-row VLM: one `flatten` python step renders one prompt per image (row-major across all symbols), one `embedding` task embeds every image, one `inference` task runs the model over the flat prompts, and a `regroup` python step groups the outputs back to one item per symbol. Downstream readers see the VLM's outputs grouped one list per symbol, read at `value.items.output`. The image source defines the per-symbol groups (one prompt per image); any other retrieval column must have the same per-symbol counts.
+`LLMVisionOp` runs vision-language generation over images. When it declares a `rowwise_template` and its `image_source` is a `DataRetrievalOp`, it renders one prompt per image (row-major across all symbols) and returns the model's outputs grouped one list per symbol, read at `value.items.output`. The image source defines the per-symbol groups (one prompt per image); any other retrieval column must have the same per-symbol counts.
 
 ### LambdaOp
 
@@ -297,7 +297,7 @@ outputs:
 - Another op reads it through a node column (`rowwise_columns` / `aggregate_table`); an LLM message chain cannot read it.
 - It cannot be split across input slices. Submit refuses an `input_batch_size` that would split such an output, or a row-mode step below one (which keeps one value per element or group), and names the output and the fix: one input value per job, or an `input_batch_size` that keeps the whole input set in one slice. `aligned` output is one value per row, so it splits like `row` output.
 - Only these modes can be a driver template's `stop_when_empty` export, since only their output reads as an empty list.
-- An `LLMCompletionOp` prompt, `EmbeddingOp` content or `ImageGenerationOp` content whose list column binds one directly runs once per element and yields one whole-list value; an `aggregate_table` chat answers once per run as usual. A per-element node two or more hops below is not folded, and its several values fail the slice merge.
+- An `LLMCompletionOp` prompt, `EmbeddingOp` content or `ImageGenerationOp` content whose list column binds one directly runs once per element and yields one whole-list value; an `aggregate_table` chat answers once per run as usual. A per-element node two or more hops below is not run once per element, so its several values fail the job.
 - A `list`, `expand` or `reduce` function that reads a local row-wise `LLMChatOp` receives one value per input row.
 
 #### Failed records in expand and reduce
@@ -332,16 +332,16 @@ ops:
 #### Where the function runs
 
 - **Standalone `python` task**: every Lambda except the inlined case below, and always a Lambda with an `image` or `gpu`. The code runs in its own container, without network access, as an unprivileged user, on a CPU worker that advertises the `python` task type (a Docker-backed worker on a FlowMesh version that supports it), or, when the op sets `gpu`, on a GPU worker that advertises it. While every such worker is busy the batch waits; with none in the cluster the schedule fails before dispatch. The code may import any module the image provides (the default image has the standard library, numpy and pandas); relative imports are refused at submit. A raised exception fails the job naming the step, for example `Output task <id> failed (node <op>): python task failed: ValueError: ...`.
-- **Inlined into an LLM task**: a row-mode Lambda that an LLM op reads as message content runs as a template step of that LLM's FlowMesh task, on the worker that runs it. This is not an isolation boundary. The worker's namespace has no `import`, so the code imports nothing; Lumilake wraps each row so it arrives decoded, and submit refuses code that binds a name the wrapper uses (`adapt`, `_op`, `_decode`, `_serialized_table`, `_table_rows`), annotates a top-level assignment or uses a `Message`/`ops` type. If a non-LLM node also reads the Lambda, it also runs as a standalone task, so the function runs once per reader.
+- **Inlined into an LLM task**: a row-mode Lambda that an LLM op reads as message content runs as part of that LLM's call, on the worker that runs it. This is not an isolation boundary. The worker's namespace has no `import`, so the code imports nothing; each row arrives decoded, and submit refuses code that binds a name Lumilake uses internally (`adapt`, `_op`, `_decode`, `_serialized_table`, `_table_rows`), annotates a top-level assignment or uses a `Message`/`ops` type. If a non-LLM node also reads the Lambda, it also runs standalone, so the function runs once per reader.
 - **API-mode `LLMChatOp`**: cannot read a `LambdaOp`, since the request body carries no function step; the build fails naming the step. Make the Lambda a workflow output, or use a non-API chat.
 
-The Lumilake server never runs submitted code: it only parses the source, and a Lambda whose inputs are all literal is not folded into a constant. A function passed as a Python callable through the SDK (`LambdaOp(fn=...)`) is the caller's own code and may run in process; its source is serialized with `dill.source.getsource`, with captured closure values written in.
+The Lumilake server never runs submitted code, and a Lambda whose inputs are all literal is not replaced by a constant. A function passed as a Python callable through the SDK (`LambdaOp(fn=...)`) is the caller's own code and may run in process, with captured closure values written into its source.
 
-A standalone task gets the shared Lambda runtime and every literal above 1 KiB as content-addressed blobs mounted as files, fetched through `LUMID_DATA_WORKER_URL` (or `LUMID_DATA_URL`); smaller literals stay inline.
+A standalone task fetches its runtime and every literal above 1 KiB through `LUMID_DATA_WORKER_URL` (or `LUMID_DATA_URL`); smaller literals are sent with the task.
 
 #### Namespace
 
-The function sees the builtins `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `len`, `sum`, `max`, `min`, `abs`, `round`, `sorted`, `reversed`, `enumerate`, `zip`, `map`, `filter`, `any`, `all`, `range` and `isinstance`, plus `json`, `re`, `math`, `np` and `pd` (the last two when the image provides them). A standalone task also has the common exception classes (`Exception`, `ArithmeticError`, `AssertionError`, `AttributeError`, `IndexError`, `KeyError`, `LookupError`, `NotImplementedError`, `OverflowError`, `RuntimeError`, `StopIteration`, `TypeError`, `ValueError`, `ZeroDivisionError`); inlined code has none. Submit refuses a name the code uses without binding, importing or defining it when the namespace lacks it, naming the name. The namespace decides which names resolve; the container is the security boundary.
+The function sees the builtins `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `len`, `sum`, `max`, `min`, `abs`, `round`, `sorted`, `reversed`, `enumerate`, `zip`, `map`, `filter`, `any`, `all`, `range` and `isinstance`, plus `json`, `re`, `math`, `np` and `pd` (the last two when the image provides them). A standalone task also has the common exception classes (`Exception`, `ArithmeticError`, `AssertionError`, `AttributeError`, `IndexError`, `KeyError`, `LookupError`, `NotImplementedError`, `OverflowError`, `RuntimeError`, `StopIteration`, `TypeError`, `ValueError`, `ZeroDivisionError`); inlined code has none. Submit refuses a name the code uses without binding, importing or defining it when the namespace lacks it, naming the name.
 
 #### Limits
 
@@ -357,13 +357,13 @@ These fields apply to the standalone task only:
 | `cache` | none | bool | Opt-in FlowMesh task caching, sent only when set. |
 | `sample_value` | none | any non-null JSON | Value that data-profile preflight uses for a placeholder reading this Lambda; never executed. |
 
-A `LambdaOp` with `gpu` is placed on a GPU worker that advertises the `python` task type by HALO and by `topological-sort`; every other `python` step runs on a CPU worker. The job waits while every GPU worker that can carry the step is busy and fails when the cluster has none; when the claimed GPU workers cannot carry it, HALO and `topological-sort` fail the job naming the node, and a remote optimizer refuses such a graph before submitting it. The step's own `gpu` request reaches FlowMesh unchanged and filters the workers it may land on, so `count`, `type` and `memory` choose the device; the job-level `hardware.gpu` hint does not override it. `memory` is a per-device floor in `Ki`, `Mi`, `Gi` or `Ti` units, so `24Gi` accepts a 24 GiB card or larger; a bare `24G` or `24GB` is rejected at submit. `type` is a case-insensitive substring of the device name, and `any`, `auto` or `*` means no type constraint. Use an `image` that provides the GPU libraries the code imports, for example `gpu: {count: 1, memory: 24Gi}` with a CUDA image.
+A `LambdaOp` with `gpu` is placed on a GPU worker that advertises the `python` task type by HALO and by `topological-sort`; every other `python` step runs on a CPU worker. The job waits while every GPU worker that can carry the step is busy and fails when the cluster has none; when the claimed GPU workers cannot carry it, HALO and `topological-sort` fail the job naming the node, and a remote optimizer refuses such a graph before submitting it. The step's own `gpu` request decides the workers it may land on, so `count`, `type` and `memory` choose the device; the job-level `hardware.gpu` hint does not override it. `memory` is a per-device floor in `Ki`, `Mi`, `Gi` or `Ti` units, so `24Gi` accepts a 24 GiB card or larger; a bare `24G` or `24GB` is rejected at submit. `type` is a case-insensitive substring of the device name, and `any`, `auto` or `*` means no type constraint. Use an `image` that provides the GPU libraries the code imports, for example `gpu: {count: 1, memory: 24Gi}` with a CUDA image.
 
-When a job's input slices are coalesced into one workflow, the task runs their rows in sequence, so Lumilake coalesces only as many slices as keep `expected_runtime_s` times the rows within `timeout_s`; the rest run as separate copies of the workflow in the same batch. A slice whose row count is unknown before it runs is never coalesced.
+When a job's input slices run as one workflow, the task runs their rows in sequence, so slices are combined only while `expected_runtime_s` times the rows stays within `timeout_s`; the rest run separately in the same batch. When `expected_runtime_s` is set, a slice whose row count is unknown before it runs is never combined.
 
 ### RouterOp
 
-`RouterOp` partitions one source op's rows into named branches, one ordinary node per branch named `<id>.<branch>` that a consumer lists in `inputs:`. The first rule that matches wins; `match` is `contains`, `equals` or `empty`, optional `path` selects the field tested, and `default_branch` keeps unmatched rows. `error_branch: true` adds an `error` branch that receives the [failed records](#failed-records); every other branch skips them. Each branch is a list-mode `LambdaOp`, so a `path` walks its decoded row.
+`RouterOp` partitions one source op's rows into named branches, one ordinary node per branch named `<id>.<branch>` that a consumer lists in `inputs:`. The first rule that matches wins; `match` is `contains`, `equals` or `empty`, optional `path` selects the field tested, and `default_branch` keeps unmatched rows. `error_branch: true` adds an `error` branch that receives the [failed records](#failed-records); every other branch skips them. Each branch behaves like a list-mode `LambdaOp`, so a `path` walks its decoded row.
 
 `match: empty` takes no `value` and matches `null`, `""`, `[]` or `{}`.
 
@@ -383,7 +383,7 @@ ops:
 
 `how: left` (the default) keeps the first input's rows and their order, `how: inner` keeps only the keys every input carries, and `how: full` also appends a key only a later input carries, in first-seen order, with the fields it lacks left out. `how: inner` and `how: full` set the join's own row count, so such a join, or a step below one, cannot be split across input slices; submit refuses an `input_batch_size` that would and names the output. `require_match: true` fails the job unless every input carries the same keys.
 
-Each `attach` field joins one node's per-row output to the row it was computed from, under any `how`, and the node is resolved at submit, so no user code positions values. An attach target must be 1:1 over rows:
+Each `attach` field joins one node's per-row output to the row it was computed from, under any `how`. An attach target must be 1:1 over rows:
 
 - a rowwise `LLMChatOp` (including one with a `rowwise_messages` column);
 - a `LLMCompletionOp` or `EmbeddingOp` whose columns read one node;
@@ -391,7 +391,7 @@ Each `attach` field joins one node's per-row output to the row it was computed f
 - an `HttpFetchOp`, a `ClassificationOp` or another `JoinOp`;
 - a chain of these that reaches one.
 
-A `FormatOp` counts only as a hop on such a chain: it has no runtime node of its own, so a format op named directly as an attach target is refused at submit, naming the op, the attach field and that reason. List every attach target in `inputs:` too, so its producer is built before the join.
+A `FormatOp` counts only as a hop on such a chain: a format op named directly as an attach target is refused at submit, naming the op, the attach field and that reason. List every attach target in `inputs:` too, so its producer is built before the join.
 
 Router branches are disjoint, so a case lands in one branch and the other branch's fields are left out of the output row.
 

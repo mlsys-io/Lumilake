@@ -23,18 +23,18 @@ The bearer that `IdentityProvider.resolve` accepts is forwarded to FlowMesh as t
 
 A principal allowed to bind a submission to a lum.id/data job (`lumid_job`) must carry the `lumid-job:bind` scope; `*` passes.
 
-Workflows that share a `PrincipalContext.principal_id` may coalesce into one FlowMesh submission; workflows from different principals always dispatch separately so each carries the originating principal's bearer.
+Workflows from different principals always run in separate batches, so each batch carries the originating principal's bearer. Workflows with the same `PrincipalContext.principal_id` may run in one batch; hooks still see each job's own principal.
 
-`principal_id` is a **security boundary**. Two requests resolving to the same `principal_id` are treated as one ownership scope — their workflows can be merged into one FlowMesh submission with a single bearer, and FlowMesh attribution falls on that principal. An `IdentityProvider` plugin must therefore guarantee one `principal_id` per ownership scope. Collisions (two distinct users mapped to one id) enable cross-tenant data flow; collisions are the plugin's responsibility to prevent, not Lumilake's.
+`principal_id` is a **security boundary**. Two requests resolving to the same `principal_id` are treated as one ownership scope — their workflows can be merged into one batch with a single bearer, and FlowMesh attribution falls on that principal. An `IdentityProvider` plugin must therefore guarantee one `principal_id` per ownership scope. Collisions (two distinct users mapped to one id) enable cross-tenant data flow; collisions are the plugin's responsibility to prevent, not Lumilake's.
 
 Lumilake holds two distinct FlowMesh credentials and never crosses them:
 
-- **Per-request bearer.** HTTP routes (`GET /workers`, `GET /trace/{id}`, job submission, cancel) and the runtime dispatch of a user's tasks all carry the user's own bearer to FlowMesh. The user's FlowMesh scope governs what they can do.
-- **`LUMILAKE_RUNTIME_TOKEN`.** Scheduler-internal credential. Only the runtime manager's `get_workers` / `get_worker_profile` reach it, and only to plan dispatch. Never reachable from any HTTP route handler. With `lumid.flowmesh-plugin`'s permission model, this token's FlowMesh principal needs `flowmesh:workers:read`; user PATs need only their task-related scopes.
+- **Per-request bearer.** The runtime dispatch of a user's tasks, and the HTTP routes that read FlowMesh directly (`GET /workers`, `GET /trace/{id}`), carry the user's own bearer to FlowMesh. The user's FlowMesh scope governs what they can do.
+- **`LUMILAKE_RUNTIME_TOKEN`.** The server's own credential. It lists FlowMesh workers and reads their profiles for dispatch planning, cancels a job's FlowMesh workflows, and, for a trusted `config.api` origin, is the `Authorization: Bearer` of an API-mode `LLMChatOp` request. With `lumid.flowmesh-plugin`'s permission model, this token's FlowMesh principal needs `flowmesh:workers:read` for the worker reads, and an admin scope (`*`, `flowmesh:*` or `flowmesh:admin`) to cancel a workflow, since it holds no per-workflow grant. A cancel refused there is logged as a warning and the FlowMesh workflow keeps running.
 
 ## Lumilake-Owned Plugin Surface
 
-Optimizer registration is Lumilake-specific. A plugin may register an optimizer implementation; jobs select it through the request config's `optimizer_type` field. The server's `LUMILAKE_DEFAULT_OPTIMIZER` env var picks the fallback when a request omits it — the resolved type must be a `BaseOptimizer` in `OPTIMIZER_TYPES` (built-in or plugin-registered), so types advertised only via an `OptimizerProvider` are per-job only.
+Optimizer registration is Lumilake-specific. A plugin may register an optimizer implementation; jobs select it through the request config's `optimizer_type` field. The server's `LUMILAKE_DEFAULT_OPTIMIZER` env var picks the fallback when a request omits it — the resolved type must be a built-in optimizer or one a plugin registers, so types advertised only via an `OptimizerProvider` are per-job only.
 
 The example plugin registers:
 
@@ -160,7 +160,7 @@ Tests can call `install()` directly and inspect the returned bindings, or feed t
 
 ## OptimizerProvider Hook
 
-Plugins can contribute optimizer types beyond the built-in `halo` and `topological-sort` by implementing `lumilake_hook.OptimizerProvider` and including instances in `BaseBindings.optimizer_providers`. Lumilake's `create_optimizer(type)` falls through to registered providers when `type` is absent from the local `OPTIMIZER_TYPES` dict.
+Plugins can contribute optimizer types beyond the built-in `halo` and `topological-sort` by implementing `lumilake_hook.OptimizerProvider` and including instances in `BaseBindings.optimizer_providers`. A type your provider lists is used when no built-in or plugin-registered optimizer has that name; names match case-insensitively, and the first provider that lists a name serves it.
 
 ```python
 from lumilake_hook import BaseBindings, OptimizerProvider

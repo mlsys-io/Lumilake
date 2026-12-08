@@ -10,7 +10,7 @@ Lumilake is a data analytics engine for agentic workflows. It accepts workflow s
 - HALO scheduling for multi-step AI and data workflows.
 - A FastAPI server for job submission, status, cancellation, results, workers, and traces.
 - A CLI and Python SDK for local deployment and server API access.
-- Data access routed exclusively through lumid-data-app — `DataRetrievalOp` in `sql`, `s3`, and `agent` modes all dispatch via `LUMID_DATA_URL`.
+- Data access routed exclusively through lumid-data-app — `DataRetrievalOp` in `sql`, `s3` and `agent` modes all read through `LUMID_DATA_URL`.
 - Shared hook integration through `lumid-hooks`, plus Lumilake-owned optimizer plugins.
 
 ## Install
@@ -27,7 +27,7 @@ From a source checkout:
 uv sync --all-packages --all-extras --all-groups
 ```
 
-The PyPI `lumilake` distribution is a code-free metapackage; install one of the extras below to get a working set. The server runtime is published as a Docker image only and is intentionally not on PyPI.
+The server runs from its published Docker image and is not on PyPI; install one of the extras below for the `lumilake` command and SDK.
 
 | Extra | Includes |
 |-------|----------|
@@ -50,7 +50,7 @@ lumilake deploy -C ~/lumilake-deploy up                 # bring the stack up via
 lumilake deploy -C ~/lumilake-deploy purge dev --dry-run # preview cleanup of one local image tag
 ```
 
-`LUMILAKE_DEPLOY_DIR=~/lumilake-deploy` is an equivalent override. The deployment directory only needs to hold your `.env` files (and any local state docker compose creates) — the compose file and server image are resolved from the installed `lumilake-deploy` package and GHCR. The server listens on `http://127.0.0.1:9000` by default — open `/docs` for the API browser.
+`LUMILAKE_DEPLOY_DIR=~/lumilake-deploy` is an equivalent override. The deployment directory only needs to hold your `.env` files (and any local state `docker compose` creates); pass `-C` to point at it. The server listens on `http://127.0.0.1:9000` by default — open `/docs` for the API browser.
 
 Note: a real workflow run requires a reachable lumid-data-app instance — `LUMID_DATA_URL` (and optionally `LUMID_DATA_TOKEN`) must be set, since every `DataRetrievalOp` (`sql`, `s3`, and `agent` modes) routes through it. See `docs/ENV.md` for the env contract and `docs/E2E_DEMO.md` for the full three-step demo flow (bring up lumid-data-app → load demo data → run a workflow).
 
@@ -71,7 +71,7 @@ lumilake job watch <job_id>
 lumilake job result <job_id>
 ```
 
-The template uses `Qwen/Qwen3-8B`, which is the bundled text-demo model. You do not need to pre-populate or inspect `cached_models` before the first run; it can be empty until after a worker serves a job. Only edit `config.model` if your FlowMesh stack is configured for a different model or the job fails with a missing-model / worker-placement error.
+The template uses `Qwen/Qwen3-8B`, which is the bundled text-demo model. You do not need to pre-load the model before the first run. Only edit `config.model` if your FlowMesh stack is configured for a different model or the job fails with a missing-model / worker-placement error.
 
 ### Real workflows
 
@@ -171,7 +171,7 @@ See `docs/SDK.md` for the SDK resource map.
 
 ## Plugins
 
-Lumilake wires shared hook protocols from `lumid-hooks` for identity, permissions, resource registration, submission guards, and usage sinks. Optimizer registration remains Lumilake-specific.
+Lumilake supports shared hooks for identity, permissions, resource registration, submission guards and usage sinks, plus Lumilake-specific optimizer plugins. See `docs/PLUGINS.md`.
 
 A minimal in-memory plugin is available under `examples/plugins/simple_plugin/`.
 

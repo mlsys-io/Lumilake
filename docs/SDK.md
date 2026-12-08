@@ -65,7 +65,7 @@ api_key  = "lm_pat_..."  # optional; falls back to LUMILAKE_API_KEY env or empty
 
 ### Authentication
 
-Both clients accept `api_key=` and resolve it together with `base_url` through a single `resolve_config()` call. Precedence:
+Both clients accept `api_key=` and resolve it with `base_url` through the same precedence:
 
 1. Explicit `base_url=` / `api_key=` constructor args.
 2. `LUMILAKE_BASE_URL` / `LUMILAKE_API_KEY` environment variables.
@@ -118,7 +118,7 @@ client.jobs.artifact(job_id, path="s3://...", output="result.json")
 
 # Per-workflow FlowMesh logs (mirrors `lumilake job logs show/stream/download`).
 workflows = client.jobs.list_workflows(job_id)
-page = client.jobs.get_logs(job_id, workflows[0].workflow_id, limit=200)  # LogQueryResponse
+page = client.jobs.get_logs(job_id, workflows[0].workflow_id, limit=200)  # one page of log entries
 for entry in client.jobs.stream_logs(job_id, workflows[0].workflow_id):  # Iterator[LogEntry]
     print(entry.event.message)
 paths = client.jobs.download_logs(job_id, workflows[0].workflow_id, Path("./logs"))  # list[Path]
@@ -133,7 +133,7 @@ for snapshot in client.jobs.watch(job_id):
 
 ### Pagination — `list_all`
 
-`Jobs`, `Workers`, and `Traces` all expose `list_all(...)`; the async versions return async iterators. The iterator handles cursor traversal internally; pass `page_size=` to bound the per-request `limit`, and the iterator stops when the server stops returning a `next_cursor`.
+`Jobs`, `Workers`, and `Traces` all expose `list_all(...)`; the async versions return async iterators. Pass `page_size=` to bound the per-request `limit`; iteration stops when the server stops returning a `next_cursor`.
 
 ```python
 for job in client.jobs.list_all(status="completed", page_size=50):
@@ -171,17 +171,17 @@ with LumilakeClient(base_url="http://localhost:9000") as client:
     print(resp["job_id"])
 ```
 
-The payload is the server's `JobSubmitRequest` shape: a top-level `data` list, each item carrying `workflow` (the YAML text), `inputs`, and `output_location`. `output_location` is REQUIRED in every envelope item even when the YAML declares `driver.output_location` — the server only gives the YAML value precedence after request-model validation. The async client uses the same payload with `await client.jobs.submit(...)`.
+The payload has a top-level `data` list, each item carrying `workflow` (the YAML text), `inputs`, and `output_location`. `output_location` is REQUIRED in every envelope item even when the YAML declares `driver.output_location`; when both are given, the YAML value wins. The async client uses the same payload with `await client.jobs.submit(...)`.
 
-The server renders round 0, runs each round as a child job, validates each emitted subgraph, and stops on `STOP` or `max_rounds`. The parent job owns the run's traces and lifecycle. Each round runs one native graph:
+Each round runs as a child job of the parent, and the run stops on `STOP` or `max_rounds`. The parent job owns the run's traces and lifecycle. Each round runs one native graph:
 
 - the emitted subgraph runs first (each leaf is archived under a `leaf_<id>` output, each exported op under an `export_<id>` output);
 - the observation LambdaOp computes numeric statistics and a bounded preview of the subgraph's leaf outputs;
 - the proposer LLMChatOp sees the goal, all prior observations, and the overall topology, and emits one structured plan: either `{"next": "STOP"}` or `{"next": "subgraph", "ops": [...]}`.
 
-Within one run, a later round can reference an earlier round's node by id (an accumulated global node registry); nodes are immutable once created. A round never recomputes earlier nodes: the round graph contains only the ops emitted that round, and each reference to an earlier node is bound as a workflow input carrying that node's stored result. A node's result is available to later rounds when it was a leaf of its round (an op no other op of that round consumes) or the plan listed it under `export`. A reference to any other earlier node is rejected with an error naming it. A run targets one or more non-empty symbols. The parent's result carries the per-round plans.
+Within one run, a later round can reference an earlier round's node by id; nodes are immutable once created. A round never recomputes earlier nodes: the round graph contains only the ops emitted that round, and each reference to an earlier node is bound as a workflow input carrying that node's stored result. A node's result is available to later rounds when it was a leaf of its round (an op no other op of that round consumes) or the plan listed it under `export`. A reference to any other earlier node is rejected with an error naming it. A run targets one or more non-empty symbols. The parent's result carries the per-round plans.
 
-With several symbols, each round child is sliced like a static submission with `input_batch_size: 1`: one graph per symbol, merged back into one batch by the job manager, so every op emits one item per symbol and the stored round results and the observation cover all of them. Forwarded values bind per row: item `i` of an earlier result feeds symbol `i` only. A result that does not hold exactly one item per symbol fails the round with an error naming the op and the reference. A row value that is a list (a grouped reference, e.g. an aggregate table reading per-symbol summaries) is forwarded through a row-aligned materializer that decodes each row's JSON back to its list, so the consumer sees one group per row.
+With several symbols, each round child is sliced like a static submission with `input_batch_size: 1`: one graph per symbol, run as one batch, so every op emits one item per symbol and the stored round results and the observation cover all of them. Forwarded values bind per row: item `i` of an earlier result feeds symbol `i` only. A result that does not hold exactly one item per symbol fails the round with an error naming the op and the reference. A row value that is a list (a grouped reference, e.g. an aggregate table reading per-symbol summaries) is forwarded as a list, so the consumer sees one group per row.
 
 A subgraph plan may carry an optional `export` list of op ids from the same subgraph:
 
@@ -264,7 +264,7 @@ The parent job's result carries the per-round plans. Missing, malformed, unknown
 
 ## Timeouts
 
-The default HTTP timeout is **300 seconds**, set in `lumilake._base_client.DEFAULT_TIMEOUT`. Override it three ways:
+The default HTTP timeout is **300 seconds**. Override it three ways:
 
 1. **Client default** — pass `timeout=` to `LumilakeClient(...)` or `AsyncLumilakeClient(...)`. Applies to every call the client makes.
 2. **Environment** — set `LUMILAKE_TIMEOUT=<seconds>` before constructing the client.
@@ -280,4 +280,4 @@ client.jobs.artifact(job_id, path=..., output=..., timeout=600.0)
 
 Without the `deploy` extra, deploy methods except `init` raise `DeployError` with an install hint. Server API resources work without the deploy extra.
 
-Deploy methods call `lumilake_deploy` directly. Async deploy methods dispatch the same Python calls through `asyncio.to_thread` so Docker and FlowMesh setup work does not block the event loop.
+Deploy methods run the local deploy helpers. Async deploy methods run the same calls without blocking the event loop.
