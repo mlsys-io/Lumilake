@@ -182,12 +182,42 @@ class DataSpecRefs(BaseModel):
     params: list[_ColumnEntry] = []
 
 
+class Pairing(StrEnum):
+    """Whether rows sharing a key share the seed it draws."""
+
+    UNIQUE = "unique"
+    SHARED = "shared"
+
+
+class SeedKey(NodeRead):
+    """The column a key form reads each row's key from, at a named path."""
+
+    path: str
+
+
+class KeySeed(BaseModel):
+    """A seed derived from each row's key, one per key or shared across them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: SeedKey
+    pairing: Pairing = Pairing.UNIQUE
+
+
+_SeedEntry = Annotated[
+    KeySeed | RefTableEntry | dict[str, Any],
+    Field(union_mode="left_to_right"),
+]
+"""A seed in any form: a key form first, then a plain ``{node, path}`` read."""
+
+
 class SubgraphOpRefs(BaseModel):
     """The ref-bearing fields of one op entry, read once.
 
     A table entry or seed that names both ``node`` and ``path`` is a reference;
     the left-to-right union picks it over a plain dict. A seed without a ``path``
-    reads a whole upstream list, so it stays a plain entry. Every other op key
+    reads a whole upstream list, so it stays a plain entry. A ``seed`` or
+    ``rowwise_seed`` that carries a ``key`` is a key form. Every other op key
     rides along through ``extra="allow"`` and is dumped back unchanged.
     """
 
@@ -195,7 +225,8 @@ class SubgraphOpRefs(BaseModel):
 
     aggregate_table: list[_ColumnEntry] | None = None
     rowwise_columns: list[_ColumnEntry] | None = None
-    rowwise_seed: _ColumnEntry | None = None
+    rowwise_seed: _SeedEntry | None = None
+    seed: _SeedEntry | None = None
     data_spec: DataSpecRefs | None = None
 
     def ref_entries(self) -> list[RefTableEntry]:
@@ -210,6 +241,16 @@ class SubgraphOpRefs(BaseModel):
             for entry in table
             if isinstance(entry, RefTableEntry)
         ]
+
+    def seed_refs(self) -> list[NodeRead]:
+        """Every seed a plain ``{node, path}`` carries, and every key form's key."""
+        refs: list[NodeRead] = []
+        for seed in (self.rowwise_seed, self.seed):
+            if isinstance(seed, KeySeed):
+                refs.append(seed.key)
+            elif isinstance(seed, RefTableEntry):
+                refs.append(seed)
+        return refs
 
 
 class ListData(DataSpecModel):
