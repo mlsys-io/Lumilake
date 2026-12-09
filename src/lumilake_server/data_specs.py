@@ -65,6 +65,12 @@ class PythonMode(StrEnum):
     PARSE = "parse"
 
 
+class PlanRole(StrEnum):
+    """A plan entry's extra meaning beside the data it carries."""
+
+    SEED = "seed"
+
+
 class DataType(StrEnum):
     """The wire ``type`` of a data spec."""
 
@@ -399,6 +405,8 @@ class ColumnPlanEntry(DataSpecModel):
     kind: PlanKind
     node: str | None = None
     path: str | None = None
+    role: PlanRole | None = None
+    """Set only on the entry a seeded step reads its per-row seed from."""
     flatten: bool | None = None
     """Set only when the entry's grouped column is expanded; never ``False``."""
 
