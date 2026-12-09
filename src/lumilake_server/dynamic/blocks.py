@@ -20,6 +20,7 @@ from lumilake_server.ops.entries import (
     LambdaOpEntry,
     MessageOpEntry,
     OpEntry,
+    OpType,
     OutputOpEntry,
 )
 from lumilake_server.ops.util_ops import serialize_fn
@@ -80,7 +81,7 @@ def fused_round_graph(
     for leaf_id in leaf_ids:
         ops[f"output_{leaf_id}"] = OutputOpEntry(
             id=f"output_{leaf_id}",
-            op="OutputOp",
+            op=OpType.OUTPUT,
             inputs=[leaf_id],
             name=f"leaf_{leaf_id}",
             path=paths.ITEMS.as_dotted(),
@@ -88,7 +89,7 @@ def fused_round_graph(
     for export_id in export_ids:
         ops[f"output_export_{export_id}"] = OutputOpEntry(
             id=f"output_export_{export_id}",
-            op="OutputOp",
+            op=OpType.OUTPUT,
             inputs=[export_id],
             name=f"export_{export_id}",
             path=paths.ITEMS.as_dotted(),
@@ -103,7 +104,7 @@ def fused_round_graph(
             render_id = f"render_{leaf_id}"
             ops[render_id] = FormatOpEntry(
                 id=render_id,
-                op="FormatOp",
+                op=OpType.FORMAT,
                 inputs=[leaf_id],
                 template="{ref0}",
                 format_kwargs={"ref0": leaf_id},
@@ -111,14 +112,14 @@ def fused_round_graph(
             rendered_leaves.append(render_id)
         ops[OBSERVATION_NODE_ID] = LambdaOpEntry(
             id=OBSERVATION_NODE_ID,
-            op="LambdaOp",
+            op=OpType.LAMBDA,
             inputs=rendered_leaves,
             fn_name=observe.__name__,
             code=lambda_code or serialize_fn(observe),
         )
         ops[FORMAT_NODE_ID] = FormatOpEntry(
             id=FORMAT_NODE_ID,
-            op="FormatOp",
+            op=OpType.FORMAT,
             inputs=[OBSERVATION_NODE_ID],
             template=f"{proposer_user}\n\n{{ref0}}",
             format_kwargs={"ref0": OBSERVATION_NODE_ID},
@@ -129,7 +130,7 @@ def fused_round_graph(
 
     ops[MESSAGE_NODE_ID] = MessageOpEntry(
         id=MESSAGE_NODE_ID,
-        op="MessageOp",
+        op=OpType.MESSAGE,
         inputs=[message_content] if leaf_ids else [],
         messages=[
             MessagePayload(role="system", content=_escape_braces(proposer_system)),
@@ -138,7 +139,7 @@ def fused_round_graph(
     )
     ops[PROPOSER_NODE_ID] = ChatOpEntry(
         id=PROPOSER_NODE_ID,
-        op="LLMChatOp",
+        op=OpType.CHAT,
         inputs=[MESSAGE_NODE_ID],
         messages=MESSAGE_NODE_ID,
         config=GenerationConfig(
@@ -154,7 +155,7 @@ def fused_round_graph(
     )
     ops[OUTPUT_NODE_ID] = OutputOpEntry(
         id=OUTPUT_NODE_ID,
-        op="OutputOp",
+        op=OpType.OUTPUT,
         inputs=[PROPOSER_NODE_ID],
         name="plan",
         path=paths.WHOLE_OUTPUT.as_dotted(),

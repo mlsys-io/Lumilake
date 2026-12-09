@@ -1,5 +1,6 @@
 """Format-agnostic op entries: one model per op type, its fields plus its wiring."""
 
+from enum import StrEnum
 from typing import Any, Literal, get_args
 
 from pydantic import Field, StrictStr
@@ -25,12 +26,33 @@ from lumilake_server.ops.util_ops import FormatSpec, LambdaSpec
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 
+class OpType(StrEnum):
+    """The op type each entry names in its ``op`` field."""
+
+    DATA = "DataOp"
+    INPUT = "InputOp"
+    OUTPUT = "OutputOp"
+    RETRIEVAL = "DataRetrievalOp"
+    MESSAGE = "MessageOp"
+    CHAT = "LLMChatOp"
+    COMPLETION = "LLMCompletionOp"
+    VISION = "LLMVisionOp"
+    IMAGE_GEN = "ImageGenerationOp"
+    EMBEDDING = "EmbeddingOp"
+    CLASSIFICATION = "ClassificationOp"
+    HTTP_FETCH = "HttpFetchOp"
+    FORMAT = "FormatOp"
+    LAMBDA = "LambdaOp"
+    JOIN = "JoinOp"
+    PARSE = "ParseOp"
+
+
 class DataOpEntry(DataSpec, OpEntry):
     """An inline literal row list."""
 
     model_config = CLOSED
 
-    op: Literal["DataOp"]
+    op: Literal[OpType.DATA]
 
 
 class InputOpEntry(InputSpec, OpEntry):
@@ -38,7 +60,7 @@ class InputOpEntry(InputSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["InputOp"]
+    op: Literal[OpType.INPUT]
 
 
 class OutputOpEntry(OutputSpec, OpEntry):
@@ -46,7 +68,7 @@ class OutputOpEntry(OutputSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["OutputOp"]
+    op: Literal[OpType.OUTPUT]
 
 
 class RetrievalOpEntry(OpEntry):
@@ -54,7 +76,7 @@ class RetrievalOpEntry(OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["DataRetrievalOp"]
+    op: Literal[OpType.RETRIEVAL]
     data_spec: RetrievalSpec
 
 
@@ -63,7 +85,7 @@ class MessageOpEntry(MessagePayloadList, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["MessageOp"]
+    op: Literal[OpType.MESSAGE]
 
 
 class ChatOpEntry(LLMChatSpec, OpEntry):
@@ -71,7 +93,7 @@ class ChatOpEntry(LLMChatSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["LLMChatOp"]
+    op: Literal[OpType.CHAT]
     messages: StrictStr
 
 
@@ -80,7 +102,7 @@ class CompletionOpEntry(LLMCompletionSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["LLMCompletionOp"]
+    op: Literal[OpType.COMPLETION]
     prompt: StrictStr
 
 
@@ -89,7 +111,7 @@ class VisionOpEntry(LLMVisionSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["LLMVisionOp"]
+    op: Literal[OpType.VISION]
     messages: StrictStr
 
 
@@ -98,7 +120,7 @@ class ImageGenOpEntry(LLMSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["ImageGenerationOp"]
+    op: Literal[OpType.IMAGE_GEN]
     content: StrictStr
 
 
@@ -107,7 +129,7 @@ class EmbeddingOpEntry(LLMSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["EmbeddingOp"]
+    op: Literal[OpType.EMBEDDING]
     content: StrictStr
 
 
@@ -116,7 +138,7 @@ class ClassificationOpEntry(ClassificationSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["ClassificationOp"]
+    op: Literal[OpType.CLASSIFICATION]
     query: StrictStr
     candidates: StrictStr
 
@@ -126,7 +148,7 @@ class HttpFetchOpEntry(HttpFetchSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["HttpFetchOp"]
+    op: Literal[OpType.HTTP_FETCH]
     query: StrictStr
 
 
@@ -135,7 +157,7 @@ class FormatOpEntry(FormatSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["FormatOp"]
+    op: Literal[OpType.FORMAT]
     format_args: list[StrictStr] = Field(default_factory=list)
     format_kwargs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
 
@@ -145,7 +167,7 @@ class LambdaOpEntry(LambdaSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["LambdaOp"]
+    op: Literal[OpType.LAMBDA]
     sample_value: Any = None
 
 
@@ -154,7 +176,7 @@ class JoinOpEntry(JoinSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["JoinOp"]
+    op: Literal[OpType.JOIN]
 
 
 class ParseOpEntry(ParseSpec, OpEntry):
@@ -162,7 +184,7 @@ class ParseOpEntry(ParseSpec, OpEntry):
 
     model_config = CLOSED
 
-    op: Literal["ParseOp"]
+    op: Literal[OpType.PARSE]
 
 
 type OpEntryKind = (
@@ -189,7 +211,7 @@ type OpEntryKind = (
 def _op_tag(entry_type: type[OpEntry]) -> str:
     """The one ``op`` value an entry class accepts."""
     (tag,) = get_args(entry_type.model_fields["op"].annotation)
-    return str(tag)
+    return OpType(tag).value
 
 
 SUPPORTED_OPS: frozenset[str] = frozenset(
