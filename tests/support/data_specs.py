@@ -1,9 +1,16 @@
 """Runtime ops and minimal workflow entries for tests."""
 
+from collections.abc import Sequence
 from typing import Any
 
+from pydantic import TypeAdapter
+
 from lumilake_server.data_specs import parse_data_spec
+from lumilake_server.ops.entries import OpEntry
+from lumilake_server.parser.constructs import DocumentOp, DocumentOpKind
 from lumilake_server.runtime.runtime_ops import RuntimeOp
+
+_ENTRY: TypeAdapter[OpEntry] = TypeAdapter(DocumentOpKind)
 
 
 def runtime_op(
@@ -30,21 +37,31 @@ def runtime_op(
     )
 
 
-def llm_config(op_id: str) -> dict[str, Any]:
+def llm_config(op_id: str) -> OpEntry:
     """A minimal chat op entry for a forward-reference test."""
-    return {
-        "id": op_id,
-        "op": "LLMChatOp",
-        "inputs": [],
-        "prompt": {"template": "x", "format_kwargs": {}},
-    }
+    return _ENTRY.validate_python(
+        {
+            "id": op_id,
+            "op": "LLMChatOp",
+            "inputs": [],
+            "config": {"model": "m"},
+            "messages": [{"role": "user", "content": "x"}],
+        }
+    )
 
 
-def sql_config(op_id: str) -> dict[str, Any]:
+def sql_config(op_id: str) -> OpEntry:
     """A minimal one-row SQL retrieval entry for a forward-reference test."""
-    return {
-        "id": op_id,
-        "op": "DataRetrievalOp",
-        "inputs": [],
-        "data_spec": {"type": "lumid", "mode": "sql", "rows": "one"},
-    }
+    return _ENTRY.validate_python(
+        {
+            "id": op_id,
+            "op": "DataRetrievalOp",
+            "inputs": [],
+            "data_spec": {"type": "lumid", "mode": "sql", "rows": "one"},
+        }
+    )
+
+
+def plan_ops(ops: Sequence[dict[str, Any]]) -> list[DocumentOp]:
+    """The plan ops a round emits, validated into the typed union."""
+    return [_ENTRY.validate_python(op) for op in ops]

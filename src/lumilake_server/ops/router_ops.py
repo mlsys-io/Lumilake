@@ -1,7 +1,7 @@
 """The ``RouterOp`` YAML construct and its expansion into branch lambdas.
 
 ``RouterOp`` partitions one source op's rows into named branches. It is a
-YAML construct, not a runtime op: :func:`expand_routers` rewrites it, before
+YAML construct, not a runtime op: the parser's router expansion rewrites it, before
 any graph is built, into one ordinary list-mode ``LambdaOp`` per branch named
 ``<id>.<branch>``, so a consumer lists ``route.test`` in ``inputs`` like any
 other node and reads exactly that branch's rows; the generated function reads
@@ -22,8 +22,6 @@ from pydantic import (
     model_validator,
 )
 
-from lumilake_server.data_specs import PythonMode
-from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.paths import DotPath
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
 
@@ -214,32 +212,3 @@ def branch_lambda_code(router: RouterSpec, branch: str) -> str:
         lines.append("            out.append(row)")
     lines.append("    return out")
     return "\n".join(lines) + "\n"
-
-
-def expand_routers(
-    ops: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], frozenset[str]]:
-    """Expand each router into per-branch lambdas; return the ops and cleared ids."""
-    expanded: list[dict[str, Any]] = []
-    cleared: set[str] = set()
-    for entry in ops:
-        if not isinstance(entry, dict) or entry.get("op") != ROUTER_OP:
-            expanded.append(entry)
-            continue
-        router = validate_fields(
-            RouterSpec, entry, f"RouterOp '{entry.get('id', '?')}'"
-        )
-        for branch in router.branches:
-            expanded.append(
-                {
-                    "id": f"{router.id}.{branch}",
-                    "op": "LambdaOp",
-                    "inputs": router.inputs.copy(),
-                    "mode": PythonMode.LIST,
-                    "fn_name": f"route_{branch}",
-                    "code": branch_lambda_code(router, branch),
-                }
-            )
-            if branch != ERROR_BRANCH:
-                cleared.add(f"{router.id}.{branch}")
-    return expanded, frozenset(cleared)

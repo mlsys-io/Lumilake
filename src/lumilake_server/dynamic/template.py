@@ -8,24 +8,41 @@ body, validates a template at submit, and builds the per-round state the job
 loop delegates to.
 """
 
-import copy
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 
 from lumilake_server import paths
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
     SubgraphPlan,
+    entries_of,
     resolve_subgraph,
     validate_emitted_subgraph,
 )
-from lumilake_server.ops.router_ops import expand_routers
+from lumilake_server.dynamic.library import LibraryEntry
+from lumilake_server.ops.entries import (
+    JoinOpEntry,
+    LambdaOpEntry,
+    OpEntry,
+)
+from lumilake_server.ops.spec_validation import describe_errors
+from lumilake_server.parser.constructs import LambdaDoc
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 
 _ROUND = "{{round}}"
 _PREV = "{{prev}}"
+
+
+class TemplateBody(BaseModel):
+    """One authored round body: its op mappings and its exports, unrendered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ops: list[dict[str, Any]]
+    export: list[str] = []
 
 
 class DriverTemplate(BaseModel):
@@ -33,8 +50,8 @@ class DriverTemplate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    first: SubgraphPlan
-    next: SubgraphPlan
+    first: TemplateBody
+    next: TemplateBody
     stop_when_empty: StrictStr
 
 
@@ -44,7 +61,7 @@ def _render_string(value: str, suffix: int) -> str:
 
 
 def _render_value(value: Any, suffix: int) -> Any:
-    """Render the placeholders in every string a field carries."""
+    """Render the placeholders in a mapping, list or string."""
     if isinstance(value, str):
         return _render_string(value, suffix)
     if isinstance(value, list):
@@ -54,19 +71,22 @@ def _render_value(value: Any, suffix: int) -> Any:
     return value
 
 
-def render_body(body: SubgraphPlan, round_number: int) -> SubgraphPlan:
-    """Render a body for the one-based round, whose suffix is one less."""
+def render_body(body: TemplateBody, round_number: int) -> SubgraphPlan:
+    """The one-based round's validated plan, carrying its authored op mappings."""
     if round_number < 1:
         raise DriverProtocolError("template rounds start at 1")
     suffix = round_number - 1
-    ops = copy.deepcopy(body.ops)
-    for op in ops:
-        for key, value in op.items():
-            if op.get("op") == "LambdaOp" and key in {"code", "_code"}:
-                continue
-            op[key] = _render_value(value, suffix)
+    ops = [_render_value(op, suffix) for op in body.ops]
     export = [_render_string(value, suffix) for value in body.export]
-    return SubgraphPlan(ops=ops, export=export)
+    try:
+        plan = SubgraphPlan.model_validate(
+            {"ops": ops, "export": export, "authored": ops}
+        )
+    except ValidationError as exc:
+        raise DriverProtocolError(
+            f"template round {round_number}: {describe_errors(exc)}"
+        ) from exc
+    return plan
 
 
 def plan_for_round(template: DriverTemplate, round_number: int) -> SubgraphPlan:
@@ -113,10 +133,10 @@ class TemplateRound:
     plan: SubgraphPlan
 
     def record(self) -> dict[str, Any]:
-        """The parent's stored plan record for this round."""
+        """The parent's stored plan record: the authored, rendered ops."""
         return {
             "next": "subgraph",
-            "ops": self.plan.ops,
+            "ops": self.plan.authored,
             "export": self.plan.export,
             "source": "template",
             "round": self.round_number,
@@ -132,7 +152,7 @@ class TemplateRound:
 def run_round(
     template: DriverTemplate,
     round_number: int,
-    node_registry: dict[str, dict[str, Any]],
+    node_registry: dict[str, OpEntry],
 ) -> TemplateRound:
     """Render one round, refusing a stop export no earlier round registered."""
     export_id = None if round_number == 1 else stop_export(template, round_number)
@@ -140,10 +160,11 @@ def run_round(
         raise DriverProtocolError(
             f"stop export {export_id!r} is not in the node registry"
         )
+    body = template.first if round_number == 1 else template.next
     return TemplateRound(
         round_number=round_number,
         stop_export=export_id,
-        plan=plan_for_round(template, round_number),
+        plan=render_body(body, round_number),
     )
 
 
@@ -154,47 +175,44 @@ def _require_export(plan: SubgraphPlan, export_id: str, round_number: int) -> No
         )
 
 
-def _require_row_list_export(op: dict[str, Any], export_id: str) -> None:
+def _require_row_list_export(op: OpEntry, export_id: str) -> None:
     """Require the stop export to be a whole-result LambdaOp or a JoinOp."""
-    op_type = op.get("op", "")
-    if op_type == "JoinOp":
+    if isinstance(op, JoinOpEntry):
         return
-    if op_type != "LambdaOp":
+    if not isinstance(op, LambdaOpEntry | LambdaDoc):
         raise DriverProtocolError(
-            f"stop_when_empty {export_id!r} must be a LambdaOp or JoinOp, got"
-            f" {op_type!r}"
+            f"stop_when_empty {export_id!r} must be a LambdaOp or JoinOp, got {op.op!r}"
         )
-    if op.get("mode") not in WHOLE_RESULT_MODES:
+    if op.mode not in WHOLE_RESULT_MODES:
         raise DriverProtocolError(
             f"stop_when_empty {export_id!r} must be a list, expand or reduce mode"
-            f" LambdaOp or a JoinOp, got mode {op.get('mode')!r}: only those exports"
-            " read as an empty list"
+            f" LambdaOp or a JoinOp, got mode {op.mode!r}: only those exports read as"
+            " an empty list"
         )
 
 
 def validate_template(
     template: DriverTemplate,
-    library: dict[str, dict[str, Any]] | None,
+    library: dict[str, LibraryEntry] | None,
     *,
     max_nodes_per_round: int,
 ) -> None:
-    """Validate a template at submit: rounds 1-3's nodes and a row-list stop export."""
+    """Validate a template at submit: rounds 1-3 and their stop exports."""
     plans = {number: plan_for_round(template, number) for number in (1, 2, 3)}
     _require_export(plans[1], stop_export(template, 2), 1)
     _require_export(plans[2], stop_export(template, 3), 2)
-    registry: dict[str, dict[str, Any]] = {}
+    registry: dict[str, OpEntry] = {}
     for number in (1, 2, 3):
         plan = plans[number]
-        ops, _ = expand_routers(plan.ops)
+        expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
         validate_emitted_subgraph(
-            ops,
+            expanded,
             registry,
             max_nodes_per_round,
-            library,
             export=plan.export,
             results={op_id: [] for op_id in registry},
         )
-        registry.update({op["id"]: op for op in resolve_subgraph(ops, library)})
+        registry.update({op.id: op for op in expanded})
     for number in (2, 3):
         export_id = stop_export(template, number)
         _require_row_list_export(registry[export_id], export_id)

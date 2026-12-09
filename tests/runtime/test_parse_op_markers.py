@@ -5,9 +5,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter
 
-from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.constructs import (
+    DocumentOp,
+    DocumentOpKindField,
+    LambdaDoc,
+    RouterOp,
+)
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime import python_step
 from lumilake_server.utils.lambda_runtime import materialize
 from tests.support.workflows import build_runtime_graph_from_yaml
@@ -278,9 +285,11 @@ def test_a_router_error_branch_passes_its_markers_and_refuses_a_new_one(
 
 def test_a_router_without_an_error_branch_sends_a_marked_row_nowhere() -> None:
     # A branch is a list-mode LambdaOp, so its column reaches it decoded.
-    ops, _ = expand_routers([_router()])
-    for op in ops:
-        assert materialize(op["code"], op["fn_name"])(([json.loads(_MARKED)],)) == []
+    router: DocumentOp = TypeAdapter(DocumentOpKindField).validate_python(_router())
+    assert isinstance(router, RouterOp)
+    for op in expand_routers([router]):
+        assert isinstance(op, LambdaDoc)
+        assert materialize(op.code, op.fn_name)(([json.loads(_MARKED)],)) == []
 
 
 @pytest.mark.parametrize(

@@ -1,9 +1,9 @@
 """Format-agnostic op entries: one model per op type, its fields plus its wiring."""
 
 from enum import StrEnum
-from typing import Any, Literal, get_args
+from typing import Any, Literal, Self, get_args
 
-from pydantic import Field, StrictStr
+from pydantic import Field, StrictStr, model_validator
 
 from lumilake_server.data_specs import ParseSpec
 from lumilake_server.ops.classification_ops import ClassificationSpec
@@ -14,7 +14,7 @@ from lumilake_server.ops.data_ops import (
     OutputSpec,
 )
 from lumilake_server.ops.entry_base import CLOSED, OpEntry
-from lumilake_server.ops.http_fetch_ops import HttpFetchSpec
+from lumilake_server.ops.http_fetch_ops import HttpFetchSpec, validate_fetch_request
 from lumilake_server.ops.join_ops import JoinSpec
 from lumilake_server.ops.llm_ops import (
     LLMChatSpec,
@@ -150,6 +150,12 @@ class HttpFetchOpEntry(HttpFetchSpec, OpEntry):
 
     op: Literal[OpType.HTTP_FETCH]
     query: StrictStr
+
+    @model_validator(mode="after")
+    def _request_is_fetchable(self) -> Self:
+        """Check the request template where every format's entry is validated."""
+        validate_fetch_request(self.url, self.method, self.params, self.body, where="")
+        return self
 
 
 class FormatOpEntry(FormatSpec, OpEntry):

@@ -19,12 +19,18 @@ from lumilake_server import hooks
 from lumilake_server.dynamic.driver import (
     build_round,
     planner_messages,
-    resolve_subgraph,
+    validate_library,
+    validate_plan_text,
 )
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import OutputOp
-from lumilake_server.ops.entries import FormatOpEntry, MessageOpEntry, RetrievalOpEntry
+from lumilake_server.ops.entries import (
+    FormatOpEntry,
+    MessageOpEntry,
+    OpEntry,
+    RetrievalOpEntry,
+)
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
@@ -34,6 +40,7 @@ from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.data_specs import plan_ops as _plan_ops
 from tests.support.hooks import AllowAllPermissions
 from tests.support.lumid_envs import set_lumid_env
 from tests.support.workflows import compile_all
@@ -402,6 +409,28 @@ def app(job_routes: Any) -> FastAPI:
     application.add_middleware(TraceIdMiddleware)
     application.include_router(job_routes.router)
     return application
+
+
+@pytest.mark.anyio
+async def test_a_bad_library_is_refused_at_submit_as_422(app: FastAPI) -> None:
+    # A template of an unsupported op type is a 422 at submit, as on main.
+    body = _submit_body(_VALID_DYNAMIC_YAML + """
+library:
+  T:
+    op: RouterOp
+    inputs: [Symbols]
+    default_branch: ok
+    rules: [{branch: no, match: equals, value: no}]
+""")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 422, resp.text
+    assert "has unsupported op type 'RouterOp'" in resp.text
 
 
 def _submit_body(yaml_text: str) -> dict[str, Any]:
@@ -982,6 +1011,7 @@ async def test_dynamic_prestart_cancel_persists_zero_usage(
     await job_routes_module._run_dynamic_job(
         record.job_id,
         spec,
+        validate_library(spec.library),
         record,
         symbols=["NVDA"],
         output_location=S3Location(type=LocationType.S3, prefix="out/"),
@@ -1331,8 +1361,12 @@ async def test_dynamic_non_api_spec_with_gpu_zero_rejected(
 
 def test_planner_messages_match_in_graph_proposer() -> None:
     """The in-graph proposer renders the same system/user text as the API planner."""
-    ops = resolve_subgraph(copy.deepcopy(_SUBGRAPH_PLAN["ops"]), None)
-    registry = {op["id"]: op for op in ops}
+    ops = [
+        op
+        for op in _plan_ops(copy.deepcopy(_SUBGRAPH_PLAN["ops"]))
+        if isinstance(op, OpEntry)
+    ]
+    registry: dict[str, OpEntry] = {op.id: op for op in ops}
     kwargs: dict[str, Any] = dict(
         goal="analyze market data",
         observations=["earlier"],
@@ -1725,8 +1759,10 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
         {"id": "syms", "op": "DataOp", "data": ["AAPL"]},
         {"id": "peers", "ref": "top_peers", "inputs": ["syms"]},
     ]
+    validated = validate_plan_text(json.dumps({"next": "subgraph", "ops": plan}))
+    assert validated is not None
     round_build = build_round(
-        plan,
+        validated.ops,
         node_registry={},
         round_index=1,
         goal="g",
@@ -1736,7 +1772,7 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
         model="m",
         max_tokens=10,
         temperature=0.1,
-        library=library,
+        library=validate_library(library),
         include_proposer=False,
     )
     (retrieval_round,) = [
@@ -1746,5 +1782,4 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
     ]
     assert isinstance(retrieval_round, RetrievalOpEntry)
     assert retrieval_round.data_spec.params[0].node is not None
-    assert retrieval_round.data_spec.model_extra is not None
-    assert "param_bindings" in retrieval_round.data_spec.model_extra
+    assert retrieval_round.data_spec.params[0].node.startswith("data_round_1_syms_")

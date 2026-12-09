@@ -124,6 +124,8 @@ The `vectors` output is a per-row list — one entry per input text, not an inli
 
 A single literal query broadcasts across the candidates; otherwise the two lists must have equal lengths. An upstream query or candidate column follows the same rule: a single query broadcasts, unequal lengths are refused. Empty query or candidate inputs, empty candidate lists, and mismatched literal pair counts raise with the `ClassificationOp` id in the message; an op built in Python without an id raises before one exists.
 
+In a workflow document, `candidates` is either a reference to an upstream op or a literal list, which the parser queues as its own `DataOp`; `query` is always a reference.
+
 An `LLMChatOp` message may reference the classification, and the chat renders one `items[]` entry per pair as that message's content.
 
 ```yaml
