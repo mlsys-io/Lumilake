@@ -161,18 +161,20 @@ def validate_fetch_request(
     """Check an HTTP fetch's request template, naming the op in ``where``.
 
     The parser and the constructor both call this, so a YAML job and a
-    constructed op reject the same requests with the same message.
+    constructed op reject the same requests with the same message. An entry
+    model passes an empty ``where``: its own validation already names the op.
     """
+    prefix = f"{where} " if where else ""
     if not url:
-        raise ValueError(f"{where} requires a non-empty url template")
+        raise ValueError(f"{prefix}requires a non-empty url template")
     if method not in {"GET", "POST"}:
-        raise ValueError(f"{where} method must be GET or POST")
+        raise ValueError(f"{prefix}method must be GET or POST")
     if params is not None and not isinstance(params, dict):
-        raise ValueError(f"{where} params must be a mapping")
+        raise ValueError(f"{prefix}params must be a mapping")
     if not any(contains_query_placeholder(value) for value in (url, params, body)):
-        raise ValueError(f"{where} requires '{{query}}' in url, params, or body")
+        raise ValueError(f"{prefix}requires '{{query}}' in url, params, or body")
     if method == "POST" and body is None:
-        raise ValueError(f"{where} POST requires a body")
+        raise ValueError(f"{prefix}POST requires a body")
 
 
 def contains_query_placeholder(value: Any) -> bool:
