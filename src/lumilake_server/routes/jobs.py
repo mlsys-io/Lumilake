@@ -10,7 +10,7 @@ import re
 import tarfile
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator
 from dataclasses import asdict
 from typing import Any, Self
 from urllib.parse import quote as urlquote
@@ -76,6 +76,7 @@ from lumilake_server.dynamic.driver import (
     SubgraphPlan,
     build_round,
     compute_observation,
+    entries_of,
     plan_to_dict,
     planner_messages,
     resolve_subgraph,
@@ -87,6 +88,7 @@ from lumilake_server.dynamic.driver import (
     validate_plan_text,
     walk_archived_items,
 )
+from lumilake_server.dynamic.library import LibraryEntry
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
     DriverTemplate,
@@ -106,8 +108,7 @@ from lumilake_server.hooks.security import (
     resolve_accessible_ids,
     run_submission_guards,
 )
-from lumilake_server.ops.entries import ChatOpEntry
-from lumilake_server.ops.router_ops import expand_routers
+from lumilake_server.ops.entries import ChatOpEntry, OpEntry
 from lumilake_server.ops.util_ops import CLEARS_KEY
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.entry import (
@@ -117,6 +118,7 @@ from lumilake_server.parser.entry import (
     parse_workflow,
 )
 from lumilake_server.parser.native import native_payload
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     TERMINAL_JOB_STATUSES,
@@ -332,11 +334,11 @@ def _render_dynamic_round0(
         )
     declared_output_location = spec.driver.output_location
     try:
-        validate_library(spec.library)
+        library = validate_library(spec.library)
         if spec.driver.template is not None:
             validate_template(
                 spec.driver.template,
-                spec.library,
+                library,
                 max_nodes_per_round=spec.driver.max_nodes_per_round,
             )
         if spec.driver.api is not None or spec.driver.template is not None:
@@ -353,7 +355,7 @@ def _render_dynamic_round0(
             max_tokens=spec.driver.max_tokens,
             temperature=spec.driver.temperature,
             threshold=spec.driver.threshold,
-            library=spec.library,
+            library=library,
             chat_template_kwargs=spec.driver.chat_template_kwargs,
             max_model_len=spec.driver.max_model_len,
             gpu_memory_utilization=spec.driver.gpu_memory_utilization,
@@ -466,7 +468,6 @@ def _dispatch_workflow_to_graph_specs(
     graph_specs: dict[str, ParsedGraph],
     idx: int,
     parser_scope: str | None = None,
-    cleared_ids: Collection[str] = (),
 ) -> None:
     """Parse one workflow slice into ``graph_specs``, refusing a router's marker key."""
     if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
@@ -475,7 +476,7 @@ def _dispatch_workflow_to_graph_specs(
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
-        if CLEARS_KEY in op and op_id not in cleared_ids:
+        if CLEARS_KEY in op:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
@@ -1878,30 +1879,29 @@ async def _call_api_planner(
 
 def _admit_subgraph(
     plan: SubgraphPlan,
-    node_registry: dict[str, dict[str, Any]],
+    node_registry: dict[str, OpEntry],
     max_nodes: int,
-    library: dict[str, dict[str, Any]] | None,
+    library: dict[str, LibraryEntry] | None,
     results: dict[str, list[dict[str, Any]]],
-) -> tuple[list[dict[str, Any]], frozenset[str]]:
+) -> list[OpEntry]:
     """Validate an emitted subgraph, resolve it, and register its nodes."""
-    ops, cleared = expand_routers(plan.ops)
+    expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
     validate_emitted_subgraph(
-        ops,
+        expanded,
         node_registry,
         max_nodes,
-        library,
         export=plan.export,
         results=results,
     )
-    resolved = resolve_subgraph(ops, library)
-    for op in resolved:
-        node_registry[op["id"]] = op
-    return resolved, cleared
+    for op in expanded:
+        node_registry[op.id] = op
+    return expanded
 
 
 async def _run_dynamic_job(
     parent_job_id: str,
     spec: DynamicSpec,
+    library: dict[str, LibraryEntry],
     record: JobRecord,
     symbols: list[str],
     output_location: IOLocation,
@@ -1923,6 +1923,7 @@ async def _run_dynamic_job(
         return await _run_template_job(
             parent_job_id,
             spec,
+            library,
             record,
             symbols,
             output_location,
@@ -1948,7 +1949,7 @@ async def _run_dynamic_job(
         run_namespace = f"run-{uuid.uuid4().hex}"
         max_rounds = spec.driver.max_rounds
         max_nodes = spec.driver.max_nodes_per_round
-        node_registry: dict[str, dict[str, Any]] = {}
+        node_registry: dict[str, OpEntry] = {}
         observations: list[str] = []
         stopped_by: str | None = None
         plans: list[dict[str, Any]] = []
@@ -1968,9 +1969,8 @@ async def _run_dynamic_job(
         await asyncio.to_thread(_job_storage.save, record)
 
         round_index = 0
-        current_subgraph: list[dict[str, Any]] = []
+        current_subgraph: list[OpEntry] = []
         current_export: list[str] = []
-        current_cleared: frozenset[str] = frozenset()
         api = spec.driver.api
         include_proposer = api is None
         planner_url = "" if api is None or api.url is None else api.url
@@ -1985,7 +1985,7 @@ async def _run_dynamic_job(
                         observations=observations,
                         topology=topology,
                         threshold=spec.driver.threshold,
-                        library=spec.library,
+                        library=library,
                         has_subgraph=False,
                     )
                     plan = validate_plan_text(
@@ -2004,8 +2004,8 @@ async def _run_dynamic_job(
                     if plan is None:
                         stopped_by = STOP
                         break
-                    current_subgraph, current_cleared = _admit_subgraph(
-                        plan, node_registry, max_nodes, spec.library, all_results
+                    current_subgraph = _admit_subgraph(
+                        plan, node_registry, max_nodes, library, all_results
                     )
                     current_export = plan.export
                 except (DriverProtocolError, ValueError) as exc:
@@ -2035,7 +2035,7 @@ async def _run_dynamic_job(
                     max_tokens=spec.driver.max_tokens,
                     temperature=spec.driver.temperature,
                     threshold=spec.driver.threshold,
-                    library=spec.library,
+                    library=library,
                     results=all_results,
                     export=current_export,
                     chat_template_kwargs=spec.driver.chat_template_kwargs,
@@ -2045,7 +2045,6 @@ async def _run_dynamic_job(
                     extra_engine_kwargs=spec.driver.extra_engine_kwargs,
                     include_proposer=include_proposer,
                     rows=len(symbols),
-                    cleared_ids=current_cleared,
                 )
             except (DriverProtocolError, ValueError) as exc:
                 async with jobs_lock:
@@ -2128,7 +2127,7 @@ async def _run_dynamic_job(
                 # Leaf and export outputs archive the whole result item; walk
                 # each with its producer's default path so the observation and
                 # stored round results keep the pre-forwarding text values.
-                internal_configs: dict[str, dict[str, Any]] = {}
+                internal_configs: dict[str, OpEntry] = {}
                 for name, user_id in zip(
                     round_build.leaf_output_names, round_build.leaf_user_ids
                 ):
@@ -2150,7 +2149,7 @@ async def _run_dynamic_job(
                         observations=observations,
                         topology=topology,
                         threshold=spec.driver.threshold,
-                        library=spec.library,
+                        library=library,
                         has_subgraph=bool(current_subgraph),
                         round_observation=(
                             observation if round_build.leaf_output_names else None
@@ -2201,8 +2200,8 @@ async def _run_dynamic_job(
                 if plan is None:
                     stopped_by = STOP
                     break
-                current_subgraph, current_cleared = _admit_subgraph(
-                    plan, node_registry, max_nodes, spec.library, all_results
+                current_subgraph = _admit_subgraph(
+                    plan, node_registry, max_nodes, library, all_results
                 )
                 current_export = plan.export
             except (DriverProtocolError, ValueError) as exc:
@@ -2280,6 +2279,7 @@ async def _run_dynamic_job(
 async def _run_template_job(
     parent_job_id: str,
     spec: DynamicSpec,
+    library: dict[str, LibraryEntry],
     record: JobRecord,
     symbols: list[str],
     output_location: IOLocation,
@@ -2309,7 +2309,7 @@ async def _run_template_job(
         run_namespace = f"run-{uuid.uuid4().hex}"
         max_rounds = spec.driver.max_rounds
         max_nodes = spec.driver.max_nodes_per_round
-        node_registry: dict[str, dict[str, Any]] = {}
+        node_registry: dict[str, OpEntry] = {}
         observations: list[str] = []
         plans: list[dict[str, Any]] = []
         round_results: list[dict[str, list[str]]] = []
@@ -2335,11 +2335,11 @@ async def _run_template_job(
                 if template_round.stopped(all_results):
                     plans.append({"next": STOP, "source": "template"})
                     break
-                current_subgraph, current_cleared = _admit_subgraph(
+                current_subgraph = _admit_subgraph(
                     template_round.plan,
                     node_registry,
                     max_nodes,
-                    spec.library,
+                    library,
                     all_results,
                 )
                 plans.append(template_round.record())
@@ -2355,7 +2355,7 @@ async def _run_template_job(
                     max_tokens=spec.driver.max_tokens,
                     temperature=spec.driver.temperature,
                     threshold=spec.driver.threshold,
-                    library=spec.library,
+                    library=library,
                     results=all_results,
                     export=template_round.plan.export,
                     chat_template_kwargs=spec.driver.chat_template_kwargs,
@@ -2365,7 +2365,6 @@ async def _run_template_job(
                     extra_engine_kwargs=spec.driver.extra_engine_kwargs,
                     include_proposer=False,
                     rows=1,
-                    cleared_ids=current_cleared,
                 )
             except (DriverProtocolError, ValueError) as exc:
                 async with jobs_lock:
@@ -2443,7 +2442,7 @@ async def _run_template_job(
             export_outputs = _extract_archived_outputs(
                 outputs, round_build.export_output_names, "export_"
             )
-            internal_configs: dict[str, dict[str, Any]] = {}
+            internal_configs: dict[str, OpEntry] = {}
             for name, user_id in zip(
                 round_build.leaf_output_names, round_build.leaf_user_ids
             ):
@@ -3546,6 +3545,7 @@ async def submit_job(
             _run_dynamic_job(
                 job_id,
                 dynamic_spec,
+                validate_library(dynamic_spec.library),
                 record,
                 symbols,
                 effective_location,

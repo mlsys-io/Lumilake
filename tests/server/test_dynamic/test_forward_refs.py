@@ -8,25 +8,30 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from lumilake_server.data_specs import PythonData, PythonMode
+from lumilake_server.data_specs import NodeRead, PythonData, PythonMode
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
     SubgraphPlan,
     build_round,
     compute_observation,
     forward_refs,
+    plan_to_dict,
     validate_emitted_subgraph,
+    validate_plan_text,
     walk_archived_items,
 )
-from lumilake_server.parser.common import ParsedGraph, make_id
-from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
+from lumilake_server.graphs import Graph
+from lumilake_server.ops.entries import op_id_prefix
+from lumilake_server.parser.common import make_id
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _admit_subgraph,
     _dispatch_workflow_to_graph_specs,
 )
 from lumilake_server.runtime import python_step
-from tests.support.data_specs import llm_config, sql_config
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.data_specs import llm_config, plan_ops, sql_config
+from tests.support.graphs import entries_payload
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 
@@ -50,11 +55,11 @@ def test_forward_implicit_llm_reference_binds_default_path():
             "format_kwargs": {"ref0": llm_id},
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs)
     # The implicit reference is left unchanged; the input is named after the
     # producer op id.
-    assert ops[0]["inputs"] == [llm_id]
-    assert ops[0]["format_kwargs"] == {"ref0": llm_id}
+    assert ops[0].inputs == [llm_id]
+    assert ops[0].format_kwargs == {"ref0": llm_id}
     assert inputs == {llm_id: ["hello"]}
 
 
@@ -80,11 +85,11 @@ def test_forward_explicit_sql_column_reference_binds_and_rewrites():
             },
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs)
-    param = ops[0]["data_spec"]["params"][0]
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs)
+    param = ops[0].data_spec.params[0]
     input_id = f"{sql_id} | items.table.symbol"
-    assert param["node"] == input_id
-    assert param["path"] == ""
+    assert param.node == input_id
+    assert param.path == ""
     # Walking items.table.symbol yields the transposed column value.
     assert inputs[input_id] == [json.dumps({"0": "NVDA"})]
 
@@ -103,7 +108,7 @@ def test_forward_implicit_sql_reference_uses_retrieval_path():
             "format_kwargs": {"ref0": sql_id},
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs)
     assert inputs[sql_id] == [json.dumps({"symbol": {"0": "NVDA"}})]
 
 
@@ -118,17 +123,18 @@ def test_forward_aggregate_table_column_reference():
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "aggregate_table": [
                 {"label": "close", "node": sql_id, "path": "items.table.close"}
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs)
-    row = ops[0]["aggregate_table"][0]
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs)
+    row = ops[0].aggregate_table[0]
     input_id = f"{sql_id} | items.table.close"
-    assert row["node"] == input_id
-    assert row["path"] == ""
+    assert row.node == input_id
+    assert row.path == ""
     assert inputs[input_id] == [json.dumps({"0": 107.5})]
 
 
@@ -140,12 +146,13 @@ def test_forward_renders_an_entry_without_path_unchanged():
             "id": "q5",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "aggregate_table": [{"label": "close", "node": "s1"}],
         }
     ]
-    ops, inputs = forward_refs(subgraph, {}, {})
-    assert ops[0]["aggregate_table"] == [{"label": "close", "node": "s1"}]
+    ops, inputs = forward_refs(plan_ops(subgraph), {}, {})
+    assert [(c.label, c.node) for c in ops[0].aggregate_table] == [("close", "s1")]
     assert inputs == {}
 
 
@@ -167,8 +174,8 @@ def test_forward_leaves_unknown_references_untouched():
             "format_kwargs": {"ref0": "a"},
         },
     ]
-    ops, inputs = forward_refs(subgraph, {}, {})
-    assert ops == subgraph
+    ops, inputs = forward_refs(plan_ops(subgraph), {}, {})
+    assert entries_payload(ops) == subgraph
     assert inputs == {}
 
 
@@ -183,14 +190,15 @@ def test_forward_does_not_mutate_input_subgraph():
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "aggregate_table": [
                 {"label": "close", "node": sql_id, "path": "items.table.close"}
             ],
         }
     ]
     original = copy.deepcopy(subgraph)
-    forward_refs(subgraph, results, configs)
+    forward_refs(plan_ops(subgraph), results, configs)
     assert subgraph == original
 
 
@@ -214,7 +222,7 @@ def test_forward_rewritten_ops_parse_through_yaml_parser():
             },
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs)
     input_id = f"{sql_id} | items.table.close"
     workflow = {
         "name": "round_1",
@@ -244,7 +252,9 @@ def test_validate_rejects_reference_to_unavailable_earlier_op():
         }
     ]
     with pytest.raises(DriverProtocolError, match="s0"):
-        validate_emitted_subgraph(subgraph, node_registry, max_nodes=4, results={})
+        validate_emitted_subgraph(
+            plan_ops(subgraph), node_registry, max_nodes=4, results={}
+        )
 
 
 def test_validate_accepts_reference_to_available_earlier_op():
@@ -265,7 +275,7 @@ def test_validate_accepts_reference_to_available_earlier_op():
         }
     ]
     validate_emitted_subgraph(
-        subgraph, node_registry, max_nodes=4, results={"s0": [{"table": "x"}]}
+        plan_ops(subgraph), node_registry, max_nodes=4, results={"s0": [{"table": "x"}]}
     )
 
 
@@ -280,7 +290,7 @@ def test_validate_rejects_export_not_in_subgraph():
         }
     ]
     with pytest.raises(DriverProtocolError, match="exported op id 'nope'"):
-        validate_emitted_subgraph(subgraph, {}, max_nodes=4, export=["nope"])
+        validate_emitted_subgraph(plan_ops(subgraph), {}, max_nodes=4, export=["nope"])
 
 
 def test_validate_accepts_export_in_subgraph():
@@ -292,7 +302,7 @@ def test_validate_accepts_export_in_subgraph():
             "data_spec": {"type": "lumid", "mode": "sql", "rows": "one"},
         }
     ]
-    validate_emitted_subgraph(subgraph, {}, max_nodes=4, export=["q1"])
+    validate_emitted_subgraph(plan_ops(subgraph), {}, max_nodes=4, export=["q1"])
 
 
 def test_admit_subgraph_forwards_export_to_validation():
@@ -307,10 +317,133 @@ def test_admit_subgraph_forwards_export_to_validation():
     }
     with pytest.raises(DriverProtocolError, match="exported op id 'nope'"):
         _admit_subgraph(SubgraphPlan(ops=[op], export=["nope"]), {}, 4, None, {})
-    resolved, _ = _admit_subgraph(
-        SubgraphPlan(ops=[op], export=["q1"]), {}, 4, None, {}
+    resolved = _admit_subgraph(SubgraphPlan(ops=[op], export=["q1"]), {}, 4, None, {})
+    assert [r.id for r in resolved] == ["q1"]
+
+
+def test_a_plan_router_marks_its_branches_for_the_round():
+    # A planner may emit a router; each non-error branch carries the flag.
+    plan = {
+        "next": "subgraph",
+        "ops": [
+            {"id": "src", "op": "DataOp", "data": ["x"]},
+            {
+                "id": "route",
+                "op": "RouterOp",
+                "inputs": ["src"],
+                "path": "kind",
+                "default_branch": "ok",
+                "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+            },
+            {
+                "id": "tail",
+                "op": "LambdaOp",
+                "inputs": ["route.ok"],
+                "fn_name": "tail",
+                "code": "def tail(c):\n    return c[0]\n",
+            },
+        ],
+    }
+    admitted = validate_plan_text(json.dumps(plan))
+    assert admitted is not None
+    subgraph = _admit_subgraph(admitted, {}, 8, None, {})
+    flags = {
+        branch.id: branch.clears_markers
+        for branch in subgraph
+        if branch.id.startswith("route.")
+    }
+    assert flags == {"route.ok": True, "route.no": True}
+    round_build = build_round(
+        subgraph,
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        include_proposer=False,
     )
-    assert [r["id"] for r in resolved] == ["q1"]
+    round_flags = {
+        user_id: round_build.graph.ops[
+            make_id("round_1", "lambda", user_id)
+        ].clears_markers
+        for user_id in ("route.no", "route.ok", "tail")
+    }
+    assert round_flags == {"route.no": True, "route.ok": True, "tail": False}
+
+
+def test_a_model_op_behind_a_planned_router_builds():
+    # The router's branch clears the flag, so the model op may read it.
+    plan = {
+        "next": "subgraph",
+        "ops": [
+            {"id": "A", "op": "DataOp", "data": ["x"]},
+            {"id": "P", "op": "ParseOp", "inputs": ["A"], "format": "json"},
+            {
+                "id": "R",
+                "op": "RouterOp",
+                "inputs": ["P"],
+                "path": "verdict",
+                "default_branch": "ok",
+                "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+            },
+            {
+                "id": "E",
+                "op": "EmbeddingOp",
+                "inputs": ["R.ok"],
+                "input": "R.ok",
+                "config": {"model": "BAAI/bge-small-en-v1.5"},
+            },
+        ],
+    }
+    admitted = validate_plan_text(json.dumps(plan))
+    assert admitted is not None
+    round_build = build_round(
+        _admit_subgraph(admitted, {}, 8, None, {}),
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        include_proposer=False,
+    )
+    compiled = Graph.from_entries(round_build.graph).compile(Symbols=["s"])
+    RuntimeGraphBuilder().build(compiled)
+
+
+def test_a_planner_plan_is_stored_as_it_was_authored():
+    # The record keeps exactly the mappings the planner wrote.
+    plan = {
+        "next": "subgraph",
+        "ops": [
+            {
+                "id": "r",
+                "op": "RouterOp",
+                "inputs": ["Symbols"],
+                "path": "kind",
+                "default_branch": "ok",
+                "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+            },
+            {
+                "id": "c",
+                "op": "LLMChatOp",
+                "inputs": ["r.ok"],
+                "messages": [{"role": "user", "content": "x"}],
+                "config": {"model": "m"},
+            },
+        ],
+        "export": ["c"],
+    }
+    validated = validate_plan_text(json.dumps(plan))
+    assert validated is not None
+    assert plan_to_dict(validated)["ops"] == plan["ops"]
 
 
 def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
@@ -341,9 +474,6 @@ def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
         )
         return graph_specs
 
-    (spec,) = specs(cleared_ids={"L"}).values()
-    assert isinstance(spec, ParsedGraph)
-    assert spec.ops["L"].clears_markers is True
     with pytest.raises(HTTPException, match="clears_markers"):
         specs()
 
@@ -371,7 +501,7 @@ def test_build_round_round2_graph_has_no_round1_op():
         }
     ]
     round_build = build_round(
-        round2_subgraph,
+        plan_ops(round2_subgraph),
         node_registry=node_registry,
         round_index=1,
         goal="g",
@@ -457,7 +587,9 @@ def test_forward_per_row_implicit_reference_aligns_items_to_rows():
     llm_id = "s0"
     results = {llm_id: [{"output": "a"}, {"output": "b"}, {"output": "c"}]}
     configs = {llm_id: llm_config(llm_id)}
-    _, inputs = forward_refs(_three_row_subgraph(llm_id), results, configs, rows=3)
+    _, inputs = forward_refs(
+        plan_ops(_three_row_subgraph(llm_id)), results, configs, rows=3
+    )
     assert inputs == {llm_id: ["a", "b", "c"]}
 
 
@@ -472,13 +604,14 @@ def test_forward_per_row_explicit_reference_aligns_items_to_rows():
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "aggregate_table": [
                 {"label": "close", "node": sql_id, "path": "items.table.close"}
             ],
         }
     ]
-    _, inputs = forward_refs(subgraph, results, configs, rows=3)
+    _, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=3)
     assert inputs[f"{sql_id} | items.table.close"] == [
         json.dumps({"0": float(i)}) for i in range(3)
     ]
@@ -489,13 +622,15 @@ def test_forward_per_row_splits_one_item_holding_the_whole_list():
     # list-mode export returned, so a later round reads its rows one each; a one-row run
     # keeps a one-element list as that row's value.
     lister_id = "l1"
-    configs = {lister_id: {"id": lister_id, "op": "LambdaOp", "inputs": []}}
+    configs = {lister_id: llm_config(lister_id)}
     subgraph = _three_row_subgraph(lister_id)
     results = {lister_id: [{"output": ["a", "b", "c"]}]}
-    _, inputs = forward_refs(subgraph, results, configs, rows=3)
+    _, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=3)
     assert inputs == {lister_id: ["a", "b", "c"]}
     _, inputs = forward_refs(
-        _three_row_subgraph(lister_id), {lister_id: [{"output": ["a"]}]}, configs
+        plan_ops(_three_row_subgraph(lister_id)),
+        {lister_id: [{"output": ["a"]}]},
+        configs,
     )
     assert inputs == {lister_id: ['["a"]']}
 
@@ -508,7 +643,9 @@ def test_forward_per_row_rejects_item_count_that_is_not_the_row_count():
         [{"output": "a"}, {"output": "b"}],
     ):
         with pytest.raises(DriverProtocolError, match="q2.*s0.*3-row run"):
-            forward_refs(_three_row_subgraph(llm_id), {llm_id: items}, configs, rows=3)
+            forward_refs(
+                plan_ops(_three_row_subgraph(llm_id)), {llm_id: items}, configs, rows=3
+            )
 
 
 def test_forward_per_row_rejects_variable_length_row_value():
@@ -516,7 +653,7 @@ def test_forward_per_row_rejects_variable_length_row_value():
     results = {llm_id: [{"output": ["a"]}, {"output": ["b", "c"]}, {"output": ["d"]}]}
     configs = {llm_id: llm_config(llm_id)}
     with pytest.raises(DriverProtocolError, match="q2.*s0.*some rows hold a list"):
-        forward_refs(_three_row_subgraph(llm_id), results, configs, rows=3)
+        forward_refs(plan_ops(_three_row_subgraph(llm_id)), results, configs, rows=3)
 
 
 def test_forward_grouped_list_aggregate_column_materializes():
@@ -539,13 +676,14 @@ def test_forward_grouped_list_aggregate_column_materializes():
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "aggregate_table": [
                 {"label": "summary", "node": sql_id, "path": "items.output"}
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs, rows=3)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=3)
     input_id = f"{sql_id} | items.output"
     materializer_id = f"{input_id} | rows"
     # The JSON input holds one dumps per row.
@@ -555,16 +693,16 @@ def test_forward_grouped_list_aggregate_column_materializes():
         json.dumps(["e", "f", "g"]),
     ]
     # The consumer reads the materializer's items.output.
-    row = ops[0]["aggregate_table"][0]
-    assert row["node"] == materializer_id
-    assert row["path"] == "items.output"
+    row = ops[0].aggregate_table[0]
+    assert row.node == materializer_id
+    assert row.path == "items.output"
     # The materializer is a row-aligned LambdaOp passing rows through.
     materializer = ops[1]
-    assert materializer["id"] == materializer_id
-    assert materializer["op"] == "LambdaOp"
-    assert materializer["inputs"] == [input_id]
-    assert materializer["mode"] == PythonMode.ALIGNED
-    assert "return columns[0]" in materializer["code"]
+    assert materializer.id == materializer_id
+    assert materializer.op == "LambdaOp"
+    assert materializer.inputs == [input_id]
+    assert materializer.mode == PythonMode.ALIGNED
+    assert "return columns[0]" in materializer.code
 
 
 def test_forward_grouped_list_materializer_parses_through_yaml_parser(
@@ -577,7 +715,6 @@ def test_forward_grouped_list_materializer_parses_through_yaml_parser(
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
             "config": {"model": "Qwen/Qwen3-8B"},
             "messages": [{"role": "user", "content": "x"}],
             "aggregate_table": [
@@ -585,8 +722,16 @@ def test_forward_grouped_list_materializer_parses_through_yaml_parser(
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, {sql_id: sql_config(sql_id)}, rows=2)
-    graph = build_runtime_graph_from_yaml({"name": "r1", "inputs": inputs, "ops": ops})
+    ops, inputs = forward_refs(
+        plan_ops(subgraph), results, {sql_id: sql_config(sql_id)}, rows=2
+    )
+    graph = build_runtime_graph_from_yaml(
+        {
+            "name": "r1",
+            "inputs": inputs,
+            "ops": entries_payload(ops),
+        }
+    )
     (node,) = [n for n in graph.nodes.values() if n.task_type == "python"]
     d = node.data_spec
     assert isinstance(d, PythonData)
@@ -620,17 +765,18 @@ def test_forward_scalar_per_row_keeps_today_path():
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "aggregate_table": [
                 {"label": "close", "node": sql_id, "path": "items.table.close"}
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs, rows=3)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=3)
     assert len(ops) == 1
-    row = ops[0]["aggregate_table"][0]
-    assert row["node"] == f"{sql_id} | items.table.close"
-    assert row["path"] == ""
+    row = ops[0].aggregate_table[0]
+    assert row.node == f"{sql_id} | items.table.close"
+    assert row.path == ""
 
 
 def test_forward_rowwise_columns_reference():
@@ -644,17 +790,19 @@ def test_forward_rowwise_columns_reference():
             "id": "q5",
             "op": "LLMVisionOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "image_source": "s1",
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "rowwise_columns": [
                 {"label": "title", "node": sql_id, "path": "items.table.title"}
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs)
-    column = ops[0]["rowwise_columns"][0]
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs)
+    column = ops[0].rowwise_columns[0]
     input_id = f"{sql_id} | items.table.title"
-    assert column["node"] == input_id
-    assert column["path"] == ""
+    assert column.node == input_id
+    assert column.path == ""
     assert inputs[input_id] == [json.dumps({"0": "a"})]
 
 
@@ -674,20 +822,22 @@ def test_forward_grouped_rowwise_columns_materializes():
             "id": "q5",
             "op": "LLMVisionOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "image_source": "images",
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "rowwise_columns": [
                 {"label": "summary", "node": sql_id, "path": "items.output"}
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs, rows=2)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=2)
     input_id = f"{sql_id} | items.output"
     materializer_id = f"{input_id} | rows"
-    column = ops[0]["rowwise_columns"][0]
-    assert column["node"] == materializer_id
-    assert column["path"] == "items.output"
-    assert ops[1]["id"] == materializer_id
-    assert ops[1]["mode"] == "aligned"
+    column = ops[0].rowwise_columns[0]
+    assert column.node == materializer_id
+    assert column.path == "items.output"
+    assert ops[1].id == materializer_id
+    assert ops[1].mode == "aligned"
 
 
 def test_forward_grouped_implicit_reference_materializes():
@@ -708,14 +858,14 @@ def test_forward_grouped_implicit_reference_materializes():
             "format_kwargs": {"ref0": llm_id},
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs, rows=2)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=2)
     materializer_id = f"{llm_id} | items.output | rows"
     # The inputs entry and the format_kwargs value are rewritten to the
     # materializer id.
-    assert ops[0]["inputs"] == [materializer_id]
-    assert ops[0]["format_kwargs"] == {"ref0": materializer_id}
-    assert ops[1]["id"] == materializer_id
-    assert ops[1]["mode"] == "aligned"
+    assert ops[0].inputs == [materializer_id]
+    assert ops[0].format_kwargs == {"ref0": materializer_id}
+    assert ops[1].id == materializer_id
+    assert ops[1].mode == "aligned"
     assert inputs[f"{llm_id} | items.output"] == [
         json.dumps(["a", "b"]),
         json.dumps(["c", "d"]),
@@ -735,12 +885,13 @@ def test_forward_grouped_image_source_rejected():
             "id": "q6",
             "op": "LLMVisionOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "image_source": llm_id,
         }
     ]
     with pytest.raises(DriverProtocolError, match="q6.*image_source.*s0"):
-        forward_refs(subgraph, results, configs, rows=2)
+        forward_refs(plan_ops(subgraph), results, configs, rows=2)
 
 
 def _df_item(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -801,7 +952,8 @@ def test_forward_serialized_dataframe_columns_materialize():
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
+            "messages": [{"role": "user", "content": "x"}],
+            "config": {"model": "m"},
             "aggregate_table": [
                 {"label": "title", "node": sql_id, "path": "items.table.title"},
                 {
@@ -813,7 +965,7 @@ def test_forward_serialized_dataframe_columns_materialize():
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs, rows=2)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=2)
     # One materializer per (ref, path), plus the consumer op.
     assert len(ops) == 4
     for label, values in [
@@ -824,13 +976,13 @@ def test_forward_serialized_dataframe_columns_materialize():
         input_id = f"{sql_id} | items.table.{label}"
         materializer_id = f"{input_id} | rows"
         assert inputs[input_id] == [json.dumps(v) for v in values]
-        column = next(c for c in ops[0]["aggregate_table"] if c["label"] == label)
-        assert column["node"] == materializer_id
-        assert column["path"] == "items.output"
-        materializer = next(o for o in ops if o["id"] == materializer_id)
-        assert materializer["op"] == "LambdaOp"
-        assert materializer["mode"] == PythonMode.ALIGNED
-        assert materializer["inputs"] == [input_id]
+        column = next(c for c in ops[0].aggregate_table if c.label == label)
+        assert column.node == materializer_id
+        assert column.path == "items.output"
+        materializer = next(o for o in ops if o.id == materializer_id)
+        assert materializer.op == "LambdaOp"
+        assert materializer.mode == PythonMode.ALIGNED
+        assert materializer.inputs == [input_id]
 
 
 def test_forward_seed_reference_lowers_to_literal_seeds():
@@ -851,9 +1003,13 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
     ]
     results = {seed_id: [{"output": 7}, {"output": 9}]}
     configs = {seed_id: llm_config(seed_id)}
-    ops, inputs = forward_refs(subgraph, results, configs, rows=2)
-    assert ops[0]["rowwise_seed"] == {"node": f"{seed_id} | items.output", "path": ""}
-    payload = {"inputs": inputs, "ops": ops, "outputs": [{"name": "o", "ref": "q7"}]}
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=2)
+    assert ops[0].rowwise_seed == NodeRead(node=f"{seed_id} | items.output", path="")
+    payload = {
+        "inputs": inputs,
+        "ops": entries_payload(ops),
+        "outputs": [{"name": "o", "ref": "q7"}],
+    }
     graph = build_runtime_graph_from_yaml(payload)
     node = next(n for n in graph.nodes.values() if "q7" in n.node_id)
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == [7, 9]
@@ -876,8 +1032,10 @@ def test_forward_seed_without_a_path_reads_the_upstream_value_itself():
         }
     ]
     configs = {seed_id: llm_config(seed_id), "q8": llm_config("q8")}
-    ops, inputs = forward_refs(subgraph, {seed_id: [{"output": 7}]}, configs, rows=1)
-    assert ops[0]["rowwise_seed"] == {"node": seed_id}
+    ops, inputs = forward_refs(
+        plan_ops(subgraph), {seed_id: [{"output": 7}]}, configs, rows=1
+    )
+    assert ops[0].rowwise_seed.node == seed_id
     assert inputs == {seed_id: ["7"]}
 
 
@@ -906,7 +1064,6 @@ def test_forward_aligned_materializers_are_row_cardinality():
             "id": "q4",
             "op": "LLMChatOp",
             "inputs": [],
-            "prompt": {"template": "x", "format_kwargs": {}},
             "config": {"model": "Qwen/Qwen3-8B"},
             "messages": [{"role": "user", "content": "x"}],
             "aggregate_table": [
@@ -915,12 +1072,12 @@ def test_forward_aligned_materializers_are_row_cardinality():
             ],
         }
     ]
-    ops, inputs = forward_refs(subgraph, results, configs, rows=3)
+    ops, inputs = forward_refs(plan_ops(subgraph), results, configs, rows=3)
     inputs["Symbols"] = ["AAA", "BBB", "CCC"]
     workflow = {
         "name": "r1",
         "inputs": inputs,
-        "ops": ops,
+        "ops": entries_payload(ops),
         "outputs": [{"name": "o", "ref": "q4"}],
     }
     graph = build_runtime_graph_from_yaml(workflow)
