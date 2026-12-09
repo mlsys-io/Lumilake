@@ -2,12 +2,27 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import TypeAdapter
 
 from lumilake import envs
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, LLMChatOp, OutputOp
-from lumilake_server.ops.entries import ChatOpEntry, RetrievalOpEntry
+from lumilake_server.ops.entries import (
+    ChatOpEntry,
+    FormatOpEntry,
+    MessageOpEntry,
+    OpEntry,
+    RetrievalOpEntry,
+)
 from lumilake_server.parser import parse_n8n_payload
+from lumilake_server.parser.n8n import extract_chat_trigger_inputs
+from lumilake_server.parser.n8n_models import (
+    Connection,
+    ModelConfig,
+    ModelSpec,
+    N8nExportWorkflow,
+    N8nNode,
+)
 from lumilake_server.parser.n8n_nodes.constants import (
     N8N_AGENT_NODE,
     N8N_CHAT_TRIGGER,
@@ -22,11 +37,18 @@ from lumilake_server.parser.n8n_nodes.llm import (
     _extract_rowwise_columns,
 )
 from lumilake_server.parser.n8n_nodes.references import items_path
-from lumilake_server.parser.n8n_nodes.tables import make_chain_node
+from lumilake_server.parser.n8n_nodes.tables import make_ops
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.lumid_envs import set_lumid_env
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[3] / "examples" / "templates" / "n8n"
+
+_NODE: TypeAdapter[N8nNode] = TypeAdapter(N8nNode)
+
+
+def read_node(data: dict) -> N8nNode:
+    """Validate one node through the union, as the export does."""
+    return _NODE.validate_python(data)
 
 
 def _load_template(path: Path) -> dict:
@@ -43,17 +65,11 @@ def _default_input_value(name: str) -> str:
 
 
 def _build_inputs(workflow: dict) -> dict[str, list[str]]:
-    inputs: dict[str, list[str]] = {}
-    for node in workflow.get("nodes", []):
-        if node.get("type") != N8N_CHAT_TRIGGER:
-            continue
-        name = node.get("name")
-        if not name:
-            continue
-        inputs[name] = [_default_input_value(name)]
-    if not inputs:
+    """One placeholder value per chat trigger, in the shape the parser reads."""
+    triggers = extract_chat_trigger_inputs(N8nExportWorkflow.model_validate(workflow))
+    if not triggers:
         raise ValueError("workflow missing chat trigger inputs")
-    return inputs
+    return {name: [_default_input_value(name)] for name in triggers}
 
 
 @pytest.mark.parametrize(
@@ -95,7 +111,14 @@ def test_parse_n8n_templates(template_path: Path, monkeypatch: pytest.MonkeyPatc
 
 def test_rowwise_agent_reference_uses_table_path() -> None:
     node_map = {
-        "Agent": {"type": N8N_AGENT_NODE},
+        "Agent": read_node(
+            {
+                "name": "Agent",
+                "type": N8N_AGENT_NODE,
+                "parameters": {},
+                "notes": {"schema-scope": "s.t"},
+            }
+        ),
     }
     op_ids = {"Agent": "op_agent"}
     columns = _extract_rowwise_columns(
@@ -104,10 +127,7 @@ def test_rowwise_agent_reference_uses_table_path() -> None:
         op_ids,
         inputs={},
     )
-    assert any(
-        col.get("node") == "op_agent" and col.get("path") == "items.table"
-        for col in columns
-    )
+    assert any(col.node == "op_agent" and col.path == "items.table" for col in columns)
 
 
 def _rowwise_trigger_workflow() -> dict:
@@ -173,7 +193,7 @@ def test_rowwise_trigger_column_keeps_its_input_ref_through_the_graph() -> None:
 
 def test_aggregate_upstream_sql_reference_uses_table_path() -> None:
     node_map = {
-        "SQL": {"type": N8N_POSTGRES_NODE},
+        "SQL": read_node({"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}}),
     }
     op_ids = {"Main": "op_main"}
     prompt = (
@@ -183,7 +203,7 @@ def test_aggregate_upstream_sql_reference_uses_table_path() -> None:
         prompt, op_ids, upstream_main="Main", node_map=node_map
     )
     assert any(
-        col.get("node") == "op_main" and col.get("path") == "items.table.synopsis"
+        col.node == "op_main" and col.path == "items.table.synopsis"
         for col in table_spec
     )
 
@@ -262,10 +282,73 @@ def test_image_generation_digest_uses_row_summary_aggregate_table(
     assert row_summary.id in digest_op.inputs
 
 
+@pytest.mark.parametrize(
+    ("op_type", "notes_extra", "op"),
+    [
+        ("image-generation", {}, "ImageGenerationOp"),
+        ("image-understanding", {"image-input": "{{ $('Input') }}"}, "LLMVisionOp"),
+    ],
+    ids=["image-generation", "image-understanding"],
+)
+@pytest.mark.parametrize("mode", ["rowwise", "aggregate"])
+def test_an_image_chain_with_a_mode_keeps_its_op_type(
+    op_type: str, notes_extra: dict, op: str, mode: str
+) -> None:
+    """A `mode` an image op type has no builder for still builds that op type,
+    as on main: the lookup falls back to the op type's own builder."""
+    workflow = {
+        "nodes": [
+            {
+                "parameters": {"options": {}},
+                "type": N8N_CHAT_TRIGGER,
+                "name": "Input",
+            },
+            {
+                "parameters": {"model": "m1", "options": {}},
+                "type": "@n8n/n8n-nodes-langchain.lmOpenHuggingFaceInference",
+                "name": "Model",
+            },
+            {
+                "parameters": {
+                    "text": "Do {{ $('Input') }}.",
+                    "messages": {"messageValues": []},
+                },
+                "type": "@n8n/n8n-nodes-langchain.chainLlm",
+                "name": "Chain",
+                "notes": json.dumps({"op-type": op_type, "mode": mode, **notes_extra}),
+            },
+        ],
+        "connections": {
+            "Input": {"main": [[{"node": "Chain", "type": "main", "index": 0}]]},
+            "Model": {
+                "ai_languageModel": [
+                    [{"node": "Chain", "type": "ai_languageModel", "index": 0}]
+                ]
+            },
+        },
+    }
+    payload = {
+        "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+    }
+    parsed = parse_n8n_payload(payload)["g"]
+    assert op in {entry.op for entry in parsed.ops.values()}
+    assert "LLMChatOp" not in {entry.op for entry in parsed.ops.values()}
+
+
 def test_referenced_op_path_agent_uses_table() -> None:
-    assert items_path(N8N_AGENT_NODE, None) == "items.table"
-    assert items_path(N8N_POSTGRES_NODE, "symbol") == "items.table.symbol"
-    assert items_path(N8N_S3_NODE, None) == "items.content"
+    agent = read_node(
+        {
+            "name": "A",
+            "type": N8N_AGENT_NODE,
+            "parameters": {"text": "f"},
+            "notes": '{"schema-scope": "s"}',
+        }
+    )
+    sql = read_node({"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}})
+    s3 = read_node({"name": "S3", "type": N8N_S3_NODE, "parameters": {}})
+    assert items_path(agent, None) == "items.table"
+    assert items_path(sql, "symbol") == "items.table.symbol"
+    assert items_path(s3, None) == "items.content"
     assert items_path(None, None) == "items.output"
 
 
@@ -427,7 +510,7 @@ def test_n8n_code_node_rejects_an_unknown_mode() -> None:
             {"name": "graph", "workflow": workflow, "inputs": {"Input": ["NVDA"]}}
         ]
     }
-    with pytest.raises(ValueError, match="Code node 'Code': mode"):
+    with pytest.raises(ValueError, match="n8n node 'Code': notes[.]mode:"):
         parse_n8n_payload(payload)
 
 
@@ -681,8 +764,8 @@ def test_prompt_content_escapes_literal_braces_with_ref() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == 'Return JSON like {"population": 5} for op_sql'
 
 
@@ -730,8 +813,8 @@ def test_prompt_content_image_ref_escapes_literal_braces() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == 'Draw {"kind": "chart"} from op_render'
 
 
@@ -748,8 +831,8 @@ def test_prompt_content_image_ref_escapes_literal_df() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == "Draw {df} from op_render"
 
 
@@ -765,8 +848,8 @@ def test_prompt_content_literal_df_escaped_with_ref() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    rendered = fmt_op["template"].format(**fmt_op["format_kwargs"])
+    assert isinstance(fmt_op, FormatOpEntry)
+    rendered = fmt_op.template.format(**fmt_op.format_kwargs)
     assert rendered == "Use the literal token {df}; context: op_sql"
 
 
@@ -781,7 +864,11 @@ def test_aggregate_prompt_escapes_literal_braces() -> None:
         prompt,
         op_ids={"SQL": "op_sql"},
         upstream_main=None,
-        node_map={"SQL": {"type": "n8n-nodes-base.postgres"}},
+        node_map={
+            "SQL": read_node(
+                {"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}}
+            )
+        },
     )
     assert table_spec
     rendered = aggregate_prompt.format_map({"df": '{"summary": "the value"}'})
@@ -816,10 +903,10 @@ def test_prompt_content_field_ref_records_runtime_path() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["_op"] == "FormatOp"
-    assert fmt_op["format_kwargs"] == {"ref0": "op_pd"}
-    assert fmt_op["format_paths"] == {"ref0": "items.output.question"}
-    assert fmt_op["template"] == "Q: {ref0}"
+    assert isinstance(fmt_op, FormatOpEntry)
+    assert fmt_op.format_kwargs == {"ref0": "op_pd"}
+    assert fmt_op.format_paths == {"ref0": "items.output.question"}
+    assert fmt_op.template == "Q: {ref0}"
 
 
 def test_prompt_content_item_output_field_ref_records_runtime_path() -> None:
@@ -834,9 +921,10 @@ def test_prompt_content_item_output_field_ref_records_runtime_path() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["format_kwargs"] == {"ref0": "op_cp"}
-    assert fmt_op["format_paths"] == {"ref0": "items.output.population"}
-    assert fmt_op["template"] == "Q: {ref0}"
+    assert isinstance(fmt_op, FormatOpEntry)
+    assert fmt_op.format_kwargs == {"ref0": "op_cp"}
+    assert fmt_op.format_paths == {"ref0": "items.output.population"}
+    assert fmt_op.template == "Q: {ref0}"
 
 
 def test_prompt_content_whole_item_ref_has_no_path() -> None:
@@ -850,16 +938,17 @@ def test_prompt_content_whole_item_ref_has_no_path() -> None:
     )
     assert len(extra_ops) == 1
     fmt_op = extra_ops[0]
-    assert fmt_op["format_kwargs"] == {"ref0": "op_pd"}
-    assert fmt_op.get("format_paths") in (None, {})
+    assert isinstance(fmt_op, FormatOpEntry)
+    assert fmt_op.format_kwargs == {"ref0": "op_pd"}
+    assert fmt_op.format_paths == {}
 
 
 def _chain_context(
-    incoming: dict,
-    node_map: dict,
-    op_ids: dict,
-    inputs: dict,
-    model_specs: dict,
+    incoming: dict[str, list[Connection]],
+    node_map: dict[str, N8nNode],
+    op_ids: dict[str, str],
+    inputs: dict[str, list[str]],
+    model_specs: dict[str, ModelSpec],
     scope: str,
 ) -> OpContext:
     return OpContext(
@@ -872,30 +961,32 @@ def _chain_context(
     )
 
 
-def _aggregate_chain_node(text: str) -> dict:
-    return {
-        "parameters": {
-            "text": text,
-            "messages": {"messageValues": []},
-        },
-        "type": "@n8n/n8n-nodes-langchain.chainLlm",
-        "name": "Digest",
-        "notes": '{"op-type": "text-generation", "mode": "aggregate"}',
-    }
+def _aggregate_chain_node(text: str) -> N8nNode:
+    return read_node(
+        {
+            "parameters": {
+                "text": text,
+                "messages": {"messageValues": []},
+            },
+            "type": "@n8n/n8n-nodes-langchain.chainLlm",
+            "name": "Digest",
+            "notes": '{"op-type": "text-generation", "mode": "aggregate"}',
+        }
+    )
 
 
-def _aggregate_message_content(ops: list[dict]) -> str:
+def _aggregate_message_content(ops: list[OpEntry]) -> str:
     """The user message content of the aggregate chain's MessageOp."""
     for op in ops:
-        if op.get("_op") == "MessageOp":
-            for msg in op.get("messages") or []:
-                if msg.get("role") == "user":
-                    return msg["content"]
+        if isinstance(op, MessageOpEntry):
+            for msg in op.messages:
+                if msg.role == "user":
+                    return msg.content
     raise AssertionError("no user MessageOp found")
 
 
 def _render_aggregate_format_ops(
-    ops: list[dict],
+    ops: list[OpEntry],
     df_value: str,
     ref_values: dict[str, str] | None = None,
 ) -> list[str]:
@@ -903,13 +994,12 @@ def _render_aggregate_format_ops(
     the aggregate {df} column and any ref columns supplied."""
     rendered = []
     for op in ops:
-        if op.get("_op") != "FormatOp":
+        if not isinstance(op, FormatOpEntry):
             continue
-        kwargs = dict(op.get("format_kwargs") or {})
-        kwargs["df"] = df_value
+        kwargs = {**op.format_kwargs, "df": df_value}
         for key, value in (ref_values or {}).items():
             kwargs[key] = value
-        rendered.append(op["template"].format(**kwargs))
+        rendered.append(op.template.format(**kwargs))
     return rendered
 
 
@@ -919,14 +1009,18 @@ def test_aggregate_chain_no_ref_escapes_once() -> None:
     node = _aggregate_chain_node(
         'Return JSON {"a": 1}.\n```table\nx: {{ $json.x }}\n```'
     )
-    ops, _ = make_chain_node(
+    ops, _ = make_ops(
         node,
         _chain_context(
-            incoming={"Digest": [{"type": "ai_languageModel", "node": "Model"}]},
+            incoming={
+                "Digest": [
+                    Connection(type="ai_languageModel", node="Model"),
+                ]
+            },
             node_map={},
             op_ids={},
             inputs={},
-            model_specs={"Model": {"config": {"model": "m"}, "vlm_config": None}},
+            model_specs={"Model": ModelSpec(config=ModelConfig(model="m"))},
             scope="g0",
         ),
         "Digest",
@@ -945,16 +1039,22 @@ def test_aggregate_chain_with_ref_escapes_once() -> None:
         "Return JSON {\"a\": 1} for {{ $('Stock') }}.\n"
         "```table\nx: {{ $('SQL').item.x }}\n```"
     )
-    ops, _ = make_chain_node(
+    ops, _ = make_ops(
         node,
         _chain_context(
             incoming={
-                "Digest": [{"type": "ai_languageModel", "node": "Model"}],
+                "Digest": [
+                    Connection(type="ai_languageModel", node="Model"),
+                ],
             },
-            node_map={"SQL": {"type": N8N_POSTGRES_NODE}},
+            node_map={
+                "SQL": read_node(
+                    {"name": "SQL", "type": N8N_POSTGRES_NODE, "parameters": {}}
+                )
+            },
             op_ids={"Stock": "op_stock", "SQL": "op_sql"},
             inputs={},
-            model_specs={"Model": {"config": {"model": "m"}, "vlm_config": None}},
+            model_specs={"Model": ModelSpec(config=ModelConfig(model="m"))},
             scope="g0",
         ),
         "Digest",
@@ -963,3 +1063,462 @@ def test_aggregate_chain_with_ref_escapes_once() -> None:
         ops, df_value='{"x": "v"}', ref_values={"ref0": "NVDA"}
     )
     assert rendered == ['Return JSON {"a": 1} for NVDA.\n{"x": "v"}']
+
+
+def test_n8n_node_parameters_are_typed() -> None:
+    """Each node's parameters reach its model; a bad field names the node."""
+
+    def _payload(code: object) -> dict:
+        workflow = {
+            "nodes": [
+                {
+                    "parameters": {"options": {}},
+                    "type": N8N_CHAT_TRIGGER,
+                    "name": "Input",
+                },
+                {
+                    "parameters": {"pythonCode": code},
+                    "type": "n8n-nodes-base.code",
+                    "name": "Code",
+                    "notes": '{"is-output": true}',
+                },
+            ],
+            "connections": {
+                "Input": {"main": [[{"node": "Code", "type": "main", "index": 0}]]}
+            },
+        }
+        return {
+            "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+        }
+
+    parse_n8n_payload(_payload("return 'hi'"))
+    with pytest.raises(ValueError, match="n8n node 'Code': parameters[.]pythonCode:"):
+        parse_n8n_payload(_payload(5))
+
+
+def test_n8n_node_parameters_refuse_a_bad_field() -> None:
+    """A wrong-typed parameter value names the node and its field."""
+    workflow = {
+        "nodes": [
+            {
+                "parameters": {"text": "Find it", "options": "nope"},
+                "type": N8N_AGENT_NODE,
+                "name": "Agent",
+                "notes": '{"schema-scope": "s.t"}',
+            }
+        ],
+        "connections": {},
+    }
+    payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": {}}]}
+    with pytest.raises(ValueError, match="n8n node 'Agent': parameters[.]options:"):
+        parse_n8n_payload(payload)
+
+
+def test_n8n_notes_are_typed() -> None:
+    """A note with a bad JSON body is refused at the envelope."""
+    workflow = {
+        "nodes": [
+            {
+                "parameters": {"pythonCode": "return 'x'"},
+                "type": "n8n-nodes-base.code",
+                "name": "Code",
+                "notes": "{not json}",
+            }
+        ],
+        "connections": {},
+    }
+    payload = {"graphs": [{"name": "g", "workflow": workflow, "inputs": {}}]}
+    with pytest.raises(ValueError, match="Invalid JSON in n8n notes"):
+        parse_n8n_payload(payload)
+
+
+def _code_node_with_notes(notes: dict) -> dict:
+    workflow = _code_node_workflow(json.dumps(notes))
+    workflow["nodes"].insert(
+        1,
+        {
+            "name": "Pre",
+            "type": "n8n-nodes-base.code",
+            "parameters": {"pythonCode": "return 1"},
+        },
+    )
+    workflow["connections"] = {
+        "Input": {"main": [[{"node": "Pre", "type": "main", "index": 0}]]},
+        "Pre": {"main": [[{"node": "Code", "type": "main", "index": 0}]]},
+    }
+    return {"graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]}
+
+
+def _agent_node_payload(notes: dict, parameters: dict) -> dict:
+    node = {
+        "name": "A",
+        "type": N8N_AGENT_NODE,
+        "parameters": parameters,
+        "notes": json.dumps(notes),
+    }
+    return {"graphs": [{"name": "g", "workflow": {"nodes": [node]}}]}
+
+
+def _chain_with_model_payload(
+    chain_notes: dict, model_options: dict, text: str = "Answer."
+) -> dict:
+    workflow = {
+        "nodes": [
+            {"name": "Input", "type": N8N_CHAT_TRIGGER, "parameters": {}},
+            {
+                "name": "Model",
+                "type": "@n8n/n8n-nodes-langchain.lmOpenHuggingFaceInference",
+                "parameters": {"model": "m1", "options": model_options},
+            },
+            {
+                "name": "Chain",
+                "type": "@n8n/n8n-nodes-langchain.chainLlm",
+                "parameters": {"text": text, "messages": {"messageValues": []}},
+                "notes": json.dumps(chain_notes),
+            },
+        ],
+        "connections": {
+            "Input": {"main": [[{"node": "Chain", "type": "main", "index": 0}]]},
+            "Model": {
+                "ai_languageModel": [
+                    [{"node": "Chain", "type": "ai_languageModel", "index": 0}]
+                ]
+            },
+        },
+    }
+    return {"graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]}
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "is-output": "true"}, {}
+            ),
+            "n8n node 'Chain': notes.is-output: Input should be a valid boolean",
+        ),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "is-output": True, "return-history": 1},
+                {},
+            ),
+            "n8n node 'Chain': notes.return-history: Input should be a valid boolean",
+        ),
+        (
+            _chain_with_model_payload({"op-type": "summarize", "is-output": True}, {}),
+            "n8n node 'Chain': notes.op-type: Input should be 'text-generation', "
+            "'image-generation' or 'image-understanding'",
+        ),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "mode": "batch", "is-output": True}, {}
+            ),
+            "n8n node 'Chain': notes.mode: Input should be 'rowwise' or 'aggregate'",
+        ),
+        (
+            _chain_with_model_payload(
+                {"op-type": "text-generation", "is-output": True, "output-field": " "},
+                {},
+            ),
+            "n8n node 'Chain': notes.output-field: must be a non-empty string",
+        ),
+        (
+            _code_node_with_notes({"is-output": True, "input": "C"}),
+            "n8n node 'Code': notes.input: Input should be a valid list",
+        ),
+    ],
+    ids=[
+        "is-output-string",
+        "return-history-number",
+        "unknown-op-type",
+        "unknown-mode",
+        "blank-output-field",
+        "code-input-string",
+    ],
+)
+def test_n8n_notes_main_accepted_are_refused(payload: dict, message: str) -> None:
+    """A note `main` read loosely is refused, naming the node and the field."""
+    with pytest.raises(ValueError) as excinfo:
+        parse_n8n_payload(payload)
+    assert str(excinfo.value) == message
+
+
+def test_n8n_max_steps_reads_a_json_integer() -> None:
+    """`max-steps` reaches the agent's retrieval spec as a JSON integer."""
+    payload = _agent_node_payload({"schema-scope": "s", "max-steps": 3}, {"text": "f"})
+    entries = list(parse_n8n_payload(payload)["g"].ops.values())
+    (retrieval,) = [entry for entry in entries if isinstance(entry, RetrievalOpEntry)]
+    assert retrieval.data_spec.max_steps == 3
+
+
+def test_n8n_max_tokens_reads_a_json_integer() -> None:
+    """`maxTokens` reaches the model config as a JSON integer."""
+    payload = _chain_with_model_payload(
+        {"op-type": "text-generation"}, {"maxTokens": 10}
+    )
+    entries = list(parse_n8n_payload(payload)["g"].ops.values())
+    (chat,) = [entry for entry in entries if isinstance(entry, ChatOpEntry)]
+    assert chat.config.max_tokens == 10
+
+
+def test_n8n_max_iterations_reads_a_json_integer() -> None:
+    """An agent's `maxIterations` sets the same `max_steps` as the note."""
+    payload = _agent_node_payload(
+        {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": 5}}
+    )
+    entries = list(parse_n8n_payload(payload)["g"].ops.values())
+    (retrieval,) = [entry for entry in entries if isinstance(entry, RetrievalOpEntry)]
+    assert retrieval.data_spec.max_steps == 5
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        _agent_node_payload({"schema-scope": "s", "max-steps": 0}, {"text": "f"}),
+        _agent_node_payload({"schema-scope": "s", "max-steps": "3"}, {"text": "f"}),
+        _agent_node_payload({"schema-scope": "s", "max-steps": "=3"}, {"text": "f"}),
+        _chain_with_model_payload({"op-type": "text-generation"}, {"maxTokens": 0}),
+        _chain_with_model_payload({"op-type": "text-generation"}, {"maxTokens": "10"}),
+        _chain_with_model_payload(
+            {"op-type": "text-generation"}, {"maxTokens": "={{x}}"}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": "5"}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": 0}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": -1}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": 2.5}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": True}}
+        ),
+    ],
+    ids=[
+        "max-steps-zero",
+        "max-steps-string",
+        "max-steps-expression",
+        "maxTokens-zero",
+        "maxTokens-string",
+        "maxTokens-expression",
+        "maxIterations-string",
+        "maxIterations-zero",
+        "maxIterations-negative",
+        "maxIterations-fraction",
+        "maxIterations-bool",
+    ],
+)
+def test_n8n_counts_refuse_anything_but_a_positive_json_integer(payload: dict) -> None:
+    """A count that is not a positive JSON integer is refused."""
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        parse_n8n_payload(payload)
+
+
+def _postgres_select(*, where: dict, notes: dict | None = None) -> RetrievalOpEntry:
+    """The one retrieval entry a plain postgres select node lowers to."""
+    node = {
+        "name": "SQL",
+        "type": N8N_POSTGRES_NODE,
+        "parameters": {
+            "operation": "select",
+            "schema": "s",
+            "table": "t",
+            "options": {"outputColumns": ["alpha", "beta"]},
+            "where": where,
+        },
+    }
+    if notes is not None:
+        node["notes"] = json.dumps(notes)
+    payload = {"graphs": [{"name": "g", "workflow": {"nodes": [node]}}]}
+    entries = parse_n8n_payload(payload)["g"].ops.values()
+    (retrieval,) = [entry for entry in entries if isinstance(entry, RetrievalOpEntry)]
+    return retrieval
+
+
+def test_n8n_postgres_where_must_be_an_object() -> None:
+    """A non-object ``where`` is refused, naming the node and the field."""
+    node = {
+        "name": "SQL",
+        "type": N8N_POSTGRES_NODE,
+        "parameters": {"operation": "select", "schema": "s", "table": "t", "where": 3},
+    }
+    payload = {"graphs": [{"name": "g", "workflow": {"nodes": [node]}}]}
+    with pytest.raises(
+        ValueError, match="n8n node 'SQL': parameters.where: must be an object"
+    ):
+        parse_n8n_payload(payload)
+
+
+def test_n8n_postgres_select_columns_keep_order_without_duplicates() -> None:
+    """Two output columns and a filter column select each column once, in order."""
+    retrieval = _postgres_select(
+        where={
+            "values": [
+                {"column": "beta", "value": "x"},
+                {"column": "gamma", "value": "y"},
+            ]
+        },
+        notes={"rows": "one"},
+    )
+    assert retrieval.data_spec.template == (
+        "SELECT alpha, beta, gamma FROM s.t WHERE beta = 'x' AND gamma = 'y'"
+    )
+
+
+_CODE_NODE = {
+    "name": "C",
+    "type": "n8n-nodes-base.code",
+    "parameters": {"pythonCode": "return 1"},
+}
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({}, "n8n payload must contain 'graphs' list"),
+        ({"graphs": 5}, "n8n payload must contain 'graphs' list"),
+        ({"graphs": [1]}, "each graph must be an object"),
+        ({"graphs": [{"name": "g"}]}, "graph 0 missing workflow json"),
+        ({"graphs": [{"workflow": None}]}, "graph 0 missing workflow json"),
+        (
+            {
+                "graphs": [
+                    {
+                        "graph": {
+                            "nodes": [{"type": "n8n-nodes-base.code", "parameters": {}}]
+                        }
+                    }
+                ]
+            },
+            "n8n node 'node 0': name: Field required",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": []}, "inputs": 5}]},
+            "graph 0 inputs must be an object",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": []}, "inputs": {"k": [1]}}]},
+            "graph 0 inputs must be an object",
+        ),
+        ({"graphs": [{"workflow": {}}]}, "n8n workflow must contain nodes list"),
+        (
+            {"graphs": [{"workflow": {"nodes": "x"}}]},
+            "n8n workflow must contain nodes list",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": [], "connections": 5}}]},
+            "n8n workflow connections must be an object",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": [5]}}]},
+            "n8n nodes must be objects",
+        ),
+        (
+            {"graphs": [{"workflow": {"nodes": [_CODE_NODE, _CODE_NODE]}}]},
+            "Duplicate node name: C",
+        ),
+        (
+            {
+                "graphs": [
+                    {
+                        "workflow": {
+                            "nodes": [
+                                {
+                                    "name": "X",
+                                    "type": "n8n-nodes-base.x",
+                                    "parameters": {},
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            "Unsupported n8n node types: ['X']",
+        ),
+    ],
+    ids=[
+        "no-graphs",
+        "graphs-not-list",
+        "graph-not-object",
+        "missing-workflow",
+        "workflow-null",
+        "node-unnamed-under-alias",
+        "inputs-not-object",
+        "inputs-deep",
+        "nodes-missing",
+        "nodes-not-list",
+        "connections-not-object",
+        "node-not-object",
+        "duplicate-name",
+        "unsupported-type",
+    ],
+)
+def test_n8n_envelope_refusals(payload: dict, message: str) -> None:
+    """Each envelope refusal's message, the index from the error location."""
+    with pytest.raises(ValueError) as excinfo:
+        parse_n8n_payload(payload)
+    assert str(excinfo.value) == message
+
+
+def test_n8n_non_object_source_group_is_skipped() -> None:
+    """A source group that is not an object is skipped, as on main."""
+    workflow = {
+        "nodes": [
+            {"name": "Input", "type": N8N_CHAT_TRIGGER, "parameters": {}},
+            {
+                "name": "Code",
+                "type": "n8n-nodes-base.code",
+                "parameters": {"pythonCode": "return 'hi'"},
+                "notes": '{"is-output": true}',
+            },
+        ],
+        "connections": {
+            "Input": {"main": [[{"node": "Code", "type": "main", "index": 0}]]},
+            "Ghost": [],
+            "Phantom": None,
+        },
+    }
+    payload = {
+        "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+    }
+    spec = parse_n8n_payload(payload)["g"]
+    code_op = next(op for op in spec.ops.values() if op.op == "LambdaOp")
+    input_op = next(op for op in spec.ops.values() if op.op == "InputOp")
+    assert code_op.inputs == [input_op.id]
+    assert Graph.from_entries(spec) is not None
+
+
+def test_n8n_connection_slot_shapes_are_read_typed() -> None:
+    """A null output slot, a null edge and a malformed edge carry no connection."""
+    workflow = {
+        "nodes": [
+            {"name": "Input", "type": N8N_CHAT_TRIGGER, "parameters": {}},
+            {
+                "name": "Code",
+                "type": "n8n-nodes-base.code",
+                "parameters": {"pythonCode": "return 'hi'"},
+                "notes": '{"is-output": true}',
+            },
+        ],
+        "connections": {
+            "Input": {
+                "main": [
+                    [{"node": "Code", "type": "main", "index": 0}, None, 5],
+                    None,
+                ]
+            },
+            "Ghost": {"main": None},
+        },
+    }
+    payload = {
+        "graphs": [{"name": "g", "workflow": workflow, "inputs": {"Input": ["x"]}}]
+    }
+    spec = parse_n8n_payload(payload)["g"]
+    code_op = next(op for op in spec.ops.values() if op.op == "LambdaOp")
+    input_op = next(op for op in spec.ops.values() if op.op == "InputOp")
+    assert code_op.inputs == [input_op.id]

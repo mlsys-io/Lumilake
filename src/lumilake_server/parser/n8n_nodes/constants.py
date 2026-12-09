@@ -5,11 +5,11 @@ import re
 N8N_CHAIN_TYPE = "@n8n/n8n-nodes-langchain.chainLlm"
 N8N_CHAT_TRIGGER = "@n8n/n8n-nodes-langchain.chatTrigger"
 N8N_MODEL_SPEC = "@n8n/n8n-nodes-langchain.lmOpenHuggingFaceInference"
-N8N_MODEL_NODE_TYPES = {
-    N8N_MODEL_SPEC,
-    "@n8n/n8n-nodes-langchain.lmChatAnthropic",
-    "@n8n/n8n-nodes-langchain.lmChatOpenAi",
-}
+N8N_ANTHROPIC_MODEL = "@n8n/n8n-nodes-langchain.lmChatAnthropic"
+N8N_OPENAI_MODEL = "@n8n/n8n-nodes-langchain.lmChatOpenAi"
+N8N_MODEL_NODE_TYPES = frozenset(
+    {N8N_MODEL_SPEC, N8N_ANTHROPIC_MODEL, N8N_OPENAI_MODEL}
+)
 N8N_CODE_NODE = "n8n-nodes-base.code"
 N8N_POSTGRES_NODE = "n8n-nodes-base.postgres"
 N8N_S3_NODE = "n8n-nodes-base.s3"

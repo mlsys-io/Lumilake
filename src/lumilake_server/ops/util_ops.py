@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, Sequence
+from enum import StrEnum
 from typing import Any, Self
 
 import dill
@@ -36,16 +37,17 @@ MIN_MEMORY_MB = 128
 MAX_MEMORY_MB = 8192
 
 
-LAMBDA_MODES = frozenset(
-    {
-        PythonMode.ROW,
-        PythonMode.LIST,
-        PythonMode.ALIGNED,
-        PythonMode.EXPAND,
-        PythonMode.REDUCE,
-    }
-)
-_LAMBDA_MODE_WORDS = frozenset(mode.value for mode in LAMBDA_MODES)
+class LambdaMode(StrEnum):
+    """The five modes a LambdaOp's python step runs in."""
+
+    ROW = "row"
+    LIST = "list"
+    ALIGNED = "aligned"
+    EXPAND = "expand"
+    REDUCE = "reduce"
+
+
+LAMBDA_MODE_WORDS = frozenset(mode.value for mode in LambdaMode)
 
 
 RowLambdaFn = Callable[[tuple[SingleDtype, ...]], str]
@@ -92,10 +94,10 @@ class LambdaEntry(BaseModel):
     @field_validator("mode", mode="before")
     @classmethod
     def _lambda_mode(cls, value: object) -> object:
-        """Refuse a word no Lambda mode names before the enum lists every
-        python mode it holds."""
-        if isinstance(value, str) and value not in _LAMBDA_MODE_WORDS:
-            raise ValueError(f"must be one of {sorted(_LAMBDA_MODE_WORDS)}")
+        """Allow only the five modes a LambdaOp runs in, before PythonMode
+        accepts its wider set."""
+        if isinstance(value, str) and value not in LAMBDA_MODE_WORDS:
+            raise ValueError(f"must be one of {sorted(LAMBDA_MODE_WORDS)}")
         return value
 
     @field_validator("image")

@@ -1,65 +1,78 @@
-"""The n8n node-type and chain-notes tables, keyed by the value the
-walk dispatches on.
-"""
+"""The n8n node dispatch: turn one typed node into its ops or its dependencies."""
 
-from . import code, llm, references, retrieval
-from .constants import (
-    N8N_AGENT_NODE,
-    N8N_CHAIN_TYPE,
-    N8N_CHAT_TRIGGER,
-    N8N_CODE_NODE,
-    N8N_MODEL_NODE_TYPES,
-    N8N_POSTGRES_NODE,
-    N8N_S3_NODE,
+from lumilake_server.ops.entries import OpEntry
+
+from ..n8n_models import (
+    N8nAgentNode,
+    N8nChainNode,
+    N8nChatTriggerNode,
+    N8nCodeNode,
+    N8nModelNode,
+    N8nNode,
+    N8nPostgresNode,
+    N8nS3Node,
+    N8nUnknownNode,
 )
-from .entries import ChainBuilder, NodeDict, NodeTranslator, OpContext
+from . import code, llm, retrieval
+from .entries import ChainBuilder, OpContext
 
 
-def make_chain_node(
-    node: NodeDict, ctx: OpContext, node_name: str
-) -> tuple[list[NodeDict], str]:
+def make_ops(
+    node: N8nNode, ctx: OpContext, node_name: str
+) -> tuple[list[OpEntry], str]:
+    """Turn one typed node into its op entries, by its class."""
+    match node:
+        case N8nChatTriggerNode():
+            return code.make_trigger(node, ctx, node_name)
+        case N8nChainNode():
+            return _make_chain(node, ctx, node_name)
+        case N8nAgentNode():
+            return llm.make_agent(node, ctx, node_name)
+        case N8nCodeNode():
+            return code.make_code(node, ctx, node_name)
+        case N8nPostgresNode():
+            return retrieval.make_postgres(node, ctx, node_name)
+        case N8nS3Node():
+            return retrieval.make_s3(node, ctx, node_name)
+        case N8nModelNode() | N8nUnknownNode():
+            # Neither reaches the walk: a model node is a connection target and an
+            # unknown node type is refused before dispatch.
+            raise ValueError(f"Unsupported n8n node types: ['{node.type}']")
+
+
+def dependencies(node: N8nNode, ctx: OpContext) -> list[str]:
+    """The nodes one typed node waits on, by its class."""
+    match node:
+        case N8nChainNode():
+            return llm.chain_dependencies(node, ctx)
+        case N8nAgentNode():
+            return llm.agent_dependencies(node, ctx)
+        case N8nCodeNode():
+            return code.code_dependencies(node, ctx)
+        case N8nPostgresNode():
+            return retrieval.postgres_dependencies(node, ctx)
+        case N8nS3Node():
+            return retrieval.s3_dependencies(node, ctx)
+        case N8nChatTriggerNode() | N8nModelNode() | N8nUnknownNode():
+            return []
+
+
+def _make_chain(
+    node: N8nChainNode, ctx: OpContext, node_name: str
+) -> tuple[list[OpEntry], str]:
     """Dispatch a chain node to the builder its notes select."""
     plan = llm.chain_plan(node, ctx, node_name)
-    op_type = plan.notes["op-type"]
-    builder = CHAIN_BUILDERS.get((op_type, plan.notes.get("mode")))
-    if builder is None:
-        builder = CHAIN_BUILDERS.get((op_type, None), llm.build_text_generation)
-    return builder(plan)
+    notes = plan.notes
+    return _chain_builder(notes.op_type, notes.mode)(plan)
 
 
-NODE_TRANSLATORS: dict[str, NodeTranslator] = {
-    N8N_CHAIN_TYPE: NodeTranslator(
-        make=make_chain_node,
-        dependencies=llm.chain_dependencies,
-        can_be_output=True,
-    ),
-    N8N_CHAT_TRIGGER: NodeTranslator(
-        make=code.make_trigger,
-        dependencies=code.trigger_dependencies,
-        is_input=True,
-        reference=references.NODE_REFERENCES[N8N_CHAT_TRIGGER],
-    ),
-    N8N_CODE_NODE: NodeTranslator(
-        make=code.make_code,
-        dependencies=code.code_dependencies,
-        can_be_output=True,
-    ),
-    N8N_POSTGRES_NODE: NodeTranslator(
-        make=retrieval.make_postgres,
-        dependencies=retrieval.postgres_dependencies,
-        reference=references.NODE_REFERENCES[N8N_POSTGRES_NODE],
-    ),
-    N8N_S3_NODE: NodeTranslator(
-        make=retrieval.make_s3,
-        dependencies=retrieval.s3_dependencies,
-        reference=references.NODE_REFERENCES[N8N_S3_NODE],
-    ),
-    N8N_AGENT_NODE: NodeTranslator(
-        make=llm.make_agent,
-        dependencies=llm.agent_dependencies,
-        reference=references.NODE_REFERENCES[N8N_AGENT_NODE],
-    ),
-}
+def _chain_builder(op_type: str | None, mode: str | None) -> ChainBuilder:
+    if op_type is None:
+        return llm.build_text_generation
+    return CHAIN_BUILDERS.get((op_type, mode)) or CHAIN_BUILDERS.get(
+        (op_type, None), llm.build_text_generation
+    )
+
 
 CHAIN_BUILDERS: dict[tuple[str, str | None], ChainBuilder] = {
     ("text-generation", None): llm.build_text_generation,
@@ -68,20 +81,3 @@ CHAIN_BUILDERS: dict[tuple[str, str | None], ChainBuilder] = {
     ("image-generation", None): llm.build_image_generation,
     ("image-understanding", None): llm.build_image_understanding,
 }
-
-
-NODE_TYPES: frozenset[str] = frozenset({*NODE_TRANSLATORS, *N8N_MODEL_NODE_TYPES})
-
-# The node types the walk turns into ops, in the two roles it needs.
-INPUT_TYPES: frozenset[str] = frozenset(
-    node_type
-    for node_type, translator in NODE_TRANSLATORS.items()
-    if translator.is_input
-)
-WORK_TYPES: frozenset[str] = frozenset(NODE_TRANSLATORS) - INPUT_TYPES
-# Ordered, because the walk emits outputs in this order.
-OUTPUT_TYPES: tuple[str, ...] = tuple(
-    node_type
-    for node_type, translator in NODE_TRANSLATORS.items()
-    if translator.can_be_output
-)
