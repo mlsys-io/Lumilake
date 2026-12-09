@@ -1,9 +1,13 @@
 from collections.abc import Sequence
+from typing import Any
 
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     ColumnPlanEntry,
+    NodeRead,
     PlanKind,
+    PlanRole,
     PythonData,
 )
 from lumilake_server.ops import (
@@ -95,8 +99,48 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 dependencies.append(dep)
 
         row_count = self._python_step_row_count(op.id, row_counts, combines_rows=True)
-        nodes.append(self._python_step(op, plan, row_count, dependencies))
+        nodes.append(self._python_step(op, plan, row_count, dependencies, ctx))
         return nodes
+
+    def _tag_seed_entry(
+        self,
+        op: LambdaOp,
+        plan: list[ColumnPlanEntry],
+        ctx: LoweringContext,
+        dependencies: list[str],
+    ) -> list[ColumnPlanEntry]:
+        """Tag the plan entry a seeded Lambda reads its key column from."""
+        seed = op.spec.seed
+        if seed is None:
+            return plan
+        if not isinstance(seed, NodeRead):
+            raise ValueError(
+                f"LambdaOp '{op.id}' seed is still a key form; it reaches a step only"
+                " as the column the parser lowered it to"
+            )
+        seed_node = seed.node
+        if seed_node not in ctx.graph_dict:
+            raise ValueError(
+                f"LambdaOp '{op.id}' seed references unknown node '{seed_node}'"
+            )
+        path = seed.path
+        relative = item_relative_path(path) if path else None
+        for index, entry in enumerate(plan):
+            if entry.node != seed_node:
+                continue
+            update: dict[str, Any] = {"role": PlanRole.SEED}
+            if relative and paths.DotPath(path) != paths.WHOLE_OUTPUT:
+                update["path"] = relative
+            seeded = entry.model_copy(update=update)
+            break
+        else:
+            raise ValueError(
+                f"LambdaOp '{op.id}' seed node '{seed_node}' is not one of its inputs;"
+                " add it there so the step reads its column"
+            )
+        if seed_node not in dependencies:
+            dependencies.append(seed_node)
+        return [*plan[:index], seeded, *plan[index + 1 :]]
 
     def _python_step(
         self,
@@ -104,12 +148,13 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         plan: list[ColumnPlanEntry],
         row_count: int | None,
         dependencies: list[str],
+        ctx: LoweringContext,
     ) -> RuntimeOp:
         """Build the python task for one LambdaOp from its resolved plan."""
         data_spec = PythonData(
             code=op.spec.code,
             fn_name=op.spec.fn_name,
-            plan=plan,
+            plan=self._tag_seed_entry(op, plan, ctx, dependencies),
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
                 if op.spec.timeout_s is None

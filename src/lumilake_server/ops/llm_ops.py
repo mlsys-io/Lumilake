@@ -88,10 +88,15 @@ class LLMChatSpec(RowwiseChatSpec):
     @field_validator("rowwise_seed", mode="before")
     @classmethod
     def _seed_reads_the_whole_output(cls, value: Any) -> Any:
-        """A null seed path reads the producer's whole output."""
+        """A seed keeps its node, with a null or absent path reading the whole
+        output; a key beside them is a key form this chat op does not read."""
         if not isinstance(value, dict):
             return value
-        return {"node": value.get("node"), "path": value.get("path") or ""}
+        seed = {
+            key: value[key] for key in ("node", "path") if value.get(key) is not None
+        }
+        seed.setdefault("path", "")
+        return seed
 
     @field_validator("rowwise_seed")
     @classmethod

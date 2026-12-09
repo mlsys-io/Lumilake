@@ -1,12 +1,12 @@
 """The LambdaOp function contract: source validation and the function namespace.
 
-A LambdaOp function takes one argument, its row as a tuple of decoded values,
-and returns a string; a non-string return is archived as its JSON text. JSON
-object or array text arrives as the object or list it holds, and a serialized
-table as its rows. The function is written as a lambda, or as module source
-that defines a one-parameter ``def`` named by ``fn_name``, optionally after
-imports, constants and helpers. It may ``import`` any module the container
-image provides.
+A LambdaOp function takes its row as a tuple of decoded values, and a seeded
+one also takes that row's seed, and it returns a string; a non-string return is
+archived as its JSON text. JSON object or array text arrives as the object or
+list it holds, and a serialized table as its rows. The function is written as a
+lambda, or as module source that defines a ``def`` of one parameter, or two when
+seeded, named by ``fn_name``, optionally after imports, constants and helpers.
+It may ``import`` any module the container image provides.
 
 The namespace fixes what names resolve; it is not a security boundary, because
 the object graph reaches every class without a single builtin. Caller-supplied
@@ -29,6 +29,7 @@ the server validates against.
 
 import ast
 import builtins
+import hashlib
 import importlib.resources
 import json
 import math
@@ -113,6 +114,25 @@ _INLINE_EXPRESSION_NAME = "_op"
 
 _DECODE_NAME = "_decode"
 """The decoder module's function that decodes one value before the call."""
+
+SEED_MODULUS = 2**31
+"""The largest keyed seed a draw returns; it fits a signed 32-bit sampling seed."""
+
+
+def keyed_seed(job_seed: int, op_id: str, round_number: int | None, key: Any) -> int:
+    """One row's seed from its key and the job's seed, op id and round.
+
+    The draw is the first 8 bytes of SHA-256 over ``[job_seed, op_id,
+    round_number, key]`` as canonical JSON, reduced modulo ``SEED_MODULUS``.
+    The same four inputs give the same seed on every worker and every run.
+    """
+    payload = json.dumps(
+        [job_seed, op_id, round_number, key],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % SEED_MODULUS
 
 
 @cache
@@ -278,22 +298,18 @@ def _parse(code: str) -> ast.Expression | ast.Module:
         raise ValueError(f"LambdaOp code does not parse: {exc}") from exc
 
 
-def _check_lambda(tree: ast.Expression) -> str:
-    if not isinstance(tree.body, ast.Lambda):
-        raise ValueError("LambdaOp code is not a lambda expression")
-    if _param_count(tree.body.args) != 1:
-        raise ValueError("Function must accept exactly 1 parameter (a tuple)")
-    return LAMBDA_NAME
-
-
-def _check_def(stmt: ast.FunctionDef) -> str:
-    if _param_count(stmt.args) != 1:
-        raise ValueError(
-            "Function must accept exactly 1 parameter (a tuple), but has"
-            f" {_param_count(stmt.args)} parameters. Expected signature:"
-            " fn(args: tuple[str, ...]) -> str"
-        )
-    return stmt.name
+def _check_params(args: ast.arguments, params: int) -> None:
+    count = _param_count(args)
+    if count == params:
+        return
+    noun = "parameter" if params == 1 else "parameters"
+    signature = "fn(args: tuple[str, ...])"
+    if params == 2:
+        signature = "fn(args: tuple[str, ...], seed: int)"
+    raise ValueError(
+        f"Function must accept exactly {params} {noun}, but has {count}. Expected"
+        f" signature: {signature} -> str"
+    )
 
 
 def _check_free_names(code: str) -> None:
@@ -319,7 +335,7 @@ def _check_free_names(code: str) -> None:
         )
 
 
-def validate_source(code: str, fn_name: str | None = None) -> str:
+def validate_source(code: str, fn_name: str | None = None, seeded: bool = False) -> str:
     """Check LambdaOp source without running any of it; return the function name.
 
     Parsing only: a ``def`` runs its decorators, defaults and annotations when
@@ -327,16 +343,21 @@ def validate_source(code: str, fn_name: str | None = None) -> str:
     never executes the code.
 
     ``fn_name`` is the name the LambdaOp declares: the code must define a
-    top-level one-parameter function of that name. Imports, constants and
-    helper functions may come before it. Without ``fn_name`` the first
-    top-level function is used. A lambda has no name, so ``fn_name`` labels it
-    only. Imports are not restricted here: a standalone task runs in its own
-    container, so the image is the only import boundary.
+    top-level function of that name taking the row tuple, and that row's seed
+    when ``seeded``. Imports, constants and helper functions may come before
+    it. Without ``fn_name`` the first top-level function is used. A lambda has
+    no name, so ``fn_name`` labels it only. Imports are not restricted here: a
+    standalone task runs in its own container, so the image is the only import
+    boundary.
     """
+    params = 2 if seeded else 1
     tree = _parse(code)
     if isinstance(tree, ast.Expression):
         _check_free_names(code)
-        return _check_lambda(tree)
+        if not isinstance(tree.body, ast.Lambda):
+            raise ValueError("LambdaOp code is not a lambda expression")
+        _check_params(tree.body.args, params)
+        return LAMBDA_NAME
     for name, level in _imported_names(tree):
         if level != 0:
             raise ValueError("LambdaOp code must not use relative imports")
@@ -360,7 +381,8 @@ def validate_source(code: str, fn_name: str | None = None) -> str:
         )
     if isinstance(target, ast.AsyncFunctionDef):
         raise ValueError("LambdaOp function must not be async")
-    return _check_def(target)
+    _check_params(target.args, params)
+    return target.name
 
 
 def validate_inline_source(code: str, fn_name: str | None = None) -> str:
@@ -434,13 +456,14 @@ def _inline_names() -> frozenset[str]:
 
 
 def materialize(
-    code: str, fn_name: str | None = None
-) -> Callable[[tuple[Any, ...]], Any]:
+    code: str, fn_name: str | None = None, seeded: bool = False
+) -> Callable[..., Any]:
     """Build the function from validated source in the LambdaOp namespace.
 
-    ``fn_name`` is checked against the source as in ``validate_source``.
+    ``fn_name`` and ``seeded`` are checked against the source as in
+    ``validate_source``; a seeded function takes the row and its seed.
     """
-    defined_name = validate_source(code, fn_name)
+    defined_name = validate_source(code, fn_name, seeded)
     src = code.strip()
     used = {node.id for node in ast.walk(ast.parse(src)) if isinstance(node, ast.Name)}
     namespace: dict[str, Any] = {

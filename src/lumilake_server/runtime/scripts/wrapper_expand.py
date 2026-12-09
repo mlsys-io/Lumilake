@@ -10,29 +10,54 @@ from .preamble import (
     carried_marker,
     decode,
     fail_marker,
+    failure_of,
     materialize,
     reject_reserved_key,
+    text,
 )
 
 _USER_CODE = "__CODE__"
 _FN_NAME = "__FN_NAME__"
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
+_SEED_ROLE = "__SEED_ROLE__"
 
 _ON_EMPTY = "__ON_EMPTY__"
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
-    fn = materialize(_USER_CODE, _FN_NAME)
-    columns = [_column(entry, inputs, decode) for entry in _PLAN]
+    seed_entry = next(
+        (entry for entry in _PLAN if entry.get("role") == _SEED_ROLE), None
+    )
+    fn = materialize(_USER_CODE, _FN_NAME, seeded=seed_entry is not None)
+    data = [entry for entry in _PLAN if entry.get("role") != _SEED_ROLE]
+    columns = [_column(entry, inputs, decode) for entry in data]
+    rows = _rows(columns, data, _NODE)
+    seeds = None
+    seed_markers = None
+    if seed_entry is not None:
+        cells = _column(seed_entry, inputs, text)
+        seed_markers = [failure_of(cell) for cell in cells]
+        # A marked seed cell marks its row and is never read as a draw.
+        seeds = [
+            None if marker is not None else json.loads(cell)
+            for i, (cell, marker) in enumerate(zip(cells, seed_markers))
+        ]
+        if len(seeds) != len(rows):
+            raise ValueError(
+                f"{_NODE}: seed column has {len(seeds)} rows; expected one per row, so"
+                f" {len(rows)}"
+            )
     items = []
-    for index, row in enumerate(_rows(columns, _PLAN, _NODE)):
+    for index, row in enumerate(rows):
         marked = carried_marker(row)
+        if marked is None and seed_markers is not None:
+            marked = seed_markers[index]
         if marked is not None:
             # A marked row keeps one defined slot, so no child is run or lost.
             items.append({"output": marked, "parent": index, "child": 0})
             continue
-        values = fn(row)
+        values = fn(row) if seeds is None else fn(row, seeds[index])
         if not isinstance(values, list):
             raise ValueError(
                 f"{_NODE}: expand lambda {_FN_NAME!r} returned "

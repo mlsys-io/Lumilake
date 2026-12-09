@@ -87,7 +87,9 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
         return FormatOp(entry, *args, **kwargs)
     if isinstance(entry, LambdaOpEntry):
         try:
-            fn = SubmittedFunction(entry.code, entry.fn_name)
+            fn = SubmittedFunction(
+                entry.code, entry.fn_name, seeded=entry.seed is not None
+            )
         except ValueError as exc:
             raise ValueError(
                 f"Invalid LambdaOp function '{entry.fn_name}': {exc}"
