@@ -10,6 +10,7 @@ from lumilake_server.data_specs import (
     KeySeed,
     NodeColumn,
     NodeRead,
+    SeedForm,
 )
 from lumilake_server.ops.data_ops import (
     DataOp,
@@ -83,7 +84,7 @@ class LLMChatSpec(RowwiseChatSpec):
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
     aggregate_table: ColumnTable | None = None
     rowwise_messages: RowwiseMessages | None = None
-    rowwise_seed: KeySeed | NodeRead | None = None
+    rowwise_seed: SeedForm | None = None
     condition: dict[str, str] | None = None
 
     @field_validator("rowwise_seed", mode="before")

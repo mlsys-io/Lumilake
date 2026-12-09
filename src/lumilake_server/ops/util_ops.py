@@ -20,10 +20,9 @@ from pydantic import (
 from lumilake_server.data_specs import (
     ExpandOnEmpty,
     GpuRequest,
-    KeySeed,
-    NodeRead,
     PythonMode,
     ReduceOnFail,
+    SeedForm,
 )
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op, SingleDtype
@@ -97,7 +96,7 @@ class LambdaEntry(BaseModel):
         default=ExpandOnEmpty.DROP,
         exclude_if=lambda policy: policy is ExpandOnEmpty.DROP,
     )
-    seed: KeySeed | NodeRead | None = None
+    seed: SeedForm | None = None
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -183,6 +182,7 @@ class LambdaSpec(LambdaEntry):
         serialization_alias="_seed_step",
         exclude_if=lambda flag: not flag,
     )
+    seed: SeedForm | None = None
 
 
 def build_lambda_spec(

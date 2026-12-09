@@ -141,20 +141,8 @@ def test_the_parsed_step_draws_the_documented_seed_by_key() -> None:
     text = documented_seed(["7"], seed=7, op_id="Answer", round_number=None)[0]
     number = documented_seed([7], seed=7, op_id="Answer", round_number=None)[0]
     assert fn(("7",)) == text != number
-    # A round draws from its rendered op id and its round number.
-    results = {"Cases": [{"output": json.dumps(row)} for row in _ROWS]}
-    build = _round_build({"ops": [{**_ANSWER, "id": "Answer{{round}}"}]}, results)
-    cells = build.graph.inputs["Cases"]
-    generated = next(
-        entry
-        for entry in build.graph.ops.values()
-        if isinstance(entry, LambdaOpEntry) and entry.fn_name == SEED_FN_NAME
-    )
-    fn = lambda_runtime.materialize(generated.code, generated.fn_name)
-    assert [fn((cell,)) for cell in cells] == documented_seed(
-        ["c1", "c2", "c1"], seed=7, op_id="Answer1", round_number=2
-    )
     # A repeated key over the rows one task sees fails unless it is shared.
+    results = {"Cases": [{"output": json.dumps(row)} for row in _ROWS]}
     unique = _round_build(
         {"ops": [{**_ANSWER, "rowwise_seed": {"key": _KEY}}]}, results
     )
@@ -283,3 +271,84 @@ def test_a_row_lambda_takes_a_seeded_key_form() -> None:
     assert isinstance(named_entry, LambdaOpEntry)
     assert generated.fn_name == SEED_FN_NAME
     assert named_entry.fn_name == "p"
+
+
+def _seeded_chat(**seed: Any) -> dict[str, Any]:
+    """A chat whose key form is ``seed``, over a workflow input ``Cases``."""
+    chat = copy.deepcopy(_ANSWER)
+    chat["inputs"] = ["Cases"]
+    chat["rowwise_columns"] = [{"label": "question", "node": "Cases"}]
+    chat["rowwise_seed"] = seed
+    return chat
+
+
+def test_a_key_node_that_is_a_workflow_input_need_not_be_listed() -> None:
+    """A key read from a workflow input builds without being in the op's inputs."""
+    chat = _seeded_chat(key={"node": "Cases", "path": "items.output.case_id"})
+    chat["inputs"] = []
+    payload = {"seed": 7, "inputs": {"Cases": _COLUMN}, "ops": [chat]}
+    parsed = next(iter(parse_yaml_payload(payload).values()))
+    seed_entry = next(
+        entry
+        for entry in parsed.ops.values()
+        if isinstance(entry, LambdaOpEntry) and entry.fn_name == SEED_FN_NAME
+    )
+    cases_id = next(
+        op_id for op_id, entry in parsed.ops.items() if entry.op == "InputOp"
+    )
+    assert seed_entry.inputs == [cases_id]
+
+
+def test_an_unknown_key_node_names_the_unknown_id() -> None:
+    """A key that names no id is refused as unknown, not as unlisted."""
+    chat = _seeded_chat(key={"node": "Nope", "path": "items.output.case_id"})
+    payload = {"seed": 7, "ops": [_payload()["ops"][0], chat]}
+    with pytest.raises(ValueError, match="seed references unknown id 'Nope'"):
+        parse_yaml_payload(payload)
+
+
+def test_a_plain_seed_producer_is_listed_among_the_chat_inputs() -> None:
+    """A column-form seed's producer is declared on the chat entry too."""
+    cases = {"id": "Cases", "op": "DataOp", "inputs": [], "data": _COLUMN}
+    seeds = {
+        "id": "Seeds",
+        "op": "DataOp",
+        "inputs": [],
+        "data": [json.dumps(3), json.dumps(4)],
+    }
+    chat = copy.deepcopy(_ANSWER)
+    chat["inputs"] = ["Cases", "Seeds"]
+    chat["rowwise_columns"] = [{"label": "question", "node": "Cases"}]
+    chat["rowwise_seed"] = {"node": "Seeds", "path": ""}
+    parsed = next(iter(parse_yaml_payload({"ops": [cases, seeds, chat]}).values()))
+    chat_entry = next(
+        entry for entry in parsed.ops.values() if isinstance(entry, ChatOpEntry)
+    )
+    seeds_id = make_id("yaml_workflow", "data", "Seeds")
+    assert seeds_id in chat_entry.inputs
+
+
+def test_a_malformed_seed_names_only_its_own_branch() -> None:
+    """A seed reports the form it named, without the other union branch."""
+    cases = {"id": "Cases", "op": "DataOp", "inputs": [], "data": _COLUMN}
+    chat = copy.deepcopy(_ANSWER)
+    chat["rowwise_seed"] = {
+        "key": {"node": "Cases", "path": "items.output.case_id"},
+        "node": "X",
+    }
+    with pytest.raises(ValueError) as chat_exc:
+        parse_yaml_payload({"ops": [cases, chat]})
+    assert "rowwise_seed.key.node" in str(chat_exc.value)
+    assert "NodeRead" not in str(chat_exc.value)
+    draw = {
+        "id": "Draw",
+        "op": "LambdaOp",
+        "inputs": ["Cases"],
+        "fn_name": "draw",
+        "code": "def draw(row, seed):\n    return '%d' % seed\n",
+        "seed": {"key": _KEY, "node": "X"},
+    }
+    with pytest.raises(ValueError) as lambda_exc:
+        parse_yaml_payload({"ops": [cases, draw]})
+    assert "seed.key.node" in str(lambda_exc.value)
+    assert "NodeRead" not in str(lambda_exc.value)

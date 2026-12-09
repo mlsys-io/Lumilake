@@ -7,8 +7,8 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops.entries import LambdaOpEntry, OpType
 from lumilake_server.ops.util_ops import check_seed_mode
 from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.parser.keyed_seed import SEED_MODULUS, keyed_seed
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
-from lumilake_server.utils import lambda_runtime
 from tests.support.seeds import documented_seed
 
 _ROWS = [{"case_id": c} for c in ("c1", "c2", "c1")]
@@ -17,23 +17,23 @@ _KEY = {"node": "Cases", "path": "items.output.case_id"}
 
 def test_the_prf_is_stable_in_its_four_inputs() -> None:
     """The same job seed, op id, round and key draw the same seed twice."""
-    first = lambda_runtime.keyed_seed(7, "Answer", None, "c1")
-    assert first == lambda_runtime.keyed_seed(7, "Answer", None, "c1")
+    first = keyed_seed(7, "Answer", None, "c1")
+    assert first == keyed_seed(7, "Answer", None, "c1")
     assert (
         first == documented_seed(["c1"], seed=7, op_id="Answer", round_number=None)[0]
     )
     # Any of the four inputs changing draws a different seed.
-    assert first != lambda_runtime.keyed_seed(7, "Answer", None, "c2")
-    assert first != lambda_runtime.keyed_seed(8, "Answer", None, "c1")
-    assert first != lambda_runtime.keyed_seed(7, "Other", None, "c1")
-    assert first != lambda_runtime.keyed_seed(7, "Answer", 2, "c1")
-    assert 0 <= first < lambda_runtime.SEED_MODULUS
+    assert first != keyed_seed(7, "Answer", None, "c2")
+    assert first != keyed_seed(8, "Answer", None, "c1")
+    assert first != keyed_seed(7, "Other", None, "c1")
+    assert first != keyed_seed(7, "Answer", 2, "c1")
+    assert 0 <= first < SEED_MODULUS
 
 
 def test_a_shared_pairing_draws_one_seed_for_a_repeated_key() -> None:
     """Rows that carry the same key draw the same seed, in any order."""
     keys = [row["case_id"] for row in _ROWS]
-    drawn = [lambda_runtime.keyed_seed(7, "Answer", None, key) for key in keys]
+    drawn = [keyed_seed(7, "Answer", None, key) for key in keys]
     assert drawn == documented_seed(keys, seed=7, op_id="Answer", round_number=None)
     assert drawn[0] == drawn[2]
 

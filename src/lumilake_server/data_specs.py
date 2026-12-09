@@ -8,9 +8,11 @@ from typing import Annotated, Any, ClassVar, Self
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Discriminator,
     Field,
     StrictBool,
     StrictStr,
+    Tag,
     TypeAdapter,
     ValidationError,
     field_serializer,
@@ -208,6 +210,24 @@ class KeySeed(BaseModel):
 
     key: SeedKey
     pairing: Pairing = Pairing.UNIQUE
+
+
+def _seed_kind(value: Any) -> str:
+    """The form a seed value names: its key form when it carries ``key``."""
+    if isinstance(value, dict):
+        return "key" if "key" in value else "read"
+    return "key" if isinstance(value, KeySeed) else "read"
+
+
+SeedForm = Annotated[
+    Annotated[KeySeed, Tag("key")] | Annotated[NodeRead, Tag("read")],
+    Discriminator(_seed_kind),
+]
+"""A seed in either form, told apart on the ``key`` field it carries.
+
+A discriminated union reports only the branch the value names, so a malformed
+seed gives one message rooted at the user's field rather than one per branch.
+"""
 
 
 _SeedEntry = Annotated[

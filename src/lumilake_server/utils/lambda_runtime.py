@@ -29,7 +29,6 @@ the server validates against.
 
 import ast
 import builtins
-import hashlib
 import importlib.resources
 import json
 import math
@@ -114,25 +113,6 @@ _INLINE_EXPRESSION_NAME = "_op"
 
 _DECODE_NAME = "_decode"
 """The decoder module's function that decodes one value before the call."""
-
-SEED_MODULUS = 2**31
-"""The largest keyed seed a draw returns; it fits a signed 32-bit sampling seed."""
-
-
-def keyed_seed(job_seed: int, op_id: str, round_number: int | None, key: Any) -> int:
-    """One row's seed from its key and the job's seed, op id and round.
-
-    The draw is the first 8 bytes of SHA-256 over ``[job_seed, op_id,
-    round_number, key]`` as canonical JSON, reduced modulo ``SEED_MODULUS``.
-    The same four inputs give the same seed on every worker and every run.
-    """
-    payload = json.dumps(
-        [job_seed, op_id, round_number, key],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % SEED_MODULUS
 
 
 @cache

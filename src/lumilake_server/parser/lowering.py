@@ -280,28 +280,47 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             },
         )
     if isinstance(entry, LambdaDoc):
-        key_node = _seed_key_node(
-            "LambdaOp", entry.id, entry.seed, entry.inputs, entry.mode, refs
-        )
         seed_read: NodeRead | None = None
         if isinstance(entry.seed, KeySeed):
-            assert key_node is not None
-            seed_read = _queue_seed_entry(
-                "LambdaOp", entry.id, entry.seed, key_node, lowering
+            key_node = _seed_key_node(
+                entry.id,
+                entry.seed,
+                entry.inputs,
+                entry.mode,
+                refs,
+                lowering,
+                OpType.LAMBDA,
             )
-        written = entry.model_dump(exclude_unset=True, exclude={"uses", "seed"})
-        written.update(
-            {
-                "id": internal,
-                "op": "LambdaOp",
-                "inputs": input_ids,
-                "clears_markers": entry.clears_markers,
-            }
+            seed_read = _queue_seed_entry(
+                OpType.LAMBDA.value, entry.id, entry.seed, key_node, lowering
+            )
+        elif isinstance(entry.seed, NodeRead):
+            raise ValueError(
+                f"LambdaOp '{entry.id}' seed: key: Field required; a Lambda's seed"
+                " derives each row's seed from its key"
+            )
+        # Built from the document's typed fields; its `fields_set` already held
+        # the validated policies, so re-running the validators would re-refuse them.
+        return LambdaOpEntry.model_construct(
+            id=internal,
+            op=OpType.LAMBDA,
+            inputs=[*input_ids, seed_read.node] if seed_read else input_ids,
+            fn_name=entry.fn_name,
+            code=entry.code,
+            mode=entry.mode,
+            by=entry.by,
+            timeout_s=entry.timeout_s,
+            memory_mb=entry.memory_mb,
+            image=entry.image,
+            gpu=entry.gpu,
+            expected_runtime_s=entry.expected_runtime_s,
+            cache=entry.cache,
+            on_fail=entry.on_fail,
+            on_empty=entry.on_empty,
+            seed=seed_read,
+            sample_value=entry.sample_value,
+            clears_markers=entry.clears_markers,
         )
-        if seed_read is not None:
-            written["seed"] = seed_read.model_dump(exclude_none=True)
-            written["inputs"] = [*input_ids, seed_read.node]
-        return LambdaOpEntry.model_validate(written)
     if isinstance(entry, LambdaOpEntry):
         return entry.model_copy(update={"id": internal, "inputs": input_ids})
     if isinstance(entry, JoinOpEntry):
@@ -330,37 +349,36 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
 
 
 def _seed_key_node(
-    op_kind: str,
     entry_id: str,
-    seed: KeySeed | NodeRead | None,
+    seed: KeySeed,
     inputs: list[str],
     mode: PythonMode,
     refs: Scoped,
-) -> str | None:
+    lowering: _Lowering,
+    op_kind: OpType,
+) -> str:
     """The internal id a key form's generated row function reads.
 
-    The key column must be listed in the op's inputs, so its producer is built
-    before the generated function that reads it. A Lambda's seed is a key form
-    or nothing, and only a mode that calls its function once per row takes one.
+    The key column must be a known id and either listed in the op's inputs or a
+    workflow input, which is always built, so its producer is built before the
+    generated function that reads it. Only a mode that calls its function once
+    per row takes a seed.
     """
-    if seed is None:
-        return None
-    if isinstance(seed, KeySeed):
-        check_seed_mode(mode, f"{op_kind} '{entry_id}'")
-        key_node = seed.key.node
-        if key_node not in refs or key_node not in inputs:
-            raise ValueError(
-                f"{op_kind} '{entry_id}' seed reads '{key_node}', which is not listed"
-                " in the op's inputs; add it there so the seed's producer is built"
-                " before it"
-            )
-        return refs[key_node]
-    if op_kind == "LambdaOp":
+    check_seed_mode(mode, f"{op_kind.value} '{entry_id}'")
+    key_node = seed.key.node
+    if key_node not in refs:
         raise ValueError(
-            f"LambdaOp '{entry_id}' seed: key: Field required; a Lambda's seed"
-            " derives each row's seed from its key"
+            f"{op_kind.value} '{entry_id}' seed references unknown id '{key_node}'"
         )
-    return None
+    if key_node not in inputs and not isinstance(
+        lowering.built(refs[key_node]), InputOpEntry
+    ):
+        raise ValueError(
+            f"{op_kind.value} '{entry_id}' seed reads '{key_node}', which is not listed"
+            " in the op's inputs; add it there so the seed's producer is built before"
+            " it"
+        )
+    return refs[key_node]
 
 
 def _queue_seed_entry(
@@ -391,12 +409,17 @@ def _bind_rowwise_seed(
 ) -> NodeRead | None:
     """A chat's per-row seed: a key form's generated node, or a column read bound."""
     seed = entry.rowwise_seed
-    key_node = _seed_key_node(
-        "LLMChatOp", entry.id, seed, entry.inputs, PythonMode.ROW, refs
-    )
     if isinstance(seed, KeySeed):
-        assert key_node is not None
-        return _queue_seed_entry("LLMChatOp", entry.id, seed, key_node, lowering)
+        key_node = _seed_key_node(
+            entry.id,
+            seed,
+            entry.inputs,
+            PythonMode.ROW,
+            refs,
+            lowering,
+            OpType.CHAT,
+        )
+        return _queue_seed_entry(OpType.CHAT.value, entry.id, seed, key_node, lowering)
     if seed is None:
         return None
     node_ref = seed.node
@@ -471,7 +494,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
                 inputs.append(column.node)
     # A key form's generated row function feeds no message, so the graph
     # traversal would miss its producer; list it as an input.
-    if isinstance(entry.rowwise_seed, KeySeed) and seed is not None:
+    if seed is not None and seed.node not in inputs:
         inputs.append(seed.node)
     rowwise_messages = _bind_rowwise_messages(entry, refs)
     if (

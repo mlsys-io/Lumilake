@@ -93,15 +93,11 @@ from lumilake_server.parser.lowering import lower_workflow
 from lumilake_server.parser.yaml_workflow import read_workflow
 
 
-def parse_yaml_payload(
-    payload: dict | str, *, round_number: int | None = None
-) -> dict[str, ParsedGraph]:
+def parse_yaml_payload(payload: dict | str) -> dict[str, ParsedGraph]:
     """Parse a Lumilake YAML workflow spec into typed graphs.
 
     Args:
         payload: Either the raw YAML text, or an already-parsed dict.
-        round_number: The dynamic round the ops run in, when they run inside
-            one; a key-form seed derives its draw from it.
 
     Returns:
         ``{graph_name: ParsedGraph}``, matching ``parse_n8n_payload``.
@@ -118,7 +114,6 @@ def parse_yaml_payload(
         workflow.outputs,
         workflow.graph_name,
         job_seed=job_seed,
-        round_number=round_number,
     )
     return {workflow.graph_name: graph}
 

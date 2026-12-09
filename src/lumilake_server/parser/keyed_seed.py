@@ -4,7 +4,7 @@ A key form on a Lambda's ``seed`` or a chat's ``rowwise_seed`` becomes a
 generated row-mode ``LambdaOp`` that returns each row's seed, and the reader
 reads that node's whole output. The generated function's source is
 ``seed_fn_template.seed_for_row``, filled in for the op, so the draw is the
-PRF ``lambda_runtime.keyed_seed`` computes: the first 8 bytes of SHA-256 over
+PRF :func:`keyed_seed` computes: the first 8 bytes of SHA-256 over
 ``[job seed, op id, round, key]`` as canonical JSON, reduced mod 2^31.
 
 The YAML lowering queues the generated entry where it lowers the reader; a
@@ -13,7 +13,9 @@ rewritten here first so its key form reaches the same typed reader.
 """
 
 import ast
+import hashlib
 import inspect
+import json
 from functools import cache
 from typing import Any
 
@@ -27,7 +29,13 @@ from pydantic import (
 )
 
 from lumilake_server import paths
-from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode
+from lumilake_server.data_specs import (
+    KeySeed,
+    NodeRead,
+    Pairing,
+    PythonMode,
+    SeedForm,
+)
 from lumilake_server.ops.entries import LambdaOpEntry, OpType
 from lumilake_server.parser import seed_fn_template as seed_module
 from lumilake_server.parser.common import make_id
@@ -43,6 +51,19 @@ LAMBDA_OP = "LambdaOp"
 CHAT_OP = "LLMChatOp"
 SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
 """The op kinds a key form fits, and the field each carries it in."""
+
+
+def keyed_seed(
+    job_seed: int, template_id: str, round_number: int | None, key: Any
+) -> int:
+    """The seed the generated row function draws for one ``(op, round, key)``."""
+    payload = json.dumps(
+        [job_seed, template_id, round_number, key],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % SEED_MODULUS
 
 
 def key_parts(path: str) -> list[str]:
@@ -210,8 +231,8 @@ class _NativeSeedOp(BaseModel):
     inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
     rowwise_template: Any = None
     config: Any = {}
-    seed: KeySeed | NodeRead | None = None
-    rowwise_seed: KeySeed | NodeRead | None = None
+    seed: SeedForm | None = None
+    rowwise_seed: SeedForm | None = None
 
     def key_seed(self) -> tuple[str, KeySeed] | None:
         """This op's key form with the field it sits in, or ``None`` for none."""
@@ -240,12 +261,15 @@ def rewrite_native_keys(
             # An entry this pass cannot read is the typed reader's to refuse.
             rewritten[op_id] = op
             continue
-        if native.op == LAMBDA_OP and isinstance(native.seed, NodeRead):
-            if not isinstance(native.seed, KeySeed):
-                raise ValueError(
-                    f"LambdaOp '{op_id}' seed: key: Field required; a Lambda's seed"
-                    " derives each row's seed from its key"
-                )
+        if (
+            native.op == LAMBDA_OP
+            and isinstance(native.seed, NodeRead)
+            and not isinstance(native.seed, KeySeed)
+        ):
+            raise ValueError(
+                f"LambdaOp '{op_id}' seed: key: Field required; a Lambda's seed"
+                " derives each row's seed from its key"
+            )
         keyed = native.key_seed()
         if keyed is None:
             rewritten[op_id] = op
