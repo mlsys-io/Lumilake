@@ -64,19 +64,14 @@ class ChainMode(StrEnum):
 
 
 def _positive_int(value: Any) -> int:
-    """A positive integer, from a JSON number or the numeric string n8n writes."""
-    if isinstance(value, str):
-        text = value.strip()
-        if not text.isdigit():
-            raise ValueError("must be a positive integer")
-        value = int(text)
+    """A positive integer, from a JSON integer only."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError("must be a positive integer")
     return value
 
 
 PositiveInt = Annotated[StrictInt, BeforeValidator(_positive_int)]
-"""A positive count: a JSON integer or a numeric string such as ``"3"``."""
+"""A positive count: a JSON integer, never a string."""
 
 
 def _notes_object(value: JsonValue) -> JsonValue:

@@ -1244,22 +1244,18 @@ def test_n8n_notes_main_accepted_are_refused(payload: dict, message: str) -> Non
     assert str(excinfo.value) == message
 
 
-@pytest.mark.parametrize("steps", ["3", 3], ids=["string", "int"])
-def test_n8n_max_steps_accepts_a_numeric_string(steps: object) -> None:
-    """`max-steps` accepts the numeric string n8n's UI writes."""
-    payload = _agent_node_payload(
-        {"schema-scope": "s", "max-steps": steps}, {"text": "f"}
-    )
+def test_n8n_max_steps_reads_a_json_integer() -> None:
+    """`max-steps` reaches the agent's retrieval spec as a JSON integer."""
+    payload = _agent_node_payload({"schema-scope": "s", "max-steps": 3}, {"text": "f"})
     entries = list(parse_n8n_payload(payload)["g"].ops.values())
     (retrieval,) = [entry for entry in entries if isinstance(entry, RetrievalOpEntry)]
     assert retrieval.data_spec.max_steps == 3
 
 
-@pytest.mark.parametrize("max_tokens", ["10", 10], ids=["string", "int"])
-def test_n8n_max_tokens_accepts_a_numeric_string(max_tokens: object) -> None:
-    """`maxTokens` accepts the numeric string n8n's UI writes."""
+def test_n8n_max_tokens_reads_a_json_integer() -> None:
+    """`maxTokens` reaches the model config as a JSON integer."""
     payload = _chain_with_model_payload(
-        {"op-type": "text-generation"}, {"maxTokens": max_tokens}
+        {"op-type": "text-generation"}, {"maxTokens": 10}
     )
     entries = list(parse_n8n_payload(payload)["g"].ops.values())
     (chat,) = [entry for entry in entries if isinstance(entry, ChatOpEntry)]
@@ -1270,19 +1266,25 @@ def test_n8n_max_tokens_accepts_a_numeric_string(max_tokens: object) -> None:
     "payload",
     [
         _agent_node_payload({"schema-scope": "s", "max-steps": 0}, {"text": "f"}),
-        _agent_node_payload({"schema-scope": "s", "max-steps": "0"}, {"text": "f"}),
+        _agent_node_payload({"schema-scope": "s", "max-steps": "3"}, {"text": "f"}),
+        _agent_node_payload({"schema-scope": "s", "max-steps": "=3"}, {"text": "f"}),
         _chain_with_model_payload({"op-type": "text-generation"}, {"maxTokens": 0}),
-        _chain_with_model_payload({"op-type": "text-generation"}, {"maxTokens": "0"}),
+        _chain_with_model_payload({"op-type": "text-generation"}, {"maxTokens": "10"}),
+        _chain_with_model_payload(
+            {"op-type": "text-generation"}, {"maxTokens": "={{x}}"}
+        ),
     ],
     ids=[
         "max-steps-zero",
-        "max-steps-zero-string",
+        "max-steps-string",
+        "max-steps-expression",
         "maxTokens-zero",
-        "maxTokens-zero-string",
+        "maxTokens-string",
+        "maxTokens-expression",
     ],
 )
-def test_n8n_counts_refuse_zero(payload: dict) -> None:
-    """A count of zero is refused, whether written as a number or a string."""
+def test_n8n_counts_refuse_anything_but_a_positive_json_integer(payload: dict) -> None:
+    """A count that is not a positive JSON integer is refused."""
     with pytest.raises(ValueError, match="must be a positive integer"):
         parse_n8n_payload(payload)
 
