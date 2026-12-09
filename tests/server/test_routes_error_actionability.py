@@ -203,6 +203,24 @@ async def test_unsupported_workflow_format_returns_422(app: FastAPI) -> None:
 
 
 @pytest.mark.anyio
+async def test_a_workflow_seed_that_is_not_an_integer_returns_422(
+    app: FastAPI,
+) -> None:
+    """A workflow-level ``seed`` string is refused at submit, naming the field."""
+    body = _submit_body()
+    body["data"][0]["workflow"] = "seed: seven\nops: []"
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 422
+    assert "seed: Input should be a valid integer" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
 async def test_invalid_status_filter_returns_422(app: FastAPI) -> None:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
