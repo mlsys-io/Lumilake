@@ -4,7 +4,7 @@ import re
 from typing import Any
 
 from lumilake_server.data_specs import NodeRead, RetrievalParam
-from lumilake_server.ops.entries import OpEntry, RetrievalOpEntry
+from lumilake_server.ops.entries import OpEntry, OpType, RetrievalOpEntry
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 from ..common import make_id as _make_id
@@ -271,7 +271,7 @@ def make_postgres(
         dep_inputs = [param.node for param in sql_params if param.node is not None]
         query_op = RetrievalOpEntry(
             id=_make_id(ctx.scope, "retrieval", node_name),
-            op="DataRetrievalOp",
+            op=OpType.RETRIEVAL,
             inputs=list(dict.fromkeys(extra_inputs + dep_inputs + main_inputs)),
             data_spec=_sql_data_spec(sql_template, sql_params, notes, node_name),
         )
@@ -300,7 +300,7 @@ def make_postgres(
     dep_inputs = [param.node for param in sql_params if param.node is not None]
     op = RetrievalOpEntry(
         id=_make_id(ctx.scope, "retrieval", node_name),
-        op="DataRetrievalOp",
+        op=OpType.RETRIEVAL,
         inputs=list(
             dict.fromkeys(extra_inputs + limit_inputs + dep_inputs + main_inputs)
         ),
@@ -366,7 +366,7 @@ def _s3_op(
     )
     op = RetrievalOpEntry(
         id=_make_id(ctx.scope, "retrieval", node_name),
-        op="DataRetrievalOp",
+        op=OpType.RETRIEVAL,
         inputs=list(dict.fromkeys([ctx.op_ids[upstream_main], *param_deps])),
         data_spec=data_spec,
     )

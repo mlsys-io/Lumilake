@@ -2,7 +2,12 @@
 
 import re
 
-from lumilake_server.ops.entries import InputOpEntry, LambdaOpEntry, OpEntry
+from lumilake_server.ops.entries import (
+    InputOpEntry,
+    LambdaOpEntry,
+    OpEntry,
+    OpType,
+)
 from lumilake_server.ops.util_ops import LambdaMode, build_lambda_spec
 
 from ..common import make_id as _make_id
@@ -56,7 +61,7 @@ def make_code(
             )
     entry = LambdaOpEntry(
         id=_make_id(ctx.scope, "lambda", node_name),
-        op="LambdaOp",
+        op=OpType.LAMBDA,
         inputs=input_ids,
         sample_value=sample_value,
         **spec.model_dump(by_alias=True, exclude_none=True),
@@ -70,7 +75,7 @@ def make_trigger(
     matched_key = shared.resolve_input_key(node_name, ctx.inputs)
     entry = InputOpEntry(
         id=_make_id(ctx.scope, "input", node_name),
-        op="InputOp",
+        op=OpType.INPUT,
         inputs=[],
         name=matched_key,
     )

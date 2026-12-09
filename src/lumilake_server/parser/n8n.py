@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from lumilake_server.ops.entries import OpEntry, OutputOpEntry
+from lumilake_server.ops.entries import OpEntry, OpType, OutputOpEntry
 
 from .common import ParsedGraph
 from .common import make_id as _make_id
@@ -160,7 +160,7 @@ def _parse_n8n_workflow(
 def make_output_op(scope: str, name: str, upstream_id: str) -> OutputOpEntry:
     return OutputOpEntry(
         id=_make_id(scope, "output", name),
-        op="OutputOp",
+        op=OpType.OUTPUT,
         inputs=[upstream_id],
         name=name,
     )

@@ -22,6 +22,7 @@ from lumilake_server.ops.entries import (
     ImageGenOpEntry,
     MessageOpEntry,
     OpEntry,
+    OpType,
     RetrievalOpEntry,
     VisionOpEntry,
 )
@@ -263,7 +264,7 @@ def make_agent(
 
     entry = RetrievalOpEntry(
         id=_make_id(ctx.scope, "retrieval", node_name),
-        op="DataRetrievalOp",
+        op=OpType.RETRIEVAL,
         inputs=list(dict.fromkeys(extra_deps + dep_inputs + main_inputs)),
         data_spec=RetrievalSpec.load(data_spec, f"n8n agent node '{node_name}'"),
     )
@@ -381,7 +382,7 @@ def _build_message_op(
     inputs = [msg.content for msg in messages if shared.is_op_id(msg.content)]
     return MessageOpEntry(
         id=_make_id(scope, "message", node_name),
-        op="MessageOp",
+        op=OpType.MESSAGE,
         inputs=inputs,
         messages=messages,
     )
@@ -396,7 +397,7 @@ def _build_format_op(
 ) -> FormatOpEntry:
     return FormatOpEntry(
         id=_make_id(scope, "format", node_name),
-        op="FormatOp",
+        op=OpType.FORMAT,
         inputs=list(format_kwargs.values()),
         template=template,
         format_args=[],
@@ -413,7 +414,7 @@ def _generation_config(model_config: ModelConfig) -> GenerationConfig:
 def _build_data_op(scope: str, node_name: str, content: str) -> DataOpEntry:
     return DataOpEntry(
         id=_make_id(scope, "data", node_name),
-        op="DataOp",
+        op=OpType.DATA,
         inputs=[],
         data=[content],
     )
@@ -424,7 +425,7 @@ def build_image_generation_op(
 ) -> ImageGenOpEntry:
     return ImageGenOpEntry(
         id=_make_id(scope, "imagegen", node_name),
-        op="ImageGenerationOp",
+        op=OpType.IMAGE_GEN,
         inputs=[content_op_id],
         content=content_op_id,
         config=_generation_config(model_config),
@@ -461,7 +462,7 @@ def _build_llm_chat_op(
 
     return ChatOpEntry(
         id=_make_id(scope, "llm", node_name),
-        op="LLMChatOp",
+        op=OpType.CHAT,
         inputs=llm_inputs,
         messages=msg_op_id,
         config=_generation_config(model_config),
@@ -488,7 +489,7 @@ def _build_llm_vision_op(
 ) -> VisionOpEntry:
     return VisionOpEntry(
         id=_make_id(scope, "llmvision", node_name),
-        op="LLMVisionOp",
+        op=OpType.VISION,
         inputs=[msg_op_id],
         messages=msg_op_id,
         config=_generation_config(model_config),
