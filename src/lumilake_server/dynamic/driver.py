@@ -42,6 +42,7 @@ from lumilake_server.ops.entries import (
     DataOpEntry,
     LambdaOpEntry,
     OpEntry,
+    OpType,
     RetrievalOpEntry,
     op_id_prefix,
 )
@@ -454,7 +455,7 @@ def forward_refs(
             materializers.append(
                 LambdaOpEntry(
                     id=f"{input_id} | rows",
-                    op="LambdaOp",
+                    op=OpType.LAMBDA,
                     inputs=[input_id],
                     fn_name="decode_rows",
                     code="def decode_rows(columns):\n    return columns[0]\n",
@@ -556,7 +557,7 @@ def _validate_declared_inputs(
         seen.add(ref)
         real = available_ops.get(ref)
         if real is None:
-            probe_ops.append(DataOpEntry(id=ref, op="DataOp", data=["x"]))
+            probe_ops.append(DataOpEntry(id=ref, op=OpType.DATA, data=["x"]))
             return
         probe_op = real.model_copy(
             update={"inputs": [dep for dep in real.inputs if dep != op_id]}

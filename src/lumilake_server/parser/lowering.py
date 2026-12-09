@@ -30,6 +30,7 @@ from lumilake_server.ops.entries import (
     LambdaOpEntry,
     MessageOpEntry,
     OpEntry,
+    OpType,
     OutputOpEntry,
     ParseOpEntry,
     RetrievalOpEntry,
@@ -96,7 +97,7 @@ def lower_workflow(
         if input_name in user_id_to_internal:
             raise ValueError(f"duplicate id '{input_name}' (input collides with op)")
         op_id = make_id(scope, "input", input_name)
-        graph_ops[op_id] = InputOpEntry(id=op_id, op="InputOp", name=input_name)
+        graph_ops[op_id] = InputOpEntry(id=op_id, op=OpType.INPUT, name=input_name)
         user_id_to_internal[input_name] = op_id
 
     for entry in expanded:
@@ -132,7 +133,7 @@ def lower_workflow(
             raise ValueError(f"duplicate output id derived for '{out.name}'")
         graph_ops[op_id] = OutputOpEntry(
             id=op_id,
-            op="OutputOp",
+            op=OpType.OUTPUT,
             inputs=[refs[out.ref]],
             name=out.name,
             path=out.path,
@@ -173,7 +174,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     if isinstance(entry, CompletionDoc):
         return CompletionOpEntry(
             id=internal,
-            op="LLMCompletionOp",
+            op=OpType.COMPLETION,
             inputs=[refs[entry.prompt]],
             prompt=refs[entry.prompt],
             config=entry.config,
@@ -183,7 +184,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
         content = _content_producer(entry.content, entry.id, refs, lowering)
         return ImageGenOpEntry(
             id=internal,
-            op="ImageGenerationOp",
+            op=OpType.IMAGE_GEN,
             inputs=[content],
             content=content,
             config=entry.config,
@@ -197,7 +198,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
         content = refs[entry.input]
         return EmbeddingOpEntry(
             id=internal,
-            op="EmbeddingOp",
+            op=OpType.EMBEDDING,
             inputs=[content],
             content=content,
             config=entry.config,
@@ -214,7 +215,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             lowering.queue(
                 DataOpEntry(
                     id=candidates,
-                    op="DataOp",
+                    op=OpType.DATA,
                     data=entry.candidates,
                 )
             )
@@ -226,7 +227,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             )
         return ClassificationOpEntry(
             id=internal,
-            op="ClassificationOp",
+            op=OpType.CLASSIFICATION,
             inputs=[query, candidates],
             query=query,
             candidates=candidates,
@@ -241,7 +242,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
         query = refs[entry.query]
         return HttpFetchOpEntry(
             id=internal,
-            op="HttpFetchOp",
+            op=OpType.HTTP_FETCH,
             inputs=[query],
             query=query,
             url=entry.url,
@@ -253,7 +254,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     if isinstance(entry, FormatDoc):
         return FormatOpEntry(
             id=internal,
-            op="FormatOp",
+            op=OpType.FORMAT,
             inputs=input_ids,
             template=entry.template,
             format_paths=entry.format_paths,
@@ -332,7 +333,7 @@ def _content_producer(
     lowering.queue(
         FormatOpEntry(
             id=fmt_id,
-            op="FormatOp",
+            op=OpType.FORMAT,
             inputs=[target],
             template="{ref0}",
             format_kwargs={"ref0": target},
@@ -363,7 +364,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         inputs.append(rowwise_messages.node)
     return ChatOpEntry(
         id=lowering.internal(entry.id),
-        op="LLMChatOp",
+        op=OpType.CHAT,
         inputs=inputs,
         messages=messages,
         config=entry.config,
@@ -391,7 +392,7 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
     rowwise = _bind_table(entry.rowwise_columns, refs)
     return VisionOpEntry(
         id=lowering.internal(entry.id),
-        op="LLMVisionOp",
+        op=OpType.VISION,
         inputs=[messages],
         messages=messages,
         config=entry.config,
@@ -513,7 +514,7 @@ def _queue_empty_message(entry_id: str, lowering: _Lowering) -> str:
     """The empty MessageOp a messages-column chat reads."""
     message_id = make_id(lowering.scope, "message", entry_id)
     lowering.queue(
-        MessageOpEntry(id=message_id, op="MessageOp", inputs=[], messages=[])
+        MessageOpEntry(id=message_id, op=OpType.MESSAGE, inputs=[], messages=[])
     )
     return message_id
 
@@ -552,7 +553,7 @@ def _queue_message(
     lowering.queue(
         MessageOpEntry(
             id=message_id,
-            op="MessageOp",
+            op=OpType.MESSAGE,
             inputs=[dep for dep in seen if dep in contents],
             messages=messages,
         )
@@ -581,7 +582,7 @@ def _inline_messages(
         fmt_id = make_id(lowering.scope, "format", entry.id)
         fmt = FormatOpEntry(
             id=fmt_id,
-            op="FormatOp",
+            op=OpType.FORMAT,
             inputs=fmt_inputs,
             template=entry.prompt.template,
             format_kwargs=kwargs,
@@ -619,7 +620,7 @@ def _wrap_user_contents(
             fmt_id = make_id(lowering.scope, "format", owner)
             fmt = FormatOpEntry(
                 id=fmt_id,
-                op="FormatOp",
+                op=OpType.FORMAT,
                 inputs=[target],
                 template="{ref0}",
                 format_kwargs={"ref0": target},
