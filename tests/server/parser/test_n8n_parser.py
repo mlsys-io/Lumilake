@@ -1262,6 +1262,16 @@ def test_n8n_max_tokens_reads_a_json_integer() -> None:
     assert chat.config.max_tokens == 10
 
 
+def test_n8n_max_iterations_reads_a_json_integer() -> None:
+    """An agent's `maxIterations` sets the same `max_steps` as the note."""
+    payload = _agent_node_payload(
+        {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": 5}}
+    )
+    entries = list(parse_n8n_payload(payload)["g"].ops.values())
+    (retrieval,) = [entry for entry in entries if isinstance(entry, RetrievalOpEntry)]
+    assert retrieval.data_spec.max_steps == 5
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -1273,6 +1283,21 @@ def test_n8n_max_tokens_reads_a_json_integer() -> None:
         _chain_with_model_payload(
             {"op-type": "text-generation"}, {"maxTokens": "={{x}}"}
         ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": "5"}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": 0}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": -1}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": 2.5}}
+        ),
+        _agent_node_payload(
+            {"schema-scope": "s"}, {"text": "f", "options": {"maxIterations": True}}
+        ),
     ],
     ids=[
         "max-steps-zero",
@@ -1281,6 +1306,11 @@ def test_n8n_max_tokens_reads_a_json_integer() -> None:
         "maxTokens-zero",
         "maxTokens-string",
         "maxTokens-expression",
+        "maxIterations-string",
+        "maxIterations-zero",
+        "maxIterations-negative",
+        "maxIterations-fraction",
+        "maxIterations-bool",
     ],
 )
 def test_n8n_counts_refuse_anything_but_a_positive_json_integer(payload: dict) -> None:

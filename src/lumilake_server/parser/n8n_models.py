@@ -357,10 +357,8 @@ class AgentOptions(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    max_iterations: StrictInt | None = Field(
-        default=None,
-        gt=0,
-        validation_alias=AliasChoices("maxIterations", "max_iterations"),
+    max_iterations: PositiveInt | None = Field(
+        default=None, validation_alias=AliasChoices("maxIterations", "max_iterations")
     )
 
 
