@@ -1,6 +1,7 @@
 """Standalone join step: merge row columns and 1:1 outputs onto keyed rows.
 
-The whole description rides in ``_JOIN``, so its source holds no user code.
+The task source is ``scripts/join_task.py``, read back as text so lint and type
+checks cover the program the worker runs.
 """
 
 import json

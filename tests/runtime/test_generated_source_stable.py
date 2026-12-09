@@ -1,7 +1,7 @@
 """Generated python-task source is what the worker runs: every program compiles.
 
 Each program lives in ``runtime/scripts`` as a real module and is rendered by
-``render``; this renders all eleven from one fixed input, so a program or the
+``render``; this renders all twelve from one fixed input, so a program or the
 renderer that stops producing valid source fails here.
 """
 
@@ -12,6 +12,7 @@ import pytest
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
     ExpandOnEmpty,
+    JoinCardinality,
     JoinDescription,
     JoinHow,
     OnMissing,
@@ -41,6 +42,22 @@ SOURCES = {
             attach=[],
             how=JoinHow.LEFT,
             require_match=False,
+            on_missing=OnMissing.NULL_FILL,
+        ),
+        _PLAN,
+        _MOUNT,
+    ),
+    "join_row_key": lambda: join_step.join_source(
+        "J",
+        JoinDescription(
+            node="J",
+            by=["k"],
+            row_key=["k", "r"],
+            inputs=[0, 1],
+            attach=[("v", 0, 1, True)],
+            how=JoinHow.LEFT,
+            require_match=False,
+            cardinality=JoinCardinality.ONE_TO_MANY,
             on_missing=OnMissing.NULL_FILL,
         ),
         _PLAN,

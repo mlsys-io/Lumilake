@@ -1,9 +1,4 @@
-"""Building one join's python step.
-
-An attach target's row source is resolved here, so the step pairs values with keys by
-position. Consumers in an earlier phase read the join by its op id, which is its runtime
-node id, so only the join phase builds the step.
-"""
+"""Building one join's python step, pairing each attach's values with keyed rows."""
 
 from lumilake_server import paths
 from lumilake_server.data_specs import (
@@ -70,7 +65,12 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
 
 
 def _non_literal(op: Op) -> list[Op]:
-    return [inp for inp in op.inputs if not isinstance(inp, (InputOp, DataOp))]
+    """The op's inputs that compile to a runtime node, or every input.
+
+    A row Lambda over only literal columns is still 1:1 over its own rows.
+    """
+    inputs = [inp for inp in op.inputs if not isinstance(inp, (InputOp, DataOp))]
+    return inputs or op.inputs
 
 
 def _drop_broadcasts(inputs: list[Op], ctx: LoweringContext) -> list[Op]:
@@ -116,7 +116,7 @@ def build_join_step(
     columns: list[int] = []
     for column in op.columns:
         columns.append(_planned(builder, op, column, ctx, plan, dependencies))
-    attach: list[tuple[str, int, int]] = []
+    attach: list[tuple[str, int, int, bool]] = []
     for field, target in op.attach_ops.items():
         consumer = f"JoinOp '{op.id}' attach field {field!r} reading '{target.id}'"
         if isinstance(target, FormatOp):
@@ -130,6 +130,7 @@ def build_join_step(
                 field,
                 _planned(builder, op, target, ctx, plan, dependencies),
                 _planned(builder, op, source, ctx, plan, dependencies),
+                source.id == op.columns[0].id,
             )
         )
     node = builder._create_runtime_op(
@@ -141,10 +142,12 @@ def build_join_step(
             join=JoinDescription(
                 node=op.id,
                 by=op.spec.by,
+                row_key=op.spec.row_key,
                 inputs=columns,
                 attach=attach,
                 how=op.spec.how,
                 require_match=op.spec.require_match,
+                cardinality=op.spec.cardinality,
                 on_missing=op.spec.on_missing,
             ),
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
@@ -168,6 +171,8 @@ def _planned(
 ) -> int:
     """The plan index reading one column's values, one per row."""
     ctx.visited.add(column.id)
+    if isinstance(column, (InputOp, DataOp)):
+        return _literal(join, column, ctx, plan)
     runtime_ids = ctx.dsl_to_runtime.get(column.id)
     if not runtime_ids:
         raise ValueError(
@@ -187,4 +192,23 @@ def _planned(
     plan.append(entry)
     if node not in dependencies:
         dependencies.append(node)
+    return len(plan) - 1
+
+
+def _literal(
+    join: JoinOp,
+    column: InputOp | DataOp,
+    ctx: LoweringContext,
+    plan: list[ColumnPlanEntry],
+) -> int:
+    """The plan index reading a literal column's values, one per row."""
+    if isinstance(column, InputOp):
+        if column.spec.name not in ctx.inputs_dict:
+            raise ValueError(
+                f"JoinOp '{join.id}' input '{column.id}' has no values supplied."
+            )
+        values = ctx.inputs_dict[column.spec.name].copy()
+    else:
+        values = column.spec.data.copy()
+    plan.append(ColumnPlanEntry(kind=PlanKind.LITERAL, values=values))
     return len(plan) - 1

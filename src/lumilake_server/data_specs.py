@@ -24,6 +24,7 @@ from lumilake_server.common import InputRef
 from lumilake_server.paths import DotPath
 from lumilake_server.runtime.lambda_task_helpers import (
     ExpandOnEmpty,
+    JoinCardinality,
     JoinHow,
     OnMissing,
     ParseFormat,
@@ -451,35 +452,34 @@ class ColumnPlanEntry(DataSpecModel):
         return value
 
 
-_KEY_PART = re.compile(r"^\w+$")
-
-
 class JoinFields(DataSpecModel):
     """The join options a `JoinOp` entry and its lowered description share."""
 
     by: list[StrictStr]
+    row_key: list[StrictStr] | None = None
     how: JoinHow = JoinHow.LEFT
     require_match: StrictBool = False
+    cardinality: JoinCardinality = JoinCardinality.ONE_TO_ONE
     on_missing: OnMissing = OnMissing.NULL_FILL
 
-    @field_validator("by", mode="before")
+    @field_validator("by", "row_key", mode="before")
     @classmethod
-    def _dotted_path(cls, value: Any) -> Any:
-        """Take the key path as parts, from one dotted name or a list of them."""
-        if isinstance(value, str):
+    def _dotted_paths(cls, value: Any) -> Any:
+        """Take each key as its paths, from one dotted name or a list of them."""
+        if value is None:
+            return None
+        entries = [value] if isinstance(value, str) else value
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("must be a dotted field name or a list of them")
+        paths: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, str):
+                raise ValueError("must be dotted field names")
             try:
-                parts = list(DotPath(value).parts)
+                paths.append(DotPath(entry).as_dotted())
             except ValueError:
-                raise ValueError("must be a dotted field name") from None
-        elif isinstance(value, list):
-            parts = value
-        else:
-            raise ValueError("must be a dotted field name")
-        if not parts or not all(
-            isinstance(part, str) and _KEY_PART.fullmatch(part) for part in parts
-        ):
-            raise ValueError("must be a dotted field name")
-        return parts
+                raise ValueError("must be dotted field names") from None
+        return paths
 
 
 class JoinDescription(JoinFields):
@@ -487,7 +487,7 @@ class JoinDescription(JoinFields):
 
     node: str
     inputs: list[int]
-    attach: list[tuple[str, int, int]]
+    attach: list[tuple[str, int, int, bool]]
 
 
 class ParseSpec(DataSpecModel):
