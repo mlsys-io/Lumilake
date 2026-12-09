@@ -11,7 +11,7 @@ from pydantic import (
     field_validator,
 )
 
-from lumilake_server.ops.entries import OpEntry
+from lumilake_server.ops.entries import OpEntry, OpType
 from lumilake_server.ops.spec_validation import entry_where
 from lumilake_server.utils.retrieval_spec import CHECK_ROW_ORDER
 
@@ -24,7 +24,7 @@ _OPEN = ConfigDict(extra="ignore")
 def _op_tag(entry_type: type[OpEntry]) -> str:
     """The one ``op`` value an entry model accepts."""
     (tag,) = get_args(entry_type.model_fields["op"].annotation)
-    return tag
+    return OpType(tag).value
 
 
 _OP_TYPES: tuple[type[OpEntry], ...] = tuple(
