@@ -188,12 +188,12 @@ def test_router_expands_before_the_graph_is_built() -> None:
         ],
         "outputs": [{"name": "out", "ref": "turn"}],
     }
-    graph = parse_yaml_payload(workflow)["r"]["graph"]
-    kinds = [node["_op"] for node in graph.values()]
+    graph = parse_yaml_payload(workflow)["r"].ops
+    kinds = [node.op for node in graph.values()]
     assert "RouterOp" not in kinds and kinds.count("LambdaOp") == 5
     (test_branch,) = [op_id for op_id in graph if "route_test" in op_id]
-    turn = next(node for node in graph.values() if "turn" in node["_id"])
-    assert turn["_inputs"] == [test_branch]
+    turn = next(node for node in graph.values() if "turn" in node.id)
+    assert turn.inputs == [test_branch]
 
 
 def _state(op_id: str, inputs: list[str], **extra: Any) -> dict[str, Any]:

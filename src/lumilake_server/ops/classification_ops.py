@@ -1,12 +1,11 @@
 from enum import StrEnum
-from typing import Any, Self
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from lumilake_server import paths
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op
-from lumilake_server.ops.spec_validation import validate_fields
 
 
 class ClassificationBackend(StrEnum):
@@ -90,7 +89,6 @@ def literal_pairs(
     ]
 
 
-@Op.registry.register("ClassificationOp")
 class ClassificationOp(Op):
     """Classify query/candidate pairs with a FlowMesh classification task.
 
@@ -141,13 +139,6 @@ class ClassificationOp(Op):
             "candidates": self.candidates.id,
             "config": self.spec.config.to_dict(),
         }
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = validate_fields(
-            ClassificationSpec, data, f"ClassificationOp '{data['_id']}'"
-        )
-        return cls(other_ops[data["query"]], other_ops[data["candidates"]], spec)
 
 
 def classify(

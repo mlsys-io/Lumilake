@@ -1,15 +1,14 @@
 """Workflow payloads lowered to compiled or runtime graphs through the parser."""
 
-from typing import Any
-
 from lumilake_server.graphs import CompiledGraph, Graph
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 
 
-def compile_spec(spec: dict[str, Any]) -> CompiledGraph:
-    """Compile one parsed graph spec with its own inputs."""
-    return Graph.from_json(spec["graph"]).compile(**spec["inputs"])
+def compile_spec(spec: ParsedGraph) -> CompiledGraph:
+    """Compile one parsed graph with its own inputs."""
+    return Graph.from_entries(spec).compile(**spec.inputs)
 
 
 def compile_yaml(payload: dict | str) -> CompiledGraph:
@@ -22,7 +21,7 @@ def compile_n8n(payload: dict, name: str) -> CompiledGraph:
     return compile_spec(parse_n8n_payload(payload)[name])
 
 
-def compile_all(graph_specs: dict[str, dict[str, Any]]) -> dict[str, CompiledGraph]:
+def compile_all(graph_specs: dict[str, ParsedGraph]) -> dict[str, CompiledGraph]:
     """Compile every parsed graph spec, keyed by name."""
     return {name: compile_spec(spec) for name, spec in graph_specs.items()}
 

@@ -17,7 +17,6 @@ from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
 
 import httpx
-import yaml
 from fastapi import (
     APIRouter,
     Depends,
@@ -107,9 +106,17 @@ from lumilake_server.hooks.security import (
     resolve_accessible_ids,
     run_submission_guards,
 )
+from lumilake_server.ops.entries import ChatOpEntry
 from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.ops.util_ops import CLEARS_KEY
-from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
+from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.parser.entry import (
+    WorkflowFormatError,
+    decode_body,
+    decode_dynamic_spec,
+    parse_workflow,
+)
+from lumilake_server.parser.native import native_payload
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     TERMINAL_JOB_STATUSES,
@@ -238,76 +245,13 @@ def _workflow_template_hash(workflow_payload: Any, workflow_format: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _refuse_non_string_yaml_keys(value: Any, idx: int, path: str) -> None:
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Invalid workflow YAML for index {idx}: mapping key "
-                        f"{key!r} at {path} is not a string; quote the key"
-                    ),
-                )
-            _refuse_non_string_yaml_keys(item, idx, f"{path}.{key}")
-    elif isinstance(value, list):
-        for position, item in enumerate(value):
-            _refuse_non_string_yaml_keys(item, idx, f"{path}[{position}]")
-
-
-def _decode_workflow_body(raw: str, workflow_format: str, idx: int) -> Any:
-    """Decode the raw ``entry.workflow`` string for the declared format.
-
-    ``native``/``n8n`` are JSON-encoded; ``yaml`` is a YAML document. The
-    resulting Python object is stored as ``workflow_payload`` and flows into
-    the template-hash + parser-dispatch paths below.
-    """
-    if workflow_format == "yaml":
-        try:
-            payload = yaml.safe_load(raw)
-        except yaml.MarkedYAMLError as exc:
-            mark = exc.problem_mark
-            if mark is not None:
-                line = mark.line + 1
-                column = mark.column + 1
-                detail = (
-                    f"Invalid workflow YAML for index {idx} at "
-                    f"line {line}, column {column}: {exc}"
-                )
-            else:
-                detail = f"Invalid workflow YAML for index {idx}: {exc}"
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=detail,
-            ) from exc
-        except yaml.YAMLError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid workflow YAML for index {idx}: {exc}",
-            ) from exc
-        _refuse_non_string_yaml_keys(payload, idx, "$")
-        return payload
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid workflow JSON for index {idx}: {exc}",
-        ) from exc
-
-
 def _decode_dynamic_spec(raw: str, idx: int) -> DynamicSpec:
-    """Decode and validate a dynamic workflow YAML spec for index ``idx``.
-
-    Raises ``HTTPException`` 422 for malformed YAML, a non-mapping top level,
-    or a spec that fails ``DynamicSpec`` validation.
-    """
+    """Decode and validate one dynamic workflow spec, as a 422 on any problem."""
     try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+        data = decode_dynamic_spec(raw, idx)
+    except WorkflowFormatError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Invalid dynamic workflow YAML for index {idx}: {exc}",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
     if not isinstance(data, dict):
         raise HTTPException(
@@ -363,9 +307,17 @@ def _effective_dynamic_output_location(
     return location
 
 
+def _parsed_payload(parsed: ParsedGraph) -> dict[str, Any]:
+    """A graph as a JSON-shaped payload, for its template hash."""
+    return {
+        "graph": {op_id: native_payload(entry) for op_id, entry in parsed.ops.items()},
+        "inputs": parsed.inputs,
+    }
+
+
 def _render_dynamic_round0(
     spec: DynamicSpec,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[ParsedGraph | None, dict[str, Any] | None]:
     """Render the round-0 native graph for a validated dynamic spec.
 
     With ``api`` set the graph is ``None`` because round 0 dispatches no graph.
@@ -511,102 +463,19 @@ def _dispatch_workflow_to_graph_specs(
     workflow_payload: Any,
     batch_inputs: dict[str, list[str]],
     graph_name: str,
-    graph_specs: dict[str, dict[str, Any]],
+    graph_specs: dict[str, ParsedGraph],
     idx: int,
     parser_scope: str | None = None,
     cleared_ids: Collection[str] = (),
 ) -> None:
-    """Parse one workflow slice and merge it into ``graph_specs`` in place.
-
-    Handles the three formats accepted by the submit/preview endpoints:
-
-    * ``native`` — ``workflow_payload`` already contains a compiled Lumilake
-      graph (optionally wrapped under a ``graph`` key); stored verbatim.
-    * ``n8n`` — wrap into ``{"graphs": [...]}`` and delegate to
-      :func:`parse_n8n_payload`.
-    * ``yaml`` — the YAML document parsed by :func:`parse_yaml_payload`
-      (Lumilake-native op-shape only; users with an n8n workflow should
-      submit it via ``Workflow-Format: n8n``). The endpoint overrides the
-      YAML's top-level ``name``/``inputs`` with the per-batch values so
-      slicing produces unique graph ids just like the ``n8n`` branch does.
-
-    ``parser_scope`` (optional) overrides the value fed to
-    :func:`lumilake_server.parser.common.make_id`. The submit path uses
-    this to keep DSL ids stable across slices of the same parent
-    workflow, which the multi-batch data-profile path depends on.
-
-    ``cleared_ids`` names the native ops a server-built graph such as a dynamic round's
-    drops markers on, from the ids its own expansion returned. That key is set on
-    exactly those ops; any other graph declaring it is refused, because a router's
-    expansion is its only source.
-    """
-    if workflow_format == "n8n":
-        payload = {
-            "graphs": [
-                {
-                    "workflow": workflow_payload,
-                    "inputs": batch_inputs,
-                    "name": graph_name,
-                    "scope": parser_scope or graph_name,
-                }
-            ]
-        }
-        try:
-            parsed_graphs = parse_n8n_payload(payload)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        overlap = set(parsed_graphs).intersection(graph_specs)
-        if overlap:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"duplicate graph names after parsing: {sorted(overlap)}",
-            )
-        graph_specs.update(parsed_graphs)
-        return
-    if workflow_format == "yaml":
-        if not isinstance(workflow_payload, dict):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=(
-                    f"YAML workflow at index {idx} must be a mapping at the top level"
-                ),
-            )
-        # Override the YAML document's top-level ``name``/``inputs`` with the
-        # endpoint-chosen batch values so slicing produces distinct graph ids.
-        yaml_dict = dict(workflow_payload)
-        yaml_dict["name"] = graph_name
-        yaml_dict["inputs"] = batch_inputs
-        try:
-            parsed_graphs = parse_yaml_payload(yaml_dict)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        overlap = set(parsed_graphs).intersection(graph_specs)
-        if overlap:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"duplicate graph names after parsing: {sorted(overlap)}",
-            )
-        graph_specs.update(parsed_graphs)
-        return
-    # native
-    if not isinstance(workflow_payload, dict):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"workflow payload at index {idx} must be an object",
+    """Parse one workflow slice into ``graph_specs``, refusing a router's marker key."""
+    if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
+        graph_specs[graph_name] = ParsedGraph(
+            ops=workflow_payload.ops, inputs=batch_inputs
         )
-    graph_payload = (
-        workflow_payload["graph"] if "graph" in workflow_payload else workflow_payload
-    )
-    for op_id, op in graph_payload.items():
-        if not isinstance(op, dict) or CLEARS_KEY not in op:
-            continue
-        if op_id not in cleared_ids:
+        return
+    for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
+        if CLEARS_KEY in op and op_id not in cleared_ids:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=(
@@ -615,10 +484,39 @@ def _dispatch_workflow_to_graph_specs(
                     " workflow field"
                 ),
             )
-    graph_specs[graph_name] = {
-        "graph": graph_payload,
-        "inputs": batch_inputs,
-    }
+    try:
+        parsed_graphs = parse_workflow(
+            workflow_format,
+            workflow_payload,
+            batch_inputs,
+            graph_name,
+            idx,
+            parser_scope,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    overlap = set(parsed_graphs).intersection(graph_specs)
+    if overlap:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"duplicate graph names after parsing: {sorted(overlap)}",
+        )
+    graph_specs.update(parsed_graphs)
+
+
+def _native_payload_ops(
+    workflow_format: str, workflow_payload: Any
+) -> list[tuple[str, dict[str, Any]]]:
+    """A native body's op payloads, for the marker check."""
+    if workflow_format != "native" or not isinstance(workflow_payload, dict):
+        return []
+    ops = workflow_payload["graph"] if "graph" in workflow_payload else workflow_payload
+    if not isinstance(ops, dict):
+        return []
+    return [(op_id, op) for op_id, op in ops.items() if isinstance(op, dict)]
 
 
 class JobStatusPayload(JobListItem):
@@ -1712,7 +1610,7 @@ async def _resolve_input_values_raw(
 async def _submit_dynamic_child(
     *,
     parent_job_id: str,
-    graph: dict[str, Any],
+    graph: ParsedGraph,
     symbols: list[str],
     forwarded_inputs: dict[str, list[str]],
     output_location: IOLocation,
@@ -1725,13 +1623,11 @@ async def _submit_dynamic_child(
     hardware_requirements: HardwareRequirements | None = None,
     job_timeout: float = 600.0,
     one_slice: bool = False,
-    cleared_ids: Collection[str] = (),
 ) -> str | None:
     """Create and dispatch one dynamic round as a child job, returning its id.
 
     The caller must check the child record's status after this returns,
-    because ``_run_job`` swallows failures. ``cleared_ids`` names the native ops this
-    round's own expansion set the marker-clearing flag on.
+    because ``_run_job`` swallows failures.
     """
     child_job_id = f"req-{unique_id()}"
     graph_name = f"round_{round_index}"
@@ -1748,8 +1644,8 @@ async def _submit_dynamic_child(
     else:
         total_length, varying_input_keys = _input_shape(inputs)
         input_batches = _chunk_inputs(inputs, 1)
-    template_hash = _workflow_template_hash(graph, "native")
-    graph_specs: dict[str, dict[str, Any]] = {}
+    template_hash = _workflow_template_hash(_parsed_payload(graph), "native")
+    graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     slice_start = 0
     for batch_idx, batch_inputs in enumerate(input_batches):
@@ -1769,15 +1665,7 @@ async def _submit_dynamic_child(
             varying_input_keys=varying_input_keys,
             whole_set=one_slice,
         )
-        _dispatch_workflow_to_graph_specs(
-            workflow_format="native",
-            workflow_payload=graph,
-            batch_inputs=batch_inputs,
-            graph_name=slice_name,
-            graph_specs=graph_specs,
-            idx=0,
-            cleared_ids=cleared_ids,
-        )
+        graph_specs[slice_name] = ParsedGraph(ops=graph.ops, inputs=batch_inputs)
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
     child_graphs: dict[str, CompiledGraph] | None = None
@@ -2185,7 +2073,6 @@ async def _run_dynamic_job(
                     optimizer_type=optimizer_type,
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
-                    cleared_ids=round_build.cleared_native_ids,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2507,7 +2394,6 @@ async def _run_template_job(
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
                     one_slice=True,
-                    cleared_ids=round_build.cleared_native_ids,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2648,7 +2534,7 @@ async def _run_template_job(
         )
 
 
-def _collect_api_credential(graph_specs: dict[str, dict[str, Any]]) -> str | None:
+def _collect_api_credential(graph_specs: dict[str, ParsedGraph]) -> str | None:
     """Return the caller-supplied API credential for a job, if any. The
     credential is stored in the in-process dispatch-token store keyed by job id
     and resolved at dispatch time, so it never enters the persisted graph.
@@ -2657,14 +2543,14 @@ def _collect_api_credential(graph_specs: dict[str, dict[str, Any]]) -> str | Non
     store holds one credential per job, so silently keeping only the first
     would send one endpoint's secret to another."""
     credential: str | None = None
-    for spec in graph_specs.values():
-        for op in spec["graph"].values():
-            if op.get("_op") != "LLMChatOp":
+    for parsed in graph_specs.values():
+        for entry in parsed.ops.values():
+            if not isinstance(entry, ChatOpEntry):
                 continue
-            api_config = op.get("config", {}).get("api")
-            if api_config is None or not api_config.get("authorization"):
+            api_config = entry.config.api
+            if api_config is None or not api_config.authorization:
                 continue
-            op_credential = api_config["authorization"]
+            op_credential = api_config.authorization
             if credential is not None and op_credential != credential:
                 raise ValueError(
                     "job carries two distinct API credentials; a job may use "
@@ -2685,7 +2571,7 @@ def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -
 
 async def _run_job(
     job_id: str,
-    graph_specs: dict[str, dict[str, Any]],
+    graph_specs: dict[str, ParsedGraph],
     workflow_slices: dict[str, WorkflowSliceMeta],
     record: JobRecord,
     priority: Priority,
@@ -3087,14 +2973,17 @@ async def preview_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="data must contain at least one entry",
         )
-    graph_specs: dict[str, dict[str, Any]] = {}
+    graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     seen_public_names: set[str] = set()
     preview_request_id = f"preview-{unique_id()}"
     dynamic_spec: DynamicSpec | None = None
 
     for idx, entry in enumerate(entries):
-        workflow_payload = _decode_workflow_body(entry.workflow, workflow_format, idx)
+        try:
+            workflow_payload = decode_body(entry.workflow, workflow_format, idx)
+        except WorkflowFormatError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         is_dynamic = (
             workflow_format == "yaml"
             and isinstance(workflow_payload, dict)
@@ -3457,7 +3346,7 @@ async def submit_job(
     if data_credential is not None:
         data_token_var.set(data_credential.token)
     job_id = f"req-{unique_id()}"
-    graph_specs: dict[str, dict[str, Any]] = {}
+    graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     resolved_inputs: dict[str, dict[str, list[str]]] = {}
     output_locations: dict[str, IOLocation] = {}
@@ -3465,7 +3354,10 @@ async def submit_job(
     dynamic_spec: DynamicSpec | None = None
     for idx, entry in enumerate(entries):
         dynamic_output_location: dict[str, Any] | None = None
-        workflow_payload = _decode_workflow_body(entry.workflow, workflow_format, idx)
+        try:
+            workflow_payload = decode_body(entry.workflow, workflow_format, idx)
+        except WorkflowFormatError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         is_dynamic = (
             workflow_format == "yaml"
             and isinstance(workflow_payload, dict)
@@ -3531,7 +3423,12 @@ async def submit_job(
         output_locations[name] = output_location
 
         if workflow_payload is not None:
-            template_hash = _workflow_template_hash(workflow_payload, workflow_format)
+            hashed = (
+                _parsed_payload(workflow_payload)
+                if isinstance(workflow_payload, ParsedGraph)
+                else workflow_payload
+            )
+            template_hash = _workflow_template_hash(hashed, workflow_format)
             slice_start = 0
             for batch_idx, batch_inputs in enumerate(input_batches):
                 graph_name = (

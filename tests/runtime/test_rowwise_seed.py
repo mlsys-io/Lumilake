@@ -9,7 +9,9 @@ import yaml
 from lumilake_server.data_specs import NodeRead
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LLMChatOp
+from lumilake_server.ops.entries import ChatOpEntry
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.native import native_payload, read_native_graph
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 _WORKFLOW = yaml.safe_load("""
@@ -27,15 +29,20 @@ outputs: [{name: answer, ref: Answer}]
 
 
 def _load_native(seed: dict[str, Any]) -> Graph:
-    """The graph a native payload builds with the chat op's seed replaced."""
+    """The graph a workflow builds with the chat op's seed replaced."""
     payload = yaml.safe_load(yaml.safe_dump(_WORKFLOW))
-    spec = next(iter(parse_yaml_payload(payload).values()))
-    native = spec["graph"]
-    chat_id = next(
-        op_id for op_id, op in native.items() if op.get("_op") == "LLMChatOp"
+    parsed = next(iter(parse_yaml_payload(payload).values()))
+    payload_ops = {
+        op_id: (
+            {**native_payload(entry), "rowwise_seed": seed}
+            if isinstance(entry, ChatOpEntry)
+            else native_payload(entry)
+        )
+        for op_id, entry in parsed.ops.items()
+    }
+    return Graph.from_entries(
+        read_native_graph({"graph": payload_ops, "inputs": parsed.inputs})
     )
-    native[chat_id]["rowwise_seed"] = seed
-    return Graph.from_json(native)
 
 
 def _build(mutate: Callable[[dict[str, Any]], None]) -> Any:
@@ -103,9 +110,11 @@ def test_rowwise_seed_refused(
 
 
 def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
-    spec = next(iter(parse_yaml_payload(_WORKFLOW).values()))["graph"]
-    chat_id = next(op_id for op_id, op in spec.items() if op.get("_op") == "LLMChatOp")
-    producer = spec[chat_id]["rowwise_seed"]["node"]
+    parsed = next(iter(parse_yaml_payload(_WORKFLOW).values()))
+    chat = next(op for op in parsed.ops.values() if op.op == "LLMChatOp")
+    assert isinstance(chat, ChatOpEntry)
+    assert chat.rowwise_seed is not None
+    producer = chat.rowwise_seed.node
     graph = _load_native({"node": producer, "path": None, "extra": 1})
     op = next(op for op in graph.iter_ops(LLMChatOp) if "Answer" in op.id)
     assert op.spec.rowwise_seed is not None

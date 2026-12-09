@@ -1,7 +1,7 @@
 """``JoinOp``: merge keyed row columns and 1:1 outputs onto the rows they came from."""
 
 import re
-from typing import Any, Self
+from typing import Any
 
 from pydantic import (
     ConfigDict,
@@ -40,7 +40,6 @@ def build_join_spec(fields: dict[str, Any], where: str) -> JoinSpec:
     return validate_fields(JoinSpec, fields, where)
 
 
-@Op.registry.register(JOIN_OP)
 class JoinOp(Op):
     """A keyed join: first-input rows, others merged by ``by``, attaches joined back."""
 
@@ -109,24 +108,3 @@ class JoinOp(Op):
                 for field, index in self.attach_indices.items()
             },
         }
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        spec = build_join_spec(data, f"JoinOp '{data['_id']}'")
-        joined = [_built_before(other_ops, name, "input") for name in data["_inputs"]]
-        attach = {
-            field: _built_before(other_ops, op_id, f"attach field {field!r}")
-            for field, op_id in data["attach"].items()
-        }
-        return cls(joined, spec, attach)
-
-
-def _built_before(other_ops: dict[str, Op], op_id: str, role: str) -> Op:
-    """The op a join reads, from the ops the payload already built."""
-    op = other_ops.get(op_id)
-    if op is None:
-        raise ValueError(
-            f"JoinOp {role} references '{op_id}', which is not built before it; list it"
-            " in the op's inputs"
-        )
-    return op

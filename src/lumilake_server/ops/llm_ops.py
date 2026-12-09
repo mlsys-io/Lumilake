@@ -18,7 +18,6 @@ from lumilake_server.ops.data_ops import (
     message_data,
 )
 from lumilake_server.ops.ops import Op, RowShape
-from lumilake_server.ops.spec_validation import validate_fields
 
 
 class RowwiseMessages(BaseModel):
@@ -26,8 +25,8 @@ class RowwiseMessages(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    # A serialized payload names the producer node beside the path; the op resolves that
-    # node from its inputs, so the key is ignored.
+    # The producer the column reads, bound from the chat op's inputs.
+    node: str | None = None
     path: str | None = None
 
     @field_validator("path")
@@ -215,10 +214,6 @@ class LLMOp(Op):
     def _serialize(self) -> dict[str, Any]:
         raise NotImplementedError()
 
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        raise NotImplementedError()
-
 
 class RowwiseChatOp(LLMOp):
     """A chat-shaped op shared by the text and vision chats."""
@@ -239,7 +234,7 @@ class RowwiseChatOp(LLMOp):
         """A row template groups a table's rows; any other chat emits one per row."""
         return RowShape.GROUPED if self.spec.rowwise_template else RowShape.PER_ROW
 
-    def _add_column_producers(self, other_ops: dict[str, Op]) -> None:
+    def add_column_producers(self, other_ops: dict[str, Op]) -> None:
         """Add each node column's producer op to the chat's inputs."""
         for table in self.spec.column_tables:
             for column in table:
@@ -250,7 +245,6 @@ class RowwiseChatOp(LLMOp):
                     self.inputs.append(producer)
 
 
-@Op.registry.register("LLMChatOp")
 class LLMChatOp(RowwiseChatOp):
     spec: LLMChatSpec
     validates_output: ClassVar[bool] = True
@@ -333,33 +327,6 @@ class LLMChatOp(RowwiseChatOp):
             payload["condition"] = spec.condition
         return payload
 
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        where = f"LLMChatOp '{data['_id']}'"
-        spec = validate_fields(LLMChatSpec, data, where)
-        message = other_ops[data["messages"]]
-        rowwise_messages_op: Op | None = None
-        if spec.rowwise_messages is not None:
-            row_node = data["rowwise_messages"]["node"]
-            rowwise_messages_op = _built_before(other_ops, row_node, "rowwise_messages")
-        seed_op: Op | None = None
-        if spec.rowwise_seed is not None:
-            seed_op = _built_before(other_ops, spec.rowwise_seed.node, "rowwise_seed")
-        op = cls(message, spec, rowwise_messages_op, seed_op)
-        op._add_column_producers(other_ops)
-        return op
-
-
-def _built_before(other_ops: dict[str, Op], op_id: str, role: str) -> Op:
-    """The op a chat reads, from the ops the payload already built."""
-    op = other_ops.get(op_id)
-    if op is None:
-        raise ValueError(
-            f"LLMChatOp {role} references '{op_id}', which is not built before it; list"
-            " it in the op's inputs"
-        )
-    return op
-
 
 def llm_chat(
     messages: list[OpMessage] | Op,
@@ -394,7 +361,6 @@ def llm_chat(
     return LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op)
 
 
-@Op.registry.register("LLMCompletionOp")
 class LLMCompletionOp(LLMOp):
     """Generate from rendered string prompts without a chat template."""
 
@@ -423,12 +389,6 @@ class LLMCompletionOp(LLMOp):
             "cacheable": self.spec.cacheable,
         }
 
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        where = f"LLMCompletionOp '{data['_id']}'"
-        spec = validate_fields(LLMCompletionSpec, data, where)
-        return cls(other_ops[data["prompt"]], spec)
-
 
 def _as_prompt_list(prompt: str | list[str]) -> list[str]:
     values = [prompt] if isinstance(prompt, str) else list(prompt)
@@ -449,7 +409,6 @@ def llm_completion(
     return LLMCompletionOp(prompt, spec)
 
 
-@Op.registry.register("LLMVisionOp")
 class LLMVisionOp(RowwiseChatOp):
     """A chat that reads an image through its embedding."""
 
@@ -488,16 +447,6 @@ class LLMVisionOp(RowwiseChatOp):
             payload["system_messages"] = spec.system_messages
         return payload
 
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        where = f"LLMVisionOp '{data['_id']}'"
-        spec = validate_fields(LLMVisionSpec, data, where)
-        message = other_ops[data["messages"]]
-        image_source_op = other_ops.get(spec.image_source)
-        op = cls(message, spec, image_source_op)
-        op._add_column_producers(other_ops)
-        return op
-
 
 def llm_vision(
     messages: list[OpMessage] | Op,
@@ -525,7 +474,6 @@ def llm_vision(
     return LLMVisionOp(messages, spec, image_source_op)
 
 
-@Op.registry.register("ImageGenerationOp")
 class ImageGenerationOp(LLMOp):
     """Op for generating images from text content."""
 
@@ -552,12 +500,6 @@ class ImageGenerationOp(LLMOp):
             config=self.spec.config.to_dict(),
             cacheable=self.spec.cacheable,
         )
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        where = f"ImageGenerationOp '{data['_id']}'"
-        spec = validate_fields(LLMSpec, data, where)
-        return cls(other_ops[data["content"]], spec)
 
 
 def image_generation(

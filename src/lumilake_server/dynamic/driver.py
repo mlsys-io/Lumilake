@@ -31,12 +31,12 @@ from lumilake_server.dynamic.blocks import (
     fused_round_graph,
 )
 from lumilake_server.ops.data_ops import DataRetrievalOp
+from lumilake_server.ops.entries import SUPPORTED_OPS, OpEntry, op_id_prefix
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.util_ops import LambdaOp
-from lumilake_server.parser.common import make_id
-from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
-from lumilake_server.parser.yaml_parser import SUPPORTED_OPS, parse_yaml_payload
+from lumilake_server.parser.common import ParsedGraph, make_id
+from lumilake_server.parser.entry import lower_plan_entries
 from lumilake_server.runtime.runtime_manager import (
     _coerce_output_value,
     _walk_output_path,
@@ -141,13 +141,12 @@ class RoundBuild(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    graph: dict[str, Any]
+    graph: ParsedGraph
     leaf_output_names: list[str]
     leaf_user_ids: list[str]
     export_output_names: list[str] = []
     export_user_ids: list[str] = []
     forwarded_inputs: dict[str, list[str]] = {}
-    cleared_native_ids: list[str] = []
 
 
 def round_output_location(
@@ -313,6 +312,27 @@ def resolve_subgraph(
             merged[key] = value
         resolved.append(merged)
     return resolved
+
+
+def _entry_refs(entry: OpEntry) -> set[str]:
+    """Every node id an entry's own fields name."""
+    return _value_refs(
+        entry.model_dump(
+            exclude_unset=True,
+            exclude={"id", "op", "inputs", "max_iter"},
+        )
+    )
+
+
+def _value_refs(value: Any) -> set[str]:
+    """Every string a dumped field holds, through lists and mappings."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, list):
+        return {ref for item in value for ref in _value_refs(item)}
+    if isinstance(value, dict):
+        return {ref for item in value.values() for ref in _value_refs(item)}
+    return set()
 
 
 def _default_forward_path(op_type: str, op: dict[str, Any]) -> str:
@@ -607,7 +627,7 @@ def _validate_declared_inputs(
     """Reject a mismatch between declared inputs and the native dependency set.
 
     The parser is the source of truth for what an op consumes. We build the op
-    through the same ``parse_yaml_payload`` path ``build_round`` uses, then
+    through the same compile ``build_round`` uses, then
     compare the declared ``inputs`` set against the parser-derived native
     dependency set in BOTH directions: a declared input the native config does
     not consume is rejected, and a native reference missing from declared
@@ -636,22 +656,17 @@ def _validate_declared_inputs(
 
     for ref in declared:
         add_probe(ref)
-    workflow = {
-        "name": "depcheck",
-        "inputs": {INPUT_NODE_ID: []},
-        "ops": [op, *probe_ops],
-        "outputs": [],
-    }
     try:
-        parsed = parse_yaml_payload(workflow)
+        parsed_graph = lower_plan_entries(
+            [op, *probe_ops], {INPUT_NODE_ID: []}, "depcheck"
+        )
     except ValueError as exc:
         raise DriverProtocolError(
             f"subgraph op {op_id!r} references a node not in its declared "
             f"inputs: {exc}"
         ) from exc
-    graph_name = next(iter(parsed))
-    spec = parsed[graph_name]
-    native = spec["graph"]
+    graph_name = "depcheck"
+    native = parsed_graph.ops
     internal_to_user: dict[str, str] = {}
     for probe_op in [op, *probe_ops]:
         uid = probe_op.get("id")
@@ -665,23 +680,6 @@ def _validate_declared_inputs(
             f"subgraph op {op_id!r} did not produce a native node"
         )
 
-    def collect_config_refs(node: dict[str, Any]) -> set[str]:
-        refs: set[str] = set()
-        for key, value in node.items():
-            if key.startswith("_"):
-                continue
-            if isinstance(value, str):
-                refs.add(value)
-            elif isinstance(value, list):
-                for item in value:
-                    if isinstance(item, str):
-                        refs.add(item)
-                    elif isinstance(item, dict):
-                        refs.update(collect_config_refs(item))
-            elif isinstance(value, dict):
-                refs.update(collect_config_refs(value))
-        return refs
-
     def resolve_to_user(internal: str) -> set[str]:
         user = internal_to_user.get(internal)
         if user is not None:
@@ -690,15 +688,14 @@ def _validate_declared_inputs(
         if implicit is None:
             return set()
         resolved: set[str] = set()
-        for dep in implicit.get("_inputs", []):
-            if isinstance(dep, str):
-                resolved.update(resolve_to_user(dep))
+        for dep in implicit.inputs:
+            resolved.update(resolve_to_user(dep))
         return resolved
 
-    config_refs = collect_config_refs(native_op)
+    config_refs = _entry_refs(native_op)
     if op_type == "JoinOp":
         # A join consumes every input it declares.
-        config_refs.update(ref for ref in native_op["_inputs"] if isinstance(ref, str))
+        config_refs.update(native_op.inputs)
     if not any(internal in native for internal in config_refs):
         return
     native_deps: set[str] = set()
@@ -1108,15 +1105,10 @@ def build_round(
     )
     workflow_inputs: dict[str, list[str]] = {INPUT_NODE_ID: []}
     workflow_inputs.update(inputs)
-    workflow = {
-        "name": f"round_{round_index}",
-        "inputs": workflow_inputs,
-        "ops": forwarded,
-        "outputs": [],
-    }
-    parsed = parse_yaml_payload(workflow, cleared_ids=cleared_ids)
-    graph_name = next(iter(parsed))
-    native = parsed[graph_name]["graph"]
+    graph_name = f"round_{round_index}"
+    round_graph = lower_plan_entries(
+        forwarded, workflow_inputs, graph_name, tuple(cleared_ids)
+    )
     leaves = _current_leaves(subgraph)
     leaf_pairs = sorted(
         (_internal_id(graph_name, op["op"], op["id"]), op["id"])
@@ -1132,9 +1124,6 @@ def build_round(
     )
     export_ids = [internal for internal, _ in export_pairs]
     export_user_ids = [user for _, user in export_pairs]
-    cleared_native_ids = [
-        _internal_id(graph_name, "LambdaOp", user_id) for user_id in sorted(cleared_ids)
-    ]
     system, user = planner_messages(
         goal=goal,
         observations=observations,
@@ -1144,7 +1133,7 @@ def build_round(
         has_subgraph=bool(subgraph),
     )
     graph = fused_round_graph(
-        native,
+        round_graph,
         leaf_ids=leaf_ids,
         export_ids=export_ids,
         proposer_system=system,
@@ -1167,10 +1156,9 @@ def build_round(
         export_output_names=[f"export_{export_id}" for export_id in export_ids],
         export_user_ids=export_user_ids,
         forwarded_inputs=inputs,
-        cleared_native_ids=cleared_native_ids,
     )
 
 
 def _internal_id(scope: str, op_type: str, user_id: str) -> str:
-    """Derive the native op id the YAML parser assigns for ``(scope, op, id)``."""
+    """The graph id a round gives the op a plan names ``user_id``."""
     return make_id(scope, op_id_prefix(op_type), user_id)

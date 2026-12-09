@@ -25,7 +25,7 @@ _ORDER_BY = "ORDER BY"
 
 _ORDER_BY_SPACING = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
 
-_CHECK_ROW_ORDER = "check_row_order"
+CHECK_ROW_ORDER = "check_row_order"
 
 
 class RetrievalSpec(RetrievalData):
@@ -49,7 +49,7 @@ class RetrievalSpec(RetrievalData):
     @model_validator(mode="after")
     def _row_order(self, info: ValidationInfo) -> Self:
         if (
-            not (info.context or {}).get(_CHECK_ROW_ORDER)
+            not (info.context or {}).get(CHECK_ROW_ORDER)
             or self.mode != "sql"
             or self.rows is not None
             or self.template is None
@@ -67,7 +67,7 @@ class RetrievalSpec(RetrievalData):
     def load(cls, data: Any, where: str, check_order: bool = True) -> Self:
         """Validate a ``data_spec``, naming ``where`` and the field on failure."""
         try:
-            return cls.model_validate(data, context={_CHECK_ROW_ORDER: check_order})
+            return cls.model_validate(data, context={CHECK_ROW_ORDER: check_order})
         except ValidationError as exc:
             raise ValueError(f"{where}: {problem_text(exc)}") from None
 

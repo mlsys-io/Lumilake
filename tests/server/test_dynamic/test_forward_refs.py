@@ -18,7 +18,7 @@ from lumilake_server.dynamic.driver import (
     validate_emitted_subgraph,
     walk_archived_items,
 )
-from lumilake_server.parser.common import make_id
+from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.yaml_ops.emitters import op_id_prefix
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
@@ -341,7 +341,9 @@ def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
         )
         return graph_specs
 
-    assert specs(cleared_ids={"L"}) == {"g": {"graph": native, "inputs": {}}}
+    (spec,) = specs(cleared_ids={"L"}).values()
+    assert isinstance(spec, ParsedGraph)
+    assert spec.ops["L"].clears_markers is True
     with pytest.raises(HTTPException, match="clears_markers"):
         specs()
 
@@ -381,7 +383,7 @@ def test_build_round_round2_graph_has_no_round1_op():
         temperature=0.4,
         results=results,
     )
-    graph = round_build.graph
+    graph = round_build.graph.ops
     # The round-1 op must not appear anywhere in the round-2 graph.
     round1_internal = _internal_id("round_1", "DataRetrievalOp", sql_id)
     assert round1_internal not in graph
@@ -389,7 +391,7 @@ def test_build_round_round2_graph_has_no_round1_op():
     round2_internal = _internal_id("round_1", "DataRetrievalOp", "q2")
     assert round2_internal in graph
     leaf_output = graph[f"output_{round2_internal}"]
-    assert leaf_output["path"] == "items"
+    assert leaf_output.path == "items"
     assert round_build.leaf_output_names == [f"leaf_{round2_internal}"]
 
 

@@ -35,8 +35,8 @@ def _spec(code: str, inline: bool = False) -> dict[str, Any]:
 def _run(spec: dict[str, Any]) -> list[str]:
     text = yaml.safe_dump(spec, sort_keys=False)
     parsed = next(iter(parse_yaml_payload(text).values()))
-    graph = Graph.from_json(parsed["graph"])
-    RuntimeGraphBuilder().build(graph.compile(**parsed["inputs"]))
+    graph = Graph.from_entries(parsed)
+    RuntimeGraphBuilder().build(graph.compile(**parsed.inputs))
     return [op.spec.code for op in graph.iter_ops() if isinstance(op, LambdaOp)]
 
 

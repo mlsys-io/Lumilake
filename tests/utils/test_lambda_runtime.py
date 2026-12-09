@@ -12,10 +12,13 @@ import pytest
 from lumilake_server.data_specs import GraphTemplateData
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import LambdaOp, LambdaSpec, as_output
+from lumilake_server.ops.entries import LambdaOpEntry
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.native import read_native_graph
 from lumilake_server.runtime.lambda_task_helpers import decode
 from lumilake_server.utils import lambda_runtime
+from tests.support.graphs import graph_from_dict
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
@@ -236,6 +239,27 @@ def test_standalone_source_accepts_provided_or_bound_names(code: str) -> None:
     assert lambda_runtime.validate_source(code, "f") == "f"
 
 
+def _read_lambda(payload: dict[str, Any]) -> LambdaOp:
+    """The op a native payload names, read through the one native reader."""
+    op_id = payload["_id"]
+    parsed = read_native_graph(
+        {
+            "graph": {
+                op_id: {"_op": "LambdaOp", **payload},
+                "out": {
+                    "_op": "OutputOp",
+                    "_id": "out",
+                    "_inputs": [op_id],
+                    "name": "out",
+                },
+            }
+        }
+    )
+    return next(
+        op for op in Graph.from_entries(parsed).iter_ops() if isinstance(op, LambdaOp)
+    )
+
+
 @pytest.mark.parametrize(
     "code, message",
     [
@@ -253,8 +277,8 @@ def test_invalid_source_is_rejected(code: str, message: str) -> None:
 
 def test_deserialized_lambda_op_never_runs_its_code() -> None:
     code = "def f(a):\n    return a[0]\n1/0"
-    op = LambdaOp._from_json(
-        {"_id": "f", "fn_name": "f", "_code": code, "_inputs": [], "timeout_s": 5}, {}
+    op = _read_lambda(
+        {"_id": "f", "fn_name": "f", "_code": code, "_inputs": [], "timeout_s": 5}
     )
     assert isinstance(op.fn, SubmittedFunction)
     assert op.spec.timeout_s == 5
@@ -265,12 +289,11 @@ def test_deserialized_lambda_op_never_runs_its_code() -> None:
 
 def test_deserialize_rejects_a_fn_name_the_code_does_not_define() -> None:
     with pytest.raises(ValueError, match="no top-level function named 'other'"):
-        LambdaOp._from_json(
-            {"_id": "other", "fn_name": "other", "_code": _SHOUT, "_inputs": []}, {}
+        _read_lambda(
+            {"_id": "other", "fn_name": "other", "_code": _SHOUT, "_inputs": []}
         )
-    op = LambdaOp._from_json(
-        {"_id": "label", "fn_name": "label", "_code": "lambda a: a[0]", "_inputs": []},
-        {},
+    op = _read_lambda(
+        {"_id": "label", "fn_name": "label", "_code": "lambda a: a[0]", "_inputs": []}
     )
     assert op._serialize()["fn_name"] == "label"
 
@@ -283,25 +306,23 @@ def test_yaml_fn_name_that_the_code_does_not_define_is_rejected() -> None:
 
 def test_deserialize_rejects_bad_source_and_limits() -> None:
     with pytest.raises(ValueError, match="Invalid LambdaOp function"):
-        LambdaOp._from_json(
+        _read_lambda(
             {
                 "_id": "f",
                 "fn_name": "f",
                 "_code": "def f(a, b):\n    return a",
                 "_inputs": [],
-            },
-            {},
+            }
         )
     with pytest.raises(ValueError, match="lambda_shout': memory_mb"):
-        LambdaOp._from_json(
+        _read_lambda(
             {
                 "_id": "lambda_shout",
                 "fn_name": "shout",
                 "_code": _SHOUT,
                 "_inputs": [],
                 "memory_mb": 10**9,
-            },
-            {},
+            }
         )
 
 
@@ -338,9 +359,10 @@ outputs:
 
 def test_yaml_limits_reach_the_op() -> None:
     spec = parse_yaml_payload(_CHAIN)["chain"]
-    (lambda_dict,) = [d for d in spec["graph"].values() if d["_op"] == "LambdaOp"]
-    assert lambda_dict["timeout_s"] == 10 and lambda_dict["memory_mb"] == 256
-    graph = Graph.from_json(spec["graph"])
+    (lambda_entry,) = [d for d in spec.ops.values() if d.op == "LambdaOp"]
+    assert isinstance(lambda_entry, LambdaOpEntry)
+    assert lambda_entry.timeout_s == 10 and lambda_entry.memory_mb == 256
+    graph = Graph.from_entries(spec)
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
     assert isinstance(op.fn, SubmittedFunction)
     assert (op.spec.timeout_s, op.spec.memory_mb) == (10, 256)
@@ -376,9 +398,10 @@ def test_yaml_image_reaches_the_op() -> None:
     spec = parse_yaml_payload(
         _CHAIN.replace("memory_mb: 256", "memory_mb: 256\n    image: my/lambda:1")
     )["chain"]
-    (lambda_dict,) = [d for d in spec["graph"].values() if d["_op"] == "LambdaOp"]
-    assert lambda_dict["image"] == "my/lambda:1"
-    graph = Graph.from_json(spec["graph"])
+    (lambda_dict,) = [d for d in spec.ops.values() if d.op == "LambdaOp"]
+    assert isinstance(lambda_dict, LambdaOpEntry)
+    assert lambda_dict.image == "my/lambda:1"
+    graph = Graph.from_entries(spec)
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
     assert op.spec.image == "my/lambda:1"
 
@@ -401,7 +424,7 @@ def test_native_graph_image_round_trip() -> None:
     assert op.spec.image == "my/lambda:1"
     (round_tripped,) = [
         o
-        for o in Graph.from_json(graph.serialize()).iter_ops()
+        for o in graph_from_dict(graph.serialize()).iter_ops()
         if isinstance(o, LambdaOp)
     ]
     assert round_tripped.spec.image == "my/lambda:1"
@@ -413,9 +436,10 @@ def test_yaml_expected_runtime_reaches_the_op() -> None:
         "    memory_mb: 256\n    expected_runtime_s: 5\n",
     )
     spec = parse_yaml_payload(payload)["chain"]
-    (lambda_dict,) = [d for d in spec["graph"].values() if d["_op"] == "LambdaOp"]
-    assert lambda_dict["expected_runtime_s"] == 5
-    graph = Graph.from_json(spec["graph"])
+    (lambda_dict,) = [d for d in spec.ops.values() if d.op == "LambdaOp"]
+    assert isinstance(lambda_dict, LambdaOpEntry)
+    assert lambda_dict.expected_runtime_s == 5
+    graph = Graph.from_entries(spec)
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
     assert op.spec.expected_runtime_s == 5
     assert op._serialize()["expected_runtime_s"] == 5
@@ -441,7 +465,7 @@ def test_yaml_rejects_a_policy_outside_its_mode() -> None:
 
 
 def test_native_graph_expected_runtime_round_trip() -> None:
-    op = LambdaOp._from_json(
+    op = _read_lambda(
         {
             "_id": "lambda_shout",
             "fn_name": "shout",
@@ -450,7 +474,6 @@ def test_native_graph_expected_runtime_round_trip() -> None:
             "timeout_s": 5,
             "expected_runtime_s": 3,
         },
-        {},
     )
     assert op.spec.expected_runtime_s == 3
     assert op._serialize()["expected_runtime_s"] == 3
@@ -462,9 +485,10 @@ def test_yaml_cache_reaches_the_op() -> None:
         "    memory_mb: 256\n    cache: true\n",
     )
     spec = parse_yaml_payload(payload)["chain"]
-    (lambda_dict,) = [d for d in spec["graph"].values() if d["_op"] == "LambdaOp"]
-    assert lambda_dict["cache"] is True
-    graph = Graph.from_json(spec["graph"])
+    (lambda_dict,) = [d for d in spec.ops.values() if d.op == "LambdaOp"]
+    assert isinstance(lambda_dict, LambdaOpEntry)
+    assert lambda_dict.cache is True
+    graph = Graph.from_entries(spec)
     (op,) = [o for o in graph.iter_ops() if isinstance(o, LambdaOp)]
     assert op.spec.cache is True
     assert op._serialize()["cache"] is True
@@ -481,7 +505,7 @@ def test_yaml_rejects_a_non_bool_cache() -> None:
 
 
 def test_native_graph_cache_round_trip() -> None:
-    op = LambdaOp._from_json(
+    op = _read_lambda(
         {
             "_id": "lambda_shout",
             "fn_name": "shout",
@@ -490,7 +514,6 @@ def test_native_graph_cache_round_trip() -> None:
             "timeout_s": 5,
             "cache": False,
         },
-        {},
     )
     assert op.spec.cache is False
     assert op._serialize()["cache"] is False

@@ -4,7 +4,7 @@ The YAML format is a declarative alternative to the Python DSL. Each
 list entry under ``ops:`` maps directly to a registered Lumilake op
 (``DataOp``, ``LLMChatOp``, ``FormatOp``, ...). The resulting dict has
 the same shape :func:`lumilake_server.parser.n8n.parse_n8n_payload`
-produces, which :meth:`lumilake_server.graphs.Graph.from_json` then consumes.
+produces, which :meth:`lumilake_server.graphs.Graph.from_entries` then consumes.
 
 ```yaml
 name: example_workflow            # optional top-level name
@@ -94,8 +94,9 @@ import yaml
 from ..ops.router_ops import expand_routers
 from ..ops.spec_validation import validate_fields
 from ..ops.util_ops import CLEARS_KEY
-from .common import ParsedGraphSpec
+from .common import ParsedGraph, ParsedGraphSpec
 from .common import make_id as _make_id
+from .native import read_native_graph
 from .repeat import unroll_repeats
 from .yaml_functions import WorkflowFunctions, parse_functions
 from .yaml_ops.common import EmitContext, OpEntry
@@ -115,8 +116,8 @@ def parse_yaml_payload(
     payload: dict | str,
     *,
     cleared_ids: Collection[str] = (),
-) -> dict[str, dict[str, Any]]:
-    """Parse a Lumilake YAML workflow spec into graph_specs.
+) -> dict[str, ParsedGraph]:
+    """Parse a Lumilake YAML workflow spec into typed graphs.
 
     Args:
         payload: Either the raw YAML text, or an already-parsed dict.
@@ -124,8 +125,7 @@ def parse_yaml_payload(
             re-parses its own expansion keeps the flag on those branches.
 
     Returns:
-        ``{graph_name: {"graph": ops_dict, "inputs": inputs_dict}}``,
-        matching the shape produced by ``parse_n8n_payload``.
+        ``{graph_name: ParsedGraph}``, matching ``parse_n8n_payload``.
 
     Raises:
         ValueError: on any schema / reference / duplicate id problem.
@@ -138,10 +138,10 @@ def parse_yaml_payload(
 
     compiled_ops = _compile_workflow(spec_dict, graph_name, cleared_ids=cleared_ids)
     return {
-        graph_name: {
-            "graph": compiled_ops.graph,
-            "inputs": compiled_ops.inputs,
-        }
+        graph_name: read_native_graph(
+            {"graph": compiled_ops.graph, "inputs": compiled_ops.inputs},
+            authored=compiled_ops.authored,
+        )
     }
 
 
@@ -306,7 +306,11 @@ def _compile_workflow(
             out_dict["path"] = out.path
         graph_ops[op_id] = out_dict
 
-    return ParsedGraphSpec(graph=graph_ops, inputs=inputs)
+    return ParsedGraphSpec(
+        graph=graph_ops,
+        inputs=inputs,
+        authored={internal: user for user, internal in user_id_to_internal.items()},
+    )
 
 
 def _validate_inputs(inputs_block: Any) -> dict[str, list[str]]:

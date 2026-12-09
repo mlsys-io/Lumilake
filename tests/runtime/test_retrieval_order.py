@@ -21,7 +21,7 @@ def _graph(template: str, extra: str = "") -> Graph:
         f'  mode: sql\n{extra}      template: "{template}"\n      params:\n        -'
         ' label: symbol\n          node: "Stock"\n'
     )
-    return Graph.from_json(parse_yaml_payload(doc)["order"]["graph"])
+    return Graph.from_entries(parse_yaml_payload(doc)["order"])
 
 
 @pytest.mark.parametrize(
@@ -43,8 +43,15 @@ def test_only_a_top_level_order_counts(template: str, accepted: bool) -> None:
     if accepted:
         _graph(template)
         return
-    with pytest.raises(ValueError, match="DataRetrievalOp '[^']*Retrieve[^']*'"):
+    with pytest.raises(ValueError, match="top-level ORDER BY"):
         _graph(template)
+
+
+def test_a_yaml_retrieval_refusal_names_the_id_the_document_wrote() -> None:
+    # The row-order rule runs when the parser's graph is read into entries; a
+    # YAML author must see the id they wrote, not the generated one.
+    with pytest.raises(ValueError, match=r"workflow: op 'Retrieve': data_spec:"):
+        _graph("SELECT a FROM t")
 
 
 def test_the_refusals_name_the_library_entry_and_the_field() -> None:
@@ -55,6 +62,11 @@ def test_the_refusals_name_the_library_entry_and_the_field() -> None:
         RetrievalSpec.load(3, "where")
     with pytest.raises(ValueError, match="where: type: Field required"):
         RetrievalSpec.load({"mode": "sql"}, "where")
+
+
+def test_a_library_entry_naming_an_output_is_refused() -> None:
+    with pytest.raises(DriverProtocolError, match="unsupported op type 'OutputOp'"):
+        validate_library({"out": {"op": "OutputOp"}})
 
 
 def test_rows_one_checks_its_bound() -> None:
@@ -104,5 +116,5 @@ def _reader_graph(path: str, mode: str = "sql") -> RuntimeGraph:
         ' "Read {close}"\n    rowwise_columns: [{label: close, node: Retrieve, path:'
         f' "{path}"}}]\n'
     )
-    graph = Graph.from_json(parse_yaml_payload(doc)["order"]["graph"])
+    graph = Graph.from_entries(parse_yaml_payload(doc)["order"])
     return RuntimeGraphBuilder().build(graph.compile(Stock=["NVDA"]))

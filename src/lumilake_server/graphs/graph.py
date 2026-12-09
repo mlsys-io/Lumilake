@@ -1,8 +1,12 @@
+import graphlib
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any, Self, TypeVar, overload
 
+from lumilake_server.graphs.build import build_op
 from lumilake_server.ops import InputOp, Op, OutputOp
+from lumilake_server.ops.entries import OpEntry
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.utils.graph import topological_sort
 
 OpType = TypeVar("OpType", bound=Op)
@@ -93,12 +97,14 @@ class Graph:
         return cls(graph)
 
     @classmethod
-    def from_json(cls, json_graph: dict[str, Any]) -> Self:
+    def from_entries(cls, parsed: ParsedGraph) -> Self:
+        """Build the graph from its typed ops, each after the ops it reads."""
         graph: dict[str, Op] = {}
-        for op_id, op_data in json_graph.items():
-            op_cls = Op.registry.get_class(op_data["_op"])
-            op = op_cls.from_json(op_data, graph)
-            graph[op_id] = op
+        for entry in _in_dependency_order(parsed.ops):
+            op = build_op(entry, graph)
+            op.id = entry.id
+            op.set_looping(entry.max_iter is not None, entry.max_iter)
+            graph[op.id] = op
         return cls(graph)
 
     def copy(self, new_ids: bool = True) -> Self:
@@ -166,3 +172,25 @@ class CompiledGraph:
 
     def dependencies(self) -> dict[Op, set[Op]]:
         return self.graph.dependencies()
+
+
+def _in_dependency_order(ops: dict[str, OpEntry]) -> list[OpEntry]:
+    """Each op after the ops it reads; an unknown reference or a cycle is refused."""
+    unknown = {ref for entry in ops.values() for ref in entry.inputs} - set(ops)
+    if unknown:
+        raise ValueError(f"graph ops reference unknown ids: {sorted(unknown)}")
+    sorter = graphlib.TopologicalSorter(
+        {op_id: entry.inputs for op_id, entry in ops.items()}
+    )
+    ordered: list[OpEntry] = []
+    try:
+        sorter.prepare()
+        while sorter.is_active():
+            for op_id in sorter.get_ready():
+                ordered.append(ops[op_id])
+                sorter.done(op_id)
+    except graphlib.CycleError as exc:
+        built = {entry.id for entry in ordered}
+        remaining = {op_id for op_id in ops if op_id not in built}
+        raise ValueError(f"cycle detected in graph ops: {sorted(remaining)}") from exc
+    return ordered

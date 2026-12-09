@@ -1,4 +1,4 @@
-"""YAML op names, shared with ``Op.registry``, mapped to their emitters."""
+"""YAML op names mapped to their emitters."""
 
 from .classification import emit_classification_op
 from .common import OpEmitter

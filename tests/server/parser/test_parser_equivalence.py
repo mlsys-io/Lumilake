@@ -8,6 +8,7 @@ import pytest
 
 from lumilake_server.parser import parse_n8n_payload, parse_yaml_payload
 from lumilake_server.parser.n8n_nodes.constants import N8N_CHAT_TRIGGER
+from lumilake_server.parser.native import native_payload
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
@@ -188,8 +189,14 @@ def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
     ), f"graph names differ: n8n={sorted(n8n_specs)} yaml={sorted(yaml_specs)}"
     (graph_name,) = n8n_specs.keys()
 
-    n8n_graph = n8n_specs[graph_name]["graph"]
-    yaml_graph = yaml_specs[graph_name]["graph"]
+    n8n_graph = {
+        op_id: native_payload(entry)
+        for op_id, entry in n8n_specs[graph_name].ops.items()
+    }
+    yaml_graph = {
+        op_id: native_payload(entry)
+        for op_id, entry in yaml_specs[graph_name].ops.items()
+    }
 
     assert set(n8n_graph) == set(yaml_graph), (
         f"_id sets differ for {graph_name}:\n"
@@ -197,8 +204,8 @@ def test_n8n_and_yaml_parsers_produce_equivalent_graphs(
         f"  only in yaml: {sorted(set(yaml_graph) - set(n8n_graph))}"
     )
 
-    yaml_inputs = yaml_specs[graph_name]["inputs"]
-    n8n_inputs = n8n_specs[graph_name]["inputs"]
+    yaml_inputs = yaml_specs[graph_name].inputs
+    n8n_inputs = n8n_specs[graph_name].inputs
     for op_id in sorted(n8n_graph):
         n8n_op = _canonicalize_op(n8n_graph[op_id], n8n_graph, n8n_inputs)
         yaml_op = _canonicalize_op(yaml_graph[op_id], yaml_graph, yaml_inputs)

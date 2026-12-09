@@ -1,6 +1,6 @@
 """The ``ParseOp``: parse one value per row, marking a row it cannot parse."""
 
-from typing import Any, Self
+from typing import Any
 
 from lumilake_server.data_specs import ParseSpec
 from lumilake_server.ops.ops import Op
@@ -14,7 +14,6 @@ def build_parse_spec(fields: dict[str, Any], where: str) -> ParseSpec:
     return validate_fields(ParseSpec, fields, where)
 
 
-@Op.registry.register(PARSE_OP)
 class ParseOp(Op):
     """Parse each row's value with ``format`` or ``pattern``."""
 
@@ -33,12 +32,6 @@ class ParseOp(Op):
 
     def _serialize(self) -> dict[str, Any]:
         return self.spec.model_dump(exclude_none=True)
-
-    @classmethod
-    def _from_json(cls, data: dict[str, Any], other_ops: dict[str, Op]) -> Self:
-        fields = {key: value for key, value in data.items() if not key.startswith("_")}
-        spec = build_parse_spec(fields, f"ParseOp '{data['_id']}'")
-        return cls([other_ops[inp] for inp in data["_inputs"]], spec)
 
 
 def parse_op(inputs: list[Op] | Op, spec: ParseSpec) -> ParseOp:
