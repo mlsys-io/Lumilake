@@ -109,7 +109,7 @@ class RouterSpec(BaseModel):
     rules: list[RouterRuleSpec]
     error_branch: StrictBool = False
 
-    @field_validator("id", "default_branch")
+    @field_validator("default_branch")
     @classmethod
     def _name(cls, value: str) -> str:
         if not _NAME_RE.match(value):

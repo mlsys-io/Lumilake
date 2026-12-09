@@ -194,7 +194,7 @@ class FormatDoc(FormatOpEntry):
 
 
 class RepeatOp(BaseModel):
-    """A fixed-count repeat over the op union, with no router or nested repeat."""
+    """A fixed-count repeat over the op union, holding a router but no nested repeat."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -235,7 +235,7 @@ class RepeatOp(BaseModel):
     @classmethod
     def _body_shapes(cls, body: list[Any]) -> list[Any]:
         for entry in body:
-            if entry.op in {"RouterOp", "RepeatOp"}:
+            if entry.op == "RepeatOp":
                 raise ValueError(f"may not hold a '{entry.op}'")
             if "." in entry.id:
                 raise ValueError(f"id '{entry.id}' may not contain '.'")
