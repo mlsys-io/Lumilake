@@ -16,6 +16,8 @@ from lumilake_server.ops import (
 )
 from lumilake_server.ops.entries import (
     ChatOpEntry,
+    ClassificationOpEntry,
+    DataOpEntry,
     FormatOpEntry,
     MessageOpEntry,
     RetrievalOpEntry,
@@ -482,6 +484,269 @@ def test_llm_vision_config_still_requires_model_even_with_api_set() -> None:
         parse_yaml_payload(yaml_text)
 
 
+def test_a_non_model_config_error_keeps_its_own_message() -> None:
+    # A missing model reads the op's wording; other config refusals do not.
+    yaml_text = textwrap.dedent("""
+        name: bad_beams
+        ops:
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "hello"
+            config:
+              model: dummy-model
+              num_beams: 0
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError, match=r"LLMChatOp 'c': config: num_beams must be at least 1"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_classification_config_refuses_an_unknown_key() -> None:
+    yaml_text = textwrap.dedent("""
+        name: bad_classifier
+        ops:
+          - id: c
+            op: ClassificationOp
+            query: q
+            candidates: q
+            config:
+              model: cross-encoder/mmarco
+              foo: 1
+          - id: q
+            op: DataOp
+            data: ["text"]
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError, match=r"ClassificationOp 'c' config has unknown fields: \['foo'\]"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_static_classification_takes_a_literal_candidates_list() -> None:
+    yaml_text = textwrap.dedent("""
+        name: literal_candidates
+        ops:
+          - id: q
+            op: DataOp
+            data: ["text"]
+          - id: c
+            op: ClassificationOp
+            query: q
+            candidates: ["one", "two"]
+            config:
+              model: cross-encoder/mmarco
+        outputs:
+          - name: out
+            ref: c
+        """)
+    graph = parse_yaml_payload(yaml_text)["literal_candidates"].ops
+    classify = next(
+        op for op in graph.values() if isinstance(op, ClassificationOpEntry)
+    )
+    literal = graph[classify.candidates]
+    assert isinstance(literal, DataOpEntry)
+    assert literal.data == ["one", "two"]
+
+
+def test_a_nested_config_key_names_its_own_path() -> None:
+    yaml_text = textwrap.dedent("""
+        name: nested_config
+        ops:
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "hello"
+            config:
+              model: dummy-model
+              api:
+                base_url: http://x
+                foo: 1
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"LLMChatOp 'c': config\.api\.base_url: Extra inputs are not permitted;"
+        r" LLMChatOp 'c': config\.api\.foo: Extra inputs are not permitted",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_repeat_body_config_groups_under_its_own_op() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_config
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - id: c
+                op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  foo: 1
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"LLMChatOp 'c' config has unknown fields: \['foo'\]\. Use"
+        " 'extra_sampling_params'",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_repeat_body_nested_config_key_names_the_inner_op() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_nested
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - id: c
+                op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  api:
+                    foo: 1
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError, match=r"LLMChatOp 'c': config\.api\.foo: Extra inputs"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_a_repeat_body_config_value_error_names_the_inner_op() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_beams
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - id: c
+                op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  num_beams: 0
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError, match=r"LLMChatOp 'c': config: num_beams must be at least 1"
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_an_id_less_repeat_body_op_is_named_by_its_repeat() -> None:
+    yaml_text = textwrap.dedent("""
+        name: repeat_anon
+        ops:
+          - id: s
+            op: DataOp
+            data: ["x"]
+          - id: r
+            op: RepeatOp
+            times: 2
+            input: s
+            output: c
+            body:
+              - op: LLMChatOp
+                inputs: [s]
+                messages:
+                  - role: user
+                    content: "hello"
+                config:
+                  model: dummy-model
+                  foo: 1
+        outputs:
+          - name: out
+            ref: r
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"RepeatOp 'r' body\[0\]: missing 'id'; RepeatOp 'r' body\[0\] config has"
+        r" unknown fields: \['foo'\]",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_two_ops_with_one_id_keep_separate_config_parts() -> None:
+    yaml_text = textwrap.dedent("""
+        name: same_id
+        ops:
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "a"
+            config:
+              model: dummy-model
+              foo: 1
+          - id: c
+            op: LLMChatOp
+            messages:
+              - role: user
+                content: "b"
+            config:
+              model: dummy-model
+              bar: 1
+        outputs:
+          - name: out
+            ref: c
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"LLMChatOp 'c' config has unknown fields: \['foo'\].*; LLMChatOp 'c'"
+        r" config has unknown fields: \['bar'\]",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
 def test_llm_config_rejects_unknown_field() -> None:
     """Unknown top-level keys still fail — extra_sampling_params is the
     escape hatch for vendor-specific samplers."""
@@ -500,7 +765,28 @@ def test_llm_config_rejects_unknown_field() -> None:
           - name: out
             ref: ask
         """)
-    with pytest.raises(ValueError, match="unknown fields"):
+    with pytest.raises(
+        ValueError,
+        match=r"config has unknown fields: \['not_a_real_sampler'\]\. Use"
+        " 'extra_sampling_params'",
+    ):
+        parse_yaml_payload(yaml_text)
+
+
+def test_an_unknown_key_on_a_non_lambda_entry_is_refused() -> None:
+    # Main ignored it; a key no op type names is refused, naming op and field.
+    yaml_text = textwrap.dedent("""
+        name: unknown_key
+        ops:
+          - id: d
+            op: DataOp
+            data: ["x"]
+            bogus: 1
+        outputs:
+          - name: out
+            ref: d
+        """)
+    with pytest.raises(ValueError, match=r"DataOp 'd': bogus: Extra inputs"):
         parse_yaml_payload(yaml_text)
 
 
@@ -586,7 +872,7 @@ def test_llm_config_rejects_a_negative_api_retries() -> None:
           - name: out
             ref: ask
         """)
-    with pytest.raises(ValueError, match=r"LLMChatOp 'ask' config\.api: retries:"):
+    with pytest.raises(ValueError, match=r"LLMChatOp 'ask': config\.api\.retries:"):
         parse_yaml_payload(yaml_text)
 
 

@@ -77,7 +77,7 @@ def test_a_dotted_import_and_its_package_are_the_same_target() -> None:
         ({"code": _NESTED, "uses": [], "inline": True}, None),
         ({"uses": ["nope"]}, "unknown function"),
         ({"uses": ["seed", "seed"]}, "more than once"),
-        ({"op": "DataOp"}, "only a LambdaOp"),
+        ({"op": "DataOp"}, "uses: Extra inputs are not permitted"),
         ({"uses": ["seed"], "code": "PREFIX = 'x'\n"}, "it uses also defines"),
         ({"uses": ["seed"], "code": "lambda r: r[0]"}, "lambda-expression code"),
         ({"functions": {"bad": "def bad(:\n"}}, "does not parse"),

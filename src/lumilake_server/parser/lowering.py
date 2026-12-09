@@ -1,0 +1,641 @@
+"""Lowering a typed YAML document into the format-agnostic op entries.
+
+Each document op becomes its shared entry: its user-facing references are
+pointed at the internal ids, and the producers the entry needs but the
+document does not name (a MessageOp for a chat, a FormatOp around a bare
+reference) are built here. Routers and repeats are rewritten first, so no
+graph after this step sees them.
+"""
+
+from collections.abc import Sequence
+
+from lumilake_server.data_specs import (
+    ColumnTable,
+    NodeColumn,
+    NodeRead,
+    RetrievalParam,
+)
+from lumilake_server.ops.data_ops import MessagePayload
+from lumilake_server.ops.entries import (
+    ChatOpEntry,
+    ClassificationOpEntry,
+    CompletionOpEntry,
+    DataOpEntry,
+    EmbeddingOpEntry,
+    FormatOpEntry,
+    HttpFetchOpEntry,
+    ImageGenOpEntry,
+    InputOpEntry,
+    JoinOpEntry,
+    LambdaOpEntry,
+    MessageOpEntry,
+    OpEntry,
+    OpType,
+    OutputOpEntry,
+    ParseOpEntry,
+    RetrievalOpEntry,
+    VisionOpEntry,
+    op_id_prefix,
+)
+from lumilake_server.ops.llm_ops import RowwiseMessages
+from lumilake_server.parser.common import ParsedGraph, make_id
+from lumilake_server.parser.constructs import (
+    ChatDoc,
+    ClassificationDoc,
+    CompletionDoc,
+    DocumentOp,
+    EmbeddingDoc,
+    FormatDoc,
+    HttpFetchDoc,
+    ImageGenDoc,
+    LambdaDoc,
+    VisionDoc,
+)
+from lumilake_server.parser.repeat import Scoped, unroll_repeats
+from lumilake_server.parser.routers import expand_routers
+from lumilake_server.parser.yaml_workflow import YamlOutput
+from lumilake_server.utils.retrieval_spec import RetrievalSpec
+
+
+class _Lowering:
+    """One document's ids and the op entries built so far."""
+
+    def __init__(
+        self,
+        scope: str,
+        user_id_to_internal: dict[str, str],
+        graph_ops: dict[str, OpEntry],
+    ) -> None:
+        self.scope = scope
+        self.user_id_to_internal = user_id_to_internal
+        self.graph_ops = graph_ops
+
+    def internal(self, ref: str) -> str:
+        return self.user_id_to_internal[ref]
+
+    def built(self, op_id: str) -> OpEntry | None:
+        return self.graph_ops.get(op_id)
+
+    def queue(self, entry: OpEntry) -> None:
+        self.graph_ops[entry.id] = entry
+
+
+def lower_workflow(
+    ops: Sequence[DocumentOp],
+    inputs: dict[str, list[str]],
+    outputs: Sequence[YamlOutput],
+    scope: str,
+) -> ParsedGraph:
+    """One document's ops as a graph of entries, routers and repeats rewritten."""
+    unrolled = unroll_repeats(ops, set(inputs))
+    expanded = expand_routers(unrolled.ops)
+
+    graph_ops: dict[str, OpEntry] = {}
+    user_id_to_internal: dict[str, str] = {}
+
+    for input_name in inputs:
+        if input_name in user_id_to_internal:
+            raise ValueError(f"duplicate id '{input_name}' (input collides with op)")
+        op_id = make_id(scope, "input", input_name)
+        graph_ops[op_id] = InputOpEntry(id=op_id, op=OpType.INPUT, name=input_name)
+        user_id_to_internal[input_name] = op_id
+
+    for entry in expanded:
+        if entry.id in user_id_to_internal:
+            raise ValueError(f"duplicate id '{entry.id}'")
+        user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
+
+    lowering = _Lowering(scope, user_id_to_internal, graph_ops)
+    pending = {entry.id: entry for entry in expanded}
+    while pending:
+        progress = False
+        for user_id, entry in list(pending.items()):
+            refs = unrolled.bind(user_id_to_internal, f"op '{user_id}'", user_id)
+            missing = [ref for ref in entry.inputs if ref not in refs]
+            if missing:
+                raise ValueError(f"op '{user_id}' references unknown id(s): {missing}")
+            if [ref for ref in entry.inputs if refs.target(ref) in pending]:
+                continue
+            lowered = _lower(entry, refs, lowering)
+            lowering.queue(lowered)
+            pending.pop(user_id)
+            progress = True
+        if not progress:
+            raise ValueError(f"cycle detected in YAML workflow ops: {sorted(pending)}")
+
+    for out in outputs:
+        where = f"output '{out.name}'"
+        refs = unrolled.bind(user_id_to_internal, where, where)
+        if out.ref not in refs:
+            raise ValueError(f"output '{out.name}' references unknown id '{out.ref}'")
+        op_id = make_id(scope, "output", out.name)
+        if op_id in graph_ops:
+            raise ValueError(f"duplicate output id derived for '{out.name}'")
+        graph_ops[op_id] = OutputOpEntry(
+            id=op_id,
+            op=OpType.OUTPUT,
+            inputs=[refs[out.ref]],
+            name=out.name,
+            path=out.path,
+        )
+
+    return ParsedGraph(ops=graph_ops, inputs=inputs)
+
+
+def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
+    """One document op as its shared entry, its references bound."""
+    internal = lowering.internal(entry.id)
+    input_ids = [refs[ref] for ref in entry.inputs]
+    if isinstance(entry, DataOpEntry):
+        return entry.model_copy(update={"id": internal, "inputs": []})
+    if isinstance(entry, RetrievalOpEntry):
+        spec = _bind_retrieval(entry.data_spec, entry.id, refs)
+        return entry.model_copy(
+            update={"id": internal, "inputs": input_ids, "data_spec": spec}
+        )
+    if isinstance(entry, MessageOpEntry):
+        messages = [
+            message.model_copy(
+                update={
+                    "content": lowering.user_id_to_internal.get(
+                        message.content, message.content
+                    )
+                }
+            )
+            for message in entry.messages
+        ]
+        return entry.model_copy(
+            update={"id": internal, "inputs": input_ids, "messages": messages}
+        )
+    if isinstance(entry, ChatDoc):
+        return _chat(entry, refs, lowering)
+    if isinstance(entry, VisionDoc):
+        return _vision(entry, refs, lowering)
+    if isinstance(entry, CompletionDoc):
+        return CompletionOpEntry(
+            id=internal,
+            op=OpType.COMPLETION,
+            inputs=[refs[entry.prompt]],
+            prompt=refs[entry.prompt],
+            config=entry.config,
+            cacheable=entry.cacheable,
+        )
+    if isinstance(entry, ImageGenDoc):
+        content = _content_producer(entry.content, entry.id, refs, lowering)
+        return ImageGenOpEntry(
+            id=internal,
+            op=OpType.IMAGE_GEN,
+            inputs=[content],
+            content=content,
+            config=entry.config,
+            cacheable=entry.cacheable,
+        )
+    if isinstance(entry, EmbeddingDoc):
+        if entry.input not in refs:
+            raise ValueError(
+                f"EmbeddingOp '{entry.id}' input references unknown id {entry.input!r}"
+            )
+        content = refs[entry.input]
+        return EmbeddingOpEntry(
+            id=internal,
+            op=OpType.EMBEDDING,
+            inputs=[content],
+            content=content,
+            config=entry.config,
+            cacheable=entry.cacheable,
+        )
+    if isinstance(entry, ClassificationDoc):
+        if entry.query not in refs:
+            raise ValueError(
+                f"ClassificationOp '{entry.id}' requires a 'query' reference"
+            )
+        query = refs[entry.query]
+        if isinstance(entry.candidates, list):
+            candidates = make_id(lowering.scope, "data", f"{entry.id}_candidates")
+            lowering.queue(
+                DataOpEntry(
+                    id=candidates,
+                    op=OpType.DATA,
+                    data=entry.candidates,
+                )
+            )
+        elif entry.candidates in refs:
+            candidates = refs[entry.candidates]
+        else:
+            raise ValueError(
+                f"ClassificationOp '{entry.id}' requires a 'candidates' reference"
+            )
+        return ClassificationOpEntry(
+            id=internal,
+            op=OpType.CLASSIFICATION,
+            inputs=[query, candidates],
+            query=query,
+            candidates=candidates,
+            config=entry.config,
+        )
+    if isinstance(entry, HttpFetchDoc):
+        if entry.query not in refs:
+            raise ValueError(
+                f"HttpFetchOp '{entry.id}' requires a 'query' reference to an op or "
+                "input"
+            )
+        query = refs[entry.query]
+        return HttpFetchOpEntry(
+            id=internal,
+            op=OpType.HTTP_FETCH,
+            inputs=[query],
+            query=query,
+            url=entry.url,
+            method=entry.method,
+            params=entry.params,
+            body=entry.body,
+            config=entry.config,
+        )
+    if isinstance(entry, FormatDoc):
+        return FormatOpEntry(
+            id=internal,
+            op=OpType.FORMAT,
+            inputs=input_ids,
+            template=entry.template,
+            format_paths=entry.format_paths,
+            format_args=[refs[arg] for arg in entry.format_args],
+            format_kwargs={
+                key: refs[value] for key, value in entry.format_kwargs.items()
+            },
+        )
+    if isinstance(entry, LambdaDoc):
+        written = entry.model_dump(exclude_unset=True, exclude={"uses"})
+        written.update(
+            {
+                "id": internal,
+                "op": "LambdaOp",
+                "inputs": input_ids,
+                "clears_markers": entry.clears_markers,
+            }
+        )
+        return LambdaOpEntry.model_validate(written)
+    if isinstance(entry, LambdaOpEntry):
+        return entry.model_copy(update={"id": internal, "inputs": input_ids})
+    if isinstance(entry, JoinOpEntry):
+        if not entry.inputs:
+            raise ValueError(f"JoinOp '{entry.id}' requires at least one input")
+        attach: dict[str, str] = {}
+        for field, target in entry.attach.items():
+            if target not in refs:
+                raise ValueError(
+                    f"JoinOp '{entry.id}' attach field {field!r} references unknown id "
+                    f"{target!r}"
+                )
+            if target not in entry.inputs:
+                raise ValueError(
+                    f"JoinOp '{entry.id}' attach field {field!r} reads '{target}',"
+                    " which is not listed in the op's inputs; add it there so its"
+                    " producer is built before the join"
+                )
+            attach[field] = refs[target]
+        return entry.model_copy(
+            update={"id": internal, "inputs": input_ids, "attach": attach}
+        )
+    if isinstance(entry, ParseOpEntry):
+        return entry.model_copy(update={"id": internal, "inputs": input_ids})
+    raise ValueError(f"unsupported op type {entry.op!r}")
+
+
+def _bind_retrieval(spec: RetrievalSpec, entry_id: str, refs: Scoped) -> RetrievalSpec:
+    """Point each param's user-facing node id at its internal op id."""
+    params: list[RetrievalParam] = []
+    for i, param in enumerate(spec.params):
+        if param.node is None:
+            params.append(param)
+            continue
+        if param.node not in refs:
+            raise ValueError(
+                f"DataRetrievalOp '{entry_id}' data_spec.params[{i}].node references "
+                f"unknown input/op id '{param.node}'"
+            )
+        params.append(param.model_copy(update={"node": refs[param.node]}))
+    return spec.model_copy(update={"params": params})
+
+
+def _content_producer(
+    content_ref: str, entry_id: str, refs: Scoped, lowering: _Lowering
+) -> str:
+    """The FormatOp a bare reference is read through, queued when it lacks one."""
+    if content_ref not in refs:
+        raise ValueError(
+            f"op '{entry_id}' content references unknown id '{content_ref}'"
+        )
+    target = refs[content_ref]
+    referenced = lowering.built(target)
+    if isinstance(referenced, FormatOpEntry):
+        return target
+    fmt_id = make_id(lowering.scope, "format", entry_id)
+    lowering.queue(
+        FormatOpEntry(
+            id=fmt_id,
+            op=OpType.FORMAT,
+            inputs=[target],
+            template="{ref0}",
+            format_kwargs={"ref0": target},
+        )
+    )
+    return fmt_id
+
+
+def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
+    """A text chat entry, its message producer and column refs bound."""
+    messages = _messages(entry, refs, lowering, "LLMChatOp")
+    aggregate = _bind_table(entry.aggregate_table, refs)
+    rowwise = _bind_table(entry.rowwise_columns, refs)
+    seed = _bind_seed(entry.rowwise_seed, entry.id, entry.inputs, refs, lowering)
+    inputs = [messages]
+    for table in (aggregate, rowwise):
+        for column in table or []:
+            if isinstance(column, NodeColumn) and column.node not in inputs:
+                inputs.append(column.node)
+    if seed is not None and seed.node not in inputs:
+        inputs.append(seed.node)
+    rowwise_messages = _bind_rowwise_messages(entry, refs)
+    if (
+        rowwise_messages is not None
+        and rowwise_messages.node is not None
+        and rowwise_messages.node not in inputs
+    ):
+        inputs.append(rowwise_messages.node)
+    return ChatOpEntry(
+        id=lowering.internal(entry.id),
+        op=OpType.CHAT,
+        inputs=inputs,
+        messages=messages,
+        config=entry.config,
+        cacheable=entry.cacheable,
+        return_history=entry.return_history,
+        structural_outputs=entry.structural_outputs,
+        aggregate_table=aggregate,
+        rowwise_template=entry.rowwise_template,
+        rowwise_columns=rowwise,
+        rowwise_messages=rowwise_messages,
+        rowwise_seed=seed,
+        condition=entry.condition,
+        system_messages=_system_messages(entry, entry.messages or []),
+    )
+
+
+def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntry:
+    """A vision chat entry, its message producer and image source bound."""
+    messages = _messages(entry, refs, lowering, "LLMVisionOp")
+    if entry.image_source not in refs:
+        raise ValueError(
+            f"LLMVisionOp '{entry.id}' image_source references unknown id "
+            f"'{entry.image_source}'"
+        )
+    rowwise = _bind_table(entry.rowwise_columns, refs)
+    return VisionOpEntry(
+        id=lowering.internal(entry.id),
+        op=OpType.VISION,
+        inputs=[messages],
+        messages=messages,
+        config=entry.config,
+        cacheable=entry.cacheable,
+        return_history=entry.return_history,
+        rowwise_template=entry.rowwise_template,
+        rowwise_columns=rowwise,
+        system_messages=_system_messages(entry, entry.messages or []),
+        image_source=refs[entry.image_source],
+        image_path=entry.image_path,
+    )
+
+
+def _bind_table(table: ColumnTable | None, refs: Scoped) -> ColumnTable | None:
+    """Each table column's user id pointed at its internal op id."""
+    if table is None:
+        return None
+    resolved: ColumnTable = []
+    for column in table:
+        if isinstance(column, NodeColumn) and column.node in refs:
+            column = column.model_copy(update={"node": refs[column.node]})
+        resolved.append(column)
+    return resolved
+
+
+def _bind_rowwise_messages(entry: ChatDoc, refs: Scoped) -> RowwiseMessages | None:
+    """The messages column, its node bound, refused when it reads an unlisted op."""
+    column = entry.rowwise_messages
+    if column is None:
+        return None
+    if column.node is None or column.node not in refs:
+        raise ValueError(
+            f"LLMChatOp '{entry.id}' rowwise_messages requires a known node"
+        )
+    if column.node not in entry.inputs:
+        raise ValueError(
+            f"LLMChatOp '{entry.id}' rowwise_messages reads '{column.node}', which is"
+            " not listed in the op's inputs; add it there so its producer is built"
+            " before the chat op"
+        )
+    return column.model_copy(update={"node": refs[column.node]})
+
+
+def _bind_seed(
+    seed: NodeRead | None,
+    entry_id: str,
+    inputs: list[str],
+    refs: Scoped,
+    lowering: _Lowering,
+) -> NodeRead | None:
+    """The per-row seed read, its node bound and its producer listed as an input."""
+    if seed is None:
+        return None
+    node_ref = seed.node
+    if node_ref not in refs:
+        raise ValueError(
+            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not"
+            " listed in the op's inputs; add it there so that its producer is built"
+            " before this chat op"
+        )
+    node_id = refs[node_ref]
+    producer = lowering.built(node_id)
+    is_workflow_input = isinstance(producer, InputOpEntry)
+    if node_ref not in inputs and not is_workflow_input:
+        raise ValueError(
+            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not"
+            " listed in the op's inputs; add it there so that its producer is built"
+            " before this chat op"
+        )
+    return seed.model_copy(update={"node": node_id})
+
+
+def _system_messages(
+    entry: ChatDoc | VisionDoc, messages: list[MessagePayload]
+) -> list[str] | None:
+    """The system messages: the field written, else the inline system contents."""
+    if entry.system_messages is not None:
+        return entry.system_messages
+    if entry.rowwise_template is None or entry.messages is None:
+        return None
+    written = [message.content for message in messages if message.role == "system"]
+    return written or None
+
+
+def _messages(
+    entry: ChatDoc | VisionDoc, refs: Scoped, lowering: _Lowering, op_kind: str
+) -> str:
+    """The MessageOp internal id a chat reads, queued for inline messages."""
+    rowwise_messages = entry.rowwise_messages if isinstance(entry, ChatDoc) else None
+    if rowwise_messages is not None and entry.messages_ref is None:
+        if entry.messages is None:
+            return _queue_empty_message(entry.id, lowering)
+    if entry.messages_ref is not None:
+        if entry.messages_ref not in refs:
+            raise ValueError(
+                f"{op_kind} '{entry.id}' messages_ref references unknown id "
+                f"'{entry.messages_ref}'"
+            )
+        message_id = refs[entry.messages_ref]
+        referenced = lowering.built(message_id)
+        if not isinstance(referenced, MessageOpEntry):
+            referenced_type = referenced.op if referenced is not None else "<pending>"
+            raise ValueError(
+                f"{op_kind} '{entry.id}' messages_ref '{entry.messages_ref}' must"
+                f" reference a MessageOp, got '{referenced_type}'"
+            )
+        return message_id
+    if entry.messages is not None:
+        prepared, formats = _inline_messages(entry, refs, lowering)
+        for fmt in formats:
+            lowering.queue(fmt)
+        return _queue_message(entry, prepared, formats, refs, lowering)
+    raise ValueError(
+        f"{op_kind} '{entry.id}' requires 'messages' (inline) or 'messages_ref'"
+    )
+
+
+def _queue_empty_message(entry_id: str, lowering: _Lowering) -> str:
+    """The empty MessageOp a messages-column chat reads."""
+    message_id = make_id(lowering.scope, "message", entry_id)
+    lowering.queue(
+        MessageOpEntry(id=message_id, op=OpType.MESSAGE, inputs=[], messages=[])
+    )
+    return message_id
+
+
+def _queue_message(
+    entry: ChatDoc | VisionDoc,
+    prepared: list[MessagePayload],
+    formats: list[FormatOpEntry],
+    refs: Scoped,
+    lowering: _Lowering,
+) -> str:
+    """The MessageOp an inline-messages chat reads."""
+    seen: list[str] = []
+    for ref in entry.inputs:
+        dep = refs[ref]
+        if dep not in seen:
+            seen.append(dep)
+    for fmt in formats:
+        if fmt.id not in seen:
+            seen.append(fmt.id)
+    contents = {
+        lowering.user_id_to_internal.get(message.content, message.content)
+        for message in prepared
+    }
+    messages = [
+        message.model_copy(
+            update={
+                "content": lowering.user_id_to_internal.get(
+                    message.content, message.content
+                )
+            }
+        )
+        for message in prepared
+    ]
+    message_id = make_id(lowering.scope, "message", entry.id)
+    lowering.queue(
+        MessageOpEntry(
+            id=message_id,
+            op=OpType.MESSAGE,
+            inputs=[dep for dep in seen if dep in contents],
+            messages=messages,
+        )
+    )
+    return message_id
+
+
+def _inline_messages(
+    entry: ChatDoc | VisionDoc, refs: Scoped, lowering: _Lowering
+) -> tuple[list[MessagePayload], list[FormatOpEntry]]:
+    """The inline messages prepared, and the FormatOps a prompt or bare ref adds."""
+    messages = entry.messages or []
+    if entry.prompt is not None:
+        fmt_inputs: list[str] = []
+        kwargs: dict[str, str] = {}
+        for key, ref in entry.prompt.format_kwargs.items():
+            if ref not in refs:
+                raise ValueError(
+                    f"LLMChat/Vision '{entry.id}' prompt.format_kwargs references "
+                    f"unknown id '{ref}'"
+                )
+            internal = refs[ref]
+            kwargs[key] = internal
+            if internal not in fmt_inputs:
+                fmt_inputs.append(internal)
+        fmt_id = make_id(lowering.scope, "format", entry.id)
+        fmt = FormatOpEntry(
+            id=fmt_id,
+            op=OpType.FORMAT,
+            inputs=fmt_inputs,
+            template=entry.prompt.template,
+            format_kwargs=kwargs,
+        )
+        rewritten = [
+            (
+                message.model_copy(update={"content": fmt_id})
+                if message.role == "user"
+                else message
+            )
+            for message in messages
+        ]
+        return rewritten, [fmt]
+    return _wrap_user_contents(messages, refs, lowering, entry.id)
+
+
+def _wrap_user_contents(
+    messages: list[MessagePayload], refs: Scoped, lowering: _Lowering, owner: str
+) -> tuple[list[MessagePayload], list[FormatOpEntry]]:
+    """Wrap a bare user-role reference through one ``{ref0}`` FormatOp."""
+    fmt: FormatOpEntry | None = None
+    prepared: list[MessagePayload] = []
+    for message in messages:
+        if message.role != "user":
+            prepared.append(message)
+            continue
+        target = lowering.user_id_to_internal.get(message.content)
+        if target is None:
+            prepared.append(message)
+            continue
+        if isinstance(lowering.built(target), FormatOpEntry):
+            prepared.append(message)
+            continue
+        if fmt is None:
+            fmt_id = make_id(lowering.scope, "format", owner)
+            fmt = FormatOpEntry(
+                id=fmt_id,
+                op=OpType.FORMAT,
+                inputs=[target],
+                template="{ref0}",
+                format_kwargs={"ref0": target},
+            )
+        else:
+            key = f"ref{len(fmt.format_kwargs)}"
+            fmt = fmt.model_copy(
+                update={
+                    "format_kwargs": {**fmt.format_kwargs, key: target},
+                    "inputs": fmt.inputs
+                    + ([target] if target not in fmt.inputs else []),
+                    "template": fmt.template + "{" + key + "}",
+                }
+            )
+        prepared.append(message.model_copy(update={"content": fmt.id}))
+    if fmt is None:
+        return messages, []
+    return prepared, [fmt]

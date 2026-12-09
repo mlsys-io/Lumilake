@@ -1,15 +1,17 @@
-"""How each n8n node type answers a reference from another node, keyed
-by the type strings the walk uses.
-"""
-
-from typing import Any
+"""How each n8n node class answers a reference from another node."""
 
 from lumilake_server import paths
 from lumilake_server.common import InputRef, project_input_values, retrieval_items_path
-from lumilake_server.data_specs import NodeRead
+from lumilake_server.data_specs import LiteralColumn, NodeColumn, NodeRead
 
-from .constants import N8N_AGENT_NODE, N8N_CHAT_TRIGGER, N8N_POSTGRES_NODE, N8N_S3_NODE
-from .entries import ColumnRef, Incoming, NodeDict, NodeMap, NodeReference
+from ..n8n_models import (
+    N8nAgentNode,
+    N8nChatTriggerNode,
+    N8nNode,
+    N8nPostgresNode,
+    N8nS3Node,
+)
+from .entries import ColumnRef, Incoming, NodeMap, NodeReference
 
 
 def _postgres_items_path(ref_path: str | None) -> str | None:
@@ -34,46 +36,40 @@ def _read(ref: ColumnRef, path: str) -> NodeRead:
     return NodeRead(node=ref.op_ids[ref.node_name], path=path)
 
 
-def _postgres_column(ref: ColumnRef) -> NodeDict:
+def _column(ref: ColumnRef, path: str) -> NodeColumn:
+    """One column reading its referenced node at ``path``."""
+    read = _read(ref, path)
+    return NodeColumn(label=ref.label, node=read.node, path=read.path)
+
+
+def _postgres_column(ref: ColumnRef) -> NodeColumn:
     column = path_to_label(ref.path)
     if not column:
         raise ValueError(
             f"Rowwise reference to SQL node '{ref.node_name}' requires a field path"
         )
     path = (retrieval_items_path("sql") + column).as_dotted()
-    return {"label": ref.label, **_read(ref, path).model_dump()}
+    return _column(ref, path)
 
 
-def _s3_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(ref, retrieval_items_path("s3").as_dotted()).model_dump(),
-    }
+def _s3_column(ref: ColumnRef) -> NodeColumn:
+    return _column(ref, retrieval_items_path("s3").as_dotted())
 
 
-def _agent_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
-    }
+def _agent_column(ref: ColumnRef) -> NodeColumn:
+    return _column(ref, retrieval_items_path("agent").as_dotted())
 
 
-def _postgres_table_column(ref: ColumnRef) -> NodeDict:
+def _postgres_table_column(ref: ColumnRef) -> NodeColumn:
     suffix = path_to_label(ref.path) or ref.label
-    return {
-        "label": ref.label,
-        **_read(ref, (retrieval_items_path("sql") + suffix).as_dotted()).model_dump(),
-    }
+    return _column(ref, (retrieval_items_path("sql") + suffix).as_dotted())
 
 
-def _agent_table_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(ref, retrieval_items_path("agent").as_dotted()).model_dump(),
-    }
+def _agent_table_column(ref: ColumnRef) -> NodeColumn:
+    return _column(ref, retrieval_items_path("agent").as_dotted())
 
 
-def _trigger_column(ref: ColumnRef) -> NodeDict:
+def _trigger_column(ref: ColumnRef) -> LiteralColumn:
     values = ref.inputs.get(ref.node_name)
     if values is None:
         raise ValueError(
@@ -85,7 +81,9 @@ def _trigger_column(ref: ColumnRef) -> NodeDict:
     # A multi-row input ref groups one projected value per input row.
     if len(values) > 1:
         data["grouped"] = True
-    return {"label": ref.label, "data": data, "input_ref": input_ref}
+    return LiteralColumn.model_validate(
+        {"label": ref.label, "data": data, "input_ref": input_ref}
+    )
 
 
 def to_runtime_output_path(path: str | None) -> str | None:
@@ -118,22 +116,22 @@ def path_to_label(path: str | None) -> str | None:
     return dotted.name
 
 
-NODE_REFERENCES: dict[str, NodeReference] = {
-    N8N_CHAT_TRIGGER: NodeReference(column=_trigger_column),
-    N8N_POSTGRES_NODE: NodeReference(
+NODE_REFERENCES: dict[type[N8nNode], NodeReference] = {
+    N8nChatTriggerNode: NodeReference(column=_trigger_column),
+    N8nPostgresNode: NodeReference(
         items_path=_postgres_items_path,
         column=_postgres_column,
         table_column=_postgres_table_column,
         retrieval_mode="sql",
         data_source=True,
     ),
-    N8N_S3_NODE: NodeReference(
+    N8nS3Node: NodeReference(
         items_path=_s3_items_path,
         column=_s3_column,
         retrieval_mode="s3",
         data_source=True,
     ),
-    N8N_AGENT_NODE: NodeReference(
+    N8nAgentNode: NodeReference(
         items_path=_agent_items_path,
         column=_agent_column,
         table_column=_agent_table_column,
@@ -142,23 +140,20 @@ NODE_REFERENCES: dict[str, NodeReference] = {
 }
 
 
-def _node_type(node_map: NodeMap, node_name: str) -> str | None:
-    node = node_map.get(node_name)
-    return node.get("type") if isinstance(node, dict) else None
+def _reference_for(node: N8nNode | None) -> NodeReference | None:
+    """The reference rule of a node, by its class."""
+    return NODE_REFERENCES.get(type(node)) if node is not None else None
 
 
-def _generic_column(ref: ColumnRef) -> NodeDict:
-    return {
-        "label": ref.label,
-        **_read(
-            ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT.as_dotted()
-        ).model_dump(),
-    }
+def _generic_column(ref: ColumnRef) -> NodeColumn:
+    return _column(
+        ref, to_runtime_output_path(ref.path) or paths.WHOLE_OUTPUT.as_dotted()
+    )
 
 
-def items_path(node_type: str | None, ref_path: str | None) -> str:
+def items_path(node: N8nNode | None, ref_path: str | None) -> str:
     """Resolve the items path for a node referenced as a query parameter."""
-    reference = NODE_REFERENCES.get(node_type or "")
+    reference = _reference_for(node)
     if reference is not None and reference.items_path is not None:
         resolved = reference.items_path(ref_path)
         if resolved is not None:
@@ -174,12 +169,12 @@ def column(
     node_name: str,
     label: str,
     path: str | None,
-) -> NodeDict:
+) -> LiteralColumn | NodeColumn:
     """Build one rowwise column for a referenced node."""
     ref = ColumnRef(
         node_name=node_name, label=label, path=path, op_ids=op_ids, inputs=inputs
     )
-    reference = NODE_REFERENCES.get(_node_type(node_map, node_name) or "")
+    reference = _reference_for(node_map.get(node_name))
     rule = reference.column if reference is not None else None
     return rule(ref) if rule is not None else _generic_column(ref)
 
@@ -190,32 +185,25 @@ def table_column(
     node_name: str,
     label: str,
     path: str | None,
-) -> NodeDict:
+) -> LiteralColumn | NodeColumn:
     """Build one aggregate-table column for a referenced node."""
     ref = ColumnRef(
         node_name=node_name, label=label, path=path, op_ids=op_ids, inputs={}
     )
-    reference = NODE_REFERENCES.get(_node_type(node_map, node_name) or "")
+    reference = _reference_for(node_map.get(node_name))
     rule = reference.table_column if reference is not None else None
     return rule(ref) if rule is not None else _generic_column(ref)
 
 
 def retrieval_mode(node_map: NodeMap, node_name: str) -> str | None:
     """The retrieval mode a referenced node carries, when it is a source."""
-    return retrieval_mode_for_type(_node_type(node_map, node_name))
-
-
-def retrieval_mode_for_type(node_type: str | None) -> str | None:
-    reference = NODE_REFERENCES.get(node_type or "")
+    reference = _reference_for(node_map.get(node_name))
     return reference.retrieval_mode if reference is not None else None
 
 
 def is_data_source_node(node_map: NodeMap, name: str) -> bool:
     """Whether the named node is a data source rather than an upstream op."""
-    node = node_map.get(name)
-    if not node:
-        return False
-    reference = NODE_REFERENCES.get(node.get("type") or "")
+    reference = _reference_for(node_map.get(name))
     return reference is not None and reference.data_source
 
 
@@ -225,9 +213,9 @@ def find_main_upstream(
     node_map: NodeMap,
 ) -> str | None:
     for edge in incoming.get(node_name, []):
-        if edge.get("type") != "main":
+        if edge.type != "main":
             continue
-        upstream = edge.get("node")
+        upstream = edge.node
         if not upstream:
             continue
         if is_data_source_node(node_map, upstream):
@@ -242,11 +230,11 @@ def main_incoming(
     node_map: NodeMap,
 ) -> list[str]:
     return [
-        edge["node"]
+        edge.node
         for edge in incoming.get(node_name, [])
-        if edge.get("type") == "main"
-        and edge.get("node")
-        and not is_data_source_node(node_map, edge["node"])
+        if edge.type == "main"
+        and edge.node
+        and not is_data_source_node(node_map, edge.node)
     ]
 
 
@@ -254,29 +242,28 @@ def resolve_data_nodes(
     node_name: str,
     incoming: Incoming,
     node_map: NodeMap,
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    postgres_nodes: list[dict[str, Any]] = []
-    s3_nodes: list[dict[str, Any]] = []
+) -> tuple[N8nPostgresNode, N8nS3Node | None]:
+    postgres_nodes: list[N8nPostgresNode] = []
+    s3_nodes: list[N8nS3Node] = []
     visited: set[str] = set()
     queue = [node_name]
     while queue:
         target = queue.pop(0)
         for edge in incoming.get(target, []):
-            if edge.get("type") != "main":
+            if edge.type != "main":
                 continue
-            src = edge.get("node")
+            src = edge.node
             if not src or src in visited:
                 continue
             visited.add(src)
             src_node = node_map.get(src)
-            if not src_node:
+            if src_node is None:
                 continue
-            mode = retrieval_mode_for_type(src_node.get("type"))
-            if mode == "sql":
+            if isinstance(src_node, N8nPostgresNode):
                 postgres_nodes.append(src_node)
-            else:
-                if mode == "s3":
-                    s3_nodes.append(src_node)
+            elif isinstance(src_node, N8nS3Node):
+                s3_nodes.append(src_node)
+            if not isinstance(src_node, N8nPostgresNode):
                 queue.append(src)
     if len(postgres_nodes) != 1:
         raise ValueError(

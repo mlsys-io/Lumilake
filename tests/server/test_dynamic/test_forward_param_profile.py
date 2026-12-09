@@ -6,6 +6,7 @@ import pytest
 
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import forward_refs
+from lumilake_server.ops.entries import OpEntry
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.native import native_payload
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
@@ -18,7 +19,7 @@ from lumilake_server.routes.jobs import (
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import data_profile_offload
-from tests.support.data_specs import llm_config
+from tests.support.data_specs import llm_config, plan_ops
 from tests.support.workflows import compile_all
 
 pytestmark = pytest.mark.usefixtures("pinned_data_profile")
@@ -27,12 +28,12 @@ pytestmark = pytest.mark.usefixtures("pinned_data_profile")
 def _build_child_submission(
     subgraph: list[dict[str, Any]],
     results: dict[str, list[dict[str, Any]]],
-    configs: dict[str, dict[str, Any]],
+    configs: dict[str, OpEntry],
     symbols: list[str],
 ) -> tuple[dict[str, Any], dict[str, WorkflowSliceMeta]]:
     """Slice a forwarded round exactly as ``_submit_dynamic_child`` does."""
     forwarded, forwarded_inputs = forward_refs(
-        subgraph, results, configs, rows=len(symbols)
+        plan_ops(subgraph), results, configs, rows=len(symbols)
     )
     workflow_inputs: dict[str, list[str]] = {INPUT_NODE_ID: []}
     workflow_inputs.update(forwarded_inputs)

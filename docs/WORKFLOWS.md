@@ -8,6 +8,10 @@ Lumilake accepts three workflow input formats:
 
 Pass the format with the CLI `--format` option or the `Workflow-Format` HTTP header when submitting directly to the API.
 
+The server validates each input once, through one model of the whole thing, and reads typed fields afterwards. An n8n export is validated as it arrives (the request envelope, each workflow, each node with its notes, and each node type's `parameters`); a payload that fails names the node and the field.
+
+An n8n node's notes are typed too: a boolean note is a JSON boolean (`true`, not `"true"` or `1`), and `op-type` and `mode` take the listed values. A numeric count — the `max-steps` note, an agent's `options.maxIterations` or a model node's `options.maxTokens` — is a JSON integer; a string, even one that looks numeric, is refused.
+
 ## Native graph JSON
 
 A native graph is a mapping of op id to op payload, each payload naming `_id`, `_op`, `_inputs` and `_max_iter`, and the rest of its fields by the name the operation document gives them.
@@ -53,6 +57,8 @@ An op that pairs columns by position (a `row` or `aligned` `LambdaOp`, a chat or
 When the job is sliced, every input must hold one value or the batch maximum, and the refusal names setting `input_batch_size` to the longest list as the remedy. A declared output whose row count follows a column shorter than the widest one is refused at submit.
 
 A workflow with an unquoted `on`, `yes` or bare-number key is refused with a 400, because YAML reads such a key as a boolean or number and workflow keys must be strings.
+
+An entry key its op type does not name is refused, and the refusal names the op and the field.
 
 Supported YAML op types are `DataOp`, `DataRetrievalOp`, `MessageOp`, `LLMChatOp`, `LLMCompletionOp`, `LLMVisionOp`, `ImageGenerationOp`, `EmbeddingOp`, `ClassificationOp`, `HttpFetchOp`, `FormatOp`, `LambdaOp`, `ParseOp`, `RouterOp`, `JoinOp`, and `RepeatOp`. `InputOp` and `OutputOp` are generated from the `inputs` and `outputs` blocks.
 

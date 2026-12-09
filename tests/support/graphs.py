@@ -1,6 +1,10 @@
 """Building a runtime graph from a JSON-shaped graph payload in tests."""
 
+from collections.abc import Sequence
+from typing import Any
+
 from lumilake_server.graphs import Graph
+from lumilake_server.parser.constructs import DocumentOp
 from lumilake_server.parser.native import read_native_graph
 
 
@@ -12,3 +16,8 @@ def graph_from_dict(
     return Graph.from_entries(
         read_native_graph({"graph": graph, "inputs": inputs or {}})
     )
+
+
+def entries_payload(entries: Sequence[DocumentOp]) -> list[dict[str, Any]]:
+    """Each entry as the payload a YAML document names, its unset fields left out."""
+    return [entry.model_dump(exclude_unset=True) for entry in entries]

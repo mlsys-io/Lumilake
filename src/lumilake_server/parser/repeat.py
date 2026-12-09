@@ -1,43 +1,21 @@
-"""The ``RepeatOp`` YAML construct: a fixed-count repeat of an op body.
+"""The ``RepeatOp`` construct: a fixed-count repeat, unrolled before any id."""
 
-:func:`unroll_repeats` rewrites each repeat entry into ordinary op entries
-before any id is registered, so one declared op exists per iteration.
-"""
-
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from lumilake_server.ops.router_ops import ROUTER_OP
+from .constructs import INPUT_REF, MAX_UNROLLED, DocumentOp, RepeatOp
 
-REPEAT_OP = "RepeatOp"
-INPUT_REF = "$in"
-_MAX_UNROLLED = 1000
-_FIELDS = frozenset({"id", "op", "times", "input", "output", "body"})
-
-
-class _Repeat(NamedTuple):
-    id: str
-    times: int
-    input_ref: str
-    output_ref: str
-    body: list[dict[str, Any]]
-
-    @property
-    def body_ids(self) -> list[str]:
-        return [entry["id"] for entry in self.body]
-
-    def at(self, index: int, body_id: str) -> str:
-        return f"{self.id}.{index}.{body_id}"
-
-    def names(self, index: int, source: str) -> dict[str, str]:
-        """The names iteration ``index`` writes, ``$in`` included."""
-        read = source if index == 1 else self.at(index - 1, self.output_ref)
-        return {INPUT_REF: read, **{bid: self.at(index, bid) for bid in self.body_ids}}
+__all__ = [
+    "INPUT_REF",
+    "References",
+    "Scoped",
+    "Unrolled",
+    "unroll_repeats",
+]
 
 
-class _Scoped(Mapping[str, str]):
-    """A parser id map with one op's scoped names in front of it: a lookup
-    that is out of place at the referring op raises."""
+class Scoped(Mapping[str, str]):
+    """A parser id map with one op's scoped names in front of it."""
 
     def __init__(
         self,
@@ -78,26 +56,51 @@ class _Scoped(Mapping[str, str]):
         return len(self._ids)
 
 
-References = Callable[[Mapping[str, str], str, str], _Scoped]
+References = Callable[[Mapping[str, str], str, str], Scoped]
 
 
-def unroll_repeats(ops: list[Any], known_ids: set[str]) -> tuple[list[Any], References]:
+class _Repeat(NamedTuple):
+    """One declared repeat, keyed on the typed entry it unrolls."""
+
+    entry: RepeatOp
+
+    @property
+    def id(self) -> str:
+        return self.entry.id
+
+    @property
+    def body_ids(self) -> list[str]:
+        return self.entry.body_ids
+
+    def at(self, index: int, body_id: str) -> str:
+        return f"{self.id}.{index}.{body_id}"
+
+    def names(self, index: int, source: str) -> dict[str, str]:
+        """The names iteration ``index`` writes, ``$in`` included."""
+        read = source if index == 1 else self.at(index - 1, self.entry.output)
+        return {INPUT_REF: read, **{bid: self.at(index, bid) for bid in self.body_ids}}
+
+
+class Unrolled(NamedTuple):
+    """The unrolled ops and the binder a referring op takes its ids through."""
+
+    ops: list[DocumentOp]
+    bind: References
+
+
+def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
     """Replace every ``RepeatOp`` entry with its unrolled iterations.
 
     ``known_ids`` holds the workflow input names, which a repeat's ``input``
-    may name. Repeats are unrolled in dependency order. The returned callable
-    binds a parser id map to one referring op.
+    may name. Repeats are unrolled in dependency order. The returned binder
+    takes a parser id map to one referring op.
     """
-    plain = {
-        _entry_id(entry)
-        for entry in ops
-        if isinstance(entry, dict) and entry.get("op") != REPEAT_OP
-    }
+    plain = {entry.id for entry in ops if not isinstance(entry, RepeatOp)}
     repeats: dict[str, _Repeat] = {}
-    for idx, entry in enumerate(ops):
-        if not isinstance(entry, dict) or entry.get("op") != REPEAT_OP:
+    for entry in ops:
+        if not isinstance(entry, RepeatOp):
             continue
-        spec = _parse_repeat(entry, idx)
+        spec = _Repeat(entry)
         if spec.id in repeats or spec.id in known_ids or spec.id in plain:
             raise ValueError(f"duplicate id '{spec.id}'")
         repeats[spec.id] = spec
@@ -111,14 +114,14 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> tuple[list[Any], Refe
                     "outside the repeat"
                 )
             owner[body_id] = spec.id
-        if spec.output_ref not in spec.body_ids:
+        if spec.entry.output not in spec.body_ids:
             raise ValueError(
-                f"RepeatOp '{spec.id}' output '{spec.output_ref}' is not one of its "
+                f"RepeatOp '{spec.id}' output '{spec.entry.output}' is not one of its "
                 f"body ids {sorted(spec.body_ids)}"
             )
-        if spec.input_ref not in known_ids | plain | (set(repeats) - {spec.id}):
+        if spec.entry.input not in known_ids | plain | (set(repeats) - {spec.id}):
             raise ValueError(
-                f"RepeatOp '{spec.id}' input '{spec.input_ref}' is unknown"
+                f"RepeatOp '{spec.id}' input '{spec.entry.input}' is unknown"
             )
 
     ordered = _in_dependency_order(repeats)
@@ -126,21 +129,21 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> tuple[list[Any], Refe
     sources: dict[str, str] = {}
     total = 0
     for spec in ordered:
-        sources[spec.id] = outside.get(spec.input_ref, spec.input_ref)
-        outside[spec.id] = spec.at(spec.times, spec.output_ref)
-        total += spec.times * len(spec.body)
-        if total > _MAX_UNROLLED:
+        sources[spec.id] = outside.get(spec.entry.input, spec.entry.input)
+        outside[spec.id] = spec.at(spec.entry.times, spec.entry.output)
+        total += spec.entry.times * len(spec.entry.body)
+        if total > MAX_UNROLLED:
             raise ValueError(
-                f"RepeatOp '{spec.id}' would unroll {total} entries, "
-                f"over the limit of {_MAX_UNROLLED}"
+                f"RepeatOp '{spec.id}' would unroll {total} entries, over the limit of"
+                f" {MAX_UNROLLED}"
             )
 
     frames: dict[str, dict[str, str]] = {}
     frame_owner: dict[str, str] = {}
-    iterations: dict[str, list[Any]] = {}
+    iterations: dict[str, list[DocumentOp]] = {}
     for spec in ordered:
         iterations[spec.id] = []
-        for index in range(1, spec.times + 1):
+        for index in range(1, spec.entry.times + 1):
             iteration = spec.names(index, sources[spec.id])
             frames.update(
                 (spec.at(index, body_id), {**outside, **iteration})
@@ -150,18 +153,19 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> tuple[list[Any], Refe
                 (spec.at(index, body_id), spec.id) for body_id in spec.body_ids
             )
             iterations[spec.id].extend(
-                {**copy, "id": iteration[copy["id"]]} for copy in spec.body
+                body_copy.model_copy(update={"id": iteration[body_copy.id]})
+                for body_copy in spec.entry.body
             )
 
-    unrolled: list[Any] = []
+    unrolled: list[DocumentOp] = []
     for entry in ops:
-        if isinstance(entry, dict) and entry.get("op") == REPEAT_OP:
-            unrolled.extend(iterations[entry["id"]])
+        if isinstance(entry, RepeatOp):
+            unrolled.extend(iterations[entry.id])
         else:
             unrolled.append(entry)
 
-    def bind(ids: Mapping[str, str], where: str, referrer: str) -> _Scoped:
-        return _Scoped(
+    def bind(ids: Mapping[str, str], where: str, referrer: str) -> Scoped:
+        return Scoped(
             ids,
             where,
             owner,
@@ -169,7 +173,7 @@ def unroll_repeats(ops: list[Any], known_ids: set[str]) -> tuple[list[Any], Refe
             frame_owner.get(referrer),
         )
 
-    return unrolled, bind
+    return Unrolled(unrolled, bind)
 
 
 def _in_dependency_order(repeats: dict[str, _Repeat]) -> list[_Repeat]:
@@ -177,57 +181,10 @@ def _in_dependency_order(repeats: dict[str, _Repeat]) -> list[_Repeat]:
     ordered: list[_Repeat] = []
     pending = repeats.copy()
     while pending:
-        ready = [spec for spec in pending.values() if spec.input_ref not in pending]
+        ready = [spec for spec in pending.values() if spec.entry.input not in pending]
         if not ready:
             named = ", ".join(f"'{rid}'" for rid in sorted(pending))
             raise ValueError(f"cycle detected between repeats {named}")
         ordered.extend(ready)
         pending = {rid: spec for rid, spec in pending.items() if spec not in ready}
     return ordered
-
-
-def _parse_repeat(entry: dict[str, Any], idx: int) -> _Repeat:
-    repeat_id = _entry_id(entry)
-    if not repeat_id:
-        raise ValueError(f"RepeatOp at index {idx} missing 'id'")
-    if unknown := sorted(set(entry) - _FIELDS):
-        raise ValueError(f"RepeatOp '{repeat_id}' has unknown fields: {unknown}")
-
-    times = entry.get("times")
-    if isinstance(times, bool) or not isinstance(times, int) or times < 1:
-        raise ValueError(f"RepeatOp '{repeat_id}' 'times' must be a positive integer")
-
-    raw_body = entry.get("body")
-    if not isinstance(raw_body, list) or not raw_body:
-        raise ValueError(f"RepeatOp '{repeat_id}' requires a non-empty 'body' list")
-    body: list[dict[str, Any]] = []
-    for body_idx, candidate in enumerate(raw_body):
-        if not isinstance(candidate, dict):
-            raise ValueError(
-                f"RepeatOp '{repeat_id}' body entry {body_idx} must be a mapping"
-            )
-        body_id, op_kind = _entry_id(candidate), candidate.get("op")
-        if op_kind in (REPEAT_OP, ROUTER_OP):
-            raise ValueError(f"RepeatOp '{repeat_id}' body may not hold a '{op_kind}'")
-        if not body_id or "." in body_id:
-            raise ValueError(
-                f"RepeatOp '{repeat_id}' body id '{body_id}' may not contain '.'"
-            )
-        body.append({**candidate, "id": body_id})
-
-    source, carried = (_ref(entry, repeat_id, key) for key in ("input", "output"))
-    return _Repeat(repeat_id, times, source, carried, body)
-
-
-def _ref(entry: dict[str, Any], repeat_id: str, key: str) -> str:
-    value = entry.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"RepeatOp '{repeat_id}' requires a non-empty '{key}'")
-    if INPUT_REF in value:
-        raise ValueError(f"RepeatOp '{repeat_id}' may not use '{INPUT_REF}' in '{key}'")
-    return value.strip()
-
-
-def _entry_id(entry: Any) -> str:
-    value = entry.get("id") if isinstance(entry, dict) else None
-    return value.strip() if isinstance(value, str) else ""

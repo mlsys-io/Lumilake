@@ -4,6 +4,7 @@ import pytest
 from flowmesh.models.result import DataRetrievalResult
 
 from lumilake_server.dynamic.driver import DriverProtocolError, validate_library
+from lumilake_server.dynamic.library import read_library
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
@@ -48,9 +49,8 @@ def test_only_a_top_level_order_counts(template: str, accepted: bool) -> None:
 
 
 def test_a_yaml_retrieval_refusal_names_the_id_the_document_wrote() -> None:
-    # The row-order rule runs when the parser's graph is read into entries; a
-    # YAML author must see the id they wrote, not the generated one.
-    with pytest.raises(ValueError, match=r"workflow: op 'Retrieve': data_spec:"):
+    # The rule runs in the document's one validation, naming the authored id.
+    with pytest.raises(ValueError, match=r"DataRetrievalOp 'Retrieve': data_spec:"):
         _graph("SELECT a FROM t")
 
 
@@ -65,8 +65,110 @@ def test_the_refusals_name_the_library_entry_and_the_field() -> None:
 
 
 def test_a_library_entry_naming_an_output_is_refused() -> None:
-    with pytest.raises(DriverProtocolError, match="unsupported op type 'OutputOp'"):
+    with pytest.raises(DriverProtocolError, match="has unsupported op type 'OutputOp'"):
         validate_library({"out": {"op": "OutputOp"}})
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        {"op": "DataOp", "data": ["x"]},
+        {
+            "op": "MessageOp",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+        {
+            "op": "LLMChatOp",
+            "messages": [
+                {"role": "system", "content": "be terse"},
+                {"role": "user", "content": "Rows"},
+            ],
+            "config": {"model": "m"},
+        },
+        {
+            "op": "EmbeddingOp",
+            "input": "Rows",
+            "config": {"model": "BAAI/bge-small-en-v1.5"},
+        },
+        {
+            "op": "FormatOp",
+            "template": "{ref0}",
+            "format_kwargs": {"ref0": "Rows"},
+        },
+        {"op": "ParseOp", "format": "json"},
+        {
+            "op": "LambdaOp",
+            "mode": "list",
+            "fn_name": "keep",
+            "code": "def keep(c):\n    return c[0]\n",
+        },
+        {
+            "op": "JoinOp",
+            "inputs": ["Rows"],
+            "by": "k",
+            "attach": {},
+        },
+        {
+            "op": "ClassificationOp",
+            "query": "Rows",
+            "candidates": ["a", "b"],
+            "config": {"model": "m"},
+        },
+    ],
+    ids=[
+        "data",
+        "message",
+        "chat",
+        "embedding",
+        "format",
+        "parse",
+        "lambda",
+        "join",
+        "classification",
+    ],
+)
+def test_a_library_template_takes_every_document_op_kind(template: dict) -> None:
+    # Main accepts any supported op type in a library, in the document's syntax.
+    entries = read_library({"T": template})
+    entry = entries["T"].render("T", "T_r1", ["Rows"])
+    assert entry.id == "T_r1"
+    assert entry.inputs == ["Rows"]
+
+
+def test_a_library_refusal_prints_its_real_values() -> None:
+    # Every piece of the message interpolates: the counts are the reference's.
+    entries = read_library(
+        {
+            "T": {
+                "op": "DataRetrievalOp",
+                "data_spec": {
+                    "type": "lumid",
+                    "mode": "sql",
+                    "rows": "one",
+                    "template": "SELECT {a}",
+                    "param_bindings": [{"label": "a", "input": 0}],
+                },
+            }
+        }
+    )
+    with pytest.raises(
+        ValueError, match=r"declares 1 param binding\(s\) but got 2 input\(s\)"
+    ):
+        entries["T"].render("T", "T_r1", ["x", "y"])
+
+
+def test_a_library_chat_template_takes_the_document_syntax() -> None:
+    entries = read_library(
+        {
+            "ask": {
+                "op": "LLMChatOp",
+                "messages": [{"role": "user", "content": "Rows"}],
+                "config": {"model": "m"},
+            }
+        }
+    )
+    entry = entries["ask"].render("ask", "ask_r1", ["Rows"])
+    assert entry.op == "LLMChatOp"
 
 
 def test_rows_one_checks_its_bound() -> None:

@@ -1,11 +1,12 @@
 """Router expansion and template-driven rounds through the production path."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
@@ -14,16 +15,25 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
+from lumilake_server.dynamic import driver
 from lumilake_server.dynamic.driver import DriverProtocolError
+from lumilake_server.dynamic.library import read_library
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
+    DriverTemplate,
     archived_element_count,
     plan_for_round,
     stop_export,
     validate_template,
 )
-from lumilake_server.ops.router_ops import expand_routers
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.constructs import (
+    DocumentOp,
+    DocumentOpKindField,
+    LambdaDoc,
+    RouterOp,
+)
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime import python_step
 
 _ROWS = [
@@ -49,18 +59,41 @@ def _router(**extra: Any) -> dict[str, Any]:
     }
 
 
+_DOC: TypeAdapter[DocumentOp] = TypeAdapter(DocumentOpKindField)
+
+
+def _document(entry: dict[str, Any]) -> RouterOp:
+    """One router fixture validated as the document op it is."""
+    op = _DOC.validate_python(entry)
+    assert isinstance(op, RouterOp)
+    return op
+
+
+def _branch_docs(ops: Sequence[DocumentOp]) -> list[LambdaDoc]:
+    """Each expanded branch as its Lambda document."""
+    docs: list[LambdaDoc] = []
+    for op in ops:
+        assert isinstance(op, LambdaDoc)
+        docs.append(op)
+    return docs
+
+
 def _branch_rows(
     tmp_path: Path, entry: dict[str, Any], branch_id: str, column: list[Any]
 ) -> list[Any]:
     """Run a branch's list step over ``column`` as JSON text."""
-    op = next(item for item in expand_routers([entry])[0] if item["id"] == branch_id)
+    branch = next(
+        item for item in expand_routers([_document(entry)]) if item.id == branch_id
+    )
+    assert isinstance(branch, LambdaDoc)
+    op = branch
     plan = [
         ColumnPlanEntry(kind=PlanKind.LITERAL, values=[json.dumps(v) for v in column])
     ]
     code = python_step.wrapper_source(
-        op["id"],
-        op["fn_name"],
-        op["code"],
+        op.id,
+        op.fn_name,
+        op.code,
         plan,
         ReduceOnFail.FAIL_GROUP,
         ExpandOnEmpty.DROP,
@@ -74,17 +107,17 @@ def _branch_rows(
 
 
 def test_expand_routers_emits_one_list_lambda_per_branch() -> None:
-    ops, cleared = expand_routers([_router()])
+    ops = _branch_docs(expand_routers([_document(_router())]))
     for op in ops:
-        assert (op["op"], op["mode"], op["inputs"]) == ("LambdaOp", "list", ["norm"])
-    assert [op["id"] for op in ops] == [
+        assert (op.op, op.mode, op.inputs) == ("LambdaOp", "list", ["norm"])
+    assert [op.id for op in ops] == [
         "route.patient",
         "route.diagnose",
         "route.test",
     ]
-    assert cleared == frozenset(op["id"] for op in ops)
-    error, error_cleared = expand_routers([_router(error_branch=True)])
-    assert [op["id"] in error_cleared for op in error] == [True, True, True, False]
+    assert [op.clears_markers for op in ops] == [True, True, True]
+    error = _branch_docs(expand_routers([_document(_router(error_branch=True))]))
+    assert [op.clears_markers for op in error] == [True, True, True, False]
 
 
 def test_branch_keeps_its_rule_rows_and_the_default_takes_the_rest(
@@ -112,9 +145,9 @@ def test_a_text_row_mentioning_the_marker_key_keeps_its_own_branch(
     for row in (*rows, *field):
         assert _branch_rows(tmp_path, _router(), "route.patient", [row]) == [row]
     rule = [{"branch": "error", "match": "equals", "value": "1"}]
-    expand_routers([_router(rules=rule)])
+    expand_routers([_document(_router(rules=rule))])
     with pytest.raises(ValueError, match="error"):
-        expand_routers([_router(rules=rule, error_branch=True)])
+        expand_routers([_document(_router(rules=rule, error_branch=True))])
 
 
 _EMPTY_RULE: list[dict[str, Any]] = [{"branch": "no_ret", "match": "empty"}]
@@ -131,7 +164,7 @@ _EMPTY_ROWS: list[tuple[str, Any]] = [
 def test_an_empty_rule_refuses_a_value() -> None:
     rule = {"branch": "no_ret", "match": "empty", "value": "x"}
     with pytest.raises(ValueError, match="branch 'no_ret'.*takes no value"):
-        expand_routers([_router(rules=[rule])])
+        expand_routers([_document(_router(rules=[rule]))])
 
 
 def test_an_empty_rule_routes_null_blank_and_empty_containers_only(
@@ -155,12 +188,12 @@ def test_a_row_missing_an_empty_rule_path_fails_naming_the_part(
 
 def test_router_rejects_a_default_rule_a_second_input_and_twin_branches() -> None:
     with pytest.raises(ValueError, match="default branch"):
-        expand_routers([_router(default_branch="diagnose")])
+        expand_routers([_document(_router(default_branch="diagnose"))])
     with pytest.raises(ValueError, match="exactly one input"):
-        expand_routers([_router(inputs=[])])
+        expand_routers([_document(_router(inputs=[]))])
     twin = [{"branch": "x", "match": "equals", "value": "1"}] * 2
     with pytest.raises(ValueError, match="branches must be unique"):
-        expand_routers([_router(rules=twin)])
+        expand_routers([_document(_router(rules=twin))])
 
 
 def test_router_expands_before_the_graph_is_built() -> None:
@@ -234,13 +267,80 @@ def test_template_renders_the_round_suffix_and_the_stop_export() -> None:
     assert template is not None
     (op,) = plan_for_round(template, 1).ops
     assert plan_for_round(template, 1).export == ["Live_r0"]
-    assert plan_for_round(template, 2).ops[0]["inputs"] == ["Live_r0"]
+    assert plan_for_round(template, 2).ops[0].inputs == ["Live_r0"]
     assert (stop_export(template, 2), stop_export(template, 3)) == (
         "Live_r0",
         "Live_r1",
     )
-    # A Lambda's ``code`` is Python source, not a node reference, so it is kept.
-    assert (op["id"], op["code"]) == ("Live_r0", "# {{round}}\ndef echo(c):\n")
+    # Whichever text a Lambda carries is Python source, not a template.
+    assert isinstance(op, LambdaDoc)
+    assert (op.id, op.code) == ("Live_r0", "# 0\ndef echo(c):\n")
+
+
+def test_a_template_round_may_hold_a_router_with_a_rendered_id() -> None:
+    # The body is authored, so rendering makes `{{round}}` a valid id.
+    state = _state("Live_r{{round}}", ["Symbols"])
+    router = {
+        "id": "route_r{{round}}",
+        "op": "RouterOp",
+        "inputs": ["Live_r{{round}}"],
+        "path": "kind",
+        "default_branch": "ok",
+        "rules": [{"branch": "no", "match": "equals", "value": "no"}],
+    }
+    spec = _spec([state, router], [_state("Live_r{{round}}", ["Live_r{{prev}}"])])
+    template = spec.driver.template
+    assert template is not None
+    plan = plan_for_round(template, 1)
+    assert [op.id for op in plan.ops] == ["Live_r0", "route_r0"]
+    assert plan_for_round(template, 2).ops[0].inputs == ["Live_r0"]
+    validate_template(template, None, max_nodes_per_round=8)
+
+
+def test_a_template_whose_third_round_reads_an_undefined_id_is_refused() -> None:
+    # Round 3 is the first round in which `next` reads its own previous round:
+    # `Live_r{{prev}}` there is round 2's `Live_r1`, which `next` never defines.
+    template = DriverTemplate.model_validate(
+        {
+            "first": {
+                "ops": [
+                    {"id": "S_r{{round}}", "op": "DataOp", "data": ["x"]},
+                    _state("Y_r{{round}}", ["S_r{{round}}"]),
+                    _state("Live_r{{round}}", ["Y_r{{round}}"]),
+                ],
+                "export": ["Live_r{{round}}", "Y_r{{round}}"],
+            },
+            "next": {
+                "ops": [_state("Live_r{{round}}", ["Live_r{{prev}}", "Y_r{{prev}}"])],
+                "export": ["Live_r{{round}}"],
+            },
+            "stop_when_empty": "Live_r{{prev}}",
+        }
+    )
+    with pytest.raises(DriverProtocolError, match=r"references unknown node id 'Y_r1'"):
+        validate_template(template, None, max_nodes_per_round=32)
+
+
+def test_the_planner_library_block_prints_values_and_the_binding_hint() -> None:
+    library = read_library(
+        {
+            "T": {
+                "op": "DataRetrievalOp",
+                "data_spec": {
+                    "type": "lumid",
+                    "mode": "sql",
+                    "rows": "one",
+                    "template": "select 1",
+                    "param_bindings": [{"label": "a", "input": 0}],
+                },
+            }
+        }
+    )
+    prompt = driver.system_message(
+        goal="g", observations=[], topology=[], threshold=None, library=library
+    )
+    assert "'type': 'lumid', 'mode': 'sql', 'rows': 'one'" in prompt
+    assert "Its inputs wire its declared param slots in order" in prompt
 
 
 def test_template_and_api_are_mutually_exclusive() -> None:

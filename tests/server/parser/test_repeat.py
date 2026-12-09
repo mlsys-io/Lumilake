@@ -99,20 +99,21 @@ def test_a_two_op_body_runs_three_times_with_each_iteration_feeding_the_next() -
         pytest.param(_repeat(times="0"), "positive integer"),
         pytest.param(_repeat(times="1000"), "over the limit of 1000"),
         pytest.param(
-            _repeat().replace("    times:", "    steps: 3\n    times:"), "unknown"
+            _repeat().replace("    times:", "    steps: 3\n    times:"),
+            "steps: Extra inputs are not permitted",
         ),
         pytest.param(_repeat(body="      - [First]\n"), "must be a mapping"),
         pytest.param(
             _repeat().replace("  - id: R\n", "  - op: RepeatOp\n"), "missing 'id'"
         ),
-        pytest.param(_repeat(body=""), "requires a non-empty 'body' list"),
+        pytest.param(_repeat(body=""), "must be a non-empty list"),
         pytest.param(_repeat(body=_ROUTER), "may not hold a 'RouterOp'"),
         pytest.param(
             _repeat(body=_op("A.B", "[$in]", "      ")), "may not contain '.'"
         ),
         pytest.param(_repeat(output="Missing"), "is not one of its body ids"),
         pytest.param(_repeat(source="Nowhere"), "is unknown"),
-        pytest.param(_repeat(source=""), "requires a non-empty 'input'"),
+        pytest.param(_repeat(source=""), "input: must be a non-empty string"),
         pytest.param(_repeat(source="$in"), r"\$in"),
         pytest.param(_repeat() + _op("R", "[Start]"), "duplicate id 'R'"),
         pytest.param(
