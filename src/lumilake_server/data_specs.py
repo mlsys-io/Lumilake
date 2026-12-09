@@ -39,6 +39,9 @@ SeedRole = Literal["seed"]
 SEED_ROLE: Final[SeedRole] = "seed"
 """A plan entry's role when a seeded step reads its per-row seed from it."""
 
+_KEY_PART = re.compile(r"^\w+$")
+"""One part of a join key: the worker reads each part as a dict field name."""
+
 PYTHON_TASK_TYPE = "python"
 RETRIEVAL_TASK_TYPE = "data_retrieval"
 PROFILE_TASK_TYPE = "data_profiling"
@@ -476,9 +479,17 @@ class JoinFields(DataSpecModel):
             if not isinstance(entry, str):
                 raise ValueError("must be dotted field names")
             try:
-                paths.append(DotPath(entry).as_dotted())
+                dotted = DotPath(entry)
             except ValueError:
                 raise ValueError("must be dotted field names") from None
+            if any(
+                not isinstance(part, str) or not _KEY_PART.fullmatch(part)
+                for part in dotted.parts
+            ):
+                raise ValueError(
+                    f"must be a dotted field name of word segments, got '{entry}'"
+                )
+            paths.append(dotted.as_dotted())
         return paths
 
 

@@ -652,3 +652,10 @@ def test_a_marked_broadcast_row_keeps_a_readable_key(
         fields=fields,
     )
     assert full == [_JOINED[0], _MARK, stray]
+
+
+def test_a_join_key_part_that_is_not_a_word_segment_is_refused() -> None:
+    """The worker reads each key part as a dict field, so an index part is refused."""
+    for key in ("meta[0].id", "meta-unit.id"):
+        with pytest.raises(ValueError, match="dotted field name of word segments"):
+            _join_node(_merge("State, Route.diagnose", by=key))
