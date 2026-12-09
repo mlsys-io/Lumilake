@@ -569,7 +569,9 @@ def _validate_declared_inputs(
     for ref in declared:
         add_probe(ref)
     try:
-        parsed = lower_workflow([op, *probe_ops], {INPUT_NODE_ID: []}, [], "depcheck")
+        parsed = lower_workflow(
+            [op, *probe_ops], {INPUT_NODE_ID: []}, [], "depcheck", round_number=0
+        )
     except ValueError as exc:
         raise DriverProtocolError(
             f"subgraph op {op_id!r} references a node not in its declared inputs: {exc}"
@@ -979,11 +981,14 @@ def build_round(
     extra_engine_kwargs: dict[str, Any] | None = None,
     include_proposer: bool = True,
     rows: int = 1,
+    job_seed: int = 0,
 ) -> RoundBuild:
     """Assemble the native graph for one round.
 
     References to earlier-round ops are forwarded as workflow inputs from
     ``results``, so no earlier op is pulled back into this round's graph.
+    ``job_seed`` is the draw a key-form seed folds into its hash, beside the
+    round number.
     """
     expanded = expand_routers(resolve_subgraph(subgraph, library))
     resolved = entries_of(expanded)
@@ -993,7 +998,14 @@ def build_round(
     workflow_inputs: dict[str, list[str]] = {INPUT_NODE_ID: []}
     workflow_inputs.update(inputs)
     graph_name = f"round_{round_index}"
-    parsed = lower_workflow(forwarded, workflow_inputs, [], graph_name)
+    parsed = lower_workflow(
+        forwarded,
+        workflow_inputs,
+        [],
+        graph_name,
+        job_seed=job_seed,
+        round_number=round_index,
+    )
     leaves = _current_leaves(resolved)
     leaf_pairs = sorted(
         (_internal_id(graph_name, op.op, op.id), op.id)

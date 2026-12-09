@@ -16,7 +16,17 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, StrictInt
+
 from lumilake_server.ops.entries import OpEntry
+
+
+class WorkflowSeed(BaseModel):
+    """The workflow-level ``seed``, the draw a job's keyed seeds start from."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    seed: StrictInt = 0
 
 
 @dataclass
@@ -34,6 +44,7 @@ class ParsedGraph:
 
     ops: dict[str, OpEntry]
     inputs: dict[str, list[str]]
+    seed: int = 0
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:

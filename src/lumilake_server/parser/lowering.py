@@ -85,8 +85,16 @@ def lower_workflow(
     inputs: dict[str, list[str]],
     outputs: Sequence[YamlOutput],
     scope: str,
+    *,
+    job_seed: int = 0,
+    round_number: int | None = None,
 ) -> ParsedGraph:
-    """One document's ops as a graph of entries, routers and repeats rewritten."""
+    """One document's ops as a graph of entries, routers and repeats rewritten.
+
+    ``job_seed`` and ``round_number`` are the workflow's draw and the dynamic
+    round a key-form seed folds into its hash; the round is ``None`` outside
+    one. A lowering reads them to render a key-form seed's row function.
+    """
     unrolled = unroll_repeats(ops, set(inputs))
     expanded = expand_routers(unrolled.ops)
 
@@ -139,7 +147,7 @@ def lower_workflow(
             path=out.path,
         )
 
-    return ParsedGraph(ops=graph_ops, inputs=inputs)
+    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
 
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
