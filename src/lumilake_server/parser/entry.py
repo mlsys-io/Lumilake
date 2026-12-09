@@ -5,7 +5,8 @@ from typing import Any
 
 import yaml
 
-from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.ops.spec_validation import validate_fields
+from lumilake_server.parser.common import ParsedGraph, WorkflowSeed
 from lumilake_server.parser.n8n import parse_n8n_payload
 from lumilake_server.parser.native import read_native_graph
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
@@ -105,10 +106,17 @@ def parse_workflow(
         document = {**workflow_payload}
         document["name"] = graph_name
         document["inputs"] = batch_inputs
-        return parse_yaml_payload(document)
+        try:
+            return parse_yaml_payload(document)
+        except ValueError as exc:
+            raise WorkflowFormatError(str(exc)) from exc
     if not isinstance(workflow_payload, dict):
         raise WorkflowFormatError(f"workflow payload at index {idx} must be an object")
-    graph = (
-        workflow_payload["graph"] if "graph" in workflow_payload else workflow_payload
-    )
-    return {graph_name: read_native_graph({"graph": graph}, batch_inputs)}
+    if "graph" in workflow_payload:
+        graph = workflow_payload["graph"]
+    else:
+        graph = {op_id: op for op_id, op in workflow_payload.items() if op_id != "seed"}
+    seed = validate_fields(WorkflowSeed, workflow_payload, "workflow").seed
+    return {
+        graph_name: read_native_graph({"graph": graph}, batch_inputs, job_seed=seed)
+    }

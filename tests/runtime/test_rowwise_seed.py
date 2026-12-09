@@ -113,8 +113,9 @@ def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
     parsed = next(iter(parse_yaml_payload(_WORKFLOW).values()))
     chat = next(op for op in parsed.ops.values() if op.op == "LLMChatOp")
     assert isinstance(chat, ChatOpEntry)
-    assert chat.rowwise_seed is not None
-    producer = chat.rowwise_seed.node
+    seed = chat.rowwise_seed
+    assert isinstance(seed, NodeRead)
+    producer = seed.node
     graph = _load_native({"node": producer, "path": None, "extra": 1})
     op = next(op for op in graph.iter_ops(LLMChatOp) if "Answer" in op.id)
     assert op.spec.rowwise_seed is not None

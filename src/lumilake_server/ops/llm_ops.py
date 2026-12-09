@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnTable,
+    KeySeed,
     NodeColumn,
     NodeRead,
 )
@@ -82,15 +83,15 @@ class LLMChatSpec(RowwiseChatSpec):
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
     aggregate_table: ColumnTable | None = None
     rowwise_messages: RowwiseMessages | None = None
-    rowwise_seed: NodeRead | None = None
+    rowwise_seed: KeySeed | NodeRead | None = None
     condition: dict[str, str] | None = None
 
     @field_validator("rowwise_seed", mode="before")
     @classmethod
     def _seed_reads_the_whole_output(cls, value: Any) -> Any:
-        """A seed keeps its node, with a null or absent path reading the whole
-        output; a key beside them is a key form this chat op does not read."""
-        if not isinstance(value, dict):
+        """A key form stays as written for the lowering; a column read keeps its
+        node, with a null or absent path reading the whole output."""
+        if not isinstance(value, dict) or "key" in value:
             return value
         seed = {
             key: value[key] for key in ("node", "path") if value.get(key) is not None
@@ -100,9 +101,10 @@ class LLMChatSpec(RowwiseChatSpec):
 
     @field_validator("rowwise_seed")
     @classmethod
-    def _seed_names_a_node(cls, value: NodeRead | None) -> NodeRead | None:
-        if value is not None and not value.node.strip():
-            raise ValueError("node must be a non-empty string")
+    def _seed_names_a_node(cls, value: KeySeed | NodeRead | None) -> Any:
+        if isinstance(value, NodeRead) and not isinstance(value, KeySeed):
+            if not value.node.strip():
+                raise ValueError("node must be a non-empty string")
         return value
 
     @model_validator(mode="after")
@@ -283,15 +285,21 @@ class LLMChatOp(RowwiseChatOp):
                 )
             # Keep the column's producer in the graph traversal.
             inputs.append(rowwise_messages_op)
-        if spec.rowwise_seed is not None:
+        seed = spec.rowwise_seed
+        if seed is not None:
+            if not isinstance(seed, NodeRead):
+                raise ValueError(
+                    f"{type(self).__name__} rowwise_seed is still a key form; it"
+                    " reaches a chat only as the column the parser lowered it to"
+                )
             if rowwise_seed_op is None:
                 raise ValueError(
                     f"{type(self).__name__} rowwise_seed requires the producing op"
                 )
-            if rowwise_seed_op.id != spec.rowwise_seed.node:
+            if rowwise_seed_op.id != seed.node:
                 raise ValueError(
                     f"{type(self).__name__} rowwise_seed names node"
-                    f" '{spec.rowwise_seed.node}' but its producing op is"
+                    f" '{seed.node}' but its producing op is"
                     f" '{rowwise_seed_op.id}'"
                 )
             if rowwise_seed_op not in inputs:

@@ -695,10 +695,16 @@ class _LLMBuilder(_EmbeddingBuilder):
         visited_node_ids: set[str],
     ) -> None:
         """Bind a rowwise op's per-row seed column as the task's ``seeds``."""
-        if llm_op.spec.rowwise_seed is None:
+        seed = llm_op.spec.rowwise_seed
+        if seed is None:
             return
-        node_ref = llm_op.spec.rowwise_seed.node
-        path = llm_op.spec.rowwise_seed.path
+        if not isinstance(seed, NodeRead):
+            raise ValueError(
+                f"LLMChatOp {llm_op_id} rowwise_seed is still a key form; it reaches"
+                " a chat only as the column the parser lowered it to"
+            )
+        node_ref = seed.node
+        path = seed.path
         upstream = graph_dict.get(node_ref)
         if upstream is None:
             raise ValueError(

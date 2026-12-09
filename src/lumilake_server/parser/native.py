@@ -34,6 +34,7 @@ from lumilake_server.ops.entries import (
 from lumilake_server.utils.retrieval_spec import CHECK_ROW_ORDER
 
 from .common import ParsedGraph
+from .keyed_seed import rewrite_native_keys
 
 _NATIVE = ConfigDict(
     extra="forbid",
@@ -231,8 +232,14 @@ def read_native_graph(
     inputs: dict[str, list[str]] | None = None,
     where: str = "workflow",
     authored: dict[str, str] | None = None,
+    job_seed: int = 0,
 ) -> ParsedGraph:
-    """Read a native graph payload once, naming the op and field on failure."""
+    """Read a native graph payload once, naming the op and field on failure.
+
+    A key-form seed is first rewritten into the row function it generates, so
+    the entry the typed reader validates is the one the YAML lowering would
+    produce. ``job_seed`` is the draw that function folds into its hash.
+    """
     names = {} if authored is None else authored
     if not isinstance(payload, dict):
         raise ValueError(f"{where} must be an object")
@@ -242,6 +249,11 @@ def read_native_graph(
         "graph": graph,
         "inputs": payload["inputs"] if wrapped and "inputs" in payload else {},
     }
+    if isinstance(graph, dict):
+        try:
+            document["graph"] = rewrite_native_keys(graph, job_seed=job_seed)
+        except (ValueError, ValidationError) as exc:
+            raise ValueError(f"{where}: {_rewrite_error(exc, names)}") from None
     try:
         parsed = NativeGraphDocument.model_validate(
             document, context={CHECK_ROW_ORDER: True}
@@ -256,7 +268,14 @@ def read_native_graph(
             )
     ops: dict[str, OpEntry] = {op_id: entry for op_id, entry in parsed.graph.items()}
     effective_inputs = inputs if inputs is not None else parsed.inputs
-    return ParsedGraph(ops=ops, inputs=effective_inputs)
+    return ParsedGraph(ops=ops, inputs=effective_inputs, seed=job_seed)
+
+
+def _rewrite_error(exc: ValueError | ValidationError, authored: dict[str, str]) -> str:
+    """A keyed-seed rewrite failure as the op it names and its message."""
+    if isinstance(exc, ValidationError):
+        return _problems(exc, authored)
+    return str(exc)
 
 
 def _problems(exc: ValidationError, authored: dict[str, str]) -> str:
