@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
-from lumilake_server.utils.lambda_runtime import keyed_seed
+from lumilake_server.parser.keyed_seed import keyed_seed
 
 from .constructs import (
     INPUT_REF,
@@ -90,17 +90,15 @@ class CopyIdentity(NamedTuple):
     iteration: int
     body_id: str
 
-    def draw_as(self, round_number: int | None) -> tuple[str, int | None]:
+    @property
+    def draw_as(self) -> tuple[str, int]:
         """The template id and round the copy's keyed seed draws under.
 
-        Outside a dynamic round a copy draws as its body entry in its own
-        iteration, so the iterations of one repeat draw apart. Inside a dynamic
-        round the copy is named by the repeat, its iteration and its body id,
-        under that round, so each round draws apart as well.
+        A copy draws as its body entry in its own iteration, so the iterations
+        of one repeat draw apart. A dynamic plan never holds a repeat, so the
+        workflow's round stands and the iteration is the copy's round.
         """
-        if round_number is None:
-            return self.body_id, self.iteration
-        return f"{self.repeat_id}.{self.iteration}.{self.body_id}", round_number
+        return self.body_id, self.iteration
 
 
 class _Repeat(NamedTuple):

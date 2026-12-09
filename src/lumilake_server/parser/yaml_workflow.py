@@ -215,7 +215,7 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
             and body_index < len(body)
         ):
             held = body[body_index].get("op")
-            if held in {"RouterOp", "RepeatOp"}:
+            if held == "RepeatOp":
                 parts.append(f"{where}: body may not hold a '{held}'")
                 continue
         parts.append(f"{where}: {field}: {message}" if field else f"{where}: {message}")

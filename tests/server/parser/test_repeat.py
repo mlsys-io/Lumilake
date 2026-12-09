@@ -8,8 +8,7 @@ from lumilake_server.ops import JoinOp, LambdaOp, LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry, MessageOpEntry, OpEntry
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.common import ParsedGraph
-from lumilake_server.parser.keyed_seed import SEED_FN_NAME
-from lumilake_server.utils.lambda_runtime import SEED_MODULUS, keyed_seed
+from lumilake_server.parser.keyed_seed import SEED_FN_NAME, SEED_MODULUS, keyed_seed
 
 _HEADER = "name: repeat\ninputs:\n  Start: ['seed']\n"
 _OUTPUT = "outputs:\n  - name: result\n    ref: R\n"
@@ -152,10 +151,9 @@ def test_a_body_seed_draws_apart_per_iteration() -> None:
     assert all(seed is not None and seed < SEED_MODULUS for seed in literal)
 
 
-def _body_keyed_draws(round_number: int | None) -> list[str]:
+def _body_keyed_draws() -> list[str]:
     seeded = parse_yaml_payload(
-        f"{_HEADER}ops:\n{_repeat('2', 'Start', 'Ask', _KEYED)}",
-        round_number=round_number,
+        f"{_HEADER}ops:\n{_repeat('2', 'Start', 'Ask', _KEYED)}"
     )["repeat"]
     return [
         op.spec.code
@@ -164,15 +162,10 @@ def _body_keyed_draws(round_number: int | None) -> list[str]:
     ]
 
 
-def test_a_body_keyed_seed_draws_apart_per_iteration_and_round() -> None:
-    static, round_2, round_3 = (
-        _body_keyed_draws(None),
-        _body_keyed_draws(2),
-        _body_keyed_draws(3),
-    )
-    assert "[0, 'Ask', 1, value]" in static[0] and "[0, 'Ask', 2, value]" in static[1]
-    assert "'R.1.Ask', 2" in round_2[0] and "'R.2.Ask', 2" in round_2[1]
-    assert "'R.1.Ask', 3" in round_3[0] and round_3[0] != round_2[0]
+def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
+    draws = _body_keyed_draws()
+    assert "[0, 'Ask', 1, value]" in draws[0]
+    assert "[0, 'Ask', 2, value]" in draws[1]
 
 
 @pytest.mark.parametrize(
@@ -192,6 +185,10 @@ def test_a_body_keyed_seed_draws_apart_per_iteration_and_round() -> None:
         pytest.param(
             _repeat(body="      - {id: Inner, op: RepeatOp}\n"),
             "may not hold a 'RepeatOp'",
+        ),
+        pytest.param(
+            _repeat(body=_router("$in").replace("match: contains", "match: nope")),
+            "rules\\[0\\].match: Input should be 'contains', 'equals' or 'empty'",
         ),
         pytest.param(
             _repeat(body=_op("A.B", "[$in]", "      ")), "may not contain '.'"

@@ -404,14 +404,11 @@ def _queue_seed_entry(
 def _seed_identity(entry_id: str, lowering: _Lowering) -> tuple[str, int | None]:
     """The template id and round a key form hashes.
 
-    An unrolled repeat copy draws as its body entry in its iteration, or, in a
-    dynamic round, as the repeat's iteration under that round. Every other op
-    draws as itself in the workflow's round.
+    An unrolled repeat copy draws as its body entry in its iteration. Every
+    other op draws as itself in the workflow's round.
     """
     copy = lowering.copies.get(entry_id)
-    if copy is None:
-        return entry_id, lowering.round_number
-    return copy.draw_as(lowering.round_number)
+    return (entry_id, lowering.round_number) if copy is None else copy.draw_as
 
 
 def _bind_rowwise_seed(
