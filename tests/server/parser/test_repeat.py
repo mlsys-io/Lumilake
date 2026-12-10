@@ -1,5 +1,7 @@
 """``RepeatOp`` unrolling through the YAML parser and the graph build."""
 
+import json
+
 import pytest
 
 from lumilake_server.data_specs import NodeColumn
@@ -9,6 +11,8 @@ from lumilake_server.ops.entries import ChatOpEntry, MessageOpEntry, OpEntry
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.keyed_seed import SEED_FN_NAME, SEED_MODULUS, keyed_seed
+from lumilake_server.utils import lambda_runtime
+from tests.support.seeds import documented_seed
 
 _HEADER = "name: repeat\ninputs:\n  Start: ['seed']\n"
 _OUTPUT = "outputs:\n  - name: result\n    ref: R\n"
@@ -163,9 +167,15 @@ def _body_keyed_draws() -> list[str]:
 
 
 def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
-    draws = _body_keyed_draws()
-    assert "[0, 'Ask', 1, value]" in draws[0]
-    assert "[0, 'Ask', 2, value]" in draws[1]
+    drawn = [
+        lambda_runtime.materialize(code, SEED_FN_NAME)((json.dumps({"value": "k"}),))
+        for code in _body_keyed_draws()
+    ]
+    assert drawn == [
+        documented_seed(["k"], seed=0, op_id="Ask", round_number=iteration)[0]
+        for iteration in (1, 2)
+    ]
+    assert drawn[0] != drawn[1]
 
 
 @pytest.mark.parametrize(
