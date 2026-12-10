@@ -109,9 +109,8 @@ from lumilake_server.hooks.security import (
     run_submission_guards,
 )
 from lumilake_server.ops.entries import ChatOpEntry, OpEntry
-from lumilake_server.ops.spec_validation import validate_fields
 from lumilake_server.ops.util_ops import CLEARS_KEY
-from lumilake_server.parser.common import ParsedGraph, WorkflowSeed
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.entry import (
     WorkflowFormatError,
     decode_body,
@@ -509,16 +508,6 @@ def _dispatch_workflow_to_graph_specs(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"duplicate graph names after parsing: {sorted(overlap)}",
         )
-    if workflow_format in {"native", "yaml"} and isinstance(workflow_payload, dict):
-        try:
-            seed = validate_fields(WorkflowSeed, workflow_payload, "workflow").seed
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=str(exc),
-            ) from exc
-        for parsed in parsed_graphs.values():
-            parsed.seed = seed
     graph_specs.update(parsed_graphs)
 
 

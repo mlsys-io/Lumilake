@@ -15,11 +15,11 @@ from typing import Any
 from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
+    SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
     ParseSpec,
     PlanKind,
-    PlanRole,
     PythonData,
     PythonMode,
     ReduceOnFail,
@@ -258,7 +258,7 @@ def wrapper_source(
         "__PLAN__": plan_json(plan),
     }
     if mode not in UNSEEDED_MODES:
-        slots["__SEED_ROLE__"] = PlanRole.SEED.value
+        slots["__SEED_ROLE__"] = SEED_ROLE
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
         slots["__ON_FAIL__"] = on_fail.value

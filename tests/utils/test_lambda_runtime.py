@@ -15,7 +15,7 @@ from lumilake_server.ops import LambdaOp, LambdaSpec, as_output
 from lumilake_server.ops.entries import LambdaOpEntry
 from lumilake_server.ops.util_ops import SubmittedFunction
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.native import read_native_graph
+from lumilake_server.parser.native import read_native_graph, read_native_payload
 from lumilake_server.runtime.lambda_task_helpers import decode
 from lumilake_server.utils import lambda_runtime
 from tests.support.graphs import graph_from_dict
@@ -243,17 +243,20 @@ def _read_lambda(payload: dict[str, Any]) -> LambdaOp:
     """The op a native payload names, read through the one native reader."""
     op_id = payload["_id"]
     parsed = read_native_graph(
-        {
-            "graph": {
-                op_id: {"_op": "LambdaOp", **payload},
-                "out": {
-                    "_op": "OutputOp",
-                    "_id": "out",
-                    "_inputs": [op_id],
-                    "name": "out",
-                },
-            }
-        }
+        read_native_payload(
+            {
+                "graph": {
+                    op_id: {"_op": "LambdaOp", **payload},
+                    "out": {
+                        "_op": "OutputOp",
+                        "_id": "out",
+                        "_inputs": [op_id],
+                        "name": "out",
+                    },
+                }
+            },
+            "workflow",
+        )
     )
     return next(
         op for op in Graph.from_entries(parsed).iter_ops() if isinstance(op, LambdaOp)

@@ -6,6 +6,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictInt,
     StrictStr,
     ValidationError,
     field_validator,
@@ -70,6 +71,7 @@ class YamlWorkflow(BaseModel):
     model_config = _OPEN
 
     name: StrictStr | None = None
+    seed: StrictInt = 0
     inputs: dict[StrictStr, list[StrictStr]] = Field(default_factory=dict)
     outputs: list[YamlOutput] = Field(default_factory=list)
     functions: WorkflowFunctions = Field(default_factory=lambda: WorkflowFunctions({}))

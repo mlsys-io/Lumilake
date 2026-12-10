@@ -1122,3 +1122,19 @@ def test_column_without_data_or_node_names_the_field() -> None:
     )
     with pytest.raises(ValueError, match=r"rowwise_columns\[0\]\.node"):
         parse_yaml_payload(payload)
+
+
+def test_a_yaml_job_seed_is_a_document_field() -> None:
+    """The top-level ``seed`` is read once with the document, defaulting to 0."""
+    payload = """\
+name: seeded
+seed: 7
+inputs: {rows: ['a']}
+ops:
+  - {id: step, op: LambdaOp, inputs: [rows], fn_name: f, code: 'def f(x): return x'}
+outputs: [{name: out, ref: step}]
+"""
+    assert parse_yaml_payload(payload)["seeded"].seed == 7
+    assert parse_yaml_payload(payload.replace("seed: 7\n", ""))["seeded"].seed == 0
+    with pytest.raises(ValueError, match="seed: Input should be a valid integer"):
+        parse_yaml_payload(payload.replace("seed: 7", "seed: seven"))

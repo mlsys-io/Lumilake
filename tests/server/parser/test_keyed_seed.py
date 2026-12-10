@@ -30,7 +30,11 @@ from lumilake_server.parser.keyed_seed import (
     seed_entry,
     seed_op_id,
 )
-from lumilake_server.parser.native import native_payload, read_native_graph
+from lumilake_server.parser.native import (
+    native_payload,
+    read_native_graph,
+    read_native_payload,
+)
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import lambda_runtime
 from tests.support.seeds import documented_seed
@@ -113,12 +117,8 @@ def test_the_parsed_step_draws_the_documented_seed_by_key() -> None:
     generated_entry = _seed_entry(payload)
     fn = lambda_runtime.materialize(generated_entry.code, generated_entry.fn_name)
     keys = [row["case_id"] for row in _ROWS]
-    assert [fn((row,)) for row in _COLUMN] == documented_seed(
-        keys, seed=7, op_id="Answer", round_number=None
-    )
-    assert [fn((row,)) for row in reversed(_COLUMN)] == documented_seed(
-        keys[::-1], seed=7, op_id="Answer", round_number=None
-    )
+    assert [fn((row,)) for row in _COLUMN] == documented_seed(keys)
+    assert [fn((row,)) for row in reversed(_COLUMN)] == documented_seed(keys[::-1])
     # A repeated key draws the same seed, because the chat's pairing is shared.
     assert fn((_COLUMN[0],)) == fn((_COLUMN[2],))
     # The seed step runs once per row rather than emitting a whole list.
@@ -138,8 +138,8 @@ def test_the_parsed_step_draws_the_documented_seed_by_key() -> None:
         "yaml_workflow",
     )
     fn = lambda_runtime.materialize(op.code, op.fn_name)
-    text = documented_seed(["7"], seed=7, op_id="Answer", round_number=None)[0]
-    number = documented_seed([7], seed=7, op_id="Answer", round_number=None)[0]
+    text = documented_seed(["7"])[0]
+    number = documented_seed([7])[0]
     assert fn(("7",)) == text != number
     # A repeated key over the rows one task sees fails unless it is shared.
     results = {"Cases": [{"output": json.dumps(row)} for row in _ROWS]}
@@ -205,7 +205,9 @@ def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     assert out[chat_id]["rowwise_seed"] == {"node": seed_id, "path": "items.output"}
     # The rewritten graph passes the typed reader and builds.
     Graph.from_entries(
-        read_native_graph({"graph": {k: v for k, v in out.items()}}, job_seed=7)
+        read_native_graph(
+            read_native_payload({"graph": {k: v for k, v in out.items()}}, "workflow")
+        )
     )
     # The native graph's key form needs no ``config`` to reach its model, which
     # validates the written one; a bad config is the typed reader's to refuse.
@@ -214,7 +216,9 @@ def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
         ({**keyed, "config": ""}, "config"),
     ]:
         with pytest.raises(ValueError):
-            read_native_graph({"graph": {**native, chat_id: entry}}, job_seed=7)
+            read_native_graph(
+                read_native_payload({"graph": {**native, chat_id: entry}}, "workflow")
+            )
     with pytest.raises(ValueError, match="already holds"):
         rewrite_native_keys(
             {**native, seed_op_id(chat_id, NATIVE_SCOPE): {}, chat_id: keyed},
@@ -352,3 +356,28 @@ def test_a_malformed_seed_names_its_stray_field() -> None:
         parse_yaml_payload({"ops": [cases, draw]})
     assert "seed.node: Extra inputs are not permitted" in str(lambda_exc.value)
     assert "NodeRead" not in str(lambda_exc.value)
+
+
+def test_a_generated_seed_is_pinned_for_yaml_and_native() -> None:
+    """The draw is byte-identical to the documented formula for concrete rows."""
+    payload = _payload()
+    fn = lambda_runtime.materialize(
+        _seed_entry(payload).code, _seed_entry(payload).fn_name
+    )
+    drawn = [fn((row,)) for row in _COLUMN]
+    assert drawn == [1484271873, 2141143122, 1484271873]
+    assert drawn == documented_seed(["c1", "c2", "c1"])[: len(drawn)]
+    native = next(iter(parse_yaml_payload(_payload()).values())).ops
+    chat_id = next(op_id for op_id, e in native.items() if isinstance(e, ChatOpEntry))
+    cases_id = next(op_id for op_id, e in native.items() if e.op == "DataOp")
+    keyed = {
+        **native_payload(native[chat_id]),
+        "rowwise_seed": {"key": {**_KEY, "node": cases_id}, "pairing": "shared"},
+    }
+    out = rewrite_native_keys(
+        {op_id: native_payload(e) for op_id, e in native.items()} | {chat_id: keyed},
+        job_seed=7,
+    )
+    generated = next(v for v in out.values() if v.get("fn_name") == SEED_FN_NAME)
+    native_fn = lambda_runtime.materialize(generated["_code"], generated["fn_name"])
+    assert [native_fn((row,)) for row in _COLUMN] == drawn

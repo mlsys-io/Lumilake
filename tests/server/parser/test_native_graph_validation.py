@@ -1,9 +1,11 @@
 """What a native graph submission refuses, through the production entry point."""
 
+from typing import cast
+
 import pytest
 
 from lumilake_server.parser.entry import parse_workflow
-from lumilake_server.parser.native import read_native_graph
+from lumilake_server.parser.native import read_native_graph, read_native_payload
 from tests.support.graphs import graph_from_dict
 
 
@@ -94,9 +96,12 @@ def test_a_native_submission_is_refused(graph: dict[str, object], message: str) 
 
 def test_a_document_level_error_names_its_field_not_an_op() -> None:
     with pytest.raises(
-        ValueError, match=r"workflow: inputs\.x: Input should be a valid"
+        ValueError, match=r"workflow: inputs\.y: Input should be a valid"
     ):
-        read_native_graph({"graph": {"rows": _data()}, "inputs": {"x": "notalist"}})
+        read_native_graph(
+            read_native_payload({"graph": {"rows": _data()}}, "workflow"),
+            cast(dict[str, list[str]], {"x": ["ok"], "y": "notalist"}),
+        )
 
 
 def test_the_route_ignores_a_wrapped_bodys_inputs_sibling() -> None:
@@ -126,3 +131,18 @@ def test_an_envelope_sibling_beside_the_graph_is_accepted() -> None:
         None,
     ).values()
     assert set(parsed.ops) == {"rows"}
+
+
+def test_a_native_seed_is_read_on_the_wrapped_and_bare_forms() -> None:
+    """The job seed is a field of the native payload, on either form."""
+    graph = {"rows": _data()}
+    wrapped = read_native_payload({"graph": graph, "seed": 42}, "workflow")
+    bare = read_native_payload({"rows": _data(), "seed": 42}, "workflow")
+    assert (wrapped.seed, bare.seed) == (42, 42)
+    assert set(bare.graph) == {"rows"}
+    assert read_native_payload({"graph": graph}, "workflow").seed == 0
+
+
+def test_a_native_seed_that_is_not_an_integer_names_the_seed() -> None:
+    with pytest.raises(ValueError, match="workflow: seed: Input should be a valid"):
+        read_native_payload({"graph": {"rows": _data()}, "seed": "seven"}, "workflow")

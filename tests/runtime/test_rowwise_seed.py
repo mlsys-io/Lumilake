@@ -11,7 +11,11 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.native import native_payload, read_native_graph
+from lumilake_server.parser.native import (
+    native_payload,
+    read_native_graph,
+    read_native_payload,
+)
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 _WORKFLOW = yaml.safe_load("""
@@ -41,7 +45,11 @@ def _load_native(seed: dict[str, Any]) -> Graph:
         for op_id, entry in parsed.ops.items()
     }
     return Graph.from_entries(
-        read_native_graph({"graph": payload_ops, "inputs": parsed.inputs})
+        read_native_graph(
+            read_native_payload(
+                {"graph": payload_ops, "inputs": parsed.inputs}, "workflow"
+            )
+        )
     )
 
 

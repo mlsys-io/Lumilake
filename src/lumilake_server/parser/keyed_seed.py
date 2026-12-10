@@ -2,9 +2,10 @@
 
 A key form on a Lambda's ``seed`` or a chat's ``rowwise_seed`` becomes a
 generated row-mode ``LambdaOp`` that returns each row's seed, and the reader
-reads that node's whole output. The generated function's source is
-``seed_fn_template.seed_for_row``, filled in for the op, so the draw is the
-PRF :func:`keyed_seed` computes: the first 8 bytes of SHA-256 over
+reads that node's whole output. The generated function is the program
+``runtime/scripts/seed_task.py`` rendered with the op's own values, over the
+shared helpers in ``seed_helpers.py``, so the draw is the PRF
+:func:`keyed_seed` computes: the first 8 bytes of SHA-256 over
 ``[job seed, op id, round, key]`` as canonical JSON, reduced mod 2^31.
 
 The YAML lowering queues the generated entry where it lowers the reader; a
@@ -12,11 +13,6 @@ native graph, which is validated entry by entry and never lowered, is
 rewritten here first so its key form reaches the same typed reader.
 """
 
-import ast
-import hashlib
-import inspect
-import json
-from functools import cache
 from typing import Any
 
 from pydantic import (
@@ -37,8 +33,9 @@ from lumilake_server.data_specs import (
     SeedForm,
 )
 from lumilake_server.ops.entries import LambdaOpEntry, OpType
-from lumilake_server.parser import seed_fn_template as seed_module
 from lumilake_server.parser.common import make_id
+from lumilake_server.runtime.scripts.render import program, render
+from lumilake_server.runtime.scripts.seed_helpers import seed_prf
 
 SEED_PREFIX = "seed"
 """The id prefix of a key form's generated row function; no op type has it."""
@@ -52,18 +49,54 @@ CHAT_OP = "LLMChatOp"
 SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
 """The op kinds a key form fits, and the field each carries it in."""
 
+NO_KEY: str = "{named} has no row key in the value with path {columns}: %s"
+"""The runtime refusal for a row whose key path finds nothing, with its row."""
+NULL_KEY: str = "{named} has a null row key in {columns}: %s"
+"""The runtime refusal for a row whose key is null, with its row."""
+REPEATED_KEY: str = (
+    "{named} derives one seed per key, but rows %r and %r of this task"
+    " share a key; declare pairing: shared if the same key should draw the same seed"
+)
+"""The runtime refusal for a repeated key inside one task."""
+
+
+def escaped(message: str) -> str:
+    """One message with its literal ``%`` escaped for the task's ``%`` splice."""
+    return message.replace("%", "%%")
+
+
+def seed_source(
+    job_seed: int,
+    template_id: str,
+    round_number: int | None,
+    parts: list[str],
+    op_kind: str,
+    shared: bool,
+) -> str:
+    """The source of a keyed-seed row function, which returns one row's seed."""
+    named = escaped(f"{op_kind} '{template_id}'")
+    columns = escaped(paths.DotPath(*parts).as_dotted() or "<the value itself>")
+    return render(
+        program("seed_task"),
+        {
+            "__PARTS__": parts,
+            "__MISSING__": NO_KEY.format(named=named, columns=columns),
+            "__NULL__": NULL_KEY.format(named=named, columns=columns),
+            "__DUPLICATE__": REPEATED_KEY.format(named=named),
+            "__UNIQUE__": not shared,
+            "__JOB_SEED__": job_seed,
+            "__TEMPLATE_ID__": template_id,
+            "__ROUND__": round_number,
+            "__MODULUS__": SEED_MODULUS,
+        },
+    )
+
 
 def keyed_seed(
     job_seed: int, template_id: str, round_number: int | None, key: Any
 ) -> int:
     """The seed the generated row function draws for one ``(op, round, key)``."""
-    payload = json.dumps(
-        [job_seed, template_id, round_number, key],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big") % SEED_MODULUS
+    return seed_prf(job_seed, template_id, round_number, key, SEED_MODULUS)
 
 
 def key_parts(path: str) -> list[str]:
@@ -89,84 +122,6 @@ def seed_op_id(op_id: str, scope: str) -> str:
     return make_id(scope, SEED_PREFIX, op_id)
 
 
-def seed_source(
-    fn_name: str,
-    job_seed: int,
-    template_id: str,
-    round_number: int | None,
-    parts: list[str],
-    op_kind: str,
-    shared: bool,
-) -> str:
-    """The source of a keyed-seed row function, which returns one row's seed."""
-    named = f"{op_kind} '{template_id}'"
-    columns = paths.DotPath(*parts).as_dotted() or "<the value itself>"
-    source = _template_source()
-    source = source.replace("def seed_for_row(", f"def {fn_name}(", 1)
-    for placeholder, value in (
-        ("__KEY_PARTS__", repr(parts)),
-        (
-            "__MISSING__",
-            repr(
-                _seed_message(
-                    f"{named} has no row key in the value with path {columns}:"
-                )
-            ),
-        ),
-        ("__NULL__", repr(_seed_message(f"{named} has a null row key in {columns}:"))),
-        ("__DUPLICATE__", repr(_duplicate_message(named))),
-        ("__UNIQUE__", repr(not shared)),
-        ("__JOB_SEED__", repr(job_seed)),
-        ("__TEMPLATE_ID__", repr(template_id)),
-        ("__ROUND_NUMBER__", repr(round_number)),
-        ("__MODULUS__", repr(SEED_MODULUS)),
-    ):
-        source = source.replace(placeholder, value, 1)
-    return source
-
-
-@cache
-def _template_source() -> str:
-    """The task source: the module's imports, its state, and the row function.
-
-    The slice holds the module's text from its first import to the end of
-    ``seed_for_row``; the annotations lint requires stay out, since the
-    generated step's namespace has no dict for them.
-    """
-    source = inspect.getsource(seed_module)
-    tree = ast.parse(source)
-    start = next(
-        node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
-    )
-    function = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "seed_for_row"
-    )
-    lines = source.splitlines(keepends=True)
-    return "".join(lines[start.lineno - 1 : function.end_lineno]).replace(
-        "_SEEN: dict[str, int] = {}", "_SEEN = {}"
-    )
-
-
-def _seed_message(message: str) -> str:
-    """One runtime message with its value placeholder appended.
-
-    The rendered source interpolates it with ``%``, so a literal ``%`` in the
-    message is escaped for that interpolation.
-    """
-    return message.replace("%", "%%") + " %s"
-
-
-def _duplicate_message(named: str) -> str:
-    """The refusal for a repeated key inside one task, naming both rows."""
-    return (
-        named.replace("%", "%%")
-        + " derives one seed per key, but rows %r and %r of this task share a key;"
-        " declare pairing: shared if the same key should draw the same seed"
-    )
-
-
 def seed_entry(
     op_id: str,
     op_kind: str,
@@ -175,17 +130,21 @@ def seed_entry(
     job_seed: int,
     round_number: int | None,
     scope: str,
+    template_id: str | None = None,
 ) -> LambdaOpEntry:
-    """The row-mode ``LambdaOp`` entry that returns each row's seed from its key."""
+    """The row-mode ``LambdaOp`` entry that returns each row's seed from its key.
+
+    ``template_id`` is the id the generated function hashes when it differs
+    from the reader's own, as an unrolled repeat copy's does.
+    """
     return LambdaOpEntry(
         id=seed_op_id(op_id, scope),
         op=OpType.LAMBDA,
         inputs=[key_node],
         fn_name=SEED_FN_NAME,
         code=seed_source(
-            SEED_FN_NAME,
             job_seed,
-            op_id,
+            op_id if template_id is None else template_id,
             round_number,
             key_parts(spec.key.path),
             op_kind,

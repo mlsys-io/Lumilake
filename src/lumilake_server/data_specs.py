@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping
 from enum import Enum, StrEnum
-from typing import Annotated, Any, ClassVar, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -33,6 +33,9 @@ from lumilake_server.runtime.lambda_task_helpers import (
 from lumilake_server.utils.utils import parse_memory_to_bytes
 
 PARSE_FLAGS = "ism"
+
+SEED_ROLE: str = "seed"
+"""A plan entry's role when a seeded step reads its per-row seed from it."""
 
 PYTHON_TASK_TYPE = "python"
 RETRIEVAL_TASK_TYPE = "data_retrieval"
@@ -65,12 +68,6 @@ class PythonMode(StrEnum):
     REDUCE = "reduce"
     JOIN = "join"
     PARSE = "parse"
-
-
-class PlanRole(StrEnum):
-    """A plan entry's extra meaning beside the data it carries."""
-
-    SEED = "seed"
 
 
 class DataType(StrEnum):
@@ -435,7 +432,7 @@ class ColumnPlanEntry(DataSpecModel):
     kind: PlanKind
     node: str | None = None
     path: str | None = None
-    role: PlanRole | None = None
+    role: Literal["seed"] | None = None
     """Set only on the entry a seeded step reads its per-row seed from."""
     flatten: bool | None = None
     """Set only when the entry's grouped column is expanded; never ``False``."""
