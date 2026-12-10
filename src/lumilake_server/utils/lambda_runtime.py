@@ -282,12 +282,11 @@ def _check_params(args: ast.arguments, params: int) -> None:
     count = _param_count(args)
     if count == params:
         return
-    noun = "parameter" if params == 1 else "parameters"
     signature = "fn(args: tuple[str, ...])"
     if params == 2:
         signature = "fn(args: tuple[str, ...], seed: int)"
     raise ValueError(
-        f"Function must accept exactly {params} {noun}, but has {count}. Expected"
+        f"Function must accept exactly {params} parameter(s), but has {count}. Expected"
         f" signature: {signature} -> str"
     )
 

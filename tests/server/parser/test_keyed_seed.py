@@ -252,7 +252,7 @@ def test_a_row_lambda_takes_a_seeded_key_form() -> None:
     with pytest.raises(ValueError, match="seed: key: Field required"):
         parse_yaml_payload({"ops": [cases, {**draw, "seed": {"node": "Cases"}}]})
     for code in ("def draw(row):\n    return row[0]\n", "lambda row: row[0]"):
-        with pytest.raises(ValueError, match="exactly 2 parameters"):
+        with pytest.raises(ValueError, match=r"exactly 2 parameter\(s\)"):
             _graph({"ops": [cases, {**draw, "code": code}]})
     node = _runtime_graph(payload).nodes[draw_id]
     assert [
