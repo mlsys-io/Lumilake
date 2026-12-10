@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping
 from enum import Enum, StrEnum
-from typing import Annotated, Any, ClassVar, Literal, Self
+from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -34,7 +34,8 @@ from lumilake_server.utils.utils import parse_memory_to_bytes
 
 PARSE_FLAGS = "ism"
 
-SEED_ROLE: str = "seed"
+SeedRole = Literal["seed"]
+SEED_ROLE: Final[SeedRole] = "seed"
 """A plan entry's role when a seeded step reads its per-row seed from it."""
 
 PYTHON_TASK_TYPE = "python"
@@ -432,7 +433,7 @@ class ColumnPlanEntry(DataSpecModel):
     kind: PlanKind
     node: str | None = None
     path: str | None = None
-    role: Literal["seed"] | None = None
+    role: SeedRole | None = None
     """Set only on the entry a seeded step reads its per-row seed from."""
     flatten: bool | None = None
     """Set only when the entry's grouped column is expanded; never ``False``."""

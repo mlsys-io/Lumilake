@@ -217,7 +217,8 @@ async def test_a_workflow_seed_that_is_not_an_integer_returns_422(
             headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
         )
     assert resp.status_code == 422
-    assert "seed: Input should be a valid integer" in resp.json()["detail"]
+    # The seed is a document field, so its refusal names the field alone.
+    assert resp.json()["detail"] == "seed: Input should be a valid integer"
 
 
 @pytest.mark.anyio

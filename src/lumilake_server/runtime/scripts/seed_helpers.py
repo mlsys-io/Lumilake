@@ -1,4 +1,4 @@
-"""The helpers the generated seed and sample programs share.
+"""The helpers the generated seed program uses.
 
 Each program is read back as text and rendered into a task, and this module is
 spliced into it in place of the ``.seed_helpers`` import, so the emitted task is
@@ -26,13 +26,6 @@ def seed_drill(cell: Any, parts: list[str], missing: str) -> Any:
         else:
             raise ValueError(missing % (cell,))
     return value
-
-
-def seed_cell(cell: Any, parts: list[str], missing: str) -> Any:
-    """A column value, drilled only when the column declares parts."""
-    if not parts:
-        return cell
-    return seed_drill(cell, parts, missing)
 
 
 def seed_unique(seen: dict[str, int], value: Any, duplicate: str) -> None:

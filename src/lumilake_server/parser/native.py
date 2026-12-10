@@ -206,19 +206,18 @@ NativeOpKindField = Annotated[
 
 
 class NativeGraphDocument(BaseModel):
-    """A native graph submission: its ops by id, its inputs and its job seed.
+    """A native graph submission: its ops by id, and its inputs.
 
     A wrapped submission carries its graph under ``graph``; the envelope's own
-    keys beside it (a seed, a note) belong to the entry, not the graph, so the
-    seed is read here and the other keys are not. A bare payload has no
-    envelope: every top-level key is an op, except the reserved ``seed``.
+    keys beside it (a seed, a note) belong to the entry, not the graph, so they
+    are not read here. A bare payload has no envelope: every top-level key is
+    an op, so a key that is not one is refused.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     graph: dict[StrictStr, NativeOpKindField]
     inputs: dict[StrictStr, list[StrictStr]] = Field(default_factory=dict)
-    seed: StrictInt = 0
 
 
 def native_payload(entry: OpEntry) -> dict[str, Any]:
@@ -247,7 +246,7 @@ class NativeWorkflowPayload(BaseModel):
 
 
 def read_native_payload(payload: dict[str, Any], where: str) -> NativeWorkflowPayload:
-    """One native submission's graph, inputs and job seed, validated once."""
+    """One native submission's graph and job seed, validated once."""
     if "graph" in payload:
         document = payload
     else:
@@ -278,12 +277,10 @@ def read_native_graph(
         "graph": payload.graph,
         "inputs": {} if inputs is None else inputs,
     }
-    graph = payload.graph
-    if isinstance(graph, dict):
-        try:
-            document["graph"] = rewrite_native_keys(graph, job_seed=payload.seed)
-        except (ValueError, ValidationError) as exc:
-            raise ValueError(f"{where}: {_rewrite_error(exc, names)}") from None
+    try:
+        document["graph"] = rewrite_native_keys(payload.graph, job_seed=payload.seed)
+    except (ValueError, ValidationError) as exc:
+        raise ValueError(f"{where}: {_rewrite_error(exc, names)}") from None
     try:
         parsed = NativeGraphDocument.model_validate(
             document, context={CHECK_ROW_ORDER: True}
