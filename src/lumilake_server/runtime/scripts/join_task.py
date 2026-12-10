@@ -26,6 +26,11 @@ _REQUIRE_MATCH = _JOIN["require_match"]
 _CARDINALITY = JoinCardinality(_JOIN["cardinality"])
 _ON_MISSING = OnMissing(_JOIN["on_missing"])
 
+# Private record keys inside the step, never in the output: a marked row's slot
+# and a full join's appended row.
+_SLOT = "#marker:{}"
+_APPENDED = "#full:{}"
+
 
 def _named(entry: dict[str, Any]) -> str:
     """A plan entry's name, for an error message."""
@@ -338,7 +343,7 @@ def _row_keys(
     for position, row in enumerate(rows):
         carried = carried_marker((row,))
         if carried is not None:
-            slot = _slot(position)
+            slot = _SLOT.format(position)
             marked[slot] = carried
             keyed.append((slot, _key_of(row, where), row))
             continue
@@ -391,7 +396,7 @@ def _broadcast(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 continue
             # A key only this input carries is emitted as this input's own rows, under
             # its own record so every later input reaches it too.
-            appended_record = _appended(key)
+            appended_record = _APPENDED.format(key)
             keyed.append((appended_record, key, more[key][0]))
             if key in more_marked:
                 # A stray key the input marks is emitted as that marker.
@@ -512,13 +517,3 @@ def _attach_broadcast(
             if record in dropped or position in covered or record in marked:
                 continue
             marked[record] = _failed(f"key {key} is missing from {where!r}")
-
-
-def _slot(position: int) -> str:
-    """A marked row's private key inside the step, never in the output."""
-    return f"#marker:{position}"
-
-
-def _appended(key: str) -> str:
-    """A full join's appended row key inside the step, never in the output."""
-    return f"#full:{key}"

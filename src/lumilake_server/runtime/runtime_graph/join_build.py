@@ -33,9 +33,9 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
         if op.spec.mode not in (PythonMode.ROW, PythonMode.ALIGNED):
             # A whole-result mode may filter, reorder or expand rows.
             return []
-        return _drop_broadcasts(_non_literal(op), ctx)
+        return _drop_broadcasts(_row_inputs(op), ctx)
     if isinstance(op, FormatOp):
-        return _drop_broadcasts(_non_literal(op), ctx)
+        return _drop_broadcasts(_row_inputs(op), ctx)
     if isinstance(op, (LLMCompletionOp, EmbeddingOp)):
         return _drop_broadcasts([op.inputs[0]], ctx)
     if isinstance(op, RowwiseChatOp):
@@ -54,7 +54,7 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
                     " source is the single node all its columns read"
                 )
             if not nodes:
-                return _drop_broadcasts(_non_literal(op), ctx)
+                return _drop_broadcasts(_row_inputs(op), ctx)
             (node,) = nodes
             upstream = graph.get(node)
             if upstream is None:
@@ -64,10 +64,13 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
     raise ValueError(f"{consumer} is not an op that emits one row per input row")
 
 
-def _non_literal(op: Op) -> list[Op]:
-    """The op's inputs that compile to a runtime node, or every input.
+def _row_inputs(op: Op) -> list[Op]:
+    """The inputs of a 1:1 op that can be its row source.
 
-    A row Lambda over only literal columns is still 1:1 over its own rows.
+    When any input compiles to a runtime node, only those inputs: a literal input
+    (``InputOp`` or ``DataOp``) beside them is a value the op reads, not the rows
+    it maps. When every input is a literal, all of them, since the op is then 1:1
+    over those literal rows.
     """
     inputs = [inp for inp in op.inputs if not isinstance(inp, (InputOp, DataOp))]
     return inputs or op.inputs

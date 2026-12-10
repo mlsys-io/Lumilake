@@ -1,7 +1,7 @@
 """Generated python-task source is what the worker runs: every program compiles.
 
 Each program lives in ``runtime/scripts`` as a real module and is rendered by
-``render``; this renders all twelve from one fixed input, so a program or the
+``render``; this renders all of them from one fixed input, so a program or the
 renderer that stops producing valid source fails here.
 """
 
