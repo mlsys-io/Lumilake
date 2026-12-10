@@ -1,12 +1,13 @@
-"""Deriving a per-row seed from a row key through a generated row LambdaOp.
+"""Deriving a per-row seed from a row key through generated python steps.
 
 A key form on a Lambda's ``seed`` or a chat's ``rowwise_seed`` becomes a
 generated row-mode ``LambdaOp`` that returns each row's seed, and the reader
-reads that node's whole output. The generated function is the program
-``runtime/scripts/seed_task.py`` rendered with the op's own values, over the
-shared helpers in ``seed_helpers.py``, so the draw is the PRF
-:func:`keyed_seed` computes: the first 8 bytes of SHA-256 over
-``[job seed, op id, round, key]`` as canonical JSON, reduced mod 2^31.
+reads that node's whole output.
+
+The generated function is the program ``runtime/scripts/seed_task.py`` rendered
+with the op's own values, over the shared helpers in ``seed_helpers.py``, so
+the draw is the PRF :func:`keyed_seed` computes: the first 8 bytes of SHA-256
+over ``[job seed, op id, round, key]`` as canonical JSON, reduced mod 2^31.
 
 The YAML lowering queues the generated entry where it lowers the reader; a
 native graph, which is validated entry by entry and never lowered, is
