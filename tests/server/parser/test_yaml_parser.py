@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from lumilake_server.common import ApiConfig
-from lumilake_server.data_specs import GpuRequest
+from lumilake_server.data_specs import GpuRequest, PythonMode, ReduceOnFail
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     InputOp,
@@ -19,6 +19,7 @@ from lumilake_server.ops.entries import (
     ClassificationOpEntry,
     DataOpEntry,
     FormatOpEntry,
+    LambdaOpEntry,
     MessageOpEntry,
     RetrievalOpEntry,
 )
@@ -1046,6 +1047,71 @@ def test_lambda_entry_refuses_a_key_it_does_not_name() -> None:
         """)
     with pytest.raises(ValueError, match="row: Extra inputs are not permitted"):
         parse_yaml_payload(payload)
+
+
+def test_a_lambda_entry_keeps_its_loop_cap() -> None:
+    """A YAML Lambda's ``max_iter`` reaches the entry and the compiled op."""
+    payload = textwrap.dedent("""
+        name: lambda_loop
+        inputs:
+          stock: ["NVDA"]
+        ops:
+          - id: step
+            op: LambdaOp
+            inputs: [stock]
+            fn_name: step
+            code: |
+              def step(items):
+                  return items
+            mode: expand
+            max_iter: 3
+        outputs:
+          - { name: out, ref: step }
+        """)
+    spec = parse_yaml_payload(payload)["lambda_loop"]
+    (entry,) = [op for op in spec.ops.values() if isinstance(op, LambdaOpEntry)]
+    assert entry.max_iter == 3
+    (op,) = Graph.from_entries(spec).iter_ops(LambdaOp)
+    assert op.max_iter == 3
+
+
+def test_a_lambda_entry_carries_every_document_field() -> None:
+    """Each field a LambdaOp document sets reaches its entry unchanged."""
+    payload = textwrap.dedent("""
+        name: lambda_fields
+        inputs:
+          stock: ["NVDA"]
+        ops:
+          - id: step
+            op: LambdaOp
+            inputs: [stock]
+            fn_name: step
+            code: |
+              def step(rows):
+                  return rows
+            mode: reduce
+            by: unit
+            timeout_s: 30
+            memory_mb: 512
+            expected_runtime_s: 10
+            cache: true
+            on_fail: drop_failed
+            max_iter: 4
+        outputs:
+          - { name: out, ref: step }
+        """)
+    spec = parse_yaml_payload(payload)["lambda_fields"]
+    (entry,) = [op for op in spec.ops.values() if isinstance(op, LambdaOpEntry)]
+    assert entry.fn_name == "step"
+    assert entry.mode is PythonMode.REDUCE
+    assert entry.by == "unit"
+    assert entry.timeout_s == 30
+    assert entry.memory_mb == 512
+    assert entry.expected_runtime_s == 10
+    assert entry.cache is True
+    assert entry.on_fail is ReduceOnFail.DROP_FAILED
+    assert entry.max_iter == 4
+    assert entry.clears_markers is False
 
 
 def test_column_without_data_or_node_names_the_field() -> None:

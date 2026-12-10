@@ -201,7 +201,6 @@ def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     # the lowering uses, so the graph key is not the generated id.
     seed_id = next(key for key in out if key not in native)
     assert out[seed_id]["mode"] == "row"
-    assert out[seed_id]["_seed_step"] is True
     assert list(out).index(seed_id) < list(out).index(chat_id)
     assert out[chat_id]["rowwise_seed"] == {"node": seed_id, "path": "items.output"}
     # The rewritten graph passes the typed reader and builds.
@@ -328,8 +327,8 @@ def test_a_plain_seed_producer_is_listed_among_the_chat_inputs() -> None:
     assert seeds_id in chat_entry.inputs
 
 
-def test_a_malformed_seed_names_only_its_own_branch() -> None:
-    """A seed reports the form it named, without the other union branch."""
+def test_a_malformed_seed_names_its_stray_field() -> None:
+    """A seed reports the form it named, at the field the user wrote."""
     cases = {"id": "Cases", "op": "DataOp", "inputs": [], "data": _COLUMN}
     chat = copy.deepcopy(_ANSWER)
     chat["rowwise_seed"] = {
@@ -338,7 +337,8 @@ def test_a_malformed_seed_names_only_its_own_branch() -> None:
     }
     with pytest.raises(ValueError) as chat_exc:
         parse_yaml_payload({"ops": [cases, chat]})
-    assert "rowwise_seed.key.node" in str(chat_exc.value)
+    # The stray `node` sits beside `key`, not under it.
+    assert "rowwise_seed.node: Extra inputs are not permitted" in str(chat_exc.value)
     assert "NodeRead" not in str(chat_exc.value)
     draw = {
         "id": "Draw",
@@ -350,5 +350,5 @@ def test_a_malformed_seed_names_only_its_own_branch() -> None:
     }
     with pytest.raises(ValueError) as lambda_exc:
         parse_yaml_payload({"ops": [cases, draw]})
-    assert "seed.key.node" in str(lambda_exc.value)
+    assert "seed.node: Extra inputs are not permitted" in str(lambda_exc.value)
     assert "NodeRead" not in str(lambda_exc.value)

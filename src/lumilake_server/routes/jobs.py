@@ -110,7 +110,7 @@ from lumilake_server.hooks.security import (
 )
 from lumilake_server.ops.entries import ChatOpEntry, OpEntry
 from lumilake_server.ops.spec_validation import validate_fields
-from lumilake_server.ops.util_ops import CLEARS_KEY, SEED_STEP_KEY
+from lumilake_server.ops.util_ops import CLEARS_KEY
 from lumilake_server.parser.common import ParsedGraph, WorkflowSeed
 from lumilake_server.parser.entry import (
     WorkflowFormatError,
@@ -480,15 +480,6 @@ def _dispatch_workflow_to_graph_specs(
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
-        if SEED_STEP_KEY in op:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=(
-                    f"native op '{op_id}' of the graph at index {idx} declares"
-                    f" '{SEED_STEP_KEY}', which a key form's lowering sets and is not"
-                    " a workflow field"
-                ),
-            )
         if CLEARS_KEY in op:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

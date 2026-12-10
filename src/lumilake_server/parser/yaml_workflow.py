@@ -11,6 +11,7 @@ from pydantic import (
     field_validator,
 )
 
+from lumilake_server.data_specs import SEED_FORM_TAGS
 from lumilake_server.ops.entries import OpEntry, OpType
 from lumilake_server.ops.spec_validation import entry_where
 from lumilake_server.utils.retrieval_spec import CHECK_ROW_ORDER
@@ -278,9 +279,10 @@ _BRANCH_FIELDS: frozenset[str] = (
     frozenset(entry_type.__name__ for entry_type in _OP_TYPES)
     | frozenset(_op_tag(entry_type) for entry_type in _OP_TYPES)
     | frozenset({"RouterOp", "RepeatOp", "NodeColumn", "LiteralColumn"})
+    | SEED_FORM_TAGS
 )
-"""Union branch names pydantic puts in an error's location; a refusal names the
-field the user wrote, not its model."""
+"""Union branch names and tags pydantic puts in an error's location; a refusal
+names the field the user wrote, not its model."""
 
 
 def _field_path(loc: list[str]) -> str:

@@ -192,7 +192,6 @@ def seed_entry(
             spec.pairing is Pairing.SHARED,
         ),
         mode=PythonMode.ROW,
-        seed_step=True,
     )
 
 

@@ -299,27 +299,18 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
                 f"LambdaOp '{entry.id}' seed: key: Field required; a Lambda's seed"
                 " derives each row's seed from its key"
             )
-        # Built from the document's typed fields; its `fields_set` already held
-        # the validated policies, so re-running the validators would re-refuse them.
-        return LambdaOpEntry.model_construct(
-            id=internal,
-            op=OpType.LAMBDA,
-            inputs=[*input_ids, seed_read.node] if seed_read else input_ids,
-            fn_name=entry.fn_name,
-            code=entry.code,
-            mode=entry.mode,
-            by=entry.by,
-            timeout_s=entry.timeout_s,
-            memory_mb=entry.memory_mb,
-            image=entry.image,
-            gpu=entry.gpu,
-            expected_runtime_s=entry.expected_runtime_s,
-            cache=entry.cache,
-            on_fail=entry.on_fail,
-            on_empty=entry.on_empty,
-            seed=seed_read,
-            sample_value=entry.sample_value,
-            clears_markers=entry.clears_markers,
+        # The document's own fields, set or not, become the entry's: only the
+        # fields the user wrote are re-validated, so a policy the document
+        # already accepted is not refused again for its mode.
+        return LambdaOpEntry.model_validate(
+            {
+                **entry.model_dump(exclude_unset=True, exclude={"uses", "seed"}),
+                "id": internal,
+                "op": OpType.LAMBDA,
+                "inputs": [*input_ids, seed_read.node] if seed_read else input_ids,
+                "seed": seed_read,
+                "clears_markers": entry.clears_markers,
+            }
         )
     if isinstance(entry, LambdaOpEntry):
         return entry.model_copy(update={"id": internal, "inputs": input_ids})

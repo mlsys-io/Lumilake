@@ -60,8 +60,6 @@ SEED_MODES = frozenset({PythonMode.ROW, PythonMode.EXPAND})
 UNSEEDED_MODES = frozenset(PythonMode) - SEED_MODES
 CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaSpec.clears_markers``."""
-SEED_STEP_KEY = "_seed_step"
-"""The private serialized key marking the row function a key form generates."""
 
 
 class LambdaEntry(BaseModel):
@@ -174,12 +172,6 @@ class LambdaSpec(LambdaEntry):
         default=False,
         validation_alias=AliasChoices("_clears_markers", "clears_markers"),
         serialization_alias="_clears_markers",
-        exclude_if=lambda flag: not flag,
-    )
-    seed_step: StrictBool = Field(
-        default=False,
-        validation_alias=AliasChoices("_seed_step", "seed_step"),
-        serialization_alias="_seed_step",
         exclude_if=lambda flag: not flag,
     )
     seed: SeedForm | None = None

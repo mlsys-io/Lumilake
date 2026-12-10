@@ -212,15 +212,25 @@ class KeySeed(BaseModel):
     pairing: Pairing = Pairing.UNIQUE
 
 
+KEY_FORM_TAG = "key form"
+COLUMN_READ_TAG = "column read"
+SEED_FORM_TAGS = frozenset({KEY_FORM_TAG, COLUMN_READ_TAG})
+"""The union tags a seed form names, which an error path drops again.
+
+They are prose, not field names, so a tag cannot be mistaken for a field the
+user wrote; the error formatters drop them all the same.
+"""
+
+
 def _seed_kind(value: Any) -> str:
     """The form a seed value names: its key form when it carries ``key``."""
     if isinstance(value, dict):
-        return "key" if "key" in value else "read"
-    return "key" if isinstance(value, KeySeed) else "read"
+        return KEY_FORM_TAG if "key" in value else COLUMN_READ_TAG
+    return KEY_FORM_TAG if isinstance(value, KeySeed) else COLUMN_READ_TAG
 
 
 SeedForm = Annotated[
-    Annotated[KeySeed, Tag("key")] | Annotated[NodeRead, Tag("read")],
+    Annotated[KeySeed, Tag(KEY_FORM_TAG)] | Annotated[NodeRead, Tag(COLUMN_READ_TAG)],
     Discriminator(_seed_kind),
 ]
 """A seed in either form, told apart on the ``key`` field it carries.
