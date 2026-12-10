@@ -25,13 +25,7 @@ from pydantic import (
 )
 
 from lumilake_server import paths
-from lumilake_server.data_specs import (
-    KeySeed,
-    NodeRead,
-    Pairing,
-    PythonMode,
-    SeedForm,
-)
+from lumilake_server.data_specs import KeySeed, NodeRead, Pairing, PythonMode, SeedForm
 from lumilake_server.ops.entries import LambdaOpEntry, OpType
 from lumilake_server.parser.common import make_id
 from lumilake_server.runtime.scripts.render import program, render
@@ -48,6 +42,32 @@ LAMBDA_OP = "LambdaOp"
 CHAT_OP = "LLMChatOp"
 SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
 """The op kinds a key form fits, and the field each carries it in."""
+
+
+def keyed_seed(
+    job_seed: int, template_id: str, round_number: int | None, key: Any
+) -> int:
+    """The seed the generated row function draws for one ``(op, round, key)``."""
+    return seed_prf(job_seed, template_id, round_number, key, SEED_MODULUS)
+
+
+def key_parts(path: str) -> list[str]:
+    """The field names a key path drills below ``items``."""
+    if not path:
+        return []
+    dotted = paths.DotPath(path)
+    if not dotted.is_relative_to(paths.ITEMS):
+        raise ValueError(f"key path must start with 'items.', got '{path}'")
+    parts = [str(part) for part in dotted.relative_to(paths.ITEMS).parts]
+    if parts[:1] == [paths.WHOLE_OUTPUT.name]:
+        parts = parts[1:]
+    return parts
+
+
+def seed_op_id(op_id: str, scope: str) -> str:
+    """The id of the row function generated for one op, held by no user op."""
+    return make_id(scope, SEED_PREFIX, op_id)
+
 
 NO_KEY: str = "{named} has no row key in the value with path {columns}: %s"
 """The runtime refusal for a row whose key path finds nothing, with its row."""
@@ -90,36 +110,6 @@ def seed_source(
             "__MODULUS__": SEED_MODULUS,
         },
     )
-
-
-def keyed_seed(
-    job_seed: int, template_id: str, round_number: int | None, key: Any
-) -> int:
-    """The seed the generated row function draws for one ``(op, round, key)``."""
-    return seed_prf(job_seed, template_id, round_number, key, SEED_MODULUS)
-
-
-def key_parts(path: str) -> list[str]:
-    """The field names a key path drills below ``items``."""
-    if not path:
-        return []
-    dotted = paths.DotPath(path)
-    if not dotted.is_relative_to(paths.ITEMS):
-        raise ValueError(f"key path must start with 'items.', got '{path}'")
-    parts = [str(part) for part in dotted.relative_to(paths.ITEMS).parts]
-    if parts[:1] == [paths.WHOLE_OUTPUT.name]:
-        parts = parts[1:]
-    return parts
-
-
-def seed_op_id(op_id: str, scope: str) -> str:
-    """The id of the row function generated for one op, held by no user op.
-
-    It goes through :func:`make_id` like every other op id, so an op id that
-    already names a user op cannot collide with it, and a graph key that is not
-    an internal id (a native graph's user id) still yields a distinct entry.
-    """
-    return make_id(scope, SEED_PREFIX, op_id)
 
 
 def seed_entry(
@@ -188,6 +178,7 @@ class _NativeSeedOp(BaseModel):
     op: StrictStr = Field(validation_alias=AliasChoices("op", "_op"))
     inputs: list[StrictStr] = Field(default_factory=list, alias="_inputs")
     rowwise_template: Any = None
+    rowwise_columns: Any = None
     config: Any = {}
     seed: SeedForm | None = None
     rowwise_seed: SeedForm | None = None
@@ -243,16 +234,18 @@ def rewrite_native_keys(
         generated = _native_payload(
             seed_entry(op_id, native.op, spec, key_node, job_seed, None, NATIVE_SCOPE)
         )
-        if generated["_id"] in graph:
+        generated_id = generated["_id"]
+        bound = {
+            **op,
+            field: seed_read(generated_id).model_dump(exclude_none=True),
+            "_inputs": [*native.inputs, generated_id],
+        }
+        if generated_id in graph:
             raise ValueError(
                 f"{native.op} '{op_id}' keyed seed generates the id"
-                f" '{generated['_id']}', which the graph already holds; rename that op"
+                f" '{generated_id}', which the graph already holds; rename that op"
                 " so the generated row function has its own id"
             )
-        rewritten[generated["_id"]] = generated
-        rewritten[op_id] = {
-            **op,
-            field: seed_read(generated["_id"]).model_dump(exclude_none=True),
-            "_inputs": [*native.inputs, generated["_id"]],
-        }
+        rewritten[generated_id] = generated
+        rewritten[op_id] = bound
     return rewritten
