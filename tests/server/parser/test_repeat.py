@@ -155,21 +155,25 @@ def test_a_body_seed_draws_apart_per_iteration() -> None:
     assert all(seed is not None and seed < SEED_MODULUS for seed in literal)
 
 
-def _body_keyed_draws() -> list[str]:
+def _body_keyed_draws(fn: str = SEED_FN_NAME) -> list[str]:
+    keyed = (
+        _KEYED if fn == SEED_FN_NAME else _KEYED.replace("model: m}", "model: m, n: 2}")
+    )
     seeded = parse_yaml_payload(
-        f"{_HEADER}ops:\n{_repeat('2', 'Start', 'Ask', _KEYED)}"
+        f"{_HEADER}ops:\n{_repeat('2', 'Start', 'Ask', keyed)}"
     )["repeat"]
     return [
         op.spec.code
         for op in Graph.from_entries(seeded).iter_ops(LambdaOp)
-        if op.spec.fn_name == SEED_FN_NAME
+        if op.spec.fn_name == fn
     ]
 
 
 def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
+    draws = _body_keyed_draws()
     drawn = [
         lambda_runtime.materialize(code, SEED_FN_NAME)((json.dumps({"value": "k"}),))
-        for code in _body_keyed_draws()
+        for code in draws
     ]
     assert drawn == [
         documented_seed(["k"], seed=0, op_id="Ask", round_number=iteration)[0]
