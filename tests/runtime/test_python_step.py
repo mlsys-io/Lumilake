@@ -460,9 +460,10 @@ def _run_wrapper(
     fn_name: str | None = None,
     mode: PythonMode = PythonMode.ROW,
     by: str | None = None,
+    seeded: bool = False,
 ):
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
-    declared = fn_name or lambda_runtime.validate_source(code)
+    declared = fn_name or lambda_runtime.validate_source(code, seeded=seeded)
     namespace: dict[str, Any] = {}
     runtime_mount = str(task_runtime_path)
     exec(
@@ -550,6 +551,53 @@ def test_wrapper_applies_fn_per_row_and_broadcasts(
         [{"kind": "literal", "file": str(mounted)}],
         {},
     ) == {"items": [{"output": "mounted", "value": "mounted"}]}
+
+
+def test_wrapper_passes_the_derived_seed_second(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    """A seeded wrapper calls the function with each row's seed second."""
+    llm_dir = _stage(tmp_path, "llm", {"items": [{"output": "a"}, {"output": "b"}]})
+    seed = {"kind": "literal", "values": ["11", "22"], "role": "seed"}
+    out = _run_wrapper(
+        task_runtime_path,
+        "def seeded(inputs, seed):\n    return '%s-%d' % (inputs[0], seed)\n",
+        [{"kind": "stage", "node": "llm"}, seed],
+        {"llm": llm_dir},
+        seeded=True,
+    )
+    assert [item["output"] for item in out["items"]] == ["a-11", "b-22"]
+
+
+def test_wrapper_refuses_one_seed_for_several_rows(
+    task_runtime_path: Path,
+) -> None:
+    """A seed column that does not hold one value per row fails."""
+    plan: list[dict[str, Any]] = [{"kind": "literal", "values": ["a", "b"]}]
+    plan.append({"kind": "literal", "values": ["7"], "role": "seed"})
+    code = "def draw(i, seed):\n    return '%d' % seed\n"
+    with pytest.raises(
+        ValueError, match="op-1: seed column has 1 rows; expected one per row"
+    ):
+        _run_wrapper(task_runtime_path, code, plan, {}, seeded=True)
+
+
+@pytest.mark.parametrize("mode", [PythonMode.ROW, PythonMode.EXPAND])
+def test_wrapper_passes_a_marked_row_through_unseeded(
+    task_runtime_path: Path, mode: PythonMode
+) -> None:
+    """A marked row keeps its slot unseeded instead of failing the task."""
+    marker = {"_fail": {"op": "Parse"}}
+    code = "def draw(i, seed):\n    return '%s: %d' % (i, seed)\n"
+    if mode is PythonMode.EXPAND:
+        code = "def draw(i, seed):\n    return ['%s: %d' % (i, seed)]\n"
+    plan: list[dict[str, Any]] = [
+        {"kind": "literal", "values": ["a", json.dumps(marker)]},
+        {"kind": "literal", "values": ["5", json.dumps(marker)], "role": "seed"},
+    ]
+    out = _run_wrapper(task_runtime_path, code, plan, {}, mode=mode, seeded=True)
+    # A row arrives as its tuple of decoded cells; the drawing is one element.
+    assert [item["output"] for item in out["items"]] == ["('a',): 5", marker]
 
 
 def test_wrapper_reads_python_and_api_upstreams(

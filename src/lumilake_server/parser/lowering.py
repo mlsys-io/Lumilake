@@ -11,8 +11,10 @@ from collections.abc import Sequence
 
 from lumilake_server.data_specs import (
     ColumnTable,
+    KeySeed,
     NodeColumn,
     NodeRead,
+    PythonMode,
     RetrievalParam,
 )
 from lumilake_server.ops.data_ops import MessagePayload
@@ -38,6 +40,8 @@ from lumilake_server.ops.entries import (
     op_id_prefix,
 )
 from lumilake_server.ops.llm_ops import RowwiseMessages
+from lumilake_server.ops.util_ops import check_seed_mode
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.constructs import (
     ChatDoc,
@@ -65,10 +69,14 @@ class _Lowering:
         scope: str,
         user_id_to_internal: dict[str, str],
         graph_ops: dict[str, OpEntry],
+        job_seed: int,
+        round_number: int | None,
     ) -> None:
         self.scope = scope
         self.user_id_to_internal = user_id_to_internal
         self.graph_ops = graph_ops
+        self.job_seed = job_seed
+        self.round_number = round_number
 
     def internal(self, ref: str) -> str:
         return self.user_id_to_internal[ref]
@@ -85,8 +93,16 @@ def lower_workflow(
     inputs: dict[str, list[str]],
     outputs: Sequence[YamlOutput],
     scope: str,
+    *,
+    job_seed: int = 0,
+    round_number: int | None = None,
 ) -> ParsedGraph:
-    """One document's ops as a graph of entries, routers and repeats rewritten."""
+    """One document's ops as a graph of entries, routers and repeats rewritten.
+
+    ``job_seed`` and ``round_number`` are the workflow's draw and the dynamic
+    round a key-form seed folds into its hash; the round is ``None`` outside
+    one. A lowering reads them to render a key-form seed's row function.
+    """
     unrolled = unroll_repeats(ops, set(inputs))
     expanded = expand_routers(unrolled.ops)
 
@@ -105,7 +121,7 @@ def lower_workflow(
             raise ValueError(f"duplicate id '{entry.id}'")
         user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
 
-    lowering = _Lowering(scope, user_id_to_internal, graph_ops)
+    lowering = _Lowering(scope, user_id_to_internal, graph_ops, job_seed, round_number)
     pending = {entry.id: entry for entry in expanded}
     while pending:
         progress = False
@@ -139,7 +155,7 @@ def lower_workflow(
             path=out.path,
         )
 
-    return ParsedGraph(ops=graph_ops, inputs=inputs)
+    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
 
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
@@ -264,16 +280,38 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             },
         )
     if isinstance(entry, LambdaDoc):
-        written = entry.model_dump(exclude_unset=True, exclude={"uses"})
-        written.update(
+        seed_read: NodeRead | None = None
+        if isinstance(entry.seed, KeySeed):
+            key_node = _seed_key_node(
+                entry.id,
+                entry.seed,
+                entry.inputs,
+                entry.mode,
+                refs,
+                lowering,
+                OpType.LAMBDA,
+            )
+            seed_read = _queue_seed_entry(
+                OpType.LAMBDA.value, entry.id, entry.seed, key_node, lowering
+            )
+        elif isinstance(entry.seed, NodeRead):
+            raise ValueError(
+                f"LambdaOp '{entry.id}' seed: key: Field required; a Lambda's seed"
+                " derives each row's seed from its key"
+            )
+        # The document's own fields, set or not, become the entry's: only the
+        # fields the user wrote are re-validated, so a policy the document
+        # already accepted is not refused again for its mode.
+        return LambdaOpEntry.model_validate(
             {
+                **entry.model_dump(exclude_unset=True, exclude={"uses", "seed"}),
                 "id": internal,
-                "op": "LambdaOp",
-                "inputs": input_ids,
+                "op": OpType.LAMBDA,
+                "inputs": [*input_ids, seed_read.node] if seed_read else input_ids,
+                "seed": seed_read,
                 "clears_markers": entry.clears_markers,
             }
         )
-        return LambdaOpEntry.model_validate(written)
     if isinstance(entry, LambdaOpEntry):
         return entry.model_copy(update={"id": internal, "inputs": input_ids})
     if isinstance(entry, JoinOpEntry):
@@ -299,6 +337,98 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     if isinstance(entry, ParseOpEntry):
         return entry.model_copy(update={"id": internal, "inputs": input_ids})
     raise ValueError(f"unsupported op type {entry.op!r}")
+
+
+def _seed_key_node(
+    entry_id: str,
+    seed: KeySeed,
+    inputs: list[str],
+    mode: PythonMode,
+    refs: Scoped,
+    lowering: _Lowering,
+    op_kind: OpType,
+) -> str:
+    """The internal id a key form's generated row function reads.
+
+    The key column must be a known id and either listed in the op's inputs or a
+    workflow input, which is always built, so its producer is built before the
+    generated function that reads it. Only a mode that calls its function once
+    per row takes a seed.
+    """
+    check_seed_mode(mode, f"{op_kind.value} '{entry_id}'")
+    key_node = seed.key.node
+    if key_node not in refs:
+        raise ValueError(
+            f"{op_kind.value} '{entry_id}' seed references unknown id '{key_node}'"
+        )
+    if key_node not in inputs and not isinstance(
+        lowering.built(refs[key_node]), InputOpEntry
+    ):
+        raise ValueError(
+            f"{op_kind.value} '{entry_id}' seed reads '{key_node}', which is not listed"
+            " in the op's inputs; add it there so the seed's producer is built before"
+            " it"
+        )
+    return refs[key_node]
+
+
+def _queue_seed_entry(
+    op_kind: str, entry_id: str, seed: KeySeed, key_node: str, lowering: _Lowering
+) -> NodeRead:
+    """Queue one key form's generated row function; the column its op reads."""
+    generated = keyed_seed.seed_entry(
+        entry_id,
+        op_kind,
+        seed,
+        key_node,
+        lowering.job_seed,
+        lowering.round_number,
+        lowering.scope,
+    )
+    if generated.id in lowering.graph_ops:
+        raise ValueError(
+            f"{op_kind} '{entry_id}' keyed seed generates the id '{generated.id}',"
+            " which the graph already holds; rename that op so the generated row"
+            " function has its own id"
+        )
+    lowering.queue(generated)
+    return keyed_seed.seed_read(generated.id)
+
+
+def _bind_rowwise_seed(
+    entry: ChatDoc, refs: Scoped, lowering: _Lowering
+) -> NodeRead | None:
+    """A chat's per-row seed: a key form's generated node, or a column read bound."""
+    seed = entry.rowwise_seed
+    if isinstance(seed, KeySeed):
+        key_node = _seed_key_node(
+            entry.id,
+            seed,
+            entry.inputs,
+            PythonMode.ROW,
+            refs,
+            lowering,
+            OpType.CHAT,
+        )
+        return _queue_seed_entry(OpType.CHAT.value, entry.id, seed, key_node, lowering)
+    if seed is None:
+        return None
+    node_ref = seed.node
+    if node_ref not in refs:
+        raise ValueError(
+            f"LLMChatOp '{entry.id}' rowwise_seed reads '{node_ref}', which is not"
+            " listed in the op's inputs; add it there so that its producer is built"
+            " before this chat op"
+        )
+    if node_ref not in entry.inputs and not isinstance(
+        lowering.built(refs[node_ref]), InputOpEntry
+    ):
+        raise ValueError(
+            f"LLMChatOp '{entry.id}' rowwise_seed reads '{node_ref}', which is not"
+            " listed in the op's inputs; add it there so that its producer is built"
+            " before this chat op"
+        )
+    return seed.model_copy(update={"node": refs[node_ref]})
 
 
 def _bind_retrieval(spec: RetrievalSpec, entry_id: str, refs: Scoped) -> RetrievalSpec:
@@ -347,12 +477,14 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
     messages = _messages(entry, refs, lowering, "LLMChatOp")
     aggregate = _bind_table(entry.aggregate_table, refs)
     rowwise = _bind_table(entry.rowwise_columns, refs)
-    seed = _bind_seed(entry.rowwise_seed, entry.id, entry.inputs, refs, lowering)
+    seed = _bind_rowwise_seed(entry, refs, lowering)
     inputs = [messages]
     for table in (aggregate, rowwise):
         for column in table or []:
             if isinstance(column, NodeColumn) and column.node not in inputs:
                 inputs.append(column.node)
+    # A key form's generated row function feeds no message, so the graph
+    # traversal would miss its producer; list it as an input.
     if seed is not None and seed.node not in inputs:
         inputs.append(seed.node)
     rowwise_messages = _bind_rowwise_messages(entry, refs)
@@ -434,35 +566,6 @@ def _bind_rowwise_messages(entry: ChatDoc, refs: Scoped) -> RowwiseMessages | No
             " before the chat op"
         )
     return column.model_copy(update={"node": refs[column.node]})
-
-
-def _bind_seed(
-    seed: NodeRead | None,
-    entry_id: str,
-    inputs: list[str],
-    refs: Scoped,
-    lowering: _Lowering,
-) -> NodeRead | None:
-    """The per-row seed read, its node bound and its producer listed as an input."""
-    if seed is None:
-        return None
-    node_ref = seed.node
-    if node_ref not in refs:
-        raise ValueError(
-            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not"
-            " listed in the op's inputs; add it there so that its producer is built"
-            " before this chat op"
-        )
-    node_id = refs[node_ref]
-    producer = lowering.built(node_id)
-    is_workflow_input = isinstance(producer, InputOpEntry)
-    if node_ref not in inputs and not is_workflow_input:
-        raise ValueError(
-            f"LLMChatOp '{entry_id}' rowwise_seed reads '{node_ref}', which is not"
-            " listed in the op's inputs; add it there so that its producer is built"
-            " before this chat op"
-        )
-    return seed.model_copy(update={"node": node_id})
 
 
 def _system_messages(

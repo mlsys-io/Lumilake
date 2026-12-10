@@ -230,6 +230,24 @@ An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{no
   rowwise_seed: {node: Seeds, path: items.output.seed}
 ```
 
+`rowwise_seed` also takes a key form, `{key: {node, path}}`, which derives each row's seed from its key: the first 8 bytes of SHA-256 over `[seed, op id, round, key]` as canonical JSON, reduced mod 2^31. The job's top-level `seed` (default 0), the op id and the dynamic round number are the other inputs, so two rows with the same key draw the same seed. The path names dict fields only, and a key read under it keeps its JSON type, so `"123"` and `123` differ; a key that is the whole cell is read as its text, so an object or array cell is parsed back and a null one is the text `null`, which draws like any other string. The parser generates a row-mode `LambdaOp` whose id a user op cannot hold. The key form needs `rowwise_template`, takes no other `rowwise_seed` field beside `key` and the optional `pairing`, and fails the job naming the op and row on a missing key. The key's node must be a known id, listed in the op's `inputs:` or a workflow input, which is always built.
+
+Two rows of one op that carry the same key draw the same seed, so the key form refuses a repeat at run time, naming the op and both row indices; add `pairing: shared` to the key form to allow it.
+
+The round is the round a subgraph runs in, counted from one; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing. An op that draws `n > 1` samples in its one seeded request draws all n from that request, so the set is reproducible while the individual samples are not separately addressable.
+
+```yaml
+- id: Answer
+  op: LLMChatOp
+  inputs:
+    - Cases
+  rowwise_template: "{question}"
+  rowwise_seed:
+    key:
+      node: Cases
+      path: items.output.case_id
+```
+
 When every upstream column a per-row chat reads is empty, the task completes with an empty result instead of running the model.
 
 A `rowwise_messages` column replaces the rendered prompt with each row's whole conversation: `node` names the op whose output holds one message list per row, and `path` drills into that output (the whole output when omitted). Only `LLMChatOp` accepts it, it takes no `messages`, `system_messages`, `return_history`, `rowwise_template`, `rowwise_columns`, `aggregate_table` or `condition`, and its node must be listed in `inputs:`. The node is a list-mode `LambdaOp`, a data retrieval, or a literal input whose values are JSON message lists and which takes no `path`. Use it when the number of turns varies between rows.
@@ -329,6 +347,27 @@ ops:
     code: |
       def top_three(rows):
           return sorted(rows, key=lambda r: -r[0]["score"])[:3]
+```
+
+#### Keyed seed
+
+A `row` or `expand` `LambdaOp` takes an optional keyed `seed`, shaped and checked like a chat op's `rowwise_seed` key form. The seed reaches the function as a second argument, so it can draw from `random.Random(seed)`; a function without `seed` keeps its one-argument signature, and a seeded one must accept exactly two. A `LambdaOp` seed is the key form only; it cannot read a seed column. The key's node must be listed in `inputs:`. `list`, `aligned` and `reduce` modes take no `seed`.
+
+```yaml
+ops:
+  - id: Sample
+    op: LambdaOp
+    inputs:
+      - Cases
+    fn_name: sample
+    code: |
+      def sample(row, seed):
+          rng = random.Random(seed)
+          return rng.choice(["positive", "negative"])
+    seed:
+      key:
+        node: Cases
+        path: items.output.case_id
 ```
 
 #### Where the function runs

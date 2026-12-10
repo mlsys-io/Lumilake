@@ -104,12 +104,14 @@ def parse_yaml_payload(payload: dict | str) -> dict[str, ParsedGraph]:
     Raises:
         ValueError: on any schema, reference or duplicate id problem.
     """
-    workflow = read_workflow(_coerce_to_dict(payload))
+    document = _coerce_to_dict(payload)
+    workflow = read_workflow(document)
     graph = lower_workflow(
         workflow.ops,
         workflow.inputs,
         workflow.outputs,
         workflow.graph_name,
+        job_seed=workflow.seed,
     )
     return {workflow.graph_name: graph}
 

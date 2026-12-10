@@ -3,11 +3,18 @@
 from collections.abc import Callable
 from typing import Any
 
-from lumilake_server.data_specs import Column, ColumnTable, NodeColumn, NodeRead
+from lumilake_server.data_specs import (
+    Column,
+    ColumnTable,
+    KeySeed,
+    NodeColumn,
+    NodeRead,
+)
 from lumilake_server.ops.entries import FormatOpEntry, RetrievalOpEntry
 from lumilake_server.parser.constructs import (
     ChatDoc,
     DocumentOp,
+    LambdaDoc,
     PromptSpec,
     VisionDoc,
 )
@@ -33,10 +40,14 @@ def forward_document_op(
         update["rowwise_columns"] = _bind_table(
             op.rowwise_columns, consumer, bind_explicit, results
         )
-        if op.rowwise_seed is not None:
+        if isinstance(op.rowwise_seed, KeySeed):
+            update["rowwise_seed"] = _bind_key(op.rowwise_seed, consumer, bind_implicit)
+        elif op.rowwise_seed is not None:
             update["rowwise_seed"] = _bind_read(
                 op.rowwise_seed, consumer, bind_explicit, results
             )
+    elif isinstance(op, LambdaDoc) and isinstance(op.seed, KeySeed):
+        update["seed"] = _bind_key(op.seed, consumer, bind_implicit)
     elif isinstance(op, VisionDoc):
         if op.prompt is not None:
             update["prompt"] = _bind_prompt(op.prompt, consumer, bind_implicit)
@@ -56,6 +67,16 @@ def forward_document_op(
         ]
         update["data_spec"] = op.data_spec.model_copy(update={"params": params})
     return op.model_copy(update=update)
+
+
+def _bind_key(
+    seed: KeySeed, consumer: str, bind_implicit: Callable[..., str | None]
+) -> KeySeed:
+    """Forward a key form's key node when it is an earlier result."""
+    node = bind_implicit(seed.key.node, consumer)
+    if node is None:
+        return seed
+    return seed.model_copy(update={"key": seed.key.model_copy(update={"node": node})})
 
 
 def _bind_prompt(

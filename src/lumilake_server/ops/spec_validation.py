@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from lumilake_server.data_specs import SEED_FORM_TAGS
+
 
 def describe_errors(
     exc: ValidationError,
@@ -13,7 +15,8 @@ def describe_errors(
     parts: list[str] = []
     for error in exc.errors():
         message = error["msg"].removeprefix("Value error, ")
-        field = ".".join(str(loc) for loc in error["loc"])
+        loc = [str(part) for part in error["loc"] if str(part) not in SEED_FORM_TAGS]
+        field = ".".join(loc)
         field = names[field] if names is not None and field in names else field
         parts.append(f"{field}: {message}" if field else message)
     return "; ".join(parts)

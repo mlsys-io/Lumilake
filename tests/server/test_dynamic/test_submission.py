@@ -909,6 +909,51 @@ async def test_static_yaml_without_type_runs_as_static(
 
 
 @pytest.mark.anyio
+async def test_static_yaml_seed_is_recorded_on_the_job(
+    app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workflow's top-level ``seed`` rides on the job record."""
+    set_lumid_env(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=_submit_body("seed: 9\n" + _STATIC_YAML),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    job_id = resp.json()["data"]["job_id"]
+    await _run_background(app)
+    assert job_routes.jobs[job_id].seed == 9
+
+
+@pytest.mark.anyio
+async def test_two_workflows_with_different_seeds_are_refused(
+    app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One job records one seed, so two workflows must agree on it."""
+    set_lumid_env(monkeypatch)
+    body = _submit_body(_STATIC_YAML)
+    body["data"].append(
+        {
+            "name": "second",
+            "workflow": "seed: 5\n" + _STATIC_YAML,
+            "inputs": {"Symbols": ["NVDA"]},
+            "output_location": {"type": "s3", "prefix": "dynamic/data-free/"},
+        }
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 422
+    assert "different seeds" in resp.text
+
+
+@pytest.mark.anyio
 async def test_dynamic_parent_persists_terminal_usage(
     app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

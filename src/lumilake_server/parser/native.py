@@ -7,11 +7,13 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    StrictInt,
     StrictStr,
     Tag,
     ValidationError,
 )
 
+from lumilake_server.data_specs import SEED_FORM_TAGS
 from lumilake_server.ops.entries import (
     ChatOpEntry,
     ClassificationOpEntry,
@@ -34,6 +36,7 @@ from lumilake_server.ops.entries import (
 from lumilake_server.utils.retrieval_spec import CHECK_ROW_ORDER
 
 from .common import ParsedGraph
+from .keyed_seed import rewrite_native_keys
 
 _NATIVE = ConfigDict(
     extra="forbid",
@@ -226,22 +229,58 @@ def native_payload(entry: OpEntry) -> dict[str, Any]:
     )
 
 
+class NativeWorkflowPayload(BaseModel):
+    """A native workflow submission, as one typed envelope.
+
+    A wrapped submission carries its ops under ``graph``; the envelope's other
+    keys beside it (its own ``inputs``, a note) belong to the entry, not the
+    graph, so they are not read. A bare payload has every top-level key as an
+    op, except the reserved ``seed``.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    graph: dict[StrictStr, Any]
+    """The ops as written; the typed reader validates each one."""
+    seed: StrictInt = 0
+
+
+def read_native_payload(payload: dict[str, Any], where: str) -> NativeWorkflowPayload:
+    """One native submission's graph and job seed, validated once."""
+    if "graph" in payload:
+        document = payload
+    else:
+        document = {
+            "graph": {key: op for key, op in payload.items() if key != "seed"},
+            "seed": payload.get("seed", 0),
+        }
+    try:
+        return NativeWorkflowPayload.model_validate(document)
+    except ValidationError as exc:
+        raise ValueError(f"{where}: {_problems(exc, {})}") from None
+
+
 def read_native_graph(
-    payload: Any,
+    payload: NativeWorkflowPayload,
     inputs: dict[str, list[str]] | None = None,
     where: str = "workflow",
     authored: dict[str, str] | None = None,
 ) -> ParsedGraph:
-    """Read a native graph payload once, naming the op and field on failure."""
+    """Read a native graph payload once, naming the op and field on failure.
+
+    A key-form seed is first rewritten into the row function it generates, so
+    the entry the typed reader validates is the one the YAML lowering would
+    produce. The payload's seed is the draw that function folds into its hash.
+    """
     names = {} if authored is None else authored
-    if not isinstance(payload, dict):
-        raise ValueError(f"{where} must be an object")
-    wrapped = "graph" in payload
-    graph = payload["graph"] if wrapped else payload
-    document = {
-        "graph": graph,
-        "inputs": payload["inputs"] if wrapped and "inputs" in payload else {},
+    document: dict[str, Any] = {
+        "graph": payload.graph,
+        "inputs": {} if inputs is None else inputs,
     }
+    try:
+        document["graph"] = rewrite_native_keys(payload.graph, job_seed=payload.seed)
+    except (ValueError, ValidationError) as exc:
+        raise ValueError(f"{where}: {_rewrite_error(exc, names)}") from None
     try:
         parsed = NativeGraphDocument.model_validate(
             document, context={CHECK_ROW_ORDER: True}
@@ -255,8 +294,14 @@ def read_native_graph(
                 " its op's '_id' must name the same op"
             )
     ops: dict[str, OpEntry] = {op_id: entry for op_id, entry in parsed.graph.items()}
-    effective_inputs = inputs if inputs is not None else parsed.inputs
-    return ParsedGraph(ops=ops, inputs=effective_inputs)
+    return ParsedGraph(ops=ops, inputs=inputs or {}, seed=payload.seed)
+
+
+def _rewrite_error(exc: ValueError | ValidationError, authored: dict[str, str]) -> str:
+    """A keyed-seed rewrite failure as the op it names and its message."""
+    if isinstance(exc, ValidationError):
+        return _problems(exc, authored)
+    return str(exc)
 
 
 def _problems(exc: ValidationError, authored: dict[str, str]) -> str:
@@ -268,7 +313,7 @@ def _problems(exc: ValidationError, authored: dict[str, str]) -> str:
         in_graph = len(loc) > 1 and loc[0] == "graph"
         op_id = authored.get(loc[1], loc[1]) if in_graph else None
         named = loc[2:] if in_graph else loc
-        path = [part for part in named if part not in _ENTRY_TAGS]
+        path = [part for part in named if part not in _ENTRY_TAGS | SEED_FORM_TAGS]
         field = ".".join(path)
         where = f"op '{op_id}': " if op_id is not None else ""
         parts.append(f"{where}{field}: {message}" if field else f"{where}{message}")

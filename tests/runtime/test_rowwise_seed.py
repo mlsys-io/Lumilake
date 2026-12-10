@@ -11,7 +11,11 @@ from lumilake_server.graphs import Graph
 from lumilake_server.ops import LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.native import native_payload, read_native_graph
+from lumilake_server.parser.native import (
+    native_payload,
+    read_native_graph,
+    read_native_payload,
+)
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 _WORKFLOW = yaml.safe_load("""
@@ -41,7 +45,11 @@ def _load_native(seed: dict[str, Any]) -> Graph:
         for op_id, entry in parsed.ops.items()
     }
     return Graph.from_entries(
-        read_native_graph({"graph": payload_ops, "inputs": parsed.inputs})
+        read_native_graph(
+            read_native_payload(
+                {"graph": payload_ops, "inputs": parsed.inputs}, "workflow"
+            )
+        )
     )
 
 
@@ -57,7 +65,7 @@ def test_rowwise_seed_lowers_to_task_seeds() -> None:
     node = _build(lambda payload: None)
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
         "node": next(dep for dep in node.dependencies if "Seeds" in dep),
-        "path": "value.items.output",
+        "path": "value.items.value",
     }
 
 
@@ -113,8 +121,9 @@ def test_native_seed_carries_its_two_keys_and_ignores_the_rest() -> None:
     parsed = next(iter(parse_yaml_payload(_WORKFLOW).values()))
     chat = next(op for op in parsed.ops.values() if op.op == "LLMChatOp")
     assert isinstance(chat, ChatOpEntry)
-    assert chat.rowwise_seed is not None
-    producer = chat.rowwise_seed.node
+    seed = chat.rowwise_seed
+    assert isinstance(seed, NodeRead)
+    producer = seed.node
     graph = _load_native({"node": producer, "path": None, "extra": 1})
     op = next(op for op in graph.iter_ops(LLMChatOp) if "Answer" in op.id)
     assert op.spec.rowwise_seed is not None

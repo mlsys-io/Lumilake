@@ -7,7 +7,7 @@ import yaml
 
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.n8n import parse_n8n_payload
-from lumilake_server.parser.native import read_native_graph
+from lumilake_server.parser.native import read_native_graph, read_native_payload
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 
 
@@ -105,10 +105,14 @@ def parse_workflow(
         document = {**workflow_payload}
         document["name"] = graph_name
         document["inputs"] = batch_inputs
-        return parse_yaml_payload(document)
+        try:
+            return parse_yaml_payload(document)
+        except ValueError as exc:
+            raise WorkflowFormatError(str(exc)) from exc
     if not isinstance(workflow_payload, dict):
         raise WorkflowFormatError(f"workflow payload at index {idx} must be an object")
-    graph = (
-        workflow_payload["graph"] if "graph" in workflow_payload else workflow_payload
-    )
-    return {graph_name: read_native_graph({"graph": graph}, batch_inputs)}
+    try:
+        native = read_native_payload(workflow_payload, "workflow")
+    except ValueError as exc:
+        raise WorkflowFormatError(str(exc)) from exc
+    return {graph_name: read_native_graph(native, batch_inputs)}

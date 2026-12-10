@@ -361,6 +361,7 @@ def _render_dynamic_round0(
             gpu_memory_utilization=spec.driver.gpu_memory_utilization,
             dtype=spec.driver.dtype,
             extra_engine_kwargs=spec.driver.extra_engine_kwargs,
+            job_seed=spec.seed,
         )
         return round_build.graph, declared_output_location
     except Exception as exc:
@@ -472,7 +473,9 @@ def _dispatch_workflow_to_graph_specs(
     """Parse one workflow slice into ``graph_specs``, refusing a router's marker key."""
     if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
         graph_specs[graph_name] = ParsedGraph(
-            ops=workflow_payload.ops, inputs=batch_inputs
+            ops=workflow_payload.ops,
+            inputs=batch_inputs,
+            seed=workflow_payload.seed,
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
@@ -1624,6 +1627,7 @@ async def _submit_dynamic_child(
     hardware_requirements: HardwareRequirements | None = None,
     job_timeout: float = 600.0,
     one_slice: bool = False,
+    job_seed: int = 0,
 ) -> str | None:
     """Create and dispatch one dynamic round as a child job, returning its id.
 
@@ -1666,7 +1670,9 @@ async def _submit_dynamic_child(
             varying_input_keys=varying_input_keys,
             whole_set=one_slice,
         )
-        graph_specs[slice_name] = ParsedGraph(ops=graph.ops, inputs=batch_inputs)
+        graph_specs[slice_name] = ParsedGraph(
+            ops=graph.ops, inputs=batch_inputs, seed=job_seed
+        )
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
     child_graphs: dict[str, CompiledGraph] | None = None
@@ -2045,6 +2051,7 @@ async def _run_dynamic_job(
                     extra_engine_kwargs=spec.driver.extra_engine_kwargs,
                     include_proposer=include_proposer,
                     rows=len(symbols),
+                    job_seed=spec.seed,
                 )
             except (DriverProtocolError, ValueError) as exc:
                 async with jobs_lock:
@@ -2072,6 +2079,7 @@ async def _run_dynamic_job(
                     optimizer_type=optimizer_type,
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
+                    job_seed=spec.seed,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2365,6 +2373,7 @@ async def _run_template_job(
                     extra_engine_kwargs=spec.driver.extra_engine_kwargs,
                     include_proposer=False,
                     rows=1,
+                    job_seed=spec.seed,
                 )
             except (DriverProtocolError, ValueError) as exc:
                 async with jobs_lock:
@@ -2393,6 +2402,7 @@ async def _run_template_job(
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
                     one_slice=True,
+                    job_seed=spec.seed,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2557,6 +2567,22 @@ def _collect_api_credential(graph_specs: dict[str, ParsedGraph]) -> str | None:
                 )
             credential = op_credential
     return credential
+
+
+def _submitted_job_seed(
+    graph_specs: dict[str, ParsedGraph], dynamic_spec: DynamicSpec | None
+) -> int:
+    """The job seed to record: the dynamic spec's, else the workflows'."""
+    if dynamic_spec is not None:
+        return dynamic_spec.seed
+    seeds = {spec.seed for spec in graph_specs.values()}
+    if len(seeds) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="one job carries workflows with different seeds; submit each seed as"
+            " its own job",
+        )
+    return seeds.pop() if seeds else 0
 
 
 def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -> None:
@@ -3514,6 +3540,7 @@ async def submit_job(
         submitted_at=_now(),
         inputs=resolved_inputs,
         output_location=output_locations,
+        seed=_submitted_job_seed(graph_specs, dynamic_spec),
         org_id=principal.org_id,
         user_id=principal.external_id,
         progress=JobProgress(),

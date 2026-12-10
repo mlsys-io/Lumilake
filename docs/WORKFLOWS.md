@@ -16,16 +16,19 @@ An n8n node's notes are typed too: a boolean note is a JSON boolean (`true`, not
 
 A native graph is a mapping of op id to op payload, each payload naming `_id`, `_op`, `_inputs` and `_max_iter`, and the rest of its fields by the name the operation document gives them.
 
+A wrapped native submission carries its graph under `graph` and the job seed under `seed` beside it. A bare payload, whose every top-level key is an op, reserves the key `seed` for the job seed, so an op there cannot carry that id.
+
 An op key the op type does not name is refused at submit, and the refusal names the op and the key. The wiring keys are underscored: a payload that spells `id`, `op`, `inputs` or `max_iter` plainly is refused.
 
 A graph key that differs from its op's `_id` is refused at submit.
 
 ## YAML Structure
 
-A YAML workflow is a top-level mapping with optional `name`, optional `inputs`, optional `functions`, required `ops`, and optional `outputs`.
+A YAML workflow is a top-level mapping with optional `name`, optional `seed`, optional `inputs`, optional `functions`, required `ops`, and optional `outputs`.
 
 ```yaml
 name: example
+seed: 7
 inputs:
   Stock: []
 
@@ -47,6 +50,8 @@ outputs:
 ```
 
 `inputs` declares workflow-level input names. `ops` declares user-facing operation IDs, operation types, dependencies, and op-specific fields. `outputs` exposes selected op values as named workflow outputs.
+
+`seed` is the job seed, an integer that defaults to 0 and is recorded with the job; a keyed `rowwise_seed` derives each row's seed from it. A native graph payload takes the same top-level field, and workflows submitted together must share one seed. A bare native payload reserves the key `seed` for it, so an op there cannot carry that id.
 
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 

@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from lumilake_server.data_specs import NodeRead, PythonData, PythonMode
+from lumilake_server.data_specs import (
+    KeySeed,
+    NodeRead,
+    PythonData,
+    PythonMode,
+    SeedKey,
+)
 from lumilake_server.dynamic.driver import (
     DriverProtocolError,
     SubgraphPlan,
@@ -23,6 +29,7 @@ from lumilake_server.dynamic.driver import (
 from lumilake_server.graphs import Graph
 from lumilake_server.ops.entries import op_id_prefix
 from lumilake_server.parser.common import make_id
+from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (
     _admit_subgraph,
@@ -30,8 +37,10 @@ from lumilake_server.routes.jobs import (
 )
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from lumilake_server.utils import lambda_runtime
 from tests.support.data_specs import llm_config, plan_ops, sql_config
 from tests.support.graphs import entries_payload
+from tests.support.seeds import documented_seed
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 
@@ -1013,6 +1022,42 @@ def test_forward_seed_reference_lowers_to_literal_seeds():
     graph = build_runtime_graph_from_yaml(payload)
     node = next(n for n in graph.nodes.values() if "q7" in n.node_id)
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == [7, 9]
+
+    # A Lambda's keyed seed binds the same way: the earlier round's key column
+    # becomes a flat input, and the generated row function reads it per row.
+    draw: dict[str, Any] = {"id": "d1", "op": "LambdaOp", "inputs": [seed_id]}
+    draw["fn_name"] = "draw"
+    draw["code"] = "def draw(row, seed):\n    return '%d' % seed\n"
+    draw["seed"] = {"key": {"node": seed_id, "path": "items.output"}}
+    configs["d1"] = {key: draw[key] for key in ("id", "op", "inputs")}
+    ops, inputs = forward_refs(plan_ops([draw]), results, configs, rows=2)
+    bound = ops[0].seed
+    assert isinstance(bound, KeySeed)
+    assert bound.key == SeedKey(node=seed_id, path="items.output")
+    payload = {
+        "inputs": inputs,
+        "ops": entries_payload(ops),
+        "outputs": [{"name": "o", "ref": "d1"}],
+    }
+    graph = build_runtime_graph_from_yaml(payload)
+    seed_fn = next(
+        n
+        for n in graph.nodes.values()
+        if n.data_spec.model_dump(exclude_none=True).get("fn_name") == SEED_FN_NAME
+    )
+    spec = seed_fn.data_spec.model_dump(exclude_none=True)
+    fn = lambda_runtime.materialize(spec["code"], SEED_FN_NAME)
+    keys = inputs[seed_id]
+    assert [fn((v,)) for v in keys] == documented_seed(
+        ["7", "9"], seed=0, op_id="d1", round_number=None
+    )
+    draw_node = next(
+        n
+        for n in graph.nodes.values()
+        if n.data_spec.model_dump(exclude_none=True).get("fn_name") == "draw"
+    )
+    plan = draw_node.data_spec.model_dump(exclude_none=True)["plan"]
+    assert [e["node"] for e in plan if e.get("role") == "seed"] == [seed_fn.node_id]
 
 
 def test_forward_seed_without_a_path_reads_the_upstream_value_itself():

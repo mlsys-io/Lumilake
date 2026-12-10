@@ -1,5 +1,6 @@
 """Building each runtime op from its typed entry."""
 
+from lumilake_server.data_specs import NodeRead
 from lumilake_server.ops.classification_ops import ClassificationOp
 from lumilake_server.ops.data_ops import (
     DataOp,
@@ -87,7 +88,11 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
         return FormatOp(entry, *args, **kwargs)
     if isinstance(entry, LambdaOpEntry):
         try:
-            fn = SubmittedFunction(entry.code, entry.fn_name)
+            fn = SubmittedFunction(
+                entry.code,
+                entry.fn_name,
+                seeded=isinstance(entry.seed, NodeRead),
+            )
         except ValueError as exc:
             raise ValueError(
                 f"Invalid LambdaOp function '{entry.fn_name}': {exc}"
@@ -113,7 +118,7 @@ def _chat(entry: ChatOpEntry, other_ops: dict[str, Op]) -> LLMChatOp:
             other_ops, entry.rowwise_messages.node, "rowwise_messages"
         )
     seed_op: Op | None = None
-    if entry.rowwise_seed is not None:
+    if isinstance(entry.rowwise_seed, NodeRead):
         seed_op = _built_before(other_ops, entry.rowwise_seed.node, "rowwise_seed")
     op = LLMChatOp(message, entry, rowwise_messages_op, seed_op)
     op.add_column_producers(other_ops)

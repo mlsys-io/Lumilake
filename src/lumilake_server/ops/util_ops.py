@@ -22,6 +22,7 @@ from lumilake_server.data_specs import (
     GpuRequest,
     PythonMode,
     ReduceOnFail,
+    SeedForm,
 )
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.ops import Op, SingleDtype
@@ -49,11 +50,14 @@ class LambdaMode(StrEnum):
 
 LAMBDA_MODE_WORDS = frozenset(mode.value for mode in LambdaMode)
 
-
 RowLambdaFn = Callable[[tuple[SingleDtype, ...]], str]
 ListLambdaFn = Callable[[tuple[list[Any], ...]], list[Any]]
 ExpandLambdaFn = Callable[[tuple[Any, ...]], list[Any]]
 ReduceLambdaFn = Callable[[list[tuple[Any, ...]]], Any]
+# A seeded function takes each row's seed as its second argument, so only a mode that
+# calls it once per row carries one.
+SEED_MODES = frozenset({PythonMode.ROW, PythonMode.EXPAND})
+UNSEEDED_MODES = frozenset(PythonMode) - SEED_MODES
 CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaSpec.clears_markers``."""
 
@@ -90,6 +94,7 @@ class LambdaEntry(BaseModel):
         default=ExpandOnEmpty.DROP,
         exclude_if=lambda policy: policy is ExpandOnEmpty.DROP,
     )
+    seed: SeedForm | None = None
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -169,6 +174,7 @@ class LambdaSpec(LambdaEntry):
         serialization_alias="_clears_markers",
         exclude_if=lambda flag: not flag,
     )
+    seed: SeedForm | None = None
 
 
 def build_lambda_spec(
@@ -176,6 +182,17 @@ def build_lambda_spec(
 ) -> LambdaSpec:
     """Validate one `LambdaOp` entry, naming the op and field in the error."""
     return validate_fields(LambdaSpec, fields, where, names)
+
+
+def check_seed_mode(mode: PythonMode, where: str = "") -> None:
+    """Refuse a seed on a mode whose function does not run once per row."""
+    if mode not in SEED_MODES:
+        modes = ", ".join(seeded.value for seeded in PythonMode if seeded in SEED_MODES)
+        detail = (
+            f"seed is available in modes ({modes}), where the function runs once per"
+            f" row (got mode {mode.value!r})"
+        )
+        raise ValueError(f"{where}: {detail}" if where else detail)
 
 
 def serialize_fn(fn: Callable[..., Any]) -> str:
@@ -217,8 +234,8 @@ class SubmittedFunction:
     (``runtime/python_step.py``).
     """
 
-    def __init__(self, code: str, fn_name: str) -> None:
-        validate_source(code, fn_name)
+    def __init__(self, code: str, fn_name: str, seeded: bool = False) -> None:
+        validate_source(code, fn_name, seeded)
         self.code = code
         self.__name__ = fn_name
 

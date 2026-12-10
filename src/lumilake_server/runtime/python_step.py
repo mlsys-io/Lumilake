@@ -15,6 +15,7 @@ from typing import Any
 from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
+    SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
     ParseSpec,
@@ -23,6 +24,7 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
+from lumilake_server.ops.util_ops import UNSEEDED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
@@ -245,7 +247,7 @@ def wrapper_source(
     mode: PythonMode = PythonMode.ROW,
     by: str | None = None,
 ) -> str:
-    """The python-task code for one standalone LambdaOp."""
+    """The python-task code for one standalone LambdaOp, seeded or not."""
     program_name = _WRAPPER_PROGRAMS[mode]
     slots: dict[str, Any] = {
         "__OP_ID__": op_id,
@@ -255,6 +257,8 @@ def wrapper_source(
         "__FN_NAME__": fn_name,
         "__PLAN__": plan_json(plan),
     }
+    if mode not in UNSEEDED_MODES:
+        slots["__SEED_ROLE__"] = SEED_ROLE
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
         slots["__ON_FAIL__"] = on_fail.value
