@@ -186,8 +186,19 @@ def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
     ]
     assert drawn[0] != drawn[1]
     fan = _body_keyed_draws(SAMPLE_FN_NAME)
-    assert "_TEMPLATE_ID: Any = 'Ask'" in fan[0]
-    assert "_ROUND: Any = 1\n" in fan[0] and "_ROUND: Any = 2\n" in fan[1]
+    per_iteration = [
+        [
+            item["__seed"]
+            for item in lambda_runtime.materialize(code, SAMPLE_FN_NAME)(
+                (json.dumps({"value": "k"}),)
+            )
+        ]
+        for code in fan
+    ]
+    assert per_iteration == [
+        documented_seed(["k"], seed=0, op_id="Ask", round_number=iteration, samples=2)
+        for iteration in (1, 2)
+    ]
 
 
 @pytest.mark.parametrize(
