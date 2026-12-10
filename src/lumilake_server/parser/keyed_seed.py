@@ -270,12 +270,18 @@ def sample_source(
 ) -> str:
     """The source of a fan-out function: one row becomes one row per sample."""
     parts = key_parts(key_path)
+    where = escaped(where)
     key_at = escaped(paths.DotPath(*parts).as_dotted() or "<the value itself>")
     return render(
         program("sample_task"),
         {
             "__COLUMNS__": [
-                (label, slot, path, NO_CELL.format(where=where, label=label))
+                (
+                    label,
+                    slot,
+                    path,
+                    NO_CELL.format(where=where, label=escaped(label)),
+                )
                 for label, slot, path in columns
             ],
             "__KEY_SLOT__": key_slot,
@@ -288,7 +294,7 @@ def sample_source(
             "__TEMPLATE_ID__": template_id,
             "__ROUND__": round_number,
             "__SHARED__": shared,
-            "__DUPLICATE__": REPEATED_KEY.format(named=escaped(where)),
+            "__DUPLICATE__": REPEATED_KEY.format(named=where),
             "__MODULUS__": SEED_MODULUS,
         },
     )

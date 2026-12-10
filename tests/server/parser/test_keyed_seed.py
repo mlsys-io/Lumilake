@@ -194,6 +194,27 @@ def test_the_key_form_is_refused() -> None:
             _graph(payload)
 
 
+def test_a_sample_refusal_keeps_a_percent_in_its_names() -> None:
+    """A ``%`` in the op id or a column label reaches the message, not the format."""
+    renamed = _sampled(3)
+    renamed["ops"][1]["id"] = "Ask%d"
+    column = _sampled(3)
+    column["ops"][1]["rowwise_columns"][0] = {
+        "label": "q%d",
+        "node": "Cases",
+        "path": "items.output.question",
+    }
+    for payload, cell, message in (
+        (renamed, {"question": "q"}, r"Ask%d' has no row key at case_id"),
+        (column, {"case_id": "c1"}, r"has no value for 'q%d'"),
+        (renamed, {"case_id": None, "question": "q"}, r"Ask%d' has a null row key"),
+    ):
+        entry = _fan_out(payload)
+        fn = lambda_runtime.materialize(entry.code, entry.fn_name)
+        with pytest.raises(ValueError, match=message):
+            fn((json.dumps(cell),))
+
+
 def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     """A native key form adds its row function ahead of the op reading it."""
     native = {
