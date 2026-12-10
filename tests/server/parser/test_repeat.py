@@ -10,7 +10,12 @@ from lumilake_server.ops import JoinOp, LambdaOp, LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry, MessageOpEntry, OpEntry
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.common import ParsedGraph
-from lumilake_server.parser.keyed_seed import SEED_FN_NAME, SEED_MODULUS, keyed_seed
+from lumilake_server.parser.keyed_seed import (
+    SAMPLE_FN_NAME,
+    SEED_FN_NAME,
+    SEED_MODULUS,
+    keyed_seed,
+)
 from lumilake_server.utils import lambda_runtime
 from tests.support.seeds import documented_seed
 
@@ -180,6 +185,9 @@ def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
         for iteration in (1, 2)
     ]
     assert drawn[0] != drawn[1]
+    fan = _body_keyed_draws(SAMPLE_FN_NAME)
+    assert "_TEMPLATE_ID: Any = 'Ask'" in fan[0]
+    assert "_ROUND: Any = 1\n" in fan[0] and "_ROUND: Any = 2\n" in fan[1]
 
 
 @pytest.mark.parametrize(

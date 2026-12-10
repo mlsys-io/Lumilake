@@ -19,7 +19,9 @@ def test_the_prf_is_stable_in_its_four_inputs() -> None:
     """The same job seed, op id, round and key draw the same seed twice."""
     first = keyed_seed(7, "Answer", None, "c1")
     assert first == keyed_seed(7, "Answer", None, "c1")
-    assert first == documented_seed(["c1"])[0]
+    assert (
+        first == documented_seed(["c1"], seed=7, op_id="Answer", round_number=None)[0]
+    )
     # Any of the four inputs changing draws a different seed.
     assert first != keyed_seed(7, "Answer", None, "c2")
     assert first != keyed_seed(8, "Answer", None, "c1")
@@ -32,7 +34,7 @@ def test_a_shared_pairing_draws_one_seed_for_a_repeated_key() -> None:
     """Rows that carry the same key draw the same seed, in any order."""
     keys = [row["case_id"] for row in _ROWS]
     drawn = [keyed_seed(7, "Answer", None, key) for key in keys]
-    assert drawn == documented_seed(keys)
+    assert drawn == documented_seed(keys, seed=7, op_id="Answer", round_number=None)
     assert drawn[0] == drawn[2]
 
 

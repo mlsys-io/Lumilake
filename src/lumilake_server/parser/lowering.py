@@ -83,6 +83,13 @@ class _Lowering:
     def internal(self, ref: str) -> str:
         return self.user_id_to_internal[ref]
 
+    def user_id(self, internal: str) -> str:
+        """The id the user wrote for one internal id, or the internal id itself."""
+        for user, built in self.user_id_to_internal.items():
+            if built == internal:
+                return user
+        return internal
+
     def built(self, op_id: str) -> OpEntry | None:
         return self.graph_ops.get(op_id)
 
@@ -493,9 +500,19 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
     messages = _messages(entry, refs, lowering, "LLMChatOp")
     aggregate = _bind_table(entry.aggregate_table, refs)
     rowwise = _bind_table(entry.rowwise_columns, refs)
-    seed = _bind_rowwise_seed(entry, refs, lowering)
+    fan_out = _sample_fan_out(entry, refs, rowwise or [], lowering)
+    config = entry.config
+    seed: NodeRead | None
+    columns: ColumnTable | None
+    if fan_out is not None:
+        columns = list(fan_out.rowwise_columns)
+        seed = fan_out.seed
+        config = fan_out.config
+    else:
+        columns = rowwise
+        seed = _bind_rowwise_seed(entry, refs, lowering)
     inputs = [messages]
-    for table in (aggregate, rowwise):
+    for table in (aggregate, columns):
         for column in table or []:
             if isinstance(column, NodeColumn) and column.node not in inputs:
                 inputs.append(column.node)
@@ -510,23 +527,95 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         and rowwise_messages.node not in inputs
     ):
         inputs.append(rowwise_messages.node)
-    return ChatOpEntry(
+    chat = ChatOpEntry(
         id=lowering.internal(entry.id),
         op=OpType.CHAT,
         inputs=inputs,
         messages=messages,
-        config=entry.config,
+        config=config,
         cacheable=entry.cacheable,
         return_history=entry.return_history,
         structural_outputs=entry.structural_outputs,
         aggregate_table=aggregate,
         rowwise_template=entry.rowwise_template,
-        rowwise_columns=rowwise,
+        rowwise_columns=columns,
         rowwise_messages=rowwise_messages,
         rowwise_seed=seed,
         condition=entry.condition,
         system_messages=_system_messages(entry, entry.messages or []),
     )
+    return chat
+
+
+def _sample_fan_out(
+    entry: ChatDoc, refs: Scoped, rowwise: ColumnTable, lowering: _Lowering
+) -> keyed_seed.SampleFanOut | None:
+    """Queue the per-sample fan-out a key-form chat with ``n > 1`` reads.
+
+    A chat whose key form draws several samples per row gets an expand-mode
+    step that turns each row into one row per sample; the chat reads its
+    prompts and its seed from it and each request draws one sample.
+    """
+    seed = entry.rowwise_seed
+    if not isinstance(seed, KeySeed):
+        return None
+    target = keyed_seed.key_target(seed, keyed_seed.CHAT_OP, entry.config)
+    if target.samples <= 1:
+        return None
+    key_node = _seed_key_node(
+        entry.id,
+        seed,
+        entry.inputs,
+        PythonMode.ROW,
+        refs,
+        lowering,
+        OpType.CHAT,
+    )
+    columns = keyed_seed.read_sample_columns(entry.id, rowwise)
+    columns = _sample_columns(entry, columns, key_node, lowering)
+    template_id, round_number = _seed_identity(entry.id, lowering)
+    fan_out = keyed_seed.fan_out_samples(
+        keyed_seed.FanOut(
+            op_id=entry.id,
+            op_kind=keyed_seed.CHAT_OP,
+            key_node=key_node,
+            key_path=target.path,
+            samples=target.samples,
+            job_seed=lowering.job_seed,
+            round_number=round_number,
+            template_id=template_id,
+            scope=lowering.scope,
+            pairing=target.pairing,
+        ),
+        columns,
+        key_node,
+        entry.config,
+    )
+    if fan_out.entry.id in lowering.graph_ops:
+        raise ValueError(
+            f"LLMChatOp '{entry.id}' keyed seed generates the id"
+            f" '{fan_out.entry.id}', which the graph already holds; rename that op so"
+            " the generated fan-out has its own id"
+        )
+    lowering.queue(fan_out.entry)
+    return fan_out
+
+
+def _sample_columns(
+    entry: ChatDoc, rowwise: list[NodeColumn], key_node: str, lowering: _Lowering
+) -> list[NodeColumn]:
+    """The key-form chat's rowwise columns the fan-out rewrites.
+
+    The key column must be bound by one of them, so the fan-out can key each
+    sample; the check names the op rather than a bind failure.
+    """
+    if not any(column.node == key_node for column in rowwise):
+        raise ValueError(
+            f"LLMChatOp '{entry.id}' keyed seed reads"
+            f" '{lowering.user_id(key_node)}'; no rowwise column binds it, so the"
+            " fan-out cannot key each sample"
+        )
+    return rowwise
 
 
 def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntry:

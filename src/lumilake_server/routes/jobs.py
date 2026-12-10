@@ -68,6 +68,7 @@ from lumilake import (
 from lumilake.log import Logger, init_child_logger, set_trace_id
 from lumilake_hook import DataProfileResultRow, ResourceAction, ResourceKind, UsageRow
 from lumilake_server.common import ApiConfig
+from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData, PythonMode
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.driver import (
     STOP,
@@ -108,7 +109,8 @@ from lumilake_server.hooks.security import (
     run_submission_guards,
 )
 from lumilake_server.ops.entries import ChatOpEntry, OpEntry
-from lumilake_server.ops.util_ops import CLEARS_KEY
+from lumilake_server.ops.util_ops import CLEARS_KEY, UNDECODED_COLUMN_KEY
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.entry import (
     WorkflowFormatError,
@@ -127,6 +129,7 @@ from lumilake_server.records import (
     JobStatus,
     record_from_payload,
 )
+from lumilake_server.runtime import python_step
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
 from lumilake_server.runtime.flowmesh_client import flowmesh_for, flowmesh_for_token
 from lumilake_server.runtime.optimizer import (
@@ -487,6 +490,15 @@ def _dispatch_workflow_to_graph_specs(
                     f"native op '{op_id}' of the graph at index {idx} declares"
                     f" '{CLEARS_KEY}', which a router's expansion sets and is not a"
                     " workflow field"
+                ),
+            )
+        if UNDECODED_COLUMN_KEY in op:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"native op '{op_id}' of the graph at index {idx} declares"
+                    f" '{UNDECODED_COLUMN_KEY}', which a generated fan-out sets and is"
+                    " not a workflow field"
                 ),
             )
     try:
@@ -934,6 +946,12 @@ def _validate_row_count_slice_span(
                     f"by {WHOLE_RESULT_LAMBDA_WORDS}, which yields one whole-list"
                     " result per run"
                 )
+                if _reads_a_sample_fan_out(graph, node_id, list_lambda_dependent):
+                    produced = (
+                        "by the per-sample fan-out the parser generates for a keyed"
+                        " chat op whose config.n is greater than one, which emits one"
+                        " item per (row, sample) over the whole input set"
+                    )
             elif node_id in join_row_count:
                 produced = (
                     "by or below an inner, full or many_to_many join, whose own keys"
@@ -955,6 +973,31 @@ def _validate_row_count_slice_span(
                     "larger input_batch_size so the whole input set runs in one slice."
                 ),
             )
+
+
+def _reads_a_sample_fan_out(
+    graph: RuntimeGraph, node_id: str, whole_result: set[str]
+) -> bool:
+    """Whether the whole-result node behind ``node_id`` is the per-sample fan-out."""
+    seen: set[str] = set()
+    pending = [node_id]
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        node = graph.nodes.get(current)
+        if node is None:
+            continue
+        if node.task_type == PYTHON_TASK_TYPE and isinstance(
+            node.data_spec, PythonData
+        ):
+            if node.data_spec.mode in python_step.WHOLE_RESULT_MODES:
+                return node.data_spec.mode is PythonMode.EXPAND and (
+                    node.data_spec.fn_name == keyed_seed.SAMPLE_FN_NAME
+                )
+        pending.extend(dep for dep in node.dependencies if dep in whole_result)
+    return False
 
 
 def _validate_output_row_counts(

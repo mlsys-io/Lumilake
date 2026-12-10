@@ -60,6 +60,8 @@ SEED_MODES = frozenset({PythonMode.ROW, PythonMode.EXPAND})
 UNSEEDED_MODES = frozenset(PythonMode) - SEED_MODES
 CLEARS_KEY = "_clears_markers"
 """The private serialized key for ``LambdaSpec.clears_markers``."""
+UNDECODED_COLUMN_KEY = "_undecoded_columns"
+"""The private serialized key for the inputs a fan-out reads undecoded."""
 
 
 class LambdaEntry(BaseModel):
@@ -175,6 +177,13 @@ class LambdaSpec(LambdaEntry):
         exclude_if=lambda flag: not flag,
     )
     seed: SeedForm | None = None
+    undecoded_columns: list[StrictStr] | None = Field(
+        default=None,
+        validation_alias=UNDECODED_COLUMN_KEY,
+        serialization_alias=UNDECODED_COLUMN_KEY,
+        exclude_if=lambda columns: not columns,
+    )
+    """The inputs a generated fan-out reads as their cells stand, undecoded."""
 
 
 def build_lambda_spec(

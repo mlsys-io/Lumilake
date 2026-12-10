@@ -487,6 +487,31 @@ def test_a_rounds_own_native_graph_is_not_refused_for_its_branch_flag():
         specs()
 
 
+def test_a_native_graph_may_not_set_the_undecoded_column_key():
+    """A native graph may not set the fan-out's undecoded key by plain name."""
+    native = {
+        "L": {
+            "_id": "L",
+            "_op": "LambdaOp",
+            "_max_iter": None,
+            "_inputs": [],
+            "fn_name": "f",
+            "_code": "def f(row):\n    return row[0]\n",
+            "_undecoded_columns": ["Q"],
+        }
+    }
+    graph_specs: dict[str, Any] = {}
+    with pytest.raises(HTTPException, match="_undecoded_columns"):
+        _dispatch_workflow_to_graph_specs(
+            workflow_format="native",
+            workflow_payload={"graph": native},
+            batch_inputs={},
+            graph_name="g",
+            graph_specs=graph_specs,
+            idx=0,
+        )
+
+
 def test_build_round_round2_graph_has_no_round1_op():
     # Round 1 emits a SQL op that round 2 references. Round 2's graph must
     # contain only round 2's ops (plus the observation/proposer wiring), never
