@@ -361,23 +361,24 @@ def test_a_malformed_seed_names_its_stray_field() -> None:
 def test_a_generated_seed_is_pinned_for_yaml_and_native() -> None:
     """The draw is byte-identical to the documented formula for concrete rows."""
     payload = _payload()
-    fn = lambda_runtime.materialize(
-        _seed_entry(payload).code, _seed_entry(payload).fn_name
-    )
+    entry = _seed_entry(payload)
+    fn = lambda_runtime.materialize(entry.code, entry.fn_name)
     drawn = [fn((row,)) for row in _COLUMN]
     assert drawn == [1484271873, 2141143122, 1484271873]
     assert drawn == documented_seed(["c1", "c2", "c1"])[: len(drawn)]
-    native = next(iter(parse_yaml_payload(_payload()).values())).ops
-    chat_id = next(op_id for op_id, e in native.items() if isinstance(e, ChatOpEntry))
-    cases_id = next(op_id for op_id, e in native.items() if e.op == "DataOp")
+    native = {
+        op_id: native_payload(entry)
+        for op_id, entry in next(
+            iter(parse_yaml_payload(_payload()).values())
+        ).ops.items()
+    }
+    chat_id = next(op_id for op_id, e in native.items() if e["_op"] == "LLMChatOp")
+    cases_id = next(op_id for op_id, e in native.items() if e["_op"] == "DataOp")
     keyed = {
-        **native_payload(native[chat_id]),
+        **native[chat_id],
         "rowwise_seed": {"key": {**_KEY, "node": cases_id}, "pairing": "shared"},
     }
-    out = rewrite_native_keys(
-        {op_id: native_payload(e) for op_id, e in native.items()} | {chat_id: keyed},
-        job_seed=7,
-    )
+    out = rewrite_native_keys({**native, chat_id: keyed}, job_seed=7)
     generated = next(v for v in out.values() if v.get("fn_name") == SEED_FN_NAME)
     native_fn = lambda_runtime.materialize(generated["_code"], generated["fn_name"])
     assert [native_fn((row,)) for row in _COLUMN] == drawn
