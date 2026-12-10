@@ -199,7 +199,7 @@ ops:
 
 `config.api.url` is optional and defaults to `LUMILAKE_API_DEFAULT_URL`, whose own default is the serving endpoint `https://lum.id/llm/v1/chat/completions`. An operator can point every API-mode op that leaves the URL unset at a local OpenAI-compatible endpoint by setting `LUMILAKE_API_DEFAULT_URL`; an explicit `config.api.url` always wins over it. `config.model` is required in both local and API mode — `config.api` is a backend switch and does not relax the model requirement, so the workflow spec reads the same either way. The request model resolves from `config.api.model`, then the top-level `config.model`. Sampler fields on `config` (e.g. `max_tokens`, `temperature`) are merged into the request body.
 
-`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds; it must be a number greater than 0. When set, it overrides the default request timeout; when unset, that default applies. Use it for long-running extractions over large documents, which can exceed the default timeout.
+`config.api.timeout_sec` sets the per-request timeout for the API call, in seconds; it must be a number greater than 0. When unset, the request uses the server HTTP timeout, `LUMILAKE_HTTP_TIMEOUT_SECONDS` (300 by default; see [`ENV.md`](ENV.md)). Set it higher for long-running extractions over large documents, or when the model endpoint can hold a request in a queue for longer than that.
 
 `config.api.retries` sets the number of extra attempts after a failed request; it must be an integer of at least 0, and when unset one attempt is made.
 

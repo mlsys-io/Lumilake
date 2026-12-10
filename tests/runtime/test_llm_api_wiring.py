@@ -136,10 +136,15 @@ def test_api_config_timeout_sec_reaches_emitted_spec() -> None:
     assert node.api_spec["timeout_sec"] == 120.0
 
 
-def test_api_config_unset_timeout_emits_no_key() -> None:
+def test_api_config_unset_timeout_defaults_to_server_http_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unset ``timeout_sec`` emits the server HTTP timeout, so the worker's
+    shorter request default never cuts off a slow model call."""
+    monkeypatch.setattr(envs, "LUMILAKE_HTTP_TIMEOUT_SECONDS", 420.0)
     runtime_graph, llm_id = _build_api_graph(api=ApiConfig())
     node = runtime_graph.nodes[llm_id]
-    assert "timeout_sec" not in node.api_spec
+    assert node.api_spec["timeout_sec"] == 420.0
 
 
 def test_api_config_concurrency_reaches_emitted_spec() -> None:

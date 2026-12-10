@@ -580,9 +580,12 @@ class _LLMBuilder(_EmbeddingBuilder):
                 "return_body": True,
                 "raise_for_status": True,
             },
+            "timeout_sec": (
+                envs.LUMILAKE_HTTP_TIMEOUT_SECONDS
+                if api_config.timeout_sec is None
+                else api_config.timeout_sec
+            ),
         }
-        if api_config.timeout_sec is not None:
-            api_spec["timeout_sec"] = api_config.timeout_sec
         if api_config.retries is not None:
             api_spec["retries"] = api_config.retries
         if api_config.concurrency is not None:
