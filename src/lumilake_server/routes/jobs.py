@@ -1849,6 +1849,30 @@ async def _fire_parent_terminal_hooks(
             logger.exception("Failed to register trace %s", trace_id)
 
 
+class PlannerMessage(BaseModel):
+    """One chat message in a planner reply."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    content: str
+
+
+class PlannerChoice(BaseModel):
+    """One completion the planner endpoint returned."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    message: PlannerMessage
+
+
+class PlannerReply(BaseModel):
+    """The planner endpoint's chat-completion reply: its first message's text."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    choices: list[PlannerChoice] = Field(min_length=1)
+
+
 async def _call_api_planner(
     api: ApiConfig,
     url: str,
@@ -1887,14 +1911,11 @@ async def _call_api_planner(
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(url, json=body, headers=headers)
             resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            reply = PlannerReply.model_validate(resp.json())
+        except (httpx.HTTPError, ValueError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
             continue
-        if not isinstance(content, str):
-            last_error = f"reply content is {type(content).__name__}, not a string"
-            continue
-        return content
+        return reply.choices[0].message.content
     raise DriverProtocolError(
         f"planner endpoint {url} failed after {attempts} attempt(s): {last_error}"
     )
