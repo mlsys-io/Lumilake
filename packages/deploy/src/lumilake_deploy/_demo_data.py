@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import urllib3
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 class LumidDataConfig(BaseModel):
@@ -106,7 +106,7 @@ class BlobKeyRow(BaseModel):
 class BlobKeyListing(BaseModel):
     """A ``/blobs`` page, and whether the server capped it."""
 
-    objects: list[BlobKeyRow]
+    objects: list[BlobKeyRow] = Field(default_factory=list)
     truncated: bool = False
 
 
