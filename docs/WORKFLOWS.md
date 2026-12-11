@@ -82,9 +82,9 @@ ops:
       - {id: Gated, op: JoinOp, inputs: [$in, Status.fail, Answer], by: row_id}
 ```
 
-A router inside a body gives the round a gate: `Status` routes `$in` into `ok` and `fail`, `Answer` reads only the `fail` rows, and `Gated` joins `$in`, `fail` and `Answer` so every row carries forward.
+A body may route its rows with a `RouterOp`, and a later body op reads a branch as `<bodyId>.<branch>`. In the example, `Answer` rewrites only the rows `Status` sends to `fail`, and `Gated` joins them back so every row reaches the next iteration.
 
-Iteration `i` appears as `Retry.i.<bodyId>`; a body entry's router branches are copied beside it as `Retry.i.<bodyId>.<branch>`, and an op inside the body names one as `<bodyId>.<branch>`. `$in` reads `input` on the first iteration and `Retry.<i-1>.<output>` afterwards, elsewhere `Retry` reads the last iteration, and `input` may name another repeat or a router branch outside every repeat. A body entry's literal `config.seed` is redrawn per iteration from that seed, the body id and the iteration, so two iterations never share a draw; a keyed (row-derived) seed is likewise drawn from the body id and the iteration, so its iterations draw apart too. Submit refuses an invalid `times`, an unknown field or colliding id, an `input` that names nothing, an `output` that is not a body id or names a body `RouterOp`, a `config.seed` that is not an integer, a body entry that is not a mapping or whose id contains `.`, a body holding a `RepeatOp` or reading its own repeat id, a body id read from outside, `$in` outside a body, a cycle, or more than 1,000 unrolled entries in total.
+`$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a nested `RepeatOp`, a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
 
 `LLMChatOp` supports output validation and local beam search; see [`docs/OPS.md`](OPS.md#llmchatop-output-enforcement-and-beam-search).
 
