@@ -157,6 +157,7 @@ from lumilake_server.schemas.progress import (
     ProgressDetails,
     ProgressStep,
 )
+from lumilake_server.schemas.requires_gpu import JobRequiresGpuPayload
 from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.data_profile_offload import (
     build_request_data_profile_tasks,
@@ -1000,21 +1001,40 @@ _GPU_ZERO_CONFLICT = (
 )
 
 
+def _gpu_node_ids(
+    server: LumilakeServer, graphs: dict[str, CompiledGraph]
+) -> list[str]:
+    """The runtime node ids across ``graphs`` that need a GPU worker."""
+    node_ids: list[str] = []
+    for name, compiled in graphs.items():
+        runtime_graph = server._runtime_builder.build(compiled, node_prefix=name)
+        node_ids.extend(
+            node_id
+            for node_id, op in runtime_graph.nodes.items()
+            if LumilakeServer._requires_gpu(op)
+        )
+    return node_ids
+
+
 def _any_graph_requires_gpu(
     server: LumilakeServer, graphs: dict[str, CompiledGraph]
 ) -> bool:
-    """True when any runtime op across ``graphs`` needs a GPU worker.
+    """True when any runtime op across ``graphs`` needs a GPU worker."""
+    return bool(_gpu_node_ids(server, graphs))
 
-    ``backend`` / ``task_type`` only exist on ``RuntimeOp``s built by
-    ``RuntimeGraphBuilder.build``; the guard builds runtime graphs from the
-    compiled DSL graphs before classifying so it shares the dispatcher's rule.
+
+def _requires_gpu_probe_inputs(
+    inputs: dict[str, list[str] | IOLocation],
+) -> dict[str, list[str]]:
+    """One placeholder row per input, built from the entry without resolving it.
+
+    A list keeps its first value, a location stands in as an empty value. A
+    graph's ops, and so its GPU need, do not depend on how many rows it carries.
     """
-    for name, compiled in graphs.items():
-        runtime_graph = server._runtime_builder.build(compiled, node_prefix=name)
-        for op in runtime_graph.nodes.values():
-            if LumilakeServer._requires_gpu(op):
-                return True
-    return False
+    return {
+        name: raw[:1] if isinstance(raw, list) and raw else [""]
+        for name, raw in inputs.items()
+    }
 
 
 def _release_output_locations(_record: JobRecord) -> None:
@@ -3194,6 +3214,131 @@ async def preview_job(
             data_profile_registry.pop(key, None)
 
     return OkResponse[JobPreviewPayload](ok=True, data=preview)
+
+
+@router.post(
+    "/jobs/requires-gpu",
+    summary="Check whether a job needs a GPU worker",
+    description=(
+        "Parse workflow(s) and answer whether any runtime node needs a GPU worker,"
+        " by the same rule the dispatcher uses. Accepts the same payload shape as"
+        " POST /jobs; only each entry's `workflow` and its inputs are read, one"
+        " placeholder row per input. It resolves no data, runs no optimizer and"
+        " calls no runtime, so it is cheap and has no side effects."
+    ),
+    response_description="Whether the submission needs a GPU worker.",
+    status_code=status.HTTP_200_OK,
+    response_model=OkResponse[JobRequiresGpuPayload],
+)
+async def job_requires_gpu(
+    request: Request,
+    principal: PrincipalContext = Depends(authenticate_request),
+    workflow_format: str = Header(
+        default="native",
+        alias="Workflow-Format",
+        description=(
+            "Workflow format: `native` (compiled Lumilake graph JSON), "
+            "`n8n` (n8n workflow payload), `yaml` (Lumilake YAML workflow)."
+        ),
+    ),
+) -> OkResponse[JobRequiresGpuPayload]:
+    hook_logger = request.app.state.logger
+    await require_permission(
+        principal, ResourceKind.JOB, None, ResourceAction.WRITE, hook_logger
+    )
+    await run_submission_guards(principal, hook_logger)
+    try:
+        json_body = await request.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid JSON body: {exc}",
+        ) from exc
+    workflow_format = workflow_format.lower()
+    if workflow_format not in {"native", "n8n", "yaml"}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Workflow-Format must be 'native', 'n8n', or 'yaml'",
+        )
+    try:
+        probe_request = JobWorkflowRequest[JobWorkflowItemFields].model_validate(
+            json_body
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_format_validation_errors(exc),
+        ) from exc
+    entries = probe_request.data
+    if not entries:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="data must contain at least one entry",
+        )
+    graph_specs: dict[str, ParsedGraph] = {}
+    seen_names: set[str] = set()
+    for idx, entry in enumerate(entries):
+        try:
+            workflow_payload = decode_body(entry.workflow, workflow_format, idx)
+        except WorkflowFormatError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        is_dynamic = (
+            workflow_format == "yaml"
+            and isinstance(workflow_payload, dict)
+            and workflow_payload.get("type") == "dynamic"
+        )
+        if is_dynamic and len(entries) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="dynamic workflow requires exactly one entry per submission",
+            )
+        if is_dynamic:
+            workflow_payload, _ = _render_dynamic_round0(
+                _decode_dynamic_spec(entry.workflow, idx)
+            )
+            if workflow_payload is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        "an api- or template-driven dynamic workflow has no graph"
+                        " before it runs: its rounds are decided at run time"
+                    ),
+                )
+        name = entry.name or f"graph_{idx}"
+        if name in seen_names:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"duplicate workflow name: {name}",
+            )
+        seen_names.add(name)
+        _dispatch_workflow_to_graph_specs(
+            workflow_format="native" if is_dynamic else workflow_format,
+            workflow_payload=workflow_payload,
+            batch_inputs=_requires_gpu_probe_inputs(entry.inputs),
+            graph_name=name,
+            graph_specs=graph_specs,
+            idx=idx,
+        )
+
+    server = LumilakeServer.get_started_instance()
+    try:
+        graphs = server.parse_query(graph_specs)
+    except (ValueError, KeyError, RuntimeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Graph compilation failed: {exc}",
+        ) from exc
+    try:
+        gpu_nodes = _gpu_node_ids(server, graphs)
+    except (ValueError, KeyError, AssertionError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Workflow is not runnable: {exc}",
+        ) from exc
+    return OkResponse[JobRequiresGpuPayload](
+        ok=True,
+        data=JobRequiresGpuPayload(requires_gpu=bool(gpu_nodes), gpu_nodes=gpu_nodes),
+    )
 
 
 @router.post(
