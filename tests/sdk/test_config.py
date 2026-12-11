@@ -56,7 +56,7 @@ def test_from_file_invalid_toml_raises(tmp_path: Path) -> None:
 def test_from_file_missing_base_url_raises(tmp_path: Path) -> None:
     target = tmp_path / "no_url.toml"
     target.write_text('api_key = "x"\n')
-    with pytest.raises(ConfigInvalidError, match="Missing 'base_url'"):
+    with pytest.raises(ConfigInvalidError, match="base_url"):
         LumilakeConfig.from_file(target)
 
 

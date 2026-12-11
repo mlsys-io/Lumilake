@@ -11,7 +11,14 @@ import tomllib
 from pathlib import Path
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 
 from .errors import ConfigInvalidError, ConfigNotFoundError
 
@@ -24,33 +31,15 @@ DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.toml"
 class LumilakeConfig(BaseModel):
     """SDK configuration, validated once at the file and env boundary."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    base_url: str
-    api_key: str | None = None
+    base_url: StrictStr = Field(min_length=1)
+    api_key: StrictStr | None = None
 
-    @field_validator("base_url", mode="before")
+    @field_validator("api_key")
     @classmethod
-    def _base_url(cls, value: Any) -> str:
-        if value is None:
-            raise ValueError("Missing 'base_url' in config")
-        if not isinstance(value, str):
-            raise ValueError("Invalid type for 'base_url' in config, expected string")
-        value = value.strip()
-        if not value:
-            raise ValueError("Config 'base_url' cannot be empty")
-        return value
-
-    @field_validator("api_key", mode="before")
-    @classmethod
-    def _api_key(cls, value: Any) -> str | None:
-        if isinstance(value, str):
-            return value.strip() or None
-        if value is not None:
-            raise ValueError(
-                "Invalid type for 'api_key' in config, expected string or None"
-            )
-        return None
+    def _blank_is_none(cls, value: str | None) -> str | None:
+        return value or None
 
     @classmethod
     def from_file(cls, path: Path = DEFAULT_CONFIG_PATH) -> Self:
@@ -80,9 +69,8 @@ class LumilakeConfig(BaseModel):
             return cls.model_validate(data)
         except ValidationError as exc:
             error = exc.errors()[0]
-            if error["type"] == "missing":
-                raise ConfigInvalidError("Missing 'base_url' in config") from exc
-            message = error["msg"].removeprefix("Value error, ")
+            field = ".".join(str(part) for part in error["loc"])
+            message = f"Invalid config: {field}: {error['msg']}"
             raise ConfigInvalidError(message) from exc
 
     def to_mapping(self) -> dict[str, Any]:
