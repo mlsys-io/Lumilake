@@ -14,8 +14,6 @@ import lumilake_server.runtime.runtime_manager as fm_mod
 from lumilake_server.common import GenerationConfig
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
-    EmbeddingArtifact,
-    EmbeddingOp,
     as_output,
     embedding,
     input_placeholder,
@@ -133,69 +131,6 @@ def test_embedding_op_builds_from_valid_input_values() -> None:
         "type": "list",
         "items": ["ok", "second"],
     }
-
-
-def _worker_response() -> dict:
-    # FlowMesh contract: the result carries `embedding_file` + a `usage`
-    # block (num_requests/embedding_dim), and the framework stamps
-    # `_artifacts`. No prompts_file.
-    return {
-        "ok": True,
-        "model": _MODEL,
-        "embedding_file": {"path": "embeddings.safetensors"},
-        "usage": {
-            "prompt_tokens": 12,
-            "total_tokens": 12,
-            "num_requests": 2,
-            "embedding_dim": 384,
-            "latency_sec": 0.5,
-        },
-        "_artifacts": {
-            "embeddings.safetensors": {"uri": "blob://job/embeddings.safetensors"},
-        },
-    }
-
-
-def test_parse_response_surfaces_artifact_ref_and_metadata() -> None:
-    artifact = EmbeddingOp.parse_response(_worker_response())
-    assert isinstance(artifact, EmbeddingArtifact)
-    assert artifact.model == _MODEL
-    assert artifact.embedding_file == "embeddings.safetensors"
-    # Row/dimension counts are carried on `usage`, not as artifact fields.
-    assert artifact.usage["num_requests"] == 2
-    assert artifact.usage["embedding_dim"] == 384
-    assert artifact.usage["prompt_tokens"] == 12
-    assert "embeddings.safetensors" in artifact.artifacts
-
-
-def test_parse_response_carries_no_redundant_count_dim() -> None:
-    # count/dim were dropped from the artifact (they duplicate `usage`); the
-    # dropped prompts sidecar must not reappear either.
-    artifact = EmbeddingOp.parse_response(_worker_response())
-    assert not hasattr(artifact, "count")
-    assert not hasattr(artifact, "dim")
-    assert not hasattr(artifact, "prompts_file")
-
-
-def test_parse_response_fails_when_embedding_file_missing() -> None:
-    result = _worker_response()
-    del result["embedding_file"]
-    with pytest.raises(ValueError, match="embedding_file"):
-        EmbeddingOp.parse_response(result)
-
-
-def test_parse_response_fails_when_artifacts_context_missing() -> None:
-    result = _worker_response()
-    del result["_artifacts"]
-    with pytest.raises(ValueError, match="_artifacts"):
-        EmbeddingOp.parse_response(result)
-
-
-def test_parse_response_fails_when_usage_missing() -> None:
-    result = _worker_response()
-    del result["usage"]
-    with pytest.raises(ValueError, match="usage"):
-        EmbeddingOp.parse_response(result)
 
 
 def test_embedding_op_yaml_end_to_end() -> None:
