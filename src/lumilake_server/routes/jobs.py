@@ -1190,14 +1190,10 @@ async def recover_in_flight_jobs_until_done(
 def _record_from_payload(loaded: dict[str, Any]) -> JobRecord:
     """Rebuild a record from storage, treating a record already terminal as
     usage-finalized since its stored usage is the whole story."""
-    try:
-        status = JobStatus(loaded["status"])
-    except ValueError:
-        raise ValueError(f"unknown job status {loaded['status']!r}") from None
-    finalized = status in TERMINAL_JOB_STATUSES
-    return JobRecord.model_validate(
-        {"terminal_usage_finalized": finalized, **loaded, "status": status}
-    )
+    record = JobRecord.model_validate(loaded)
+    if "terminal_usage_finalized" not in loaded:
+        record.terminal_usage_finalized = record.status in TERMINAL_JOB_STATUSES
+    return record
 
 
 async def _load_job_record(job_id: str) -> JobRecord | None:

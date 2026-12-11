@@ -2228,8 +2228,9 @@ async def test_a_terminal_progress_read_computes_the_usage_it_finalizes(
 
 
 def test_a_stored_payload_with_an_unknown_status_is_refused() -> None:
-    """The storage boundary converts the stored status, so an unknown one is a
-    ValueError naming it rather than a record with a stray value."""
+    """The record's status field validates the stored value, so an unknown one
+    is pydantic's refusal naming the field rather than a record with a stray
+    value."""
     payload = {
         "job_id": "job-bad",
         "status": "queued",
@@ -2237,7 +2238,7 @@ def test_a_stored_payload_with_an_unknown_status_is_refused() -> None:
         "inputs": {},
         "output_location": {"graph": S3Location(type=LocationType.S3, prefix="x/y")},
     }
-    with pytest.raises(ValueError, match="unknown job status"):
+    with pytest.raises(ValueError, match="status"):
         job_routes_module._record_from_payload(payload)
 
 

@@ -3,7 +3,7 @@
 import datetime as dt
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -83,7 +83,7 @@ class JobRecord(BaseModel):
     status: JobStatus
     submitted_at: str
     inputs: dict[str, dict[str, list[str]]]
-    output_location: dict[str, IOLocation]
+    output_location: dict[str, IOLocation] = Field(min_length=1)
     org_id: str = "default"
     user_id: str = "local"
     seed: int = 0
@@ -103,13 +103,6 @@ class JobRecord(BaseModel):
     parent_job_id: str | None = None
     child_job_ids: list[str] = Field(default_factory=list)
     lumid_job_id: str | None = None
-
-    @field_validator("output_location")
-    @classmethod
-    def _has_a_location(cls, value: dict[str, IOLocation]) -> dict[str, IOLocation]:
-        if not value:
-            raise ValueError("output_location is required")
-        return value
 
 
 class JobSummary(JobListItem):
