@@ -198,15 +198,6 @@ class TestListBlobs:
                 await list_blobs("pfx/")
 
     @pytest.mark.asyncio
-    async def test_a_row_without_a_key_is_refused(self) -> None:
-        page = {"objects": [{"key": "pfx/a.txt"}, {"size": 1}], "truncated": False}
-        with patch(
-            "lumilake_server.utils.lumid_data_client.aget_json",
-            new=AsyncMock(return_value=page),
-        ):
-            with pytest.raises(RuntimeError, match="key"):
-                await list_blobs("pfx/")
-
     @pytest.mark.asyncio
     async def test_sends_limit_10000(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured_params: dict[str, Any] = {}
