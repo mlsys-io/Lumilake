@@ -4,9 +4,18 @@ import re
 import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
 import urllib3
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 
 
 class LumidDataConfig(BaseModel):
@@ -97,6 +106,36 @@ def _headers(
     return headers
 
 
+class BlobKeyRow(BaseModel):
+    """One row of a ``/blobs`` listing, as this client reads it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    key: StrictStr
+
+
+_BLOB_KEY_ROW: TypeAdapter[BlobKeyRow] = TypeAdapter(BlobKeyRow)
+
+
+class BlobKeyListing(BaseModel):
+    """A ``/blobs`` page, its rows read one by one so one bad row is skipped."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    objects: list[Any] = Field(default_factory=list)
+    truncated: bool = False
+
+    def keys(self) -> list[str]:
+        """The well-formed keys of this page, malformed rows left out."""
+        keys: list[str] = []
+        for row in self.objects:
+            try:
+                keys.append(_BLOB_KEY_ROW.validate_python(row).key)
+            except ValidationError:
+                continue
+        return keys
+
+
 class LumidBlobClient:
     _LIST_PAGE_LIMIT = 10000
 
@@ -138,14 +177,17 @@ class LumidBlobClient:
             payload = json.loads(resp.data.decode("utf-8"))
         except ValueError as exc:
             raise SystemExit(f"GET {url} returned non-JSON: {exc}") from exc
-        if payload.get("truncated"):
+        try:
+            listing = BlobKeyListing.model_validate(payload)
+        except ValidationError as exc:
+            raise SystemExit(f"GET {url} returned an invalid listing: {exc}") from exc
+        if listing.truncated:
             raise SystemExit(
                 f"listing for prefix {norm!r} exceeds the "
                 f"{self._LIST_PAGE_LIMIT}-key server cap; narrow the prefix"
             )
-        for obj in payload.get("objects", []):
-            key = obj.get("key") if isinstance(obj, dict) else None
-            if isinstance(key, str) and key and not key.endswith("/"):
+        for key in listing.keys():
+            if key and not key.endswith("/"):
                 yield key
 
     def download_blob(self, key: str, dest: Path) -> None:

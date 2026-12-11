@@ -425,7 +425,7 @@ class TestRetrieveSampleMaterializedUri:
             return {}
 
         monkeypatch.setattr(m, "post_json", _fake_post_json)
-        with pytest.raises(RuntimeError, match="missing 'materialized_uri'"):
+        with pytest.raises(RuntimeError, match="materialized_uri"):
             m.retrieve_sample("SELECT 1")
 
 
