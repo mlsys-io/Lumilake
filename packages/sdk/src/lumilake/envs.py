@@ -5,16 +5,16 @@ succeeds in any environment. Server startup calls :func:`load_env_file_or_raise`
 and :func:`validate`; SDK / CLI / deploy consumers do not.
 """
 
-import json
 import logging
 import math
 import os
 import re
 from collections.abc import Mapping
-from typing import overload
+from typing import Any, overload
 from urllib.parse import urlsplit
 
 from dotenv import find_dotenv, load_dotenv
+from pydantic import TypeAdapter, ValidationError
 
 # Side effect: pick up a .env if one exists. No raise — server callers
 # that need the file invoke load_env_file_or_raise() explicitly.
@@ -144,9 +144,19 @@ LUMILAKE_SCHEDULER_POLICY: str = (
 )
 # JSON object of keyword arguments for the selected policy (docs/SCHEDULING.md
 # lists each policy's arguments).
-LUMILAKE_SCHEDULER_CUSTOM_ARGS: str = (
+LUMILAKE_SCHEDULER_CUSTOM_ARGS_RAW: str = (
     os.environ.get("LUMILAKE_SCHEDULER_CUSTOM_ARGS") or "{}"
 )
+"""The policy arguments as written; ``scheduler_custom_args()`` reads them."""
+_SCHEDULER_CUSTOM_ARGS: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
+
+
+def scheduler_custom_args(raw: str | None = None) -> dict[str, Any]:
+    """The scheduler policy's arguments, from ``raw`` or the environment."""
+    text = LUMILAKE_SCHEDULER_CUSTOM_ARGS_RAW if raw is None else raw
+    return _SCHEDULER_CUSTOM_ARGS.validate_json(text)
+
+
 # Analytic cost-model coefficients (see cost.py / docs/SCHEDULING.md S6).
 LUMILAKE_COST_DB_SEC_PER_QUERY: float = float(
     os.environ.get("LUMILAKE_COST_DB_SEC_PER_QUERY") or "0.05"
@@ -467,11 +477,11 @@ def validate() -> None:
     if LUMILAKE_COST_INPUT_QUERY_COUNT <= 0:
         raise ValueError("LUMILAKE_COST_INPUT_QUERY_COUNT must be > 0")
     try:
-        custom_args = json.loads(LUMILAKE_SCHEDULER_CUSTOM_ARGS)
-    except json.JSONDecodeError:
-        custom_args = None
-    if not isinstance(custom_args, dict):
-        raise ValueError("LUMILAKE_SCHEDULER_CUSTOM_ARGS must be a JSON object")
+        scheduler_custom_args()
+    except ValidationError as exc:
+        raise ValueError(
+            "LUMILAKE_SCHEDULER_CUSTOM_ARGS must be a JSON object"
+        ) from exc
     if LUMILAKE_STARVATION_LIMIT < 0:
         raise ValueError("LUMILAKE_STARVATION_LIMIT must be >= 0")
     if LUMILAKE_BATCH_ACCUMULATION_SECONDS < 0:

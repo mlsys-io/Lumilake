@@ -876,11 +876,11 @@ def test_create_policy_rejects_custom_args_for_a_policy_without_any() -> None:
 def test_create_policy_reads_custom_args_from_the_env_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(envs, "LUMILAKE_SCHEDULER_CUSTOM_ARGS", '{"patience": 3}')
+    monkeypatch.setattr(envs, "LUMILAKE_SCHEDULER_CUSTOM_ARGS_RAW", '{"patience": 3}')
     assert create_scheduling_policy("cohort_pack") is not None
     with pytest.raises(ValueError, match="takes no custom args"):
         create_scheduling_policy("fifo")
-    monkeypatch.setattr(envs, "LUMILAKE_SCHEDULER_CUSTOM_ARGS", '{"bogus": 1}')
+    monkeypatch.setattr(envs, "LUMILAKE_SCHEDULER_CUSTOM_ARGS_RAW", '{"bogus": 1}')
     with pytest.raises(ValueError):
         create_scheduling_policy("cohort_pack")
 
@@ -901,7 +901,7 @@ def test_envs_validate_requires_custom_args_to_be_a_json_object(
     monkeypatch.setattr(envs, "LUMILAKE_CPU_WORKER_GROUP_SIZE", 1)
     monkeypatch.setattr(envs, "LUMILAKE_GPU_WORKER_GROUP_SIZE", 0)
     monkeypatch.setattr(envs, "LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS", 60.0)
-    monkeypatch.setattr(envs, "LUMILAKE_SCHEDULER_CUSTOM_ARGS", raw)
+    monkeypatch.setattr(envs, "LUMILAKE_SCHEDULER_CUSTOM_ARGS_RAW", raw)
     if valid:
         envs.validate()
     else:
