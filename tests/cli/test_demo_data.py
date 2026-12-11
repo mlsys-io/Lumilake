@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from lumilake_deploy._demo_data import (
     LumidDataConfig,
+    _headers,
     compose_key_prefix,
     lumid_config_from_env,
 )
@@ -56,6 +57,15 @@ def test_lumid_config_trims_its_url_and_refuses_an_empty_one() -> None:
     assert cfg.base_url == "http://lumid:5101"
     with pytest.raises(ValidationError):
         LumidDataConfig(base_url=" / ")
+
+
+def test_lumid_config_keeps_the_token_as_written() -> None:
+    """Only the URL is trimmed; the token reaches its header verbatim."""
+    cfg = lumid_config_from_env(
+        {"LUMID_DATA_URL": "http://lumid:5101", "LUMID_DATA_TOKEN": "  "}
+    )
+    assert cfg.token == "  "
+    assert _headers(cfg) == {"Authorization": "Bearer   "}
 
 
 # ---------------------------------------------------------------------------
