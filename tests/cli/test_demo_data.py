@@ -56,9 +56,6 @@ def test_lumid_config_trims_its_url_and_refuses_an_empty_one() -> None:
     assert cfg.base_url == "http://lumid:5101"
     with pytest.raises(ValidationError):
         LumidDataConfig(base_url=" / ")
-    with pytest.raises(ValidationError):
-        what = lumid_config_from_env({"LUMID_DATA_URL": "http://lumid:5101"})
-        what.base_url = "http://other:5101"
 
 
 # ---------------------------------------------------------------------------

@@ -73,7 +73,6 @@ def test_a_stored_record_loads_back_as_the_same_record() -> None:
     record = _record("job-1", JobStatus.RUNNING, "2026-02-20T00:00:00+00:00")
     record.error = "boom"
     record.trace_ids = ["t1"]
-    record.workflow_dispatches = []
     reloaded = JobRecord.model_validate(_record_payload(record))
     assert reloaded == record
     assert _record_payload(reloaded) == _record_payload(record)
