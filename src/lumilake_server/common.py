@@ -226,11 +226,8 @@ class GenerationConfig(BaseModel):
             return self.api.model or self.model
         return self.model
 
-    def to_dict(self) -> dict[str, Any]:
-        return self.model_dump()
-
     def openai_kwargs(self) -> dict[str, Any]:
-        kwargs = self.to_dict()
+        kwargs = self.model_dump()
         for field_name in self._NON_OPENAI_FIELDS:
             kwargs.pop(field_name, None)
         return kwargs

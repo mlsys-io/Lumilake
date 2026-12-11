@@ -60,7 +60,7 @@ class EmbeddingOp(LLMOp):
     def _serialize(self) -> dict[str, Any]:
         return dict(
             content=self.content.id,
-            config=self.spec.config.to_dict(),
+            config=self.spec.config.model_dump(),
             cacheable=self.spec.cacheable,
         )
 
