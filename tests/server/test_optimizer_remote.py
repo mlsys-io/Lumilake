@@ -316,6 +316,27 @@ def test_remote_optimizer_no_bearer_when_token_none(
 
 
 @respx.mock
+def test_remote_optimizer_refuses_a_response_without_worker_assignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
+    )
+    respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    optimizer = HookRemoteOptimizer(
+        base_url="http://127.0.0.1:9000", optimizer_type="halo-greedy"
+    )
+    with pytest.raises(RuntimeError, match="worker_assignment"):
+        optimizer.generate_schedule(
+            _make_graph(),
+            worker_names=["w1"],
+            worker_profiles={"w1": WorkerProfile()},
+        )
+
+
+@respx.mock
 def test_remote_optimizer_raises_on_http_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

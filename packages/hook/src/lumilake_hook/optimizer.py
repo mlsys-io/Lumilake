@@ -7,7 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .data_profile import DataProfileResultRow
 from .worker_profile import WorkerProfile
@@ -44,7 +44,7 @@ class Schedule(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    worker_assignment: dict[str, list[str]] = Field(default_factory=dict)
+    worker_assignment: dict[str, list[str]]
 
 
 @runtime_checkable
@@ -139,6 +139,4 @@ class RemoteOptimizer:
         try:
             return Schedule.model_validate(response.json())
         except ValidationError as exc:
-            raise RuntimeError(
-                "Remote optimizer response missing worker_assignment dict"
-            ) from exc
+            raise RuntimeError(f"Invalid remote optimizer response: {exc}") from exc
