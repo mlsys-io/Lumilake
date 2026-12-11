@@ -144,17 +144,15 @@ LUMILAKE_SCHEDULER_POLICY: str = (
 )
 # JSON object of keyword arguments for the selected policy (docs/SCHEDULING.md
 # lists each policy's arguments).
-LUMILAKE_SCHEDULER_CUSTOM_ARGS_RAW: str = (
+LUMILAKE_SCHEDULER_CUSTOM_ARGS: str = (
     os.environ.get("LUMILAKE_SCHEDULER_CUSTOM_ARGS") or "{}"
 )
-"""The policy arguments as written; ``scheduler_custom_args()`` reads them."""
 _SCHEDULER_CUSTOM_ARGS: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
 
 
-def scheduler_custom_args(raw: str | None = None) -> dict[str, Any]:
-    """The scheduler policy's arguments, from ``raw`` or the environment."""
-    text = LUMILAKE_SCHEDULER_CUSTOM_ARGS_RAW if raw is None else raw
-    return _SCHEDULER_CUSTOM_ARGS.validate_json(text)
+def scheduler_custom_args() -> dict[str, Any]:
+    """The scheduler policy's arguments, as a validated JSON object."""
+    return _SCHEDULER_CUSTOM_ARGS.validate_json(LUMILAKE_SCHEDULER_CUSTOM_ARGS)
 
 
 # Analytic cost-model coefficients (see cost.py / docs/SCHEDULING.md S6).
