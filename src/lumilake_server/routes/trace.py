@@ -7,7 +7,6 @@ FlowMesh on demand.
 
 import asyncio
 import datetime as dt
-import logging
 from collections import defaultdict
 from enum import StrEnum
 from typing import Any
@@ -17,6 +16,7 @@ from flowmesh.models.traces import ProfileSummary
 from lumid_hooks import PrincipalContext
 from pydantic import BaseModel, Field
 
+from lumilake.log import init_child_logger
 from lumilake_hook import ResourceAction, ResourceKind
 from lumilake_server.hooks.security import (
     authenticate_request,
@@ -32,7 +32,7 @@ from lumilake_server.utils.job_storage import (
     get_job_storage,
 )
 
-logger = logging.getLogger(__name__)
+logger = init_child_logger("TraceRoutes")
 
 router = APIRouter(prefix="/trace", tags=["Trace"])
 

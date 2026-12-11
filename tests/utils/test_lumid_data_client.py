@@ -198,7 +198,6 @@ class TestListBlobs:
                 await list_blobs("pfx/")
 
     @pytest.mark.asyncio
-    @pytest.mark.asyncio
     async def test_sends_limit_10000(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured_params: dict[str, Any] = {}
 

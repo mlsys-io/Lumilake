@@ -355,7 +355,9 @@ class LumilakeServerConfig(BaseModel):
 
     @model_validator(mode="after")
     def _server_address(self) -> Self:
-        if not self.is_local:
+        if self.is_local:
+            self.server_host = self.server_port = None
+        else:
             self.server_host = self.server_host or envs.LUMILAKE_SERVER_HOST
             self.server_port = self.server_port or envs.LUMILAKE_SERVER_PORT
         return self
