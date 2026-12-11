@@ -1,9 +1,4 @@
-"""Building one join's python step.
-
-An attach target's row source is resolved here, so the step pairs values with keys by
-position. Consumers in an earlier phase read the join by its op id, which is its runtime
-node id, so only the join phase builds the step.
-"""
+"""Building one join's python step, pairing each attach's values with keyed rows."""
 
 from lumilake_server import paths
 from lumilake_server.data_specs import (
@@ -38,9 +33,9 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
         if op.spec.mode not in (PythonMode.ROW, PythonMode.ALIGNED):
             # A whole-result mode may filter, reorder or expand rows.
             return []
-        return _drop_broadcasts(_non_literal(op), ctx)
+        return _drop_broadcasts(_row_inputs(op), ctx)
     if isinstance(op, FormatOp):
-        return _drop_broadcasts(_non_literal(op), ctx)
+        return _drop_broadcasts(_row_inputs(op), ctx)
     if isinstance(op, (LLMCompletionOp, EmbeddingOp)):
         return _drop_broadcasts([op.inputs[0]], ctx)
     if isinstance(op, RowwiseChatOp):
@@ -59,7 +54,7 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
                     " source is the single node all its columns read"
                 )
             if not nodes:
-                return _drop_broadcasts(_non_literal(op), ctx)
+                return _drop_broadcasts(_row_inputs(op), ctx)
             (node,) = nodes
             upstream = graph.get(node)
             if upstream is None:
@@ -69,8 +64,16 @@ def row_source_candidates(op: Op, ctx: LoweringContext, consumer: str) -> list[O
     raise ValueError(f"{consumer} is not an op that emits one row per input row")
 
 
-def _non_literal(op: Op) -> list[Op]:
-    return [inp for inp in op.inputs if not isinstance(inp, (InputOp, DataOp))]
+def _row_inputs(op: Op) -> list[Op]:
+    """The inputs of a 1:1 op that can be its row source.
+
+    When any input compiles to a runtime node, only those inputs: a literal input
+    (``InputOp`` or ``DataOp``) beside them is a value the op reads, not the rows
+    it maps. When every input is a literal, all of them, since the op is then 1:1
+    over those literal rows.
+    """
+    inputs = [inp for inp in op.inputs if not isinstance(inp, (InputOp, DataOp))]
+    return inputs or op.inputs
 
 
 def _drop_broadcasts(inputs: list[Op], ctx: LoweringContext) -> list[Op]:
@@ -116,7 +119,7 @@ def build_join_step(
     columns: list[int] = []
     for column in op.columns:
         columns.append(_planned(builder, op, column, ctx, plan, dependencies))
-    attach: list[tuple[str, int, int]] = []
+    attach: list[tuple[str, int, int, bool]] = []
     for field, target in op.attach_ops.items():
         consumer = f"JoinOp '{op.id}' attach field {field!r} reading '{target.id}'"
         if isinstance(target, FormatOp):
@@ -130,6 +133,7 @@ def build_join_step(
                 field,
                 _planned(builder, op, target, ctx, plan, dependencies),
                 _planned(builder, op, source, ctx, plan, dependencies),
+                source.id == op.columns[0].id,
             )
         )
     node = builder._create_runtime_op(
@@ -141,10 +145,12 @@ def build_join_step(
             join=JoinDescription(
                 node=op.id,
                 by=op.spec.by,
+                row_key=op.spec.row_key,
                 inputs=columns,
                 attach=attach,
                 how=op.spec.how,
                 require_match=op.spec.require_match,
+                cardinality=op.spec.cardinality,
                 on_missing=op.spec.on_missing,
             ),
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
@@ -168,6 +174,8 @@ def _planned(
 ) -> int:
     """The plan index reading one column's values, one per row."""
     ctx.visited.add(column.id)
+    if isinstance(column, (InputOp, DataOp)):
+        return _literal(join, column, ctx, plan)
     runtime_ids = ctx.dsl_to_runtime.get(column.id)
     if not runtime_ids:
         raise ValueError(
@@ -187,4 +195,23 @@ def _planned(
     plan.append(entry)
     if node not in dependencies:
         dependencies.append(node)
+    return len(plan) - 1
+
+
+def _literal(
+    join: JoinOp,
+    column: InputOp | DataOp,
+    ctx: LoweringContext,
+    plan: list[ColumnPlanEntry],
+) -> int:
+    """The plan index reading a literal column's values, one per row."""
+    if isinstance(column, InputOp):
+        if column.spec.name not in ctx.inputs_dict:
+            raise ValueError(
+                f"JoinOp '{join.id}' input '{column.id}' has no values supplied."
+            )
+        values = ctx.inputs_dict[column.spec.name].copy()
+    else:
+        values = column.spec.data.copy()
+    plan.append(ColumnPlanEntry(kind=PlanKind.LITERAL, values=values))
     return len(plan) - 1

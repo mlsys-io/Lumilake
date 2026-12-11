@@ -55,7 +55,7 @@ outputs:
 
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
-In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner` or `full` `JoinOp`), or broadcast when it holds one value.
+In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner`, `full` or `many_to_many` `JoinOp`), or broadcast when it holds one value.
 
 An op that pairs columns by position (a `row` or `aligned` `LambdaOp`, a chat or retrieval row-wise param) refuses columns of different lengths at submit and names the op. A classification op refuses unequal `query` and `candidates` counts, for literal lists at submit and for upstream columns when its pairs step runs.
 
