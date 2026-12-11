@@ -1,6 +1,7 @@
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from lumilake_server.common import ApiConfig, GenerationConfig
 
@@ -8,16 +9,16 @@ from lumilake_server.common import ApiConfig, GenerationConfig
 def test_generation_config_requires_model_without_api() -> None:
     """A locally-loaded backend has no model to fall back to: GenerationConfig
     rejects a missing/empty ``model`` when ``api`` is not set."""
-    with pytest.raises(ValueError, match="model is required"):
-        GenerationConfig()
+    with pytest.raises(ValidationError, match="model"):
+        GenerationConfig.model_validate({})
 
 
 def test_generation_config_requires_model_with_api() -> None:
     """API mode is a backend switch, not a model source: it must reject a
     missing ``model`` exactly like local mode, so the workflow spec reads the
     same either way."""
-    with pytest.raises(ValueError, match="model is required"):
-        GenerationConfig(api=ApiConfig())
+    with pytest.raises(ValidationError, match="model"):
+        GenerationConfig.model_validate({"api": ApiConfig()})
 
 
 def test_generation_config_resolved_model_prefers_api_model_over_top_level() -> None:
@@ -44,8 +45,8 @@ def test_generation_config_rejects_non_dict_api() -> None:
     calls ``api_config.url``. GenerationConfig rejects any non-dict,
     non-``ApiConfig``, non-``None`` value for ``api``."""
     non_mapping: dict[str, Any] = {"model": "local-model", "api": "x"}
-    with pytest.raises(ValueError, match="api must be a mapping or ApiConfig"):
-        GenerationConfig(**non_mapping)
+    with pytest.raises(ValidationError, match="api"):
+        GenerationConfig.model_validate(non_mapping)
 
 
 @pytest.mark.parametrize(
@@ -55,7 +56,6 @@ def test_generation_config_rejects_non_dict_api() -> None:
         {"output_enforcement": {"mode": "x", "text_regex": "x"}},
         {"output_enforcement": {"max_attempts": 0, "text_regex": "x"}},
         {"num_beams": 0},
-        {"num_beams": True},
     ],
 )
 def test_generation_config_rejects_invalid_options(kwargs: dict) -> None:

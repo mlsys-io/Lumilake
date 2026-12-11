@@ -1,8 +1,15 @@
 import json
-from dataclasses import asdict, dataclass, fields
-from typing import Any, ClassVar, Self, TypedDict
+from typing import Any, ClassVar, Literal, Self, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 from lumilake_server import paths
 
@@ -100,43 +107,39 @@ class ApiConfig(BaseModel):
     concurrency: StrictInt | None = Field(default=None, ge=1, le=_CONCURRENCY_LIMIT)
 
 
-@dataclass
-class OutputEnforcement:
+class OutputEnforcement(BaseModel):
     """Retry or constrain generated output, then validate the final text."""
 
-    mode: str = "retry"
-    max_attempts: int = 1
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["retry", "constrained"] = "retry"
+    max_attempts: int = Field(default=1, ge=1, le=10)
     json_schema: dict[str, Any] | None = None
     text_regex: str | None = None
 
-    def __post_init__(self) -> None:
-        if self.mode not in {"retry", "constrained"}:
-            raise ValueError("output_enforcement.mode must be retry or constrained")
-        if isinstance(self.max_attempts, bool) or not isinstance(
-            self.max_attempts, int
-        ):
-            raise ValueError("output_enforcement.max_attempts must be an integer")
-        if not 1 <= self.max_attempts <= 10:
-            raise ValueError("output_enforcement.max_attempts must be in [1, 10]")
+    @model_validator(mode="after")
+    def _one_target(self) -> Self:
         if (self.json_schema is None) == (self.text_regex is None):
             raise ValueError(
                 "output_enforcement requires exactly one of json_schema or text_regex"
             )
+        return self
 
 
-@dataclass
-class GenerationConfig:
+class GenerationConfig(BaseModel):
     """LLM generation parameters; ``model`` is required in both local and API
     mode, so ``config.api`` routes the op externally without relaxing it."""
 
-    model: str = ""
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(min_length=1)
     api: ApiConfig | None = None
     output_enforcement: OutputEnforcement | None = None
     frequency_penalty: float | None = None
     logit_bias: dict[str, int] | None = None
     logprobs: int | None = None
     max_tokens: int | None = None
-    num_beams: int | None = None
+    num_beams: int | None = Field(default=None, ge=1)
     n: int | None = None
     presence_penalty: float | None = None
     seed: int | None = None
@@ -202,33 +205,8 @@ class GenerationConfig:
         "dtype",
     )
 
-    def __post_init__(self) -> None:
-        if isinstance(self.api, dict):
-            self.api = ApiConfig(**self.api)
-        elif self.api is not None and not isinstance(self.api, ApiConfig):
-            raise ValueError(
-                "GenerationConfig.api must be a mapping or ApiConfig, got "
-                f"{type(self.api).__name__}."
-            )
-        if isinstance(self.output_enforcement, dict):
-            self.output_enforcement = OutputEnforcement(**self.output_enforcement)
-        elif self.output_enforcement is not None and not isinstance(
-            self.output_enforcement, OutputEnforcement
-        ):
-            raise ValueError(
-                "GenerationConfig.output_enforcement must be a mapping or "
-                "OutputEnforcement, got "
-                f"{type(self.output_enforcement).__name__}."
-            )
-        if self.num_beams is not None:
-            if isinstance(self.num_beams, bool) or not isinstance(self.num_beams, int):
-                raise ValueError("num_beams must be an integer")
-            if self.num_beams < 1:
-                raise ValueError("num_beams must be at least 1")
-        if not self.model:
-            raise ValueError(
-                "GenerationConfig.model is required in both local and API mode."
-            )
+    @model_validator(mode="after")
+    def _constrained_needs_local(self) -> Self:
         if (
             self.api is not None
             and self.output_enforcement is not None
@@ -238,6 +216,7 @@ class GenerationConfig:
                 "constrained output_enforcement is available only for local vLLM "
                 "inference, not API ops."
             )
+        return self
 
     def resolved_model(self) -> str:
         """The model name to submit. API mode prefers ``api.model``, then the
@@ -248,10 +227,7 @@ class GenerationConfig:
         return self.model
 
     def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        if self.api is not None:
-            data["api"] = self.api.model_dump()
-        return data
+        return self.model_dump()
 
     def openai_kwargs(self) -> dict[str, Any]:
         kwargs = self.to_dict()
@@ -262,12 +238,12 @@ class GenerationConfig:
     def inference_spec(self) -> dict[str, Any]:
         """Non-None typed samplers + extra_sampling_params. Raises on conflict."""
         spec: dict[str, Any] = {}
-        for f in fields(self):
-            if f.name in self._NON_SAMPLER_FIELDS:
+        for name in type(self).model_fields:
+            if name in self._NON_SAMPLER_FIELDS:
                 continue
-            value = getattr(self, f.name)
+            value = getattr(self, name)
             if value is not None:
-                spec[f.name] = value
+                spec[name] = value
         extras = self.extra_sampling_params or {}
         conflicts = sorted(set(extras) & set(spec))
         if conflicts:
@@ -281,7 +257,7 @@ class GenerationConfig:
         """The enforcement block as a plain mapping, or ``None`` when unset."""
         if self.output_enforcement is None:
             return None
-        return asdict(self.output_enforcement)
+        return self.output_enforcement.model_dump()
 
     def engine_overlay(self) -> dict[str, Any]:
         """Engine-level typed fields + extra_engine_kwargs. Raises on conflict."""
