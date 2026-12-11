@@ -7,6 +7,7 @@ FlowMesh on demand.
 
 import asyncio
 import datetime as dt
+import logging
 from collections import defaultdict
 from enum import StrEnum
 from typing import Any
@@ -30,6 +31,8 @@ from lumilake_server.utils.job_storage import (
     JobStorage,
     get_job_storage,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/trace", tags=["Trace"])
 
@@ -106,8 +109,12 @@ def _iter_job_records(
             break
         for summary in summaries:
             record = storage.load(summary.job_id)
-            if record is not None:
+            if record is None:
+                continue
+            try:
                 records.append(record_from_payload(record))
+            except ValueError:
+                logger.warning("Skipping unreadable job record %s", summary.job_id)
         if page * page_size >= total:
             break
     return records
