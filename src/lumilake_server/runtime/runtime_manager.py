@@ -1280,10 +1280,7 @@ class FlowmeshRuntimeManager:
             try:
                 ref = ArtifactRef.model_validate(it.get(ref_key))
             except ValidationError as exc:
-                detail = (
-                    f"{ref_key}.path" if isinstance(it.get(ref_key), dict) else ref_key
-                )
-                raise RuntimeError(f"item missing {detail}: {it}") from exc
+                raise RuntimeError(f"item has an invalid {ref_key}: {it}") from exc
             path = ref.path
             if path in error_by_path:
                 archived.append(

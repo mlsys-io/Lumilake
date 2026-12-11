@@ -289,7 +289,7 @@ async def test_aggregation_fails_fast_on_missing_embedding_path(
             "usage": {"num_requests": 1, "embedding_dim": 4},
         }
     ]
-    with pytest.raises(RuntimeError, match=r"embedding_file\.path"):
+    with pytest.raises(RuntimeError, match="invalid embedding_file"):
         await manager._aggregate_output_node(
             output_op_id="Embed",
             output_task_id="task-1",

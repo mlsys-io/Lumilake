@@ -129,8 +129,8 @@ class SafetensorsIndex(BaseModel):
     weight_map: dict[str, str]
 
 
-_HEADER: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
-_TENSORS: TypeAdapter[dict[str, TensorEntry]] = TypeAdapter(dict[str, TensorEntry])
+_HEADER = TypeAdapter(dict[str, Any])
+_TENSORS = TypeAdapter(dict[str, TensorEntry])
 
 
 class HaloOptimizer(BaseOptimizer):
