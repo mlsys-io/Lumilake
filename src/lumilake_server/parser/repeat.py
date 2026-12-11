@@ -1,17 +1,41 @@
 """The ``RepeatOp`` construct: a fixed-count repeat, unrolled before any id."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, NamedTuple
 
-from .constructs import INPUT_REF, MAX_UNROLLED, DocumentOp, RepeatOp
+from lumilake_server.parser.keyed_seed import keyed_seed
+
+from .constructs import (
+    INPUT_REF,
+    MAX_UNROLLED,
+    ChatDoc,
+    CompletionDoc,
+    DocumentOp,
+    EmbeddingDoc,
+    ImageGenDoc,
+    RepeatOp,
+    RouterOp,
+    VisionDoc,
+)
 
 __all__ = [
     "INPUT_REF",
+    "CopyIdentity",
     "References",
     "Scoped",
     "Unrolled",
     "unroll_repeats",
 ]
+
+_SEEDED_DOCS: tuple[
+    type[ChatDoc],
+    type[CompletionDoc],
+    type[VisionDoc],
+    type[ImageGenDoc],
+    type[EmbeddingDoc],
+] = (ChatDoc, CompletionDoc, VisionDoc, ImageGenDoc, EmbeddingDoc)
+"""The document ops whose ``config`` carries a literal sampling seed."""
 
 
 class Scoped(Mapping[str, str]):
@@ -59,6 +83,24 @@ class Scoped(Mapping[str, str]):
 References = Callable[[Mapping[str, str], str, str], Scoped]
 
 
+class CopyIdentity(NamedTuple):
+    """One copy's seed identity: the repeat, its one-based iteration and body id."""
+
+    repeat_id: str
+    iteration: int
+    body_id: str
+
+    @property
+    def draw_as(self) -> tuple[str, int]:
+        """The template id and round the copy's keyed seed draws under.
+
+        A copy draws as its body entry in its own iteration, so the iterations
+        of one repeat draw apart. A dynamic plan never holds a repeat, so the
+        workflow's round stands and the iteration is the copy's round.
+        """
+        return self.body_id, self.iteration
+
+
 class _Repeat(NamedTuple):
     """One declared repeat, keyed on the typed entry it unrolls."""
 
@@ -72,20 +114,47 @@ class _Repeat(NamedTuple):
     def body_ids(self) -> list[str]:
         return self.entry.body_ids
 
+    @property
+    def written_ids(self) -> list[str]:
+        """Every name one iteration registers: each body id and its router branches."""
+        names: list[str] = []
+        for body in self.entry.body:
+            names.append(body.id)
+            if isinstance(body, RouterOp):
+                names.extend(f"{body.id}.{branch}" for branch in body.branches)
+        return names
+
+    def routed(self) -> dict[str, tuple[str, ...]]:
+        """Each body router's branches, keyed by its body id."""
+        return {
+            body.id: body.branches
+            for body in self.entry.body
+            if isinstance(body, RouterOp)
+        }
+
     def at(self, index: int, body_id: str) -> str:
         return f"{self.id}.{index}.{body_id}"
 
     def names(self, index: int, source: str) -> dict[str, str]:
         """The names iteration ``index`` writes, ``$in`` included."""
         read = source if index == 1 else self.at(index - 1, self.entry.output)
-        return {INPUT_REF: read, **{bid: self.at(index, bid) for bid in self.body_ids}}
+        return {
+            INPUT_REF: read,
+            **{name: self.at(index, name) for name in self.written_ids},
+        }
 
 
 class Unrolled(NamedTuple):
-    """The unrolled ops and the binder a referring op takes its ids through."""
+    """The unrolled ops, their binder, each copy's seed identity and body routers.
+
+    ``copied_routers`` holds the ids of the routers a repeat copied, which
+    carry a dotted id.
+    """
 
     ops: list[DocumentOp]
     bind: References
+    copies: dict[str, CopyIdentity]
+    copied_routers: frozenset[str]
 
 
 def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
@@ -93,7 +162,8 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
 
     ``known_ids`` holds the workflow input names, which a repeat's ``input``
     may name. Repeats are unrolled in dependency order. The returned binder
-    takes a parser id map to one referring op.
+    takes a parser id map to one referring op. Each copy keeps the seed
+    identity of the body entry and the one-based iteration it runs as.
     """
     plain = {entry.id for entry in ops if not isinstance(entry, RepeatOp)}
     repeats: dict[str, _Repeat] = {}
@@ -104,21 +174,19 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
         if spec.id in repeats or spec.id in known_ids or spec.id in plain:
             raise ValueError(f"duplicate id '{spec.id}'")
         repeats[spec.id] = spec
+    if repeats:
+        plain |= _router_branch_ids(ops)
 
     owner: dict[str, str] = {}
     for spec in repeats.values():
-        for body_id in spec.body_ids:
+        for body_id in spec.written_ids:
             if body_id in owner or body_id in plain:
                 raise ValueError(
                     f"RepeatOp '{spec.id}' body id '{body_id}' collides with an id "
                     "outside the repeat"
                 )
             owner[body_id] = spec.id
-        if spec.entry.output not in spec.body_ids:
-            raise ValueError(
-                f"RepeatOp '{spec.id}' output '{spec.entry.output}' is not one of its "
-                f"body ids {sorted(spec.body_ids)}"
-            )
+        _check_output(spec)
         if spec.entry.input not in known_ids | plain | (set(repeats) - {spec.id}):
             raise ValueError(
                 f"RepeatOp '{spec.id}' input '{spec.entry.input}' is unknown"
@@ -141,21 +209,28 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
     frames: dict[str, dict[str, str]] = {}
     frame_owner: dict[str, str] = {}
     iterations: dict[str, list[DocumentOp]] = {}
+    copies: dict[str, CopyIdentity] = {}
+    copied_routers: set[str] = set()
     for spec in ordered:
         iterations[spec.id] = []
         for index in range(1, spec.entry.times + 1):
             iteration = spec.names(index, sources[spec.id])
             frames.update(
-                (spec.at(index, body_id), {**outside, **iteration})
-                for body_id in spec.body_ids
+                (spec.at(index, name), {**outside, **iteration})
+                for name in spec.written_ids
             )
             frame_owner.update(
-                (spec.at(index, body_id), spec.id) for body_id in spec.body_ids
+                (spec.at(index, name), spec.id) for name in spec.written_ids
             )
-            iterations[spec.id].extend(
-                body_copy.model_copy(update={"id": iteration[body_copy.id]})
-                for body_copy in spec.entry.body
-            )
+            made = [
+                _iteration_copy(body, iteration[body.id], index)
+                for body in spec.entry.body
+            ]
+            for body, copy in zip(spec.entry.body, made):
+                copies[copy.id] = CopyIdentity(spec.id, index, body.id)
+                if isinstance(body, RouterOp):
+                    copied_routers.add(copy.id)
+            iterations[spec.id].extend(made)
 
     unrolled: list[DocumentOp] = []
     for entry in ops:
@@ -173,7 +248,52 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
             frame_owner.get(referrer),
         )
 
-    return Unrolled(unrolled, bind)
+    return Unrolled(unrolled, bind, copies, frozenset(copied_routers))
+
+
+def _router_branch_ids(ops: Sequence[DocumentOp]) -> set[str]:
+    """The branch ids the routers outside any repeat register, ``<id>.<branch>``."""
+    return {
+        f"{entry.id}.{branch}"
+        for entry in ops
+        if isinstance(entry, RouterOp)
+        for branch in entry.branches
+    }
+
+
+def _check_output(spec: _Repeat) -> None:
+    """A repeat's ``output`` is a body id that is not a body router."""
+    routed = spec.routed()
+    if spec.entry.output in routed:
+        branches = ", ".join(
+            f"'{spec.entry.output}.{branch}'" for branch in routed[spec.entry.output]
+        )
+        raise ValueError(
+            f"RepeatOp '{spec.id}' output '{spec.entry.output}' is a body router; name"
+            f" its branch, one of {branches}"
+        )
+    if spec.entry.output not in spec.body_ids:
+        raise ValueError(
+            f"RepeatOp '{spec.id}' output '{spec.entry.output}' is not one of its "
+            f"body ids {sorted(spec.body_ids)}"
+        )
+
+
+def _iteration_copy(body: DocumentOp, new_id: str, index: int) -> DocumentOp:
+    """``body`` as iteration ``index`` runs it, its literal seed redrawn."""
+    copy = body.model_copy(update={"id": new_id})
+    seed = _literal_seed(body)
+    if seed is None or not isinstance(copy, _SEEDED_DOCS):
+        return copy
+    drawn = keyed_seed(seed, body.id, index, "")
+    return copy.model_copy(update={"config": replace(copy.config, seed=drawn)})
+
+
+def _literal_seed(body: DocumentOp) -> int | None:
+    """The literal seed ``body``'s ``config`` carries, or None when it has none."""
+    if not isinstance(body, _SEEDED_DOCS):
+        return None
+    return body.config.seed
 
 
 def _in_dependency_order(repeats: dict[str, _Repeat]) -> list[_Repeat]:

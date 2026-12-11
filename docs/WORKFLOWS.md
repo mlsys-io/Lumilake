@@ -75,12 +75,16 @@ ops:
     op: RepeatOp
     times: 3
     input: Draft          # what the first iteration reads
-    output: Rectify       # body id the next iteration reads
+    output: Gated         # body id the next iteration reads
     body:
-      - {id: Rectify, op: LLMChatOp, inputs: [$in], messages: [...], config: {...}}
+      - {id: Status, op: RouterOp, inputs: [$in], path: label, default_branch: ok, rules: [{branch: fail, match: equals, value: fail}]}
+      - {id: Answer, op: LLMChatOp, inputs: [Status.fail], messages: [...], config: {...}}
+      - {id: Gated, op: JoinOp, inputs: [$in, Status.fail, Answer], by: row_id}
 ```
 
-Iteration `i` appears as `Retry.i.<bodyId>`; `$in` reads `input` on the first iteration and `Retry.<i-1>.<output>` afterwards, elsewhere `Retry` reads the last iteration, and `input` may name another repeat. Submit refuses an invalid `times`, an unknown field or colliding id, an `input` that names nothing, an `output` that is not a body id, a body entry that is not a mapping or whose id contains `.`, a body holding a `RepeatOp` or `RouterOp` or reading its own repeat id, a body id read from outside, `$in` outside a body, a cycle, or more than 1,000 unrolled entries in total.
+A body may route its rows with a `RouterOp`, and a later body op reads a branch as `<bodyId>.<branch>`. In the example, `Answer` rewrites only the rows `Status` sends to `fail`, and `Gated` joins them back so every row reaches the next iteration.
+
+`$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a nested `RepeatOp`, a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
 
 `LLMChatOp` supports output validation and local beam search; see [`docs/OPS.md`](OPS.md#llmchatop-output-enforcement-and-beam-search).
 

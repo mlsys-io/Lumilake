@@ -55,7 +55,7 @@ from lumilake_server.parser.constructs import (
     LambdaDoc,
     VisionDoc,
 )
-from lumilake_server.parser.repeat import Scoped, unroll_repeats
+from lumilake_server.parser.repeat import CopyIdentity, Scoped, unroll_repeats
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.parser.yaml_workflow import YamlOutput
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
@@ -71,12 +71,14 @@ class _Lowering:
         graph_ops: dict[str, OpEntry],
         job_seed: int,
         round_number: int | None,
+        copies: dict[str, CopyIdentity],
     ) -> None:
         self.scope = scope
         self.user_id_to_internal = user_id_to_internal
         self.graph_ops = graph_ops
         self.job_seed = job_seed
         self.round_number = round_number
+        self.copies = copies
 
     def internal(self, ref: str) -> str:
         return self.user_id_to_internal[ref]
@@ -104,7 +106,7 @@ def lower_workflow(
     one. A lowering reads them to render a key-form seed's row function.
     """
     unrolled = unroll_repeats(ops, set(inputs))
-    expanded = expand_routers(unrolled.ops)
+    expanded = expand_routers(unrolled.ops, unrolled.copied_routers)
 
     graph_ops: dict[str, OpEntry] = {}
     user_id_to_internal: dict[str, str] = {}
@@ -121,7 +123,9 @@ def lower_workflow(
             raise ValueError(f"duplicate id '{entry.id}'")
         user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
 
-    lowering = _Lowering(scope, user_id_to_internal, graph_ops, job_seed, round_number)
+    lowering = _Lowering(
+        scope, user_id_to_internal, graph_ops, job_seed, round_number, unrolled.copies
+    )
     pending = {entry.id: entry for entry in expanded}
     while pending:
         progress = False
@@ -376,14 +380,16 @@ def _queue_seed_entry(
     op_kind: str, entry_id: str, seed: KeySeed, key_node: str, lowering: _Lowering
 ) -> NodeRead:
     """Queue one key form's generated row function; the column its op reads."""
+    template_id, round_number = _seed_identity(entry_id, lowering)
     generated = keyed_seed.seed_entry(
         entry_id,
         op_kind,
         seed,
         key_node,
         lowering.job_seed,
-        lowering.round_number,
+        round_number,
         lowering.scope,
+        template_id,
     )
     if generated.id in lowering.graph_ops:
         raise ValueError(
@@ -393,6 +399,16 @@ def _queue_seed_entry(
         )
     lowering.queue(generated)
     return keyed_seed.seed_read(generated.id)
+
+
+def _seed_identity(entry_id: str, lowering: _Lowering) -> tuple[str, int | None]:
+    """The template id and round a key form hashes.
+
+    An unrolled repeat copy draws as its body entry in its iteration. Every
+    other op draws as itself in the workflow's round.
+    """
+    copy = lowering.copies.get(entry_id)
+    return (entry_id, lowering.round_number) if copy is None else copy.draw_as
 
 
 def _bind_rowwise_seed(

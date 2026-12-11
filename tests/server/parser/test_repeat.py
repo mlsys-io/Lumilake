@@ -1,12 +1,18 @@
 """``RepeatOp`` unrolling through the YAML parser and the graph build."""
 
+import json
+
 import pytest
 
+from lumilake_server.data_specs import NodeColumn
 from lumilake_server.graphs import Graph
-from lumilake_server.ops import LambdaOp
+from lumilake_server.ops import JoinOp, LambdaOp, LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry, MessageOpEntry, OpEntry
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.parser.keyed_seed import SEED_FN_NAME, SEED_MODULUS, keyed_seed
+from lumilake_server.utils import lambda_runtime
+from tests.support.seeds import documented_seed
 
 _HEADER = "name: repeat\ninputs:\n  Start: ['seed']\n"
 _OUTPUT = "outputs:\n  - name: result\n    ref: R\n"
@@ -14,9 +20,27 @@ _STEP = (
     "{{id: {id}, op: LambdaOp, inputs: {inputs}, fn_name: f, "
     "code: 'def f(x): return x'}}"
 )
-_ROUTER = (
-    "      - {id: First, op: RouterOp, inputs: [$in], path: text, "
-    "default_branch: b, rules: [{branch: b, match: contains, value: x}]}\n"
+_JOIN = "      - {id: G, op: JoinOp, inputs: [$in, Status.fail, Answer], by: u}\n"
+
+
+def _router(source: str, at: str = "      ", router_id: str = "Status") -> str:
+    return (
+        f"{at}- {{id: {router_id}, op: RouterOp, inputs: [{source}], path: text, "
+        "default_branch: ok, rules: [{branch: fail, match: contains, value: x}]}\n"
+    )
+
+
+def _chat(chat_id: str, source: str, indent: str = "      ") -> str:
+    return (
+        f"{indent}- {{id: {chat_id}, op: LLMChatOp, inputs: [{source}], config:"
+        f" {{model: m}}, messages: [{{role: user, content: x}}], rowwise_template: x,"
+        f" rowwise_columns: [{{label: p, node: {source}}}]}}\n"
+    )
+
+
+_KEYED = _chat("Ask", "$in").replace(
+    " rowwise_columns:",
+    " rowwise_seed: {key: {node: $in, path: items.output.value}}, rowwise_columns:",
 )
 
 
@@ -93,6 +117,71 @@ def test_a_two_op_body_runs_three_times_with_each_iteration_feeding_the_next() -
     assert len(list(compiled.iter_ops(LambdaOp))) == 6
 
 
+def test_a_repeat_reads_a_router_branch_outside_it_beside_its_own_branch() -> None:
+    body = _router("$in") + _chat("Answer", "Status.fail") + _JOIN
+    gate = _router("Start", "  ", "Gate")
+    graph = _graph(gate + _repeat("3", "Gate.fail", "G", body), _OUTPUT)
+    typed = Graph.from_entries(graph)
+    routed = [op for op in typed.iter_ops(LambdaOp) if op.spec.fn_name == "route_fail"]
+    fails, chats, joins = (
+        routed[1:],
+        list(typed.iter_ops(LLMChatOp)),
+        list(typed.iter_ops(JoinOp)),
+    )
+    assert (len(fails), len(chats), len(joins)) == (3, 3, 3)
+    nodes = [
+        column.node
+        for op in chats
+        for column in (op.spec.rowwise_columns or [])
+        if isinstance(column, NodeColumn)
+    ]
+    assert nodes == [fail.id for fail in fails]
+    source = [routed[0].id, *(join.id for join in joins[:-1])]
+    expect = [
+        [head, fail.id, chat.id] for head, fail, chat in zip(source, fails, chats)
+    ]
+    assert [[input_op.id for input_op in join.inputs] for join in joins] == expect
+
+
+def test_a_body_seed_draws_apart_per_iteration() -> None:
+    """Two iterations of one body draw different sampling seeds."""
+    step = _chat("Ask", "$in").replace("model: m}", "model: m, seed: 7}")
+    graph = _graph(_repeat("2", "Start", "Ask", step))
+    literal = [
+        op.spec.config.seed for op in Graph.from_entries(graph).iter_ops(LLMChatOp)
+    ]
+    assert literal == [keyed_seed(7, "Ask", 1, ""), keyed_seed(7, "Ask", 2, "")]
+    assert literal[0] != literal[1]
+    assert all(seed is not None and seed < SEED_MODULUS for seed in literal)
+
+
+def _body_keyed_draws(fn: str = SEED_FN_NAME) -> list[str]:
+    keyed = (
+        _KEYED if fn == SEED_FN_NAME else _KEYED.replace("model: m}", "model: m, n: 2}")
+    )
+    seeded = parse_yaml_payload(
+        f"{_HEADER}ops:\n{_repeat('2', 'Start', 'Ask', keyed)}"
+    )["repeat"]
+    return [
+        op.spec.code
+        for op in Graph.from_entries(seeded).iter_ops(LambdaOp)
+        if op.spec.fn_name == fn
+    ]
+
+
+def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
+    draws = _body_keyed_draws()
+    drawn = [
+        lambda_runtime.materialize(code, SEED_FN_NAME)((json.dumps({"value": "k"}),))
+        for code in draws
+    ]
+    assert drawn == [
+        documented_seed(["k"], seed=0, op_id="Ask", round_number=iteration)[0]
+        for iteration in (1, 2)
+    ]
+    assert drawn[0] != drawn[1]
+
+
 @pytest.mark.parametrize(
     ("ops", "message"),
     [
@@ -107,11 +196,28 @@ def test_a_two_op_body_runs_three_times_with_each_iteration_feeding_the_next() -
             _repeat().replace("  - id: R\n", "  - op: RepeatOp\n"), "missing 'id'"
         ),
         pytest.param(_repeat(body=""), "must be a non-empty list"),
-        pytest.param(_repeat(body=_ROUTER), "may not hold a 'RouterOp'"),
+        pytest.param(
+            _repeat(body="      - {id: Inner, op: RepeatOp}\n"),
+            "may not hold a 'RepeatOp'",
+        ),
+        pytest.param(
+            _repeat(body=_router("$in").replace("match: contains", "match: nope")),
+            "rules\\[0\\].match: Input should be 'contains', 'equals' or 'empty'",
+        ),
         pytest.param(
             _repeat(body=_op("A.B", "[$in]", "      ")), "may not contain '.'"
         ),
         pytest.param(_repeat(output="Missing"), "is not one of its body ids"),
+        pytest.param(_repeat(output="Status", body=_router("$in")), "is a body router"),
+        pytest.param(_router("Start", router_id="a.b"), "underscores"),
+        pytest.param(
+            _repeat(
+                output="Ask",
+                body="      - {id: Ask, op: LLMChatOp, inputs: [$in], config: {model:"
+                " m, seed: x}, messages: [{role: user, content: x}]}\n",
+            ),
+            "config.seed: Input should be a valid integer",
+        ),
         pytest.param(_repeat(source="Nowhere"), "is unknown"),
         pytest.param(_repeat(source=""), "input: must be a non-empty string"),
         pytest.param(_repeat(source="$in"), r"\$in"),
@@ -121,6 +227,11 @@ def test_a_two_op_body_runs_three_times_with_each_iteration_feeding_the_next() -
         ),
         pytest.param(_op("After", "[$in]") + _repeat(), r"may not read '\$in'"),
         pytest.param(_repeat() + _op("After", "[Second]"), r"a body id of 'R'"),
+        pytest.param(
+            _repeat(output="B", body=_router("$in") + _op("B", "[$in]", "      "))
+            + _op("After", "[Status.fail]"),
+            "a body id of 'R'",
+        ),
         pytest.param(
             _repeat(
                 body=_op("First", "[R]", "      ") + _op("Second", "[First]", "      ")
