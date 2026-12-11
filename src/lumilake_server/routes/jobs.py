@@ -1030,10 +1030,12 @@ def _any_graph_requires_gpu(
 def _requires_gpu_probe_inputs(
     inputs: dict[str, list[str] | IOLocation],
 ) -> dict[str, list[str]]:
-    """One row per input, read from the entry itself: a list keeps its first
-    value and a location stands in as an empty value, so the probe never
-    resolves data. A graph's ops, and so its GPU need, do not depend on how
-    many rows its inputs carry."""
+    """One placeholder row per input, built from the entry without resolving it.
+
+    A list keeps its first value and a location stands in as an empty value, so
+    the probe never resolves data. A graph's ops, and so its GPU need, do not
+    depend on how many rows its inputs carry.
+    """
     return {
         name: raw[:1] if isinstance(raw, list) and raw else [""]
         for name, raw in inputs.items()
@@ -3225,7 +3227,8 @@ async def preview_job(
     description=(
         "Parse workflow(s) and answer whether any runtime node needs a GPU worker,"
         " by the same rule the dispatcher uses. Accepts the same payload shape as"
-        " POST /jobs; only each entry's `workflow` and its input names are read."
+        " POST /jobs; only each entry's `workflow` and its inputs are read, one"
+        " placeholder row per input."
         " It resolves no data, runs no optimizer and calls no runtime, so it is"
         " cheap and has no side effects."
     ),
