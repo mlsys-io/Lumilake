@@ -67,10 +67,16 @@ class ProfileResponse(BaseModel):
     variants: list[Any] = Field(default_factory=list)
 
 
+class CatalogColumn(BaseModel):
+    """One column of a ``/catalog/tables`` reply."""
+
+    name: str = ""
+
+
 class CatalogTable(BaseModel):
     """The ``/catalog/tables`` reply, its columns named by the service."""
 
-    columns: list[dict[str, Any]] = Field(default_factory=list)
+    columns: list[CatalogColumn] = Field(default_factory=list)
 
 
 class RetrieveResponse(BaseModel):
@@ -366,7 +372,7 @@ async def acatalog_column_exists(schema: str, table: str, column: str) -> bool:
         catalog = CatalogTable.model_validate(result)
     except ValidationError:
         return False
-    return any(row.get("name") == column for row in catalog.columns)
+    return any(row.name == column for row in catalog.columns)
 
 
 def retrieve_sample(sql: str) -> list[dict[str, Any]]:
