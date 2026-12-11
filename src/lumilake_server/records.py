@@ -2,6 +2,7 @@
 
 import datetime as dt
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -103,6 +104,14 @@ class JobRecord(BaseModel):
     parent_job_id: str | None = None
     child_job_ids: list[str] = Field(default_factory=list)
     lumid_job_id: str | None = None
+
+
+def record_from_payload(loaded: dict[str, Any]) -> JobRecord:
+    """One stored record, its terminal default filled when storage omits it."""
+    record = JobRecord.model_validate(loaded)
+    if "terminal_usage_finalized" not in loaded:
+        record.terminal_usage_finalized = record.status in TERMINAL_JOB_STATUSES
+    return record
 
 
 class JobSummary(JobListItem):

@@ -125,6 +125,7 @@ from lumilake_server.records import (
     JobRecord,
     JobRefPayload,
     JobStatus,
+    record_from_payload,
 )
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
 from lumilake_server.runtime.flowmesh_client import flowmesh_for, flowmesh_for_token
@@ -1100,7 +1101,7 @@ async def recover_in_flight_jobs(
         if loaded is None:
             continue
         try:
-            record = _record_from_payload(loaded)
+            record = record_from_payload(loaded)
         except (KeyError, ValueError, TypeError):
             logger.exception(
                 "Failed to reconstruct job %s during startup recovery",
@@ -1187,15 +1188,6 @@ async def recover_in_flight_jobs_until_done(
     return False
 
 
-def _record_from_payload(loaded: dict[str, Any]) -> JobRecord:
-    """Rebuild a record from storage, treating a record already terminal as
-    usage-finalized since its stored usage is the whole story."""
-    record = JobRecord.model_validate(loaded)
-    if "terminal_usage_finalized" not in loaded:
-        record.terminal_usage_finalized = record.status in TERMINAL_JOB_STATUSES
-    return record
-
-
 async def _load_job_record(job_id: str) -> JobRecord | None:
     record: JobRecord | None
     async with jobs_lock:
@@ -1207,7 +1199,7 @@ async def _load_job_record(job_id: str) -> JobRecord | None:
             loaded = None
         if loaded:
             try:
-                record = _record_from_payload(loaded)
+                record = record_from_payload(loaded)
             except ValueError:
                 record = None
             async with jobs_lock:
