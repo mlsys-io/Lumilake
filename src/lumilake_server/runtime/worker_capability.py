@@ -6,10 +6,10 @@ fraction of a card its engine reserves. An optimizer compares the two.
 """
 
 from collections.abc import Iterable, Mapping
-from typing import Any, NamedTuple, Self
+from typing import Annotated, Any, NamedTuple, Self
 
 from flowmesh.models.workers import GpuInfo, Worker
-from pydantic import BaseModel, FiniteFloat, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
 from lumilake_server.data_specs import (
@@ -145,7 +145,9 @@ def cpu_required_task_types(
 class VllmSpec(BaseModel):
     """The vLLM engine settings a worker's model spec carries."""
 
-    gpu_memory_utilization: FiniteFloat | None = None
+    gpu_memory_utilization: (
+        Annotated[float, Field(strict=True, allow_inf_nan=False)] | None
+    ) = None
 
 
 class ModelSpec(BaseModel):
