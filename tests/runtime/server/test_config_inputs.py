@@ -1,13 +1,14 @@
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from lumilake_server.runtime.server import LumilakeServerConfig
 
 
 def test_server_config_rejects_removed_worker_group_size_alias() -> None:
     removed: dict[str, Any] = {"worker_group_size": 1}
-    with pytest.raises(TypeError):
+    with pytest.raises(ValidationError):
         LumilakeServerConfig(**removed)
 
 

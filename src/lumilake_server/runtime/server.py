@@ -19,14 +19,7 @@ from typing import Any, ClassVar, Self
 import lumid_hooks
 import yaml
 from flowmesh.exceptions import APIError
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    ValidationError,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import lumilake_server.hooks as server_hooks
 from lumilake import envs
@@ -331,9 +324,7 @@ class RuntimeExecutionError(Exception):
 class LumilakeServerConfig(BaseModel):
     """Configuration for Lumilake logical optimizer server."""
 
-    model_config = ConfigDict(
-        extra="forbid", arbitrary_types_allowed=True, populate_by_name=True
-    )
+    model_config = ConfigDict(extra="forbid")
 
     server_host: str | None = Field(default=None, alias="host")
     server_port: int | None = Field(default=None, alias="port")
@@ -341,18 +332,17 @@ class LumilakeServerConfig(BaseModel):
     runtime_url: str | None = None
     batch_size: int = envs.LUMILAKE_OPTIMIZER_BATCH_SIZE
     batch_accumulation_seconds: float = envs.LUMILAKE_BATCH_ACCUMULATION_SECONDS
-    cpu_worker_group_size: int = envs.LUMILAKE_CPU_WORKER_GROUP_SIZE
-    gpu_worker_group_size: int = envs.LUMILAKE_GPU_WORKER_GROUP_SIZE
+    cpu_worker_group_size: int = Field(
+        default=envs.LUMILAKE_CPU_WORKER_GROUP_SIZE, ge=0
+    )
+    gpu_worker_group_size: int = Field(
+        default=envs.LUMILAKE_GPU_WORKER_GROUP_SIZE, ge=0
+    )
     queue_quantums: dict[Priority, int] | None = None
     starvation_limit: int = envs.LUMILAKE_STARVATION_LIMIT
     poll_interval_seconds: float = envs.LUMILAKE_POLL_INTERVAL_SECONDS
     capacity_aware_selection: bool = envs.LUMILAKE_CAPACITY_AWARE_SELECTION
     dispatch_queue_depth: int = envs.LUMILAKE_DISPATCH_QUEUE_DEPTH
-
-    @field_validator("cpu_worker_group_size", "gpu_worker_group_size")
-    @classmethod
-    def _non_negative(cls, value: int) -> int:
-        return max(0, value)
 
     @model_validator(mode="after")
     def _needs_a_worker_group(self) -> Self:
@@ -369,17 +359,6 @@ class LumilakeServerConfig(BaseModel):
             self.server_host = self.server_host or envs.LUMILAKE_SERVER_HOST
             self.server_port = self.server_port or envs.LUMILAKE_SERVER_PORT
         return self
-
-    def __init__(self, **data: Any) -> None:
-        try:
-            super().__init__(**data)
-        except ValidationError as exc:
-            extra = [e for e in exc.errors() if e["type"] == "extra_forbidden"]
-            if extra and len(extra) == len(exc.errors()):
-                raise TypeError(
-                    f"unexpected keyword argument {extra[0]['loc'][0]!r}"
-                ) from exc
-            raise
 
     @property
     def host(self) -> str:
