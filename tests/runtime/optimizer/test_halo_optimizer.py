@@ -554,7 +554,7 @@ def test_safetensors_parameter_count_rejects_invalid_shape(
     header_bytes = json.dumps(header).encode("utf-8")
     path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes)
 
-    with pytest.raises(ValueError, match="invalid shape"):
+    with pytest.raises(ValueError, match="invalid safetensors header"):
         HaloOptimizer._safetensors_parameter_count(path)
 
 
