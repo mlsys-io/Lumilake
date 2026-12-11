@@ -3,11 +3,11 @@ and a generic RemoteOptimizer for HTTP-routed providers."""
 
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .data_profile import DataProfileResultRow
 from .worker_profile import WorkerProfile
@@ -39,9 +39,12 @@ def validate_remote_url(base_url: str) -> str:
     )
 
 
-@dataclass(slots=True)
-class Schedule:
-    worker_assignment: dict[str, list[str]]
+class Schedule(BaseModel):
+    """One schedule: the node ids each worker runs."""
+
+    model_config = ConfigDict(frozen=True)
+
+    worker_assignment: dict[str, list[str]] = Field(default_factory=dict)
 
 
 @runtime_checkable
@@ -133,10 +136,9 @@ class RemoteOptimizer:
             timeout=self._http_timeout_seconds,
         )
         response.raise_for_status()
-        body = response.json()
-        worker_assignment = body.get("worker_assignment")
-        if not isinstance(worker_assignment, dict):
+        try:
+            return Schedule.model_validate(response.json())
+        except ValidationError as exc:
             raise RuntimeError(
                 "Remote optimizer response missing worker_assignment dict"
-            )
-        return Schedule(worker_assignment=worker_assignment)
+            ) from exc
