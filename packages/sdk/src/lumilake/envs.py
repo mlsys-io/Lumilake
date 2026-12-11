@@ -480,6 +480,10 @@ def validate() -> None:
         raise ValueError(
             "LUMILAKE_SCHEDULER_CUSTOM_ARGS must be a JSON object"
         ) from exc
+    if not math.isfinite(LUMILAKE_POLL_INTERVAL_SECONDS) or (
+        LUMILAKE_POLL_INTERVAL_SECONDS <= 0
+    ):
+        raise ValueError("LUMILAKE_POLL_INTERVAL_SECONDS must be > 0 and finite")
     if LUMILAKE_STARVATION_LIMIT < 0:
         raise ValueError("LUMILAKE_STARVATION_LIMIT must be >= 0")
     if LUMILAKE_BATCH_ACCUMULATION_SECONDS < 0:
