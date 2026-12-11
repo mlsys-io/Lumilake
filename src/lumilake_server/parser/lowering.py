@@ -572,7 +572,7 @@ def _sample_fan_out(
         OpType.CHAT,
     )
     columns = keyed_seed.read_sample_columns(entry.id, rowwise)
-    columns = _sample_columns(entry, columns, key_node, lowering)
+    _check_sample_key_bound(entry, columns, key_node, lowering)
     template_id, round_number = _seed_identity(entry.id, lowering)
     fan_out = keyed_seed.fan_out_samples(
         keyed_seed.FanOut(
@@ -601,21 +601,24 @@ def _sample_fan_out(
     return fan_out
 
 
-def _sample_columns(
-    entry: ChatDoc, rowwise: list[NodeColumn], key_node: str, lowering: _Lowering
-) -> list[NodeColumn]:
-    """The key-form chat's rowwise columns the fan-out rewrites.
+def _check_sample_key_bound(
+    entry: ChatDoc,
+    columns: list[NodeColumn],
+    key_node: str,
+    lowering: _Lowering,
+) -> None:
+    """Refuse a key-form chat whose columns bind no node the key is read from.
 
-    The key column must be bound by one of them, so the fan-out can key each
-    sample; the check names the op rather than a bind failure.
+    The fan-out keys each sample by one of the columns' nodes, so the key's
+    node must be among them; the refusal names the op rather than a bind
+    failure.
     """
-    if not any(column.node == key_node for column in rowwise):
+    if not any(column.node == key_node for column in columns):
         raise ValueError(
             f"LLMChatOp '{entry.id}' keyed seed reads"
             f" '{lowering.user_id(key_node)}'; no rowwise column binds it, so the"
             " fan-out cannot key each sample"
         )
-    return rowwise
 
 
 def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntry:
