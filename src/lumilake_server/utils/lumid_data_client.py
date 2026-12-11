@@ -25,14 +25,7 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictStr,
-    TypeAdapter,
-    ValidationError,
-)
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lumilake import envs
 from lumilake.log import trace_id_var
@@ -54,32 +47,22 @@ _RATE_LIMIT_RETRIES = 4
 _RATE_LIMIT_MAX_WAIT_S = 60.0
 
 
-class BlobObject(BaseModel):
-    """One row of a ``/blobs`` listing."""
+class BlobRow(BaseModel):
+    """One ``/blobs`` row: its key and its size, when the service knows one."""
 
     model_config = ConfigDict(extra="ignore")
 
-    key: StrictStr
+    key: str = ""
     size: int | None = None
 
 
 class BlobListing(BaseModel):
-    """A ``/blobs`` page, its rows read row by row so one bad row is skipped."""
+    """A ``/blobs`` page, and whether the server capped it."""
 
     model_config = ConfigDict(extra="ignore")
 
-    objects: list[Any] = Field(default_factory=list)
+    objects: list[BlobRow] = Field(default_factory=list)
     truncated: bool = False
-
-    def rows(self) -> list[BlobObject]:
-        """The well-formed rows of this page, malformed ones left out."""
-        parsed: list[BlobObject] = []
-        for row in self.objects:
-            try:
-                parsed.append(_BLOB_OBJECT.validate_python(row))
-            except ValidationError:
-                continue
-        return parsed
 
 
 class ProfileResponse(BaseModel):
@@ -87,21 +70,15 @@ class ProfileResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    variants: list[Any]
+    variants: list[Any] = Field(default_factory=list)
 
 
 class CatalogTable(BaseModel):
-    """The ``/catalog/tables`` reply, its columns read one by one."""
+    """The ``/catalog/tables`` reply, its columns named by the service."""
 
     model_config = ConfigDict(extra="ignore")
 
-    columns: list[Any] = Field(default_factory=list)
-
-    def has_column(self, column: str) -> bool:
-        """Whether any well-formed column row names ``column``."""
-        return any(
-            isinstance(row, dict) and row.get("name") == column for row in self.columns
-        )
+    columns: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class RetrieveResponse(BaseModel):
@@ -109,10 +86,7 @@ class RetrieveResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    materialized_uri: StrictStr = Field(min_length=1)
-
-
-_BLOB_OBJECT: TypeAdapter[BlobObject] = TypeAdapter(BlobObject)
+    materialized_uri: str = Field(min_length=1)
 
 
 def _validate_sql_identifier(name: str, kind: str) -> None:
@@ -256,7 +230,7 @@ async def list_blobs(prefix: str) -> tuple[dict[str, int | None], list[str]]:
     folders: set[str] = set()
     prefix_norm = prefix.rstrip("/")
     strip_len = len(prefix_norm) + 1 if prefix_norm else 0
-    for obj in listing.rows():
+    for obj in listing.objects:
         key = obj.key
         if not key:
             continue
@@ -364,7 +338,7 @@ async def alist_blob_keys(prefix: str, *, recursive: bool) -> list[str]:
     )
     logger.debug("GET %s elapsed=%.3fs", url, time.monotonic() - start)
     listing = _list_blobs_page(result, prefix, "lumid-data-app")
-    return sorted(obj.key for obj in listing.rows() if obj.key)
+    return sorted(obj.key for obj in listing.objects if obj.key)
 
 
 async def acatalog_column_exists(schema: str, table: str, column: str) -> bool:
@@ -399,9 +373,10 @@ async def acatalog_column_exists(schema: str, table: str, column: str) -> bool:
     resp.raise_for_status()
     result = await resp.json()
     try:
-        return CatalogTable.model_validate(result).has_column(column)
+        catalog = CatalogTable.model_validate(result)
     except ValidationError:
         return False
+    return any(row.get("name") == column for row in catalog.columns)
 
 
 def retrieve_sample(sql: str) -> list[dict[str, Any]]:

@@ -4,15 +4,12 @@ import re
 import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
 
 import urllib3
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StrictStr,
-    TypeAdapter,
     ValidationError,
     field_validator,
 )
@@ -107,33 +104,20 @@ def _headers(
 
 
 class BlobKeyRow(BaseModel):
-    """One row of a ``/blobs`` listing, as this client reads it."""
+    """One ``/blobs`` row, as this client reads it."""
 
     model_config = ConfigDict(extra="ignore")
 
-    key: StrictStr
-
-
-_BLOB_KEY_ROW: TypeAdapter[BlobKeyRow] = TypeAdapter(BlobKeyRow)
+    key: str = ""
 
 
 class BlobKeyListing(BaseModel):
-    """A ``/blobs`` page, its rows read one by one so one bad row is skipped."""
+    """A ``/blobs`` page, and whether the server capped it."""
 
     model_config = ConfigDict(extra="ignore")
 
-    objects: list[Any] = Field(default_factory=list)
+    objects: list[BlobKeyRow] = Field(default_factory=list)
     truncated: bool = False
-
-    def keys(self) -> list[str]:
-        """The well-formed keys of this page, malformed rows left out."""
-        keys: list[str] = []
-        for row in self.objects:
-            try:
-                keys.append(_BLOB_KEY_ROW.validate_python(row).key)
-            except ValidationError:
-                continue
-        return keys
 
 
 class LumidBlobClient:
@@ -186,9 +170,9 @@ class LumidBlobClient:
                 f"listing for prefix {norm!r} exceeds the "
                 f"{self._LIST_PAGE_LIMIT}-key server cap; narrow the prefix"
             )
-        for key in listing.keys():
-            if key and not key.endswith("/"):
-                yield key
+        for row in listing.objects:
+            if row.key and not row.key.endswith("/"):
+                yield row.key
 
     def download_blob(self, key: str, dest: Path) -> None:
         url = f"{self._cfg.base_url}/blobs/{_encode_key(key)}"
