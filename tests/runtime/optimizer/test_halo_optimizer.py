@@ -546,6 +546,17 @@ def test_safetensors_parameter_count_rejects_truncated_header(
         HaloOptimizer._safetensors_parameter_count(path)
 
 
+def test_safetensors_parameter_count_rejects_a_non_object_header(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "list.safetensors"
+    header_bytes = json.dumps([1, 2]).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes)
+
+    with pytest.raises(ValueError, match="invalid safetensors header"):
+        HaloOptimizer._safetensors_parameter_count(path)
+
+
 def test_safetensors_parameter_count_rejects_invalid_shape(
     tmp_path: Path,
 ) -> None:

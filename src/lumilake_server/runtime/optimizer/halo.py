@@ -1,20 +1,16 @@
-import json
 import math
 import re
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from httpx2 import TransportError
 from huggingface_hub import get_safetensors_metadata, try_to_load_from_cache
 from huggingface_hub.errors import HfHubHTTPError
 from huggingface_hub.utils import NotASafetensorsRepoError, SafetensorsParsingError
-from pydantic import (
-    BaseModel,
-    NonNegativeInt,
-    TypeAdapter,
-)
+from pydantic import BaseModel, NonNegativeInt, TypeAdapter, ValidationError
 
 from lumilake import envs
 from lumilake_hook import (
@@ -121,9 +117,6 @@ class HaloResolvedTuning:
     dp: HaloDPTuningParams
 
 
-METADATA_KEY = "__metadata__"
-
-
 class TensorEntry(BaseModel):
     """One safetensors tensor's header entry."""
 
@@ -134,6 +127,10 @@ class SafetensorsIndex(BaseModel):
     """A sharded model's safetensors index, its weights by shard file."""
 
     weight_map: dict[str, str]
+
+
+_HEADER: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
+_TENSORS: TypeAdapter[dict[str, TensorEntry]] = TypeAdapter(dict[str, TensorEntry])
 
 
 class HaloOptimizer(BaseOptimizer):
@@ -1169,10 +1166,10 @@ class HaloOptimizer(BaseOptimizer):
         if len(header_bytes) != header_size:
             raise ValueError(f"{path} has a truncated safetensors header")
         try:
-            header = json.loads(header_bytes)
-            header.pop(METADATA_KEY, None)
-            tensors = TypeAdapter(dict[str, TensorEntry]).validate_python(header)
-        except (ValueError, AttributeError) as exc:
+            header = _HEADER.validate_json(header_bytes)
+            header.pop("__metadata__", None)
+            tensors = _TENSORS.validate_python(header)
+        except ValidationError as exc:
             raise ValueError(
                 f"{path} has an invalid safetensors header: {exc}"
             ) from exc
