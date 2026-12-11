@@ -100,15 +100,22 @@ class BlobNotFound(Exception):
     """Raised when a blob key is not found in lumid-data-app."""
 
 
-def _list_blobs_page(result: Any, prefix: str, where: str) -> BlobListing:
-    """One ``/blobs`` page, refusing a truncated listing's cap back to the caller."""
+def _validated[ReplyT: BaseModel](
+    model: type[ReplyT], result: Any, where: str
+) -> ReplyT:
+    """One lumid-data reply, refusing a shape the model rejects."""
     try:
-        listing = BlobListing.model_validate(result)
+        return model.model_validate(result)
     except ValidationError as exc:
-        raise RuntimeError(f"{where} /blobs reply is invalid: {exc}") from exc
+        raise RuntimeError(f"lumid-data-app {where} reply is invalid: {exc}") from exc
+
+
+def _list_blobs_page(result: Any, prefix: str) -> BlobListing:
+    """One validated ``/blobs`` page; a truncated listing is refused."""
+    listing = _validated(BlobListing, result, "/blobs")
     if listing.truncated:
         raise RuntimeError(
-            f"{where} /blobs listing for prefix {prefix!r} exceeds the "
+            f"lumid-data-app /blobs listing for prefix {prefix!r} exceeds the "
             "10000-key server cap; cannot enumerate this prefix"
         )
     return listing
@@ -199,10 +206,7 @@ def profile(
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("POST %s elapsed=%.3fs", url, time.monotonic() - start)
-    try:
-        return ProfileResponse.model_validate(result).variants
-    except ValidationError as exc:
-        raise RuntimeError(f"lumid-data-app /profile reply is invalid: {exc}") from exc
+    return _validated(ProfileResponse, result, "/profile").variants
 
 
 async def list_blobs(prefix: str) -> tuple[dict[str, int | None], list[str]]:
@@ -221,7 +225,7 @@ async def list_blobs(prefix: str) -> tuple[dict[str, int | None], list[str]]:
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("GET %s elapsed=%.3fs", url, time.monotonic() - start)
-    listing = _list_blobs_page(result, prefix, "lumid-data-app")
+    listing = _list_blobs_page(result, prefix)
     sizes: dict[str, int | None] = {}
     folders: set[str] = set()
     prefix_norm = prefix.rstrip("/")
@@ -333,7 +337,7 @@ async def alist_blob_keys(prefix: str, *, recursive: bool) -> list[str]:
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("GET %s elapsed=%.3fs", url, time.monotonic() - start)
-    listing = _list_blobs_page(result, prefix, "lumid-data-app")
+    listing = _list_blobs_page(result, prefix)
     return sorted(obj.key for obj in listing.objects if obj.key)
 
 
@@ -394,10 +398,8 @@ def retrieve_sample(sql: str) -> list[dict[str, Any]]:
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("POST %s elapsed=%.3fs", url, time.monotonic() - start)
-    try:
-        materialized_uri = RetrieveResponse.model_validate(result).materialized_uri
-    except ValidationError as exc:
-        raise RuntimeError(f"lumid-data-app /retrieve reply is invalid: {exc}") from exc
+    reply = _validated(RetrieveResponse, result, "/retrieve")
+    materialized_uri = reply.materialized_uri
     # Reject absolute URLs — a compromised upstream could redirect the
     # bearer-attached fetch to an attacker-controlled host.
     if not materialized_uri.startswith("/"):

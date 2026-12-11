@@ -6,12 +6,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import urllib3
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    ValidationError,
-    field_validator,
-)
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 
 class LumidDataConfig(BaseModel):

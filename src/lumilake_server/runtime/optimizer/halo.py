@@ -166,7 +166,9 @@ class HaloOptimizer(BaseOptimizer):
         self._input_query_count_default = 1
         self._input_query_count = self._input_query_count_default
         self._dp_progress_enabled = True
-        self._dp_progress_interval_s = envs.LUMILAKE_POLL_INTERVAL_SECONDS
+        self._dp_progress_interval_s = self._safe_positive_float(
+            envs.LUMILAKE_POLL_INTERVAL_SECONDS, 5.0
+        )
         self._sql_table_pattern = re.compile(
             r"(?:from|join)\s+([^\s,;]+)", re.IGNORECASE
         )
@@ -625,6 +627,18 @@ class HaloOptimizer(BaseOptimizer):
             return False
         spec = op.data_spec
         return isinstance(spec, RetrievalData) and spec.mode in {"sql", "s3"}
+
+    @staticmethod
+    def _safe_positive_float(value: object, default: float) -> float:
+        if not isinstance(value, (int, float, str)):
+            return default
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(parsed) or parsed <= 0:
+            return default
+        return parsed
 
     @staticmethod
     def _clamp(value: float, low: float, high: float) -> float:

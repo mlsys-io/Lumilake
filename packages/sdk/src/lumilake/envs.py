@@ -147,7 +147,7 @@ LUMILAKE_SCHEDULER_POLICY: str = (
 LUMILAKE_SCHEDULER_CUSTOM_ARGS: str = (
     os.environ.get("LUMILAKE_SCHEDULER_CUSTOM_ARGS") or "{}"
 )
-_SCHEDULER_CUSTOM_ARGS: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
+_SCHEDULER_CUSTOM_ARGS = TypeAdapter(dict[str, Any])
 
 
 def scheduler_custom_args() -> dict[str, Any]:
@@ -480,10 +480,6 @@ def validate() -> None:
         raise ValueError(
             "LUMILAKE_SCHEDULER_CUSTOM_ARGS must be a JSON object"
         ) from exc
-    if not math.isfinite(LUMILAKE_POLL_INTERVAL_SECONDS) or (
-        LUMILAKE_POLL_INTERVAL_SECONDS <= 0
-    ):
-        raise ValueError("LUMILAKE_POLL_INTERVAL_SECONDS must be > 0 and finite")
     if LUMILAKE_STARVATION_LIMIT < 0:
         raise ValueError("LUMILAKE_STARVATION_LIMIT must be >= 0")
     if LUMILAKE_BATCH_ACCUMULATION_SECONDS < 0:
