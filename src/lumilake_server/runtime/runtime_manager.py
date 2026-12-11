@@ -43,7 +43,7 @@ from flowmesh.models.result import (
 )
 from flowmesh.models.tasks import TaskInfo, TaskStatusPage, TaskStatusRow
 from flowmesh.models.workflows import Workflow
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StrictInt, ValidationError
 
 from lumilake import envs
 from lumilake.log import Logger, LogLevel, init_child_logger
@@ -268,6 +268,19 @@ def _result_items(result: AnyExecutorResult) -> list[dict[str, Any]] | None:
     if not isinstance(result, _ITEM_RESULTS):
         return None
     return [item.model_dump(mode="json") for item in result.items]
+
+
+class ArtifactRef(BaseModel):
+    """One result item's artifact reference, as the worker reports it."""
+
+    path: str = Field(min_length=1)
+    filename: str | None = None
+
+
+class ItemUsage(BaseModel):
+    """The row count one embedding result covers."""
+
+    num_requests: StrictInt = Field(gt=0)
 
 
 class _SubmitAnnotation(BaseModel):
@@ -1255,19 +1268,21 @@ class FlowmeshRuntimeManager:
         uri_by_path: dict[str, str] = {}
         error_by_path: dict[str, str] = {}
         for it in items:
-            ref = it.get(ref_key)
-            if not isinstance(ref, dict):
-                raise RuntimeError(f"item missing {ref_key}: {it}")
-            path = ref.get("path")
-            if not path:
-                raise RuntimeError(f"item missing {ref_key}.path: {it}")
+            try:
+                ref = ArtifactRef.model_validate(it.get(ref_key))
+            except ValidationError as exc:
+                detail = (
+                    f"{ref_key}.path" if isinstance(it.get(ref_key), dict) else ref_key
+                )
+                raise RuntimeError(f"item missing {detail}: {it}") from exc
+            path = ref.path
             if path in error_by_path:
                 archived.append(
                     {paths.WHOLE_OUTPUT.name: "", "error": error_by_path[path]}
                 )
                 continue
             if path not in uri_by_path:
-                raw_name = ref.get("filename") or Path(path).name
+                raw_name = ref.filename or Path(path).name
                 filename = f"{output_op_id}-{Path(raw_name).name}"
                 try:
                     with tempfile.NamedTemporaryFile(delete=False) as tmp:
@@ -1373,17 +1388,13 @@ class FlowmeshRuntimeManager:
         """
         expanded: list[dict[str, Any]] = []
         for it in items:
-            usage = it.get("usage")
-            if not isinstance(usage, dict):
-                raise RuntimeError(
-                    f"embedding output {output_op_id} item missing usage: {it}"
-                )
-            count = usage.get("num_requests")
-            if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            try:
+                count = ItemUsage.model_validate(it.get("usage")).num_requests
+            except ValidationError as exc:
                 raise RuntimeError(
                     f"embedding output {output_op_id} has invalid"
                     f" usage.num_requests: {it}"
-                )
+                ) from exc
             for row in range(count):
                 expanded.append({**it, "row": row})
         if expected_row_count is not None and len(expanded) != expected_row_count:
