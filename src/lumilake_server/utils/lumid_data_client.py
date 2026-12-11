@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from lumilake import envs
 from lumilake.log import trace_id_var
@@ -50,16 +50,12 @@ _RATE_LIMIT_MAX_WAIT_S = 60.0
 class BlobRow(BaseModel):
     """One ``/blobs`` row: its key and its size, when the service knows one."""
 
-    model_config = ConfigDict(extra="ignore")
-
     key: str = ""
     size: int | None = None
 
 
 class BlobListing(BaseModel):
     """A ``/blobs`` page, and whether the server capped it."""
-
-    model_config = ConfigDict(extra="ignore")
 
     objects: list[BlobRow] = Field(default_factory=list)
     truncated: bool = False
@@ -68,23 +64,17 @@ class BlobListing(BaseModel):
 class ProfileResponse(BaseModel):
     """The ``/profile`` reply: the candidate plans it evaluated."""
 
-    model_config = ConfigDict(extra="ignore")
-
     variants: list[Any] = Field(default_factory=list)
 
 
 class CatalogTable(BaseModel):
     """The ``/catalog/tables`` reply, its columns named by the service."""
 
-    model_config = ConfigDict(extra="ignore")
-
     columns: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class RetrieveResponse(BaseModel):
     """The ``/retrieve`` reply: where the rows were materialized."""
-
-    model_config = ConfigDict(extra="ignore")
 
     materialized_uri: str = Field(min_length=1)
 

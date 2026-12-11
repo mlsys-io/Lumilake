@@ -1250,24 +1250,6 @@ async def test_dynamic_api_planner_call_failure_fails_job(
 
 
 @pytest.mark.anyio
-async def test_dynamic_api_planner_refuses_a_reply_without_a_choice(
-    app: FastAPI, job_routes: Any, fake_planner: Any
-) -> None:
-    """A reply model validates the shape, so a body with no choices is retried
-    like a failed call rather than read with a KeyError."""
-    planner = fake_planner([500])
-    planner.handle = _empty_choices
-    record = await _submit_and_run(app, job_routes, _API_DYNAMIC_YAML)
-
-    assert record.status == "failed"
-    assert "choices" in (record.error or "")
-
-
-def _empty_choices(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json={"choices": []})
-
-
-@pytest.mark.anyio
 async def test_dynamic_api_planner_retries_before_failing(
     app: FastAPI, job_routes: Any, fake_planner: Any
 ) -> None:

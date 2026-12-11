@@ -1852,23 +1852,17 @@ async def _fire_parent_terminal_hooks(
 class PlannerMessage(BaseModel):
     """One chat message in a planner reply."""
 
-    model_config = ConfigDict(extra="ignore")
-
     content: str
 
 
 class PlannerChoice(BaseModel):
     """One completion the planner endpoint returned."""
 
-    model_config = ConfigDict(extra="ignore")
-
     message: PlannerMessage
 
 
 class PlannerReply(BaseModel):
     """The planner endpoint's chat-completion reply: its first message's text."""
-
-    model_config = ConfigDict(extra="ignore")
 
     choices: list[PlannerChoice] = Field(min_length=1)
 

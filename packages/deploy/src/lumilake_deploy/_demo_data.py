@@ -106,15 +106,11 @@ def _headers(
 class BlobKeyRow(BaseModel):
     """One ``/blobs`` row, as this client reads it."""
 
-    model_config = ConfigDict(extra="ignore")
-
     key: str = ""
 
 
 class BlobKeyListing(BaseModel):
     """A ``/blobs`` page, and whether the server capped it."""
-
-    model_config = ConfigDict(extra="ignore")
 
     objects: list[BlobKeyRow] = Field(default_factory=list)
     truncated: bool = False
