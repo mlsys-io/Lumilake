@@ -1,10 +1,9 @@
 """The stored shape of a job: its record, its lifecycle status and its summary."""
 
 import datetime as dt
-from dataclasses import dataclass, field
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -75,8 +74,11 @@ TERMINAL_JOB_STATUSES: frozenset[JobStatus] = frozenset(
 IO_LOCATION_ADAPTER: TypeAdapter[IOLocation] = TypeAdapter(IOLocation)
 
 
-@dataclass
-class JobRecord:
+class JobRecord(BaseModel):
+    """One job's stored fields, each already its parsed type."""
+
+    model_config = ConfigDict(extra="forbid")
+
     job_id: str
     status: JobStatus
     submitted_at: str
@@ -91,30 +93,23 @@ class JobRecord:
     selection_seconds: float | None = None
     clustering_seconds: float | None = None
     error: str | None = None
-    progress: JobProgress = field(default_factory=JobProgress)
+    progress: JobProgress = Field(default_factory=JobProgress)
     terminal_usage_finalized: bool = False
     result: LumilakeResponse | None = None
-    folder_inputs: dict[str, str] = field(default_factory=dict)
-    trace_ids: list[str] = field(default_factory=list)
-    job_task_ids: dict[str, list[str]] = field(default_factory=dict)
-    workflow_dispatches: list[WorkflowDispatch] = field(default_factory=list)
+    folder_inputs: dict[str, str] = Field(default_factory=dict)
+    trace_ids: list[str] = Field(default_factory=list)
+    job_task_ids: dict[str, list[str]] = Field(default_factory=dict)
+    workflow_dispatches: list[WorkflowDispatch] = Field(default_factory=list)
     parent_job_id: str | None = None
-    child_job_ids: list[str] = field(default_factory=list)
+    child_job_ids: list[str] = Field(default_factory=list)
     lumid_job_id: str | None = None
 
-    def __post_init__(self) -> None:
-        if not self.output_location:
+    @field_validator("output_location")
+    @classmethod
+    def _has_a_location(cls, value: dict[str, IOLocation]) -> dict[str, IOLocation]:
+        if not value:
             raise ValueError("output_location is required")
-        self.progress = JobProgress.model_validate(self.progress)
-        if self.result is not None:
-            self.result = LumilakeResponse.model_validate(self.result)
-        self.workflow_dispatches = [
-            WorkflowDispatch.model_validate(row) for row in self.workflow_dispatches
-        ]
-        self.output_location = {
-            key: IO_LOCATION_ADAPTER.validate_python(loc)
-            for key, loc in self.output_location.items()
-        }
+        return value
 
 
 class JobSummary(JobListItem):

@@ -11,7 +11,6 @@ import tarfile
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import asdict
 from typing import Any, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
@@ -1195,9 +1194,10 @@ def _record_from_payload(loaded: dict[str, Any]) -> JobRecord:
         status = JobStatus(loaded["status"])
     except ValueError:
         raise ValueError(f"unknown job status {loaded['status']!r}") from None
-    loaded["status"] = status
     finalized = status in TERMINAL_JOB_STATUSES
-    return JobRecord(**{"terminal_usage_finalized": finalized, **loaded})
+    return JobRecord.model_validate(
+        {"terminal_usage_finalized": finalized, **loaded, "status": status}
+    )
 
 
 async def _load_job_record(job_id: str) -> JobRecord | None:
@@ -3844,9 +3844,7 @@ async def get_job(
         hook_logger,
     )
 
-    data = asdict(record)
-    data.pop("progress", None)
-    data.pop("result", None)
+    data = record.model_dump(exclude={"progress", "result"}, mode="json")
     return {"ok": True, "data": data}
 
 
