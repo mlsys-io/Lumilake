@@ -289,21 +289,30 @@ class _SubmitAnnotation(BaseModel):
     lumilake_submit_id: str | None = None
 
 
+class _TaskAnnotations(BaseModel):
+    """A task's annotation map, its submit stamp under ``custom``."""
+
+    custom: _SubmitAnnotation | None = None
+
+
+class TaskMetadata(BaseModel):
+    """The part of a task document that carries its annotations."""
+
+    annotations: _TaskAnnotations | None = None
+
+
 def _submit_id_of(task_info: TaskInfo) -> str | None:
     """The Lumilake submit id an earlier attempt stamped on a task, if any.
 
-    ``TaskInfo.task`` is the SDK's untyped task document, so its annotation map
-    is read with defaults and validated into the stamp's own model."""
-    metadata = task_info.task.get("metadata")
-    if not isinstance(metadata, Mapping):
+    ``TaskInfo.task`` is the SDK's untyped task document; its metadata is
+    validated into the shape that carries the stamp, and absent is ``None``."""
+    try:
+        metadata = TaskMetadata.model_validate(task_info.task.get("metadata"))
+    except ValidationError:
         return None
-    annotations = metadata.get("annotations")
-    if not isinstance(annotations, Mapping):
+    if metadata.annotations is None or metadata.annotations.custom is None:
         return None
-    custom = annotations.get("custom")
-    if not isinstance(custom, Mapping):
-        return None
-    return _SubmitAnnotation.model_validate(custom).lumilake_submit_id
+    return metadata.annotations.custom.lumilake_submit_id
 
 
 def _walk_parts(parts: Sequence[str | int]) -> list[str | int]:
