@@ -12,6 +12,7 @@ authors = [
 dependencies = [
     "lumilake-sdk==0.1.11",
     "docker>=7.1.0",
+    "pydantic>=2.0.0",
     "pyyaml>=6.0",
     "flowmesh-sdk-stack==0.1.15rc1",
     "flowmesh-cli==0.1.15rc1",

@@ -1,8 +1,10 @@
 """Unit tests for _demo_data helpers: lumid_config_from_env, compose_key_prefix."""
 
 import pytest
+from pydantic import ValidationError
 
 from lumilake_deploy._demo_data import (
+    LumidDataConfig,
     compose_key_prefix,
     lumid_config_from_env,
 )
@@ -46,6 +48,17 @@ def test_lumid_config_token_optional() -> None:
 def test_lumid_config_missing_url_raises() -> None:
     with pytest.raises(SystemExit, match="LUMID_DATA_URL"):
         lumid_config_from_env({})
+
+
+def test_lumid_config_trims_its_url_and_refuses_an_empty_one() -> None:
+    """The model itself strips the URL and its slashes, and refuses nothing left."""
+    cfg = lumid_config_from_env({"LUMID_DATA_URL": "  http://lumid:5101/  "})
+    assert cfg.base_url == "http://lumid:5101"
+    with pytest.raises(ValidationError):
+        LumidDataConfig(base_url=" / ")
+    with pytest.raises(ValidationError):
+        what = lumid_config_from_env({"LUMID_DATA_URL": "http://lumid:5101"})
+        what.base_url = "http://other:5101"
 
 
 # ---------------------------------------------------------------------------

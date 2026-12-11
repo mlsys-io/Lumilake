@@ -1025,6 +1025,7 @@ dependencies = [
     { name = "flowmesh-cli-stack" },
     { name = "flowmesh-sdk-stack" },
     { name = "lumilake-sdk" },
+    { name = "pydantic" },
     { name = "pyyaml" },
 ]
 
@@ -1035,6 +1036,7 @@ requires-dist = [
     { name = "flowmesh-cli-stack", specifier = "==0.1.15rc1" },
     { name = "flowmesh-sdk-stack", specifier = "==0.1.15rc1" },
     { name = "lumilake-sdk", editable = "packages/sdk" },
+    { name = "pydantic", specifier = ">=2.0.0" },
     { name = "pyyaml", specifier = ">=6.0" },
 ]
 

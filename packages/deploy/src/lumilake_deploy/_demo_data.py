@@ -3,16 +3,27 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
 from pathlib import Path
 
 import urllib3
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 
-@dataclass(frozen=True)
-class LumidDataConfig:
+class LumidDataConfig(BaseModel):
+    """The lumid-data endpoint and token, validated at the env boundary."""
+
+    model_config = ConfigDict(frozen=True)
+
     base_url: str
-    token: str | None
+    token: str | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _endpoint(cls, value: str) -> str:
+        base = value.strip().rstrip("/")
+        if not base:
+            raise ValueError("LUMID_DATA_URL is required")
+        return base
 
 
 def load_env_file(env_file: Path | None) -> dict[str, str]:
@@ -62,15 +73,17 @@ def require_env(env: dict[str, str], keys: Iterable[str]) -> None:
 
 
 def lumid_config_from_env(env: dict[str, str]) -> LumidDataConfig:
-    base = env.get("LUMID_DATA_URL", "").strip().rstrip("/")
-    if not base:
+    token = env.get("LUMID_DATA_TOKEN") or env.get("LUMILAKE_RUNTIME_TOKEN") or None
+    try:
+        return LumidDataConfig.model_validate(
+            {"base_url": env.get("LUMID_DATA_URL", ""), "token": token}
+        )
+    except ValidationError as exc:
         raise SystemExit(
             "LUMID_DATA_URL is required "
             "(fix: set LUMID_DATA_URL=http://host:port in --env-file or pass "
             "--lumid-data-url)"
-        )
-    token = env.get("LUMID_DATA_TOKEN") or env.get("LUMILAKE_RUNTIME_TOKEN") or None
-    return LumidDataConfig(base_url=base, token=token)
+        ) from exc
 
 
 def _headers(
