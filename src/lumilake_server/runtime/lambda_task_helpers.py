@@ -77,6 +77,14 @@ class JoinHow(StrEnum):
     FULL = "full"
 
 
+class JoinCardinality(StrEnum):
+    """How many rows of one key each input of a join may carry."""
+
+    ONE_TO_ONE = "one_to_one"
+    ONE_TO_MANY = "one_to_many"
+    MANY_TO_MANY = "many_to_many"
+
+
 class ReduceOnFail(StrEnum):
     """What a reduce step does with a group one of whose rows failed."""
 

@@ -4,6 +4,7 @@ from collections.abc import Collection
 from typing import Any
 
 from .preamble import (
+    JoinCardinality,
     JoinHow,
     OnMissing,
     _column,
@@ -17,12 +18,18 @@ from .preamble import (
 _PLAN = json.loads("__PLAN__")
 _JOIN = json.loads("__JOIN__")
 
-
 _NODE = _JOIN["node"]
 _BY = _JOIN["by"]
+_ROW_KEY = _JOIN["row_key"]
 _HOW = JoinHow(_JOIN["how"])
 _REQUIRE_MATCH = _JOIN["require_match"]
+_CARDINALITY = JoinCardinality(_JOIN["cardinality"])
 _ON_MISSING = OnMissing(_JOIN["on_missing"])
+
+# Private record keys inside the step, never in the output: a marked row's slot
+# and a full join's appended row.
+_SLOT = "#marker:{}"
+_APPENDED = "#full:{}"
 
 
 def _named(entry: dict[str, Any]) -> str:
@@ -34,7 +41,7 @@ def _where(entry: dict[str, Any]) -> str:
     return f"{_NODE} input {_named(entry)!r}"
 
 
-def _rows(column: list[str], where: str) -> list[Any]:
+def _rows(column: list[Any], where: str) -> list[Any]:
     """The row objects a column holds, one per row."""
     rows = []
     for item in column:
@@ -43,11 +50,18 @@ def _rows(column: list[str], where: str) -> list[Any]:
 
 
 def _key(row: Any, where: str) -> str:
-    """A row's join key, from its dotted key path; a row without it fails the job."""
-    value = _value(row, ".".join(_BY))
+    """A row's join key: one path's value, or a composite key's value list."""
+    values = [_live_value(row, path, where) for path in _BY]
+    key = values[0] if len(values) == 1 else values
+    return _encoded(key, where)
+
+
+def _live_value(row: Any, path: str, where: str) -> Any:
+    """One path's value on a live row; a row without a key field fails the job."""
+    value = _value(row, path)
     if value is None:
-        raise ValueError(f"{where}: row has no key field {'.'.join(_BY)!r}")
-    return _encoded(value, where)
+        raise ValueError(f"{where}: row has no key field {path!r}")
+    return value
 
 
 def _encoded(value: Any, where: str) -> str:
@@ -76,10 +90,11 @@ def _failed(reason: str) -> dict[str, Any]:
 
 def _key_of(row: Any, where: str) -> str | None:
     """The row's key, or ``None`` when a failed record leaves the row without one."""
-    value = _value(row, ".".join(_BY))
-    if value is None:
+    values = [_value(row, path) for path in _BY]
+    if any(value is None for value in values):
         return None
-    return _encoded(value, where)
+    key = values[0] if len(values) == 1 else values
+    return _encoded(key, where)
 
 
 def _required(output: Collection[str], keys: Collection[str], where: str) -> None:
@@ -107,27 +122,79 @@ def _merge(row: dict[str, Any], more: dict[str, Any], where: str) -> None:
         _merged(row, name, value, where)
 
 
-def _keyed(rows: list[Any], where: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """One further input's rows by key; a row whose key cannot be read fails the job."""
-    keyed = {}
-    marked = {}
+def _keyed(rows: list[Any], where: str) -> tuple[dict[str, list[Any]], dict[str, Any]]:
+    """One further input's rows by key; a row whose key cannot be read fails the job.
+
+    Each key holds a list, so a one-to-many or many-to-many join reads every row of
+    it; a one-to-one join refuses a key its input repeats.
+    """
+    keyed: dict[str, list[Any]] = {}
+    marked: dict[str, Any] = {}
     for row in rows:
         key = _key_of(row, where)
         if key is None:
             raise ValueError(
                 f"{where}: a failed row whose key cannot be read cannot be placed"
             )
-        if key in keyed:
-            raise ValueError(f"{where}: duplicate key {key}")
-        keyed[key] = row
+        held = keyed.setdefault(key, [])
+        if held and _CARDINALITY is JoinCardinality.ONE_TO_ONE:
+            raise ValueError(
+                f"{where}: duplicate key {key}; declare many_to_many to read every row"
+                " of it"
+            )
+        held.append(row)
         carried = carried_marker((row,))
         if carried is not None:
             marked[key] = carried
     return keyed, marked
 
 
+def _join_rows(held: list[Any], additions: list[Any], where: str) -> list[Any]:
+    """Merge each further-input row for a key onto each row the first input holds.
+
+    A key's rows pair with every further row of it, and each pair is one output row,
+    held side first.
+    """
+    # Each pair is read off the row the first input holds, so no pair sees another
+    # pair's fields.
+    joined = []
+    for row in held:
+        for more in additions:
+            merged = row.copy()
+            _merge(merged, more, where)
+            joined.append(merged)
+    return joined
+
+
+def _pairs(
+    values: list[Any], rows: list[Any], live: list[tuple[int, Any]], where: str
+) -> list[tuple[Any, Any, str | None, int]] | None:
+    """An attach column's source rows paired by position, or ``None``."""
+    if len(values) == len(rows):
+        keys = (_key_of(row, where) for row in rows)
+        return [
+            (value, row, key, position)
+            for position, (value, row, key) in enumerate(zip(values, rows, keys))
+            if key is not None
+        ]
+    if len(values) == len(live):
+        return [
+            (value, row, _key(row, where), position)
+            for value, (position, row) in zip(values, live)
+        ]
+    return None
+
+
+class _AttachRow:
+    """One attach value and the marker its source row carried, if any."""
+
+    def __init__(self, value: Any, carried: Any) -> None:
+        self.value = value
+        self.carried = carried
+
+
 def _attach(
-    keyed: dict[str, Any],
+    keyed: dict[str, list[Any]],
     marked: dict[str, Any],
     name: str,
     source_index: int,
@@ -137,82 +204,85 @@ def _attach(
 ) -> dict[str, None]:
     """Merge one attach field's values onto the source rows by position."""
     live = []
-    for row in rows:
+    for position, row in enumerate(rows):
         carried = carried_marker((row,))
         if carried is None:
-            live.append(row)
+            live.append((position, row))
             continue
         key = _key_of(row, where)
         if key is not None and key not in marked:
             # The source row's own failed record is its key's output, unless another
             # marker already holds that key.
             marked[key] = carried
-    if len(values) == len(rows):
-        # A row whose key cannot be read is already its own marker, and its value is the
-        # marker passed through: there is no key to pair it with.
-        pairs = [
-            (value, key)
-            for value, key in zip(values, (_key_of(row, where) for row in rows))
-            if key is not None
-        ]
-    elif len(values) == len(live):
-        pairs = list(zip(values, (_key(row, where) for row in live)))
-    else:
+    pairs = _pairs(values, rows, live, where)
+    if pairs is None:
         raise ValueError(
-            f"{_NODE}: {len(values)} values attached but {len(rows)} rows from "
-            f"{_named(_PLAN[source_index])!r}"
+            f"{_NODE}: {len(values)} values attached but {len(rows)} rows from"
+            f" {_named(_PLAN[source_index])!r}"
         )
-    paired = dict.fromkeys(key for _, key in pairs)
-    for value, key in pairs:
-        if key in marked:
+    by_key: dict[str, list[_AttachRow]] = {}
+    for value, source_row, key, _ in pairs:
+        if key is None:
             continue
         carried = failure_of(value)
+        if carried is None:
+            carried = carried_marker((source_row,))
+        by_key.setdefault(key, []).append(_AttachRow(value, carried))
+    for key, hits in by_key.items():
+        if key in marked:
+            continue
+        carried = next((hit.carried for hit in hits if hit.carried), None)
         if carried is not None:
             marked[key] = carried
             continue
-        if key not in keyed:
-            continue
-        _merged(keyed[key], name, value, where)
-    return paired
+        if len(hits) > 1:
+            raise ValueError(
+                f"{where}: duplicate key {key} in an attach source, which pairs one"
+                " value per key"
+            )
+        for held_row in keyed.get(key, []):
+            for hit in hits:
+                _merged(held_row, name, hit.value, where)
+    return dict.fromkeys(by_key)
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
+    if _ROW_KEY is not None:
+        return _broadcast(inputs)
     indexes = _JOIN["inputs"]
     columns = [_column(_PLAN[index], inputs, _decoded_cell) for index in indexes]
     first = _where(_PLAN[indexes[0]])
     rows = _rows(columns[0], first)
-    keyed = {}
-    marked = {}
+    keyed: dict[str, list[Any]] = {}
+    marked: dict[str, Any] = {}
     appended = []
     for row in rows:
         carried = carried_marker((row,))
-        # The first input still emits one row per its row: a marked row whose key cannot
-        # be read emits its marker at its own position, and a live row without a key
-        # fails the job.
+        # The first input emits one output row per row it holds: a marked row whose
+        # key cannot be read emits its marker at its own position, and a live row
+        # without a key fails the job.
         key = _key_of(row, first) if carried is not None else _key(row, first)
         if key is None:
             continue
-        if key in keyed:
-            raise ValueError(f"{first}: duplicate key {key}")
-        keyed[key] = row
+        held = keyed.setdefault(key, [])
+        if held and _CARDINALITY is not JoinCardinality.MANY_TO_MANY:
+            raise ValueError(
+                f"{first}: duplicate key {key} in the first input; declare one_to_many"
+                " with a row_key, or many_to_many"
+            )
+        held.append(row)
         if carried is not None:
             marked[key] = carried
     for index, column in zip(indexes[1:], columns[1:]):
         where = _where(_PLAN[index])
         more, more_marked = _keyed(_rows(column, where), where)
         _required(keyed, more, where)
+        dropped = set(keyed) - set(more)
         if _HOW is JoinHow.INNER:
-            for key in [key for key in keyed if key not in more]:
+            for key in dropped:
                 del keyed[key]
                 marked.pop(key, None)
-        missing = [key for key in keyed if key not in more]
-        if missing and _ON_MISSING is OnMissing.FAIL_ROW:
-            # Only the row whose key a further input lacks becomes a marker; the other
-            # rows merge as usual.
-            for key in missing:
-                if key not in marked:
-                    marked[key] = _failed(f"key {key} is missing from {where!r}")
-        for key in more:
+        for key, additions in more.items():
             if key in marked:
                 # A marked row's output is its marker: its other fields and every
                 # further input for that key are skipped.
@@ -220,21 +290,25 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             if key not in keyed:
                 if _HOW is not JoinHow.FULL:
                     continue
-                keyed[key] = more[key]
+                # A key only this input carries is emitted as this input's own rows.
+                keyed[key] = additions
                 appended.append(key)
+                if key in more_marked:
+                    marked[key] = more_marked[key]
+                continue
             if key in more_marked:
                 marked[key] = more_marked[key]
                 continue
-            _merge(keyed[key], more[key], where)
-    for name, value_index, source_index in _JOIN["attach"]:
+            keyed[key] = _join_rows(keyed[key], additions, where)
+    for name, value_index, source_index, _ in _JOIN["attach"]:
         where = f"{_NODE} attach field {name!r}"
         values = [
             _decoded_cell(value)
             for value in _column(_PLAN[value_index], inputs, _decoded_cell)
         ]
-        attached = _rows(_column(_PLAN[source_index], inputs, _decoded_cell), where)
-        paired = _attach(keyed, marked, name, source_index, values, attached, where)
-        _required(dict.fromkeys(paired), keyed, where)
+        added_rows = _rows(_column(_PLAN[source_index], inputs, _decoded_cell), where)
+        paired = _attach(keyed, marked, name, source_index, values, added_rows, where)
+        _required(keyed, paired, where)
         if _ON_MISSING is OnMissing.FAIL_ROW:
             # Only a row the attach source lacks a key for becomes a marker; under
             # null_fill its field is simply left out.
@@ -242,12 +316,204 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 if key not in paired and key not in marked:
                     marked[key] = _failed(f"key {key} is missing from {where!r}")
     items = []
+    emitted = set()
     for row in rows:
         key = _key_of(row, first)
         if key is None:
             items.append({"output": carried_marker((row,))})
-        elif key in keyed:
-            items.append({"output": marked.get(key, keyed[key])})
+            continue
+        if key in emitted or key not in keyed:
+            continue
+        emitted.add(key)
+        for held_row in keyed[key]:
+            items.append({"output": marked.get(key, held_row)})
     for key in appended:
-        items.append({"output": marked.get(key, keyed[key])})
+        for held_row in keyed[key]:
+            items.append({"output": marked.get(key, held_row)})
     return {"items": items}
+
+
+def _row_keys(
+    rows: list[Any], where: str
+) -> tuple[list[tuple[str, str | None, Any]], dict[str, Any]]:
+    """The first input's rows as (record, key, row), markers kept in place."""
+    taken = set()
+    keyed: list[tuple[str, str | None, Any]] = []
+    marked: dict[str, Any] = {}
+    for position, row in enumerate(rows):
+        carried = carried_marker((row,))
+        if carried is not None:
+            slot = _SLOT.format(position)
+            marked[slot] = carried
+            keyed.append((slot, _key_of(row, where), row))
+            continue
+        record = _record_of(row, where)
+        if record is None:
+            missing = next(path for path in _ROW_KEY if _value(row, path) is None)
+            raise ValueError(f"{where}: row has no row_key field {missing!r}")
+        if record in taken:
+            raise ValueError(f"{where}: duplicate row_key {record}")
+        taken.add(record)
+        keyed.append((record, _key(row, where), row))
+    return keyed, marked
+
+
+def _record_of(row: Any, where: str) -> str | None:
+    """A row's record key as one JSON value, or ``None`` when it has none."""
+    values = [_value(row, path) for path in _ROW_KEY]
+    if any(value is None for value in values):
+        return None
+    key = values[0] if len(values) == 1 else values
+    return _encoded(key, where)
+
+
+def _broadcast(inputs: dict[str, str]) -> dict[str, list[Any]]:
+    """Join with a row_key: every first-input row keeps its own output row."""
+    indexes = _JOIN["inputs"]
+    columns = [_column(_PLAN[index], inputs, _decoded_cell) for index in indexes]
+    first = _where(_PLAN[indexes[0]])
+    rows = _rows(columns[0], first)
+    keyed, marked = _row_keys(rows, first)
+    # A row whose key cannot be read has no key to be matched by.
+    first_keys = {key for _, key, _ in keyed if key is not None}
+    dropped: set[str] = set()
+    for index, column in zip(indexes[1:], columns[1:]):
+        where = _where(_PLAN[index])
+        more, more_marked = _keyed(_rows(column, where), where)
+        _required(first_keys, more, where)
+        if _HOW is JoinHow.INNER:
+            # A row this input lacks a key for is not emitted, and keeps its slot so an
+            # attach over the first input still pairs each value with its own row. A
+            # marked row whose key cannot be read has no key to drop it by.
+            dropped.update(
+                held_record
+                for held_record, held_key, _ in keyed
+                if held_key is not None and held_key not in more
+            )
+        added: set[str] = set()
+        for key in more:
+            if key in first_keys or _HOW is not JoinHow.FULL:
+                continue
+            # A key only this input carries is emitted as this input's own rows, under
+            # its own record so every later input reaches it too.
+            appended_record = _APPENDED.format(key)
+            keyed.append((appended_record, key, more[key][0]))
+            if key in more_marked:
+                # A stray key the input marks is emitted as that marker.
+                marked[appended_record] = more_marked[key]
+            first_keys.add(key)
+            added.add(appended_record)
+        for position, (held_record, held_key, held_row) in enumerate(keyed):
+            if held_record in marked:
+                # A marked output row is its marker: no further input fills it.
+                continue
+            if held_key in more_marked:
+                marked[held_record] = more_marked[held_key]
+                continue
+            if held_key not in more:
+                # A row this input lacks a key for keeps the fields it carries.
+                continue
+            if len(more[held_key]) > 1:
+                raise ValueError(
+                    f"{_NODE}: key {held_key} repeats in a further input, which pairs"
+                    " one row per key"
+                )
+            if held_record in added:
+                # A row this input just appended already carries its fields.
+                continue
+            merged = held_row.copy()
+            _merge(merged, more[held_key][0], where)
+            # Copy, so a shared further row never writes onto a sibling's output.
+            keyed[position] = (held_record, held_key, merged)
+    for name, value_index, source_index, first_source in _JOIN["attach"]:
+        where = f"{_NODE} attach field {name!r}"
+        values = [
+            _decoded_cell(value)
+            for value in _column(_PLAN[value_index], inputs, _decoded_cell)
+        ]
+        added_rows = _rows(_column(_PLAN[source_index], inputs, _decoded_cell), where)
+        _attach_broadcast(
+            keyed,
+            marked,
+            dropped,
+            name,
+            source_index,
+            first_source,
+            values,
+            added_rows,
+            where,
+        )
+    items = []
+    for record, _, row in keyed:
+        if record in dropped:
+            continue
+        items.append({"output": marked.get(record, row)})
+    return {"items": items}
+
+
+def _attach_broadcast(
+    keyed: list[tuple[str, str | None, Any]],
+    marked: dict[str, Any],
+    dropped: set[str],
+    name: str,
+    source_index: int,
+    first_source: bool,
+    values: list[Any],
+    rows: list[Any],
+    where: str,
+) -> None:
+    """Merge one attach field's values onto every output row of its by key."""
+    by_key: dict[str | None, list[int]] = {}
+    for position, (record, key, _) in enumerate(keyed):
+        if record not in dropped:
+            by_key.setdefault(key, []).append(position)
+    live = [
+        (position, row)
+        for position, row in enumerate(rows)
+        if carried_marker((row,)) is None
+    ]
+    pairs = _pairs(values, rows, live, where)
+    if pairs is None:
+        raise ValueError(
+            f"{_NODE}: {len(values)} values attached but {len(rows)} rows from"
+            f" {_named(_PLAN[source_index])!r}"
+        )
+    hits: dict[str, list[int]] = {}
+    for _, _, key, position in pairs:
+        if first_source or key is None:
+            # A value over the first input belongs to its own row, so a repeated by key
+            # here is two distinct rows.
+            continue
+        hits.setdefault(key, []).append(position)
+    covered: set[int] = set()
+    for key, group in hits.items():
+        if len(group) > 1:
+            # An attach source pins one value to each key, since one_to_many pairs one
+            # further-input row per key.
+            raise ValueError(
+                f"{where}: duplicate key {key} in an attach source, which pairs one"
+                " value per key"
+            )
+        if key not in by_key and _REQUIRE_MATCH:
+            raise ValueError(f"{_NODE}: key {key} is not in {where!r}")
+    for value, source_row, key, position in pairs:
+        carried = failure_of(value)
+        if carried is None:
+            carried = carried_marker((source_row,))
+        reached = [position] if first_source else by_key.get(key, [])
+        for target in reached:
+            covered.add(target)
+            record, held_key, held_row = keyed[target]
+            if record in marked:
+                continue
+            if carried is not None:
+                marked[record] = carried
+                continue
+            merged = held_row.copy()
+            _merged(merged, name, value, where)
+            keyed[target] = (record, held_key, merged)
+    if _ON_MISSING is OnMissing.FAIL_ROW:
+        for position, (record, key, _) in enumerate(keyed):
+            if record in dropped or position in covered or record in marked:
+                continue
+            marked[record] = _failed(f"key {key} is missing from {where!r}")

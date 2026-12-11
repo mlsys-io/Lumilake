@@ -1,16 +1,17 @@
 """``JoinOp``: merge keyed row columns and 1:1 outputs onto the rows they came from."""
 
 import re
-from typing import Any
+from typing import Any, Self
 
 from pydantic import (
     ConfigDict,
     Field,
     StrictStr,
     field_validator,
+    model_validator,
 )
 
-from lumilake_server.data_specs import JoinFields
+from lumilake_server.data_specs import JoinCardinality, JoinFields
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.spec_validation import validate_fields
 
@@ -33,6 +34,41 @@ class JoinSpec(JoinFields):
             if not _FIELD_RE.match(field):
                 raise ValueError(f"key {field!r} must be a field name")
         return value
+
+    @model_validator(mode="after")
+    def _row_key_names_every_by_path(self) -> Self:
+        """The first-input record key, refused unless it names every ``by``."""
+        if self.row_key is not None:
+            missing = [path for path in self.by if path not in self.row_key]
+            if missing:
+                raise ValueError(
+                    f"row_key must name every by path, got {self.row_key!r} without"
+                    f" {missing!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _every_row_of_a_key_is_declared(self) -> Self:
+        """A join reads one row per key unless its cardinality names the repeats."""
+        if (
+            self.row_key is not None
+            and self.cardinality is not JoinCardinality.ONE_TO_MANY
+        ):
+            raise ValueError(
+                "row_key needs cardinality one_to_many, the declaration that a first"
+                " input holds several rows of one by key"
+            )
+        if self.cardinality is JoinCardinality.ONE_TO_MANY and self.row_key is None:
+            raise ValueError(
+                "cardinality one_to_many also needs row_key, the path that tells a"
+                " first input's two rows of one by key apart"
+            )
+        if self.cardinality is JoinCardinality.MANY_TO_MANY and self.attach:
+            raise ValueError(
+                "cardinality many_to_many reads no attach, since a key's product rows"
+                " have no one row for an attach value to belong to"
+            )
+        return self
 
 
 def build_join_spec(fields: dict[str, Any], where: str) -> JoinSpec:
