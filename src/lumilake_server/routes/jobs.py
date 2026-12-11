@@ -1011,13 +1011,7 @@ def _gpu_node_ids(
     """
     node_ids: list[str] = []
     for name, compiled in graphs.items():
-        try:
-            runtime_graph = server._runtime_builder.build(compiled, node_prefix=name)
-        except (ValueError, KeyError, AssertionError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Workflow is not runnable: {exc}",
-            ) from exc
+        runtime_graph = server._runtime_builder.build(compiled, node_prefix=name)
         node_ids.extend(
             node_id
             for node_id, op in runtime_graph.nodes.items()
@@ -3333,7 +3327,13 @@ async def job_requires_gpu(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Graph compilation failed: {exc}",
         ) from exc
-    gpu_nodes = _gpu_node_ids(server, graphs)
+    try:
+        gpu_nodes = _gpu_node_ids(server, graphs)
+    except (ValueError, KeyError, AssertionError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Workflow is not runnable: {exc}",
+        ) from exc
     return OkResponse[JobRequiresGpuPayload](
         ok=True,
         data=JobRequiresGpuPayload(requires_gpu=bool(gpu_nodes), gpu_nodes=gpu_nodes),
