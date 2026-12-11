@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 class LumidDataConfig(BaseModel):
     """The lumid-data endpoint and token, validated at the env boundary."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
 
     base_url: str
     token: str | None = None
@@ -20,7 +20,7 @@ class LumidDataConfig(BaseModel):
     @field_validator("base_url")
     @classmethod
     def _endpoint(cls, value: str) -> str:
-        base = value.strip().rstrip("/")
+        base = value.rstrip("/")
         if not base:
             raise ValueError("LUMID_DATA_URL is required")
         return base
