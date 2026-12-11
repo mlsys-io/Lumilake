@@ -332,18 +332,13 @@ def _rows(
     return [tuple(c[0] if len(c) == 1 else c[i] for c in columns) for i in range(n)]
 
 
-def _identity(value: Any) -> Any:
-    """A column read that hands the value on as it stands."""
-    return value
-
-
 def _column(
     entry: dict[str, Any], inputs: dict[str, str], read: Callable[[Any], Any]
 ) -> list[Any]:
     if entry.get("whole"):
         # A whole-cell column keeps each upstream value as it stands, so the function
         # renders the same text a rowwise chat renders for it.
-        read = _identity
+        read = lambda x: x  # noqa: E731
     if entry["kind"] == "literal":
         if "file" in entry:
             with open(entry["file"], encoding="utf-8") as fh:
