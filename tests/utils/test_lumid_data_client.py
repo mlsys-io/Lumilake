@@ -189,6 +189,25 @@ class TestAlistBlobKeys:
 
 class TestListBlobs:
     @pytest.mark.asyncio
+    async def test_a_reply_without_objects_is_refused(self) -> None:
+        with patch(
+            "lumilake_server.utils.lumid_data_client.aget_json",
+            new=AsyncMock(return_value={"truncated": False}),
+        ):
+            with pytest.raises(RuntimeError, match="objects"):
+                await list_blobs("pfx/")
+
+    @pytest.mark.asyncio
+    async def test_a_row_without_a_key_is_refused(self) -> None:
+        page = {"objects": [{"key": "pfx/a.txt"}, {"size": 1}], "truncated": False}
+        with patch(
+            "lumilake_server.utils.lumid_data_client.aget_json",
+            new=AsyncMock(return_value=page),
+        ):
+            with pytest.raises(RuntimeError, match="key"):
+                await list_blobs("pfx/")
+
+    @pytest.mark.asyncio
     async def test_sends_limit_10000(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured_params: dict[str, Any] = {}
 
@@ -383,6 +402,15 @@ class TestRequestIdForwarding:
         finally:
             m.trace_id_var.reset(token)
         assert captured.get("X-Request-ID") == "trace-cat-2"
+
+
+class TestProfile:
+    def test_a_reply_without_variants_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(m, "post_json", lambda *args, **kwargs: {"ok": True})
+        with pytest.raises(RuntimeError, match="variants"):
+            m.profile("SELECT 1", [])
 
 
 class TestRetrieveSampleMaterializedUri:

@@ -50,33 +50,33 @@ _RATE_LIMIT_MAX_WAIT_S = 60.0
 class BlobRow(BaseModel):
     """One ``/blobs`` row: its key and its size, when the service knows one."""
 
-    key: str = ""
+    key: str
     size: int | None = None
 
 
 class BlobListing(BaseModel):
     """A ``/blobs`` page, and whether the server capped it."""
 
-    objects: list[BlobRow] = Field(default_factory=list)
+    objects: list[BlobRow]
     truncated: bool = False
 
 
 class ProfileResponse(BaseModel):
     """The ``/profile`` reply: the candidate plans it evaluated."""
 
-    variants: list[Any] = Field(default_factory=list)
+    variants: list[Any]
 
 
 class CatalogColumn(BaseModel):
     """One column of a ``/catalog/tables`` reply."""
 
-    name: str = ""
+    name: str
 
 
 class CatalogTable(BaseModel):
     """The ``/catalog/tables`` reply, its columns named by the service."""
 
-    columns: list[CatalogColumn] = Field(default_factory=list)
+    columns: list[CatalogColumn]
 
 
 class RetrieveResponse(BaseModel):

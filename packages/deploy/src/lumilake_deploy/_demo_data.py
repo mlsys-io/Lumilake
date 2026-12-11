@@ -9,7 +9,6 @@ import urllib3
 from pydantic import (
     BaseModel,
     ConfigDict,
-    Field,
     ValidationError,
     field_validator,
 )
@@ -106,13 +105,13 @@ def _headers(
 class BlobKeyRow(BaseModel):
     """One ``/blobs`` row, as this client reads it."""
 
-    key: str = ""
+    key: str
 
 
 class BlobKeyListing(BaseModel):
     """A ``/blobs`` page, and whether the server capped it."""
 
-    objects: list[BlobKeyRow] = Field(default_factory=list)
+    objects: list[BlobKeyRow]
     truncated: bool = False
 
 
