@@ -1003,12 +1003,7 @@ _GPU_ZERO_CONFLICT = (
 def _gpu_node_ids(
     server: LumilakeServer, graphs: dict[str, CompiledGraph]
 ) -> list[str]:
-    """The runtime node ids across ``graphs`` that need a GPU worker.
-
-    ``backend`` / ``task_type`` only exist on ``RuntimeOp``s built by
-    ``RuntimeGraphBuilder.build``; this builds runtime graphs from the compiled
-    DSL graphs before classifying so it shares the dispatcher's rule.
-    """
+    """The runtime node ids across ``graphs`` that need a GPU worker."""
     node_ids: list[str] = []
     for name, compiled in graphs.items():
         runtime_graph = server._runtime_builder.build(compiled, node_prefix=name)
@@ -1032,9 +1027,8 @@ def _requires_gpu_probe_inputs(
 ) -> dict[str, list[str]]:
     """One placeholder row per input, built from the entry without resolving it.
 
-    A list keeps its first value and a location stands in as an empty value, so
-    the probe never resolves data. A graph's ops, and so its GPU need, do not
-    depend on how many rows its inputs carry.
+    A list keeps its first value, a location stands in as an empty value. A
+    graph's ops, and so its GPU need, do not depend on how many rows it carries.
     """
     return {
         name: raw[:1] if isinstance(raw, list) and raw else [""]
@@ -3228,9 +3222,8 @@ async def preview_job(
         "Parse workflow(s) and answer whether any runtime node needs a GPU worker,"
         " by the same rule the dispatcher uses. Accepts the same payload shape as"
         " POST /jobs; only each entry's `workflow` and its inputs are read, one"
-        " placeholder row per input."
-        " It resolves no data, runs no optimizer and calls no runtime, so it is"
-        " cheap and has no side effects."
+        " placeholder row per input. It resolves no data, runs no optimizer and"
+        " calls no runtime, so it is cheap and has no side effects."
     ),
     response_description="Whether the submission needs a GPU worker.",
     status_code=status.HTTP_200_OK,
@@ -3281,7 +3274,6 @@ async def job_requires_gpu(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="data must contain at least one entry",
         )
-
     graph_specs: dict[str, ParsedGraph] = {}
     seen_names: set[str] = set()
     for idx, entry in enumerate(entries):
