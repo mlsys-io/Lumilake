@@ -9,7 +9,7 @@ from abc import abstractmethod
 from collections.abc import Iterable
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from lumilake import envs
 from lumilake_server.records import JobRecord, JobSummary
@@ -18,16 +18,6 @@ from lumilake_server.utils import lumid_data_client
 
 class ArchiveNotFound(Exception):
     """Raised by archive backends when a key is missing."""
-
-
-def _normalize_payload(value: Any) -> Any:
-    if isinstance(value, BaseModel):
-        return value.model_dump(by_alias=True)
-    if isinstance(value, dict):
-        return {key: _normalize_payload(val) for key, val in value.items()}
-    if isinstance(value, list):
-        return [_normalize_payload(val) for val in value]
-    return value
 
 
 class JobStorage:
@@ -104,36 +94,8 @@ class JobStorage:
 
 
 def _record_payload(record: JobRecord) -> dict[str, Any]:
-    """The record's stored fields, its typed members dumped for the archive."""
-    return {
-        "job_id": record.job_id,
-        "status": record.status,
-        "submitted_at": record.submitted_at,
-        "org_id": record.org_id,
-        "user_id": record.user_id,
-        "seed": record.seed,
-        "started_at": record.started_at,
-        "finished_at": record.finished_at,
-        "optimization_seconds": record.optimization_seconds,
-        "selection_seconds": record.selection_seconds,
-        "clustering_seconds": record.clustering_seconds,
-        "error": record.error,
-        "terminal_usage_finalized": record.terminal_usage_finalized,
-        "folder_inputs": record.folder_inputs.copy(),
-        "trace_ids": record.trace_ids.copy(),
-        "job_task_ids": _normalize_payload(record.job_task_ids),
-        "workflow_dispatches": [row.model_dump() for row in record.workflow_dispatches],
-        "parent_job_id": record.parent_job_id,
-        "child_job_ids": record.child_job_ids.copy(),
-        "lumid_job_id": record.lumid_job_id,
-        "inputs": _normalize_payload(record.inputs),
-        "output_location": {
-            key: location.model_dump()
-            for key, location in record.output_location.items()
-        },
-        "progress": record.progress.model_dump(by_alias=True),
-        "result": record.result.model_dump() if record.result is not None else None,
-    }
+    """The record's stored fields, each dumped with its serialized key."""
+    return record.model_dump(by_alias=True)
 
 
 def summary_of(record: JobRecord) -> JobSummary:
