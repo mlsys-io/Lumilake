@@ -3291,6 +3291,11 @@ async def job_requires_gpu(
             and isinstance(workflow_payload, dict)
             and workflow_payload.get("type") == "dynamic"
         )
+        if is_dynamic and len(entries) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="dynamic workflow requires exactly one entry per submission",
+            )
         if is_dynamic:
             workflow_payload, _ = _render_dynamic_round0(
                 _decode_dynamic_spec(entry.workflow, idx)
