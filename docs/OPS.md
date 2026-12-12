@@ -391,6 +391,8 @@ ops:
     fn_name: sample
     code: |
       def sample(row, seed):
+          import random
+
           rng = random.Random(seed)
           return rng.choice(["positive", "negative"])
     seed:
