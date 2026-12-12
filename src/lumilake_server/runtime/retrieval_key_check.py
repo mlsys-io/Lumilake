@@ -6,22 +6,18 @@ not compared with each other.
 """
 
 import json
-from typing import Any
 
-from lumilake_server.runtime.lambda_task_helpers import (
-    _serialized_table,
-    _table_rows,
-)
+from flowmesh.models.result import DataRetrievalItem
+
+from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_rows
 
 
-def key_problem(op_id: str, items: Any, column: str) -> str | None:
+def key_problem(op_id: str, items: list[DataRetrievalItem], column: str) -> str | None:
     """The first problem one task's result has with its declared key, or
     ``None`` when every row carries a distinct, non-null value in it."""
-    if not isinstance(items, list):
-        return None
-    seen: dict[str, tuple[int, int | None]] = {}
-    for item_position, item in enumerate(items):
-        item_index = _item_index(item, item_position)
+    seen: dict[str, tuple[int, int]] = {}
+    for position, item in enumerate(items):
+        item_index = position if item.index is None else item.index
         rows = _item_rows(item)
         if rows is None:
             return (
@@ -55,12 +51,12 @@ def key_problem(op_id: str, items: Any, column: str) -> str | None:
     return None
 
 
-def _position(row_position: int, item_index: Any) -> str:
+def _position(row_position: int, item_index: int) -> str:
     """One row of a task's batch, as the check reports it."""
     return f"row {row_position} of item {item_index}"
 
 
-def _key_text(value: Any) -> str:
+def _key_text(value: object) -> str:
     """A key value as compared and reported: a string is its own text, any
     other JSON value is written canonically, so ``1`` and ``"1"`` differ."""
     if isinstance(value, str):
@@ -68,19 +64,10 @@ def _key_text(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
-def _item_index(item: Any, position: int) -> Any:
-    """The index a retrieval item reports for itself, else its position."""
-    if isinstance(item, dict) and "index" in item:
-        return item["index"]
-    return position
-
-
-def _item_rows(item: Any) -> list[dict[str, Any]] | None:
+def _item_rows(item: DataRetrievalItem) -> list[dict[str, object]] | None:
     """The rows one retrieval item's ``table`` carries, in row order, or
-    ``None`` when the item carries a ``table`` that is not a column table."""
-    if not isinstance(item, dict):
+    ``None`` when it carries a table that is not a column table."""
+    if item.table is None:
         return []
-    if "table" not in item:
-        return []
-    table = _serialized_table(item["table"])
-    return None if table is None else _table_rows(table)
+    table = serialized_table(item.table)
+    return None if table is None else table_rows(table)

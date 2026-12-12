@@ -1539,23 +1539,20 @@ class FlowmeshRuntimeManager:
     def _assert_retrieval_key(
         self,
         runtime_graph: RuntimeGraph,
-        node_ids: list[str],
+        node_id: str,
         result: AnyExecutorResult,
     ) -> None:
         """Fail a keyed retrieval whose result breaks its declared key."""
         if not isinstance(result, DataRetrievalResult):
             return
-        items = result.model_dump(mode="json").get("items")
-        for node_id in node_ids:
-            node = runtime_graph.nodes.get(node_id)
-            if node is None or not isinstance(node.data_spec, RetrievalData):
-                continue
-            column = node.data_spec.key.column if node.data_spec.key else None
-            if column is None:
-                continue
-            problem = key_problem(node_id, items, column)
-            if problem is not None:
-                raise RuntimeError(problem)
+        node = runtime_graph.nodes.get(node_id)
+        if node is None or not isinstance(node.data_spec, RetrievalData):
+            return
+        if node.data_spec.key is None:
+            return
+        problem = key_problem(node_id, result.items, node.data_spec.key.column)
+        if problem is not None:
+            raise RuntimeError(problem)
 
     def _assert_rows_one(
         self,
@@ -1815,7 +1812,7 @@ class FlowmeshRuntimeManager:
                             request_info.runtime_graph, node_id, task_result
                         )
                         self._assert_retrieval_key(
-                            request_info.runtime_graph, [node_id], task_result
+                            request_info.runtime_graph, node_id, task_result
                         )
                         downloaded_tasks.add(tid)
 

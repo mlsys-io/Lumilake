@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 import pytest
+from flowmesh.models.result import DataRetrievalItem
 
 from lumilake import envs
 from lumilake_server.data_specs import RetrievalData, RetrievalKey
@@ -72,13 +73,14 @@ def test_a_declared_key_reaches_the_node_and_a_bad_one_is_refused(
         ),
         ([_df({"case_id": {"0": None}})], "null key"),
         ([_df({"other": {"0": "a"}})], "no such column"),
-        ([{"table": "not a table"}], "could not be read as a column table"),
+        ([{"table": {"df": "not json"}}], "could not be read as a column table"),
     ],
 )
 def test_a_keyed_result_is_checked_when_it_arrives(
     items: list[dict[str, Any]], problem: str | None
 ) -> None:
-    found = key_problem("Cases", items, "case_id")
+    typed = [DataRetrievalItem.model_validate(item) for item in items]
+    found = key_problem("Cases", typed, "case_id")
     if problem is None:
         assert found is None
     else:

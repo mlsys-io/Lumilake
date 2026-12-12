@@ -120,11 +120,6 @@ class DataRetrievalOp(Op):
     def profilable(self) -> bool:
         return self.spec.mode in {"sql", "s3"}
 
-    @property
-    def key_column(self) -> str | None:
-        """The column that holds each emitted row's record key, if declared."""
-        return self.spec.key.column if self.spec.key is not None else None
-
     def _serialize(self) -> dict[str, Any]:
         return {"data_spec": self.spec.model_dump(exclude_none=True)}
 
