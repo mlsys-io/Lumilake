@@ -1,7 +1,6 @@
 """The ``RepeatOp`` construct: a fixed-count repeat, unrolled before any id."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import replace
 from typing import Any, NamedTuple
 
 from lumilake_server.parser.keyed_seed import keyed_seed
@@ -286,7 +285,8 @@ def _iteration_copy(body: DocumentOp, new_id: str, index: int) -> DocumentOp:
     if seed is None or not isinstance(copy, _SEEDED_DOCS):
         return copy
     drawn = keyed_seed(seed, body.id, index, "")
-    return copy.model_copy(update={"config": replace(copy.config, seed=drawn)})
+    config = copy.config.model_copy(update={"seed": drawn})
+    return copy.model_copy(update={"config": config})
 
 
 def _literal_seed(body: DocumentOp) -> int | None:

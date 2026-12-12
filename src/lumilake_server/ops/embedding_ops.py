@@ -1,24 +1,9 @@
-from dataclasses import dataclass
 from typing import Any
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.ops.data_ops import DataOp, DataSpec
 from lumilake_server.ops.llm_ops import LLMOp, LLMSpec
 from lumilake_server.ops.ops import Op
-
-
-@dataclass(frozen=True)
-class EmbeddingArtifact:
-    """Reference to a FlowMesh embedding artifact plus its metadata.
-
-    The ``"embeddings"`` tensor lives in ``embedding_file``; its durable
-    location is recorded under the top-level ``_artifacts`` context.
-    """
-
-    model: str | None
-    embedding_file: str
-    usage: dict[str, Any]
-    artifacts: dict[str, Any]
 
 
 def _is_nonempty_text(text: Any) -> bool:
@@ -60,38 +45,8 @@ class EmbeddingOp(LLMOp):
     def _serialize(self) -> dict[str, Any]:
         return dict(
             content=self.content.id,
-            config=self.spec.config.to_dict(),
+            config=self.spec.config.model_dump(),
             cacheable=self.spec.cacheable,
-        )
-
-    @staticmethod
-    def parse_response(result: dict[str, Any]) -> EmbeddingArtifact:
-        """Parse a FlowMesh embedding result envelope into an artifact ref.
-
-        Fails fast if ``embedding_file``, ``_artifacts``, or ``usage`` is
-        missing, so a malformed response never silently yields empty vectors.
-        """
-        if not isinstance(result, dict):
-            raise ValueError(
-                f"EmbeddingOp response must be a mapping (got {type(result).__name__})"
-            )
-        embedding_file = result.get("embedding_file")
-        if not isinstance(embedding_file, dict) or not embedding_file.get("path"):
-            raise ValueError(
-                "EmbeddingOp response is missing 'embedding_file' with a 'path'"
-            )
-        artifacts = result.get("_artifacts")
-        if not isinstance(artifacts, dict) or not artifacts:
-            raise ValueError("EmbeddingOp response is missing the '_artifacts' context")
-        usage = result.get("usage")
-        if not isinstance(usage, dict):
-            raise ValueError("EmbeddingOp response is missing the 'usage' block")
-        model = result.get("model")
-        return EmbeddingArtifact(
-            model=str(model) if model is not None else None,
-            embedding_file=str(embedding_file["path"]),
-            usage=usage,
-            artifacts=artifacts,
         )
 
 

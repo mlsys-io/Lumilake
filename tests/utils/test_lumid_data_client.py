@@ -189,6 +189,15 @@ class TestAlistBlobKeys:
 
 class TestListBlobs:
     @pytest.mark.asyncio
+    async def test_a_reply_without_objects_is_refused(self) -> None:
+        with patch(
+            "lumilake_server.utils.lumid_data_client.aget_json",
+            new=AsyncMock(return_value={"truncated": False}),
+        ):
+            with pytest.raises(RuntimeError, match="objects"):
+                await list_blobs("pfx/")
+
+    @pytest.mark.asyncio
     async def test_sends_limit_10000(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured_params: dict[str, Any] = {}
 
@@ -385,6 +394,15 @@ class TestRequestIdForwarding:
         assert captured.get("X-Request-ID") == "trace-cat-2"
 
 
+class TestProfile:
+    def test_a_reply_without_variants_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(m, "post_json", lambda *args, **kwargs: {"ok": True})
+        with pytest.raises(RuntimeError, match="variants"):
+            m.profile("SELECT 1", [])
+
+
 class TestRetrieveSampleMaterializedUri:
     def test_resolves_relative_path_against_base_url(
         self, monkeypatch: pytest.MonkeyPatch
@@ -425,7 +443,7 @@ class TestRetrieveSampleMaterializedUri:
             return {}
 
         monkeypatch.setattr(m, "post_json", _fake_post_json)
-        with pytest.raises(RuntimeError, match="missing 'materialized_uri'"):
+        with pytest.raises(RuntimeError, match="materialized_uri"):
             m.retrieve_sample("SELECT 1")
 
 

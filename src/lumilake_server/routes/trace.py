@@ -16,12 +16,14 @@ from flowmesh.models.traces import ProfileSummary
 from lumid_hooks import PrincipalContext
 from pydantic import BaseModel, Field
 
+from lumilake.log import init_child_logger
 from lumilake_hook import ResourceAction, ResourceKind
 from lumilake_server.hooks.security import (
     authenticate_request,
     require_permission,
     resolve_accessible_ids,
 )
+from lumilake_server.records import JobRecord, JobStatus, record_from_payload
 from lumilake_server.runtime.flowmesh_client import flowmesh_for
 from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.job_storage import (
@@ -29,6 +31,8 @@ from lumilake_server.utils.job_storage import (
     JobStorage,
     get_job_storage,
 )
+
+logger = init_child_logger("TraceRoutes")
 
 router = APIRouter(prefix="/trace", tags=["Trace"])
 
@@ -81,7 +85,7 @@ def _iter_job_records(
     job_ids: frozenset[str] | None,
     page_size: int = 200,
     max_pages: int = 25,
-) -> list[dict[str, Any]]:
+) -> list[JobRecord]:
     """Load full job records, newest-first.
 
     Bounded by ``page_size * max_pages`` — 5000 jobs by default. Reading
@@ -91,7 +95,7 @@ def _iter_job_records(
     """
     if storage is None:
         storage = get_job_storage()
-    records: list[dict[str, Any]] = []
+    records: list[JobRecord] = []
     for page in range(1, max_pages + 1):
         summaries, total = storage.list_summaries(
             org_id=org_id,
@@ -107,7 +111,10 @@ def _iter_job_records(
             record = storage.load(summary.job_id)
             if record is None:
                 continue
-            records.append(record)
+            try:
+                records.append(record_from_payload(record))
+            except ValueError:
+                logger.warning("Skipping unreadable job record %s", summary.job_id)
         if page * page_size >= total:
             break
     return records
@@ -117,7 +124,7 @@ async def _collect_job_records(
     *,
     org_id: str,
     job_ids: frozenset[str] | None,
-) -> list[dict[str, Any]]:
+) -> list[JobRecord]:
     storage = get_job_storage()
     if isinstance(storage, InMemoryJobStorage):
         return _iter_job_records(storage, org_id=org_id, job_ids=job_ids)
@@ -128,23 +135,17 @@ async def _collect_job_records(
     )
 
 
-def _trace_ids_from_record(record: dict[str, Any]) -> list[str]:
-    raw = record.get("trace_ids") or []
-    if not isinstance(raw, list):
-        return []
-    return [str(t).strip() for t in raw if isinstance(t, str) and t.strip()]
+def _trace_ids_from_record(record: JobRecord) -> list[str]:
+    return [t.strip() for t in record.trace_ids if t.strip()]
 
 
-def _finished_at(record: dict[str, Any]) -> dt.datetime | None:
-    value = record.get("finished_at")
-    if isinstance(value, dt.datetime):
-        return value
-    if isinstance(value, str) and value:
-        try:
-            return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    return None
+def _finished_at(record: JobRecord) -> dt.datetime | None:
+    if not record.finished_at:
+        return None
+    try:
+        return dt.datetime.fromisoformat(record.finished_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 async def _fetch_profile(
@@ -205,7 +206,7 @@ async def list_execution_traces(
         hook_logger,
     )
 
-    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    grouped: dict[str, list[JobRecord]] = defaultdict(list)
     for record in records:
         for trace_id in _trace_ids_from_record(record):
             if readable_trace_ids is not None and trace_id not in readable_trace_ids:
@@ -214,15 +215,11 @@ async def list_execution_traces(
 
     items: list[TraceListItem] = []
     for trace_id, trace_records in grouped.items():
-        ok_records = [r for r in trace_records if r.get("status") == "completed"]
+        ok_records = [r for r in trace_records if r.status is JobStatus.COMPLETED]
         normalized_status = TraceStatus.OK if ok_records else TraceStatus.ERROR
         head = ok_records[0] if ok_records else trace_records[0]
         source_jobs = sorted(
-            {
-                str(rec.get("job_id", "")).strip()
-                for rec in trace_records
-                if str(rec.get("job_id", "")).strip()
-            }
+            {rec.job_id.strip() for rec in trace_records if rec.job_id}
         )
         items.append(
             TraceListItem(
@@ -231,11 +228,7 @@ async def list_execution_traces(
                 synced_at=_finished_at(head),
                 source_job_ids=source_jobs,
                 job_count=len(source_jobs),
-                error=(
-                    str(head.get("error")).strip() or None
-                    if head.get("error") is not None
-                    else None
-                ),
+                error=head.error.strip() or None if head.error is not None else None,
             )
         )
     items = sorted(

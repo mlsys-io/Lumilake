@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Self
 import lumid_hooks
 import yaml
 from flowmesh.exceptions import APIError
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import lumilake_server.hooks as server_hooks
 from lumilake import envs
@@ -320,72 +321,60 @@ class RuntimeExecutionError(Exception):
         self.cause = cause
 
 
-class LumilakeServerConfig:
+class LumilakeServerConfig(BaseModel):
     """Configuration for Lumilake logical optimizer server."""
 
-    def __init__(
-        self,
-        host: str | None = None,
-        port: int | None = None,
-        is_local: bool = False,
-        runtime_url: str | None = None,
-        batch_size: int = envs.LUMILAKE_OPTIMIZER_BATCH_SIZE,
-        batch_accumulation_seconds: float = envs.LUMILAKE_BATCH_ACCUMULATION_SECONDS,
-        cpu_worker_group_size: int = envs.LUMILAKE_CPU_WORKER_GROUP_SIZE,
-        gpu_worker_group_size: int = envs.LUMILAKE_GPU_WORKER_GROUP_SIZE,
-        queue_quantums: dict[Priority, int] | None = None,
-        starvation_limit: int = envs.LUMILAKE_STARVATION_LIMIT,
-        poll_interval_seconds: float = envs.LUMILAKE_POLL_INTERVAL_SECONDS,
-        capacity_aware_selection: bool = envs.LUMILAKE_CAPACITY_AWARE_SELECTION,
-        dispatch_queue_depth: int = envs.LUMILAKE_DISPATCH_QUEUE_DEPTH,
-    ) -> None:
-        self.is_local = is_local
-        """Whether to use a local Lumilake server."""
-        self.runtime_url = runtime_url
-        """Runtime orchestrator URL for plan submission."""
-        self.batch_size = batch_size
-        """Number of graphs per batch for workload processing."""
-        self.batch_accumulation_seconds = batch_accumulation_seconds
-        """Optional queue accumulation window before selecting/optimizing a batch."""
-        self.cpu_worker_group_size = max(0, cpu_worker_group_size)
-        """Minimum number of CPU-only workers required before dispatch."""
-        self.gpu_worker_group_size = max(0, gpu_worker_group_size)
-        """Minimum number of GPU workers required before dispatch."""
+    model_config = ConfigDict(extra="forbid")
+
+    server_host: str | None = Field(default=None, alias="host")
+    server_port: int | None = Field(default=None, alias="port")
+    is_local: bool = False
+    runtime_url: str | None = None
+    batch_size: int = envs.LUMILAKE_OPTIMIZER_BATCH_SIZE
+    batch_accumulation_seconds: float = envs.LUMILAKE_BATCH_ACCUMULATION_SECONDS
+    cpu_worker_group_size: int = Field(
+        default=envs.LUMILAKE_CPU_WORKER_GROUP_SIZE, ge=0
+    )
+    gpu_worker_group_size: int = Field(
+        default=envs.LUMILAKE_GPU_WORKER_GROUP_SIZE, ge=0
+    )
+    queue_quantums: dict[Priority, int] | None = None
+    starvation_limit: int = envs.LUMILAKE_STARVATION_LIMIT
+    poll_interval_seconds: float = envs.LUMILAKE_POLL_INTERVAL_SECONDS
+    capacity_aware_selection: bool = envs.LUMILAKE_CAPACITY_AWARE_SELECTION
+    dispatch_queue_depth: int = envs.LUMILAKE_DISPATCH_QUEUE_DEPTH
+
+    @model_validator(mode="after")
+    def _needs_a_worker_group(self) -> Self:
         if self.cpu_worker_group_size == 0 and self.gpu_worker_group_size == 0:
             raise ValueError(
                 "At least one of cpu_worker_group_size or gpu_worker_group_size must"
                 " be > 0"
             )
-        self.queue_quantums = queue_quantums
-        """Queue quantums per priority (high/medium/low)."""
-        self.starvation_limit = starvation_limit
-        """Number of candidate misses before forcing selection."""
-        self.poll_interval_seconds = poll_interval_seconds
-        """Bounded wait for capacity release / error-retry backoff."""
-        self.capacity_aware_selection = capacity_aware_selection
-        """Whether selection filters by free capacity."""
-        self.dispatch_queue_depth = dispatch_queue_depth
-        """In-flight batches a worker may carry before it stops being offered."""
+        return self
 
-        if is_local:
-            self._host = self._port = None
+    @model_validator(mode="after")
+    def _server_address(self) -> Self:
+        if self.is_local:
+            self.server_host = self.server_port = None
         else:
-            self._host = host or envs.LUMILAKE_SERVER_HOST
-            self._port = port or envs.LUMILAKE_SERVER_PORT
+            self.server_host = self.server_host or envs.LUMILAKE_SERVER_HOST
+            self.server_port = self.server_port or envs.LUMILAKE_SERVER_PORT
+        return self
 
     @property
     def host(self) -> str:
         """Hostname of the Lumilake server."""
-        if self._host is None:
+        if self.server_host is None:
             raise ValueError("Host is not set")
-        return self._host
+        return self.server_host
 
     @property
     def port(self) -> int:
         """Port of the Lumilake server."""
-        if self._port is None:
+        if self.server_port is None:
             raise ValueError("Port is not set")
-        return self._port
+        return self.server_port
 
     @property
     def url(self) -> str:

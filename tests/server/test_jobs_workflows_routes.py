@@ -17,7 +17,7 @@ from flowmesh.models.result import ResultEnvelope
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import LogEvent
 from lumilake_server.middleware import TraceIdMiddleware
-from lumilake_server.records import JobRecord, JobStatus
+from lumilake_server.records import JobRecord, JobStatus, record_from_payload
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -2228,8 +2228,9 @@ async def test_a_terminal_progress_read_computes_the_usage_it_finalizes(
 
 
 def test_a_stored_payload_with_an_unknown_status_is_refused() -> None:
-    """The storage boundary converts the stored status, so an unknown one is a
-    ValueError naming it rather than a record with a stray value."""
+    """The record's status field validates the stored value, so an unknown one
+    is pydantic's refusal naming the field rather than a record with a stray
+    value."""
     payload = {
         "job_id": "job-bad",
         "status": "queued",
@@ -2237,8 +2238,8 @@ def test_a_stored_payload_with_an_unknown_status_is_refused() -> None:
         "inputs": {},
         "output_location": {"graph": S3Location(type=LocationType.S3, prefix="x/y")},
     }
-    with pytest.raises(ValueError, match="unknown job status"):
-        job_routes_module._record_from_payload(payload)
+    with pytest.raises(ValueError, match="status"):
+        record_from_payload(payload)
 
 
 @pytest.mark.anyio
@@ -2261,7 +2262,7 @@ async def test_result_of_a_cancelled_job_is_refused_after_a_storage_reload(
     job_routes.jobs.clear()
     payload = job_routes._job_storage.load(record.job_id)
     payload["status"] = "cancelled"
-    loaded = job_routes._record_from_payload(payload)
+    loaded = record_from_payload(payload)
     assert loaded.status is JobStatus.CANCELLED
 
     transport = httpx.ASGITransport(app=app)

@@ -1,5 +1,3 @@
-from dataclasses import fields
-
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage, _record_payload
@@ -67,7 +65,17 @@ def test_list_summaries_paginates_descending_by_submission_time() -> None:
 def test_record_payload_stores_every_record_field() -> None:
     record = _record("job-1", JobStatus.PENDING, "2026-02-20T00:00:00+00:00")
 
-    assert set(_record_payload(record)) == {f.name for f in fields(JobRecord)}
+    assert set(_record_payload(record)) == set(JobRecord.model_fields)
+
+
+def test_a_stored_record_loads_back_as_the_same_record() -> None:
+    """A record's stored payload validates back to an equal record."""
+    record = _record("job-1", JobStatus.RUNNING, "2026-02-20T00:00:00+00:00")
+    record.error = "boom"
+    record.trace_ids = ["t1"]
+    reloaded = JobRecord.model_validate(_record_payload(record))
+    assert reloaded == record
+    assert _record_payload(reloaded) == _record_payload(record)
 
 
 def test_list_summaries_filters_by_job_ids_before_pagination() -> None:

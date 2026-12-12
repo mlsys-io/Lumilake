@@ -137,7 +137,7 @@ class ClassificationOp(Op):
         return {
             "query": self.query.id,
             "candidates": self.candidates.id,
-            "config": self.spec.config.to_dict(),
+            "config": self.spec.config.model_dump(),
         }
 
 

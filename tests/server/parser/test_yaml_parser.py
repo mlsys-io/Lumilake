@@ -503,7 +503,8 @@ def test_a_non_model_config_error_keeps_its_own_message() -> None:
             ref: c
         """)
     with pytest.raises(
-        ValueError, match=r"LLMChatOp 'c': config: num_beams must be at least 1"
+        ValueError,
+        match=r"'c': config.num_beams: Input should be greater than or equal to 1",
     ):
         parse_yaml_payload(yaml_text)
 
@@ -678,7 +679,8 @@ def test_a_repeat_body_config_value_error_names_the_inner_op() -> None:
             ref: r
         """)
     with pytest.raises(
-        ValueError, match=r"LLMChatOp 'c': config: num_beams must be at least 1"
+        ValueError,
+        match=r"'c': config.num_beams: Input should be greater than or equal to 1",
     ):
         parse_yaml_payload(yaml_text)
 

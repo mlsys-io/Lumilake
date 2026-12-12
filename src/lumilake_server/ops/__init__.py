@@ -23,11 +23,7 @@ from lumilake_server.ops.data_ops import (
     input_placeholder,
     message_data,
 )
-from lumilake_server.ops.embedding_ops import (
-    EmbeddingArtifact,
-    EmbeddingOp,
-    embedding,
-)
+from lumilake_server.ops.embedding_ops import EmbeddingOp, embedding
 from lumilake_server.ops.http_fetch_ops import (
     HttpFetchConfig,
     HttpFetchOp,
@@ -76,7 +72,6 @@ __all__ = [
     "DataOp",
     "DataRetrievalOp",
     "DataSpec",
-    "EmbeddingArtifact",
     "EmbeddingOp",
     "FormatOp",
     "FormatSpec",

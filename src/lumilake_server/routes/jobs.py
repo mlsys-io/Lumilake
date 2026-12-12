@@ -11,7 +11,6 @@ import tarfile
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import asdict
 from typing import Any, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
@@ -126,6 +125,7 @@ from lumilake_server.records import (
     JobRecord,
     JobRefPayload,
     JobStatus,
+    record_from_payload,
 )
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
 from lumilake_server.runtime.flowmesh_client import flowmesh_for, flowmesh_for_token
@@ -1101,7 +1101,7 @@ async def recover_in_flight_jobs(
         if loaded is None:
             continue
         try:
-            record = _record_from_payload(loaded)
+            record = record_from_payload(loaded)
         except (KeyError, ValueError, TypeError):
             logger.exception(
                 "Failed to reconstruct job %s during startup recovery",
@@ -1188,18 +1188,6 @@ async def recover_in_flight_jobs_until_done(
     return False
 
 
-def _record_from_payload(loaded: dict[str, Any]) -> JobRecord:
-    """Rebuild a record from storage, treating a record already terminal as
-    usage-finalized since its stored usage is the whole story."""
-    try:
-        status = JobStatus(loaded["status"])
-    except ValueError:
-        raise ValueError(f"unknown job status {loaded['status']!r}") from None
-    loaded["status"] = status
-    finalized = status in TERMINAL_JOB_STATUSES
-    return JobRecord(**{"terminal_usage_finalized": finalized, **loaded})
-
-
 async def _load_job_record(job_id: str) -> JobRecord | None:
     record: JobRecord | None
     async with jobs_lock:
@@ -1211,7 +1199,7 @@ async def _load_job_record(job_id: str) -> JobRecord | None:
             loaded = None
         if loaded:
             try:
-                record = _record_from_payload(loaded)
+                record = record_from_payload(loaded)
             except ValueError:
                 record = None
             async with jobs_lock:
@@ -1853,6 +1841,24 @@ async def _fire_parent_terminal_hooks(
             logger.exception("Failed to register trace %s", trace_id)
 
 
+class PlannerMessage(BaseModel):
+    """One chat message in a planner reply."""
+
+    content: str
+
+
+class PlannerChoice(BaseModel):
+    """One completion the planner endpoint returned."""
+
+    message: PlannerMessage
+
+
+class PlannerReply(BaseModel):
+    """The planner endpoint's chat-completion reply: its first message's text."""
+
+    choices: list[PlannerChoice] = Field(min_length=1)
+
+
 async def _call_api_planner(
     api: ApiConfig,
     url: str,
@@ -1891,14 +1897,11 @@ async def _call_api_planner(
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(url, json=body, headers=headers)
             resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            reply = PlannerReply.model_validate(resp.json())
+        except (httpx.HTTPError, ValueError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
             continue
-        if not isinstance(content, str):
-            last_error = f"reply content is {type(content).__name__}, not a string"
-            continue
-        return content
+        return reply.choices[0].message.content
     raise DriverProtocolError(
         f"planner endpoint {url} failed after {attempts} attempt(s): {last_error}"
     )
@@ -3844,9 +3847,7 @@ async def get_job(
         hook_logger,
     )
 
-    data = asdict(record)
-    data.pop("progress", None)
-    data.pop("result", None)
+    data = record.model_dump(exclude={"progress", "result"}, mode="json")
     return {"ok": True, "data": data}
 
 

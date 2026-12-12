@@ -8,9 +8,17 @@ import json
 import logging
 import os
 import tomllib
-from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 
 from .errors import ConfigInvalidError, ConfigNotFoundError
 
@@ -20,12 +28,18 @@ DEFAULT_CONFIG_DIR = Path.home() / ".lumilake"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.toml"
 
 
-@dataclass
-class LumilakeConfig:
-    """SDK configuration."""
+class LumilakeConfig(BaseModel):
+    """SDK configuration, validated once at the file and env boundary."""
 
-    base_url: str
-    api_key: str | None = None
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    base_url: StrictStr = Field(min_length=1)
+    api_key: StrictStr | None = None
+
+    @field_validator("api_key")
+    @classmethod
+    def _blank_is_none(cls, value: str | None) -> str | None:
+        return value or None
 
     @classmethod
     def from_file(cls, path: Path = DEFAULT_CONFIG_PATH) -> Self:
@@ -42,39 +56,25 @@ class LumilakeConfig:
     @classmethod
     def from_env(cls) -> Self:
         """Reads ``LUMILAKE_BASE_URL`` and ``LUMILAKE_API_KEY``."""
-        base_url = os.getenv("LUMILAKE_BASE_URL", "").strip()
-        if not base_url:
+        base_url = os.getenv("LUMILAKE_BASE_URL", "")
+        if not base_url.strip():
             raise ConfigInvalidError("LUMILAKE_BASE_URL environment variable not set")
-        return cls(
-            base_url=base_url,
-            api_key=os.getenv("LUMILAKE_API_KEY", "").strip() or None,
+        return cls.from_mapping(
+            {"base_url": base_url, "api_key": os.getenv("LUMILAKE_API_KEY", "")}
         )
 
     @classmethod
     def from_mapping(cls, data: dict[str, Any]) -> Self:
-        base_url = data.get("base_url")
-        if base_url is None:
-            raise ConfigInvalidError("Missing 'base_url' in config")
-        if not isinstance(base_url, str):
-            raise ConfigInvalidError(
-                "Invalid type for 'base_url' in config, expected string"
-            )
-        base_url = base_url.strip()
-        if not base_url:
-            raise ConfigInvalidError("Config 'base_url' cannot be empty")
-
-        api_key = data.get("api_key")
-        if isinstance(api_key, str):
-            api_key = api_key.strip() or None
-        elif api_key is not None:
-            raise ConfigInvalidError(
-                "Invalid type for 'api_key' in config, expected string or None"
-            )
-
-        return cls(base_url=base_url, api_key=api_key)
+        try:
+            return cls.model_validate(data)
+        except ValidationError as exc:
+            error = exc.errors()[0]
+            field = ".".join(str(part) for part in error["loc"])
+            message = f"Invalid config: {field}: {error['msg']}"
+            raise ConfigInvalidError(message) from exc
 
     def to_mapping(self) -> dict[str, Any]:
-        return {k: v for k, v in asdict(self).items() if v is not None}
+        return self.model_dump(exclude_none=True)
 
     def save(self, path: Path = DEFAULT_CONFIG_PATH) -> None:
         parent = path.parent

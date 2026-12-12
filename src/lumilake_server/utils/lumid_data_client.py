@@ -19,12 +19,13 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote
 
 import requests
+from pydantic import BaseModel, Field, ValidationError
 
 from lumilake import envs
 from lumilake.log import trace_id_var
@@ -46,6 +47,44 @@ _RATE_LIMIT_RETRIES = 4
 _RATE_LIMIT_MAX_WAIT_S = 60.0
 
 
+class BlobRow(BaseModel):
+    """One ``/blobs`` row: its key and its size, when the service knows one."""
+
+    key: str
+    size: int | None = None
+
+
+class BlobListing(BaseModel):
+    """A ``/blobs`` page, and whether the server capped it."""
+
+    objects: list[BlobRow]
+    truncated: bool = False
+
+
+class ProfileResponse(BaseModel):
+    """The ``/profile`` reply: the candidate plans it evaluated."""
+
+    variants: list[Any]
+
+
+class CatalogColumn(BaseModel):
+    """One column of a ``/catalog/tables`` reply."""
+
+    name: str
+
+
+class CatalogTable(BaseModel):
+    """The ``/catalog/tables`` reply, its columns named by the service."""
+
+    columns: list[CatalogColumn]
+
+
+class RetrieveResponse(BaseModel):
+    """The ``/retrieve`` reply: where the rows were materialized."""
+
+    materialized_uri: str = Field(min_length=1)
+
+
 def _validate_sql_identifier(name: str, kind: str) -> None:
     """Reject identifiers that wouldn't fit a SQL ``[A-Za-z_][A-Za-z0-9_]*``."""
     if not _IDENTIFIER_RE.fullmatch(name):
@@ -59,6 +98,27 @@ def encode_blob_key(key: str) -> str:
 
 class BlobNotFound(Exception):
     """Raised when a blob key is not found in lumid-data-app."""
+
+
+def _validated[ReplyT: BaseModel](
+    model: type[ReplyT], result: Any, where: str
+) -> ReplyT:
+    """One lumid-data reply, refusing a shape the model rejects."""
+    try:
+        return model.model_validate(result)
+    except ValidationError as exc:
+        raise RuntimeError(f"lumid-data-app {where} reply is invalid: {exc}") from exc
+
+
+def _list_blobs_page(result: Any, prefix: str) -> BlobListing:
+    """One validated ``/blobs`` page; a truncated listing is refused."""
+    listing = _validated(BlobListing, result, "/blobs")
+    if listing.truncated:
+        raise RuntimeError(
+            f"lumid-data-app /blobs listing for prefix {prefix!r} exceeds the "
+            "10000-key server cap; cannot enumerate this prefix"
+        )
+    return listing
 
 
 def _base_url() -> str:
@@ -146,16 +206,7 @@ def profile(
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("POST %s elapsed=%.3fs", url, time.monotonic() - start)
-    if not isinstance(result, dict):
-        raise RuntimeError(
-            f"lumid-data-app /profile returned unexpected shape: {type(result)}"
-        )
-    variants = result.get("variants")
-    if not isinstance(variants, list):
-        raise RuntimeError(
-            f"lumid-data-app /profile response missing 'variants' list: {result!r}"
-        )
-    return variants
+    return _validated(ProfileResponse, result, "/profile").variants
 
 
 async def list_blobs(prefix: str) -> tuple[dict[str, int | None], list[str]]:
@@ -174,29 +225,14 @@ async def list_blobs(prefix: str) -> tuple[dict[str, int | None], list[str]]:
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("GET %s elapsed=%.3fs", url, time.monotonic() - start)
-    if not isinstance(result, dict):
-        raise RuntimeError(
-            f"lumid-data-app /blobs returned unexpected shape: {type(result)}"
-        )
-    objects = result.get("objects")
-    if not isinstance(objects, list):
-        raise RuntimeError(
-            f"lumid-data-app /blobs response missing 'objects' list: {result!r}"
-        )
-    if result.get("truncated"):
-        raise RuntimeError(
-            f"lumid-data-app /blobs listing for prefix {prefix!r} exceeds the "
-            "10000-key server cap; cannot enumerate this prefix"
-        )
+    listing = _list_blobs_page(result, prefix)
     sizes: dict[str, int | None] = {}
     folders: set[str] = set()
     prefix_norm = prefix.rstrip("/")
     strip_len = len(prefix_norm) + 1 if prefix_norm else 0
-    for obj in objects:
-        if not isinstance(obj, Mapping):
-            continue
-        key = obj.get("key")
-        if not isinstance(key, str) or not key:
+    for obj in listing.objects:
+        key = obj.key
+        if not key:
             continue
         if prefix_norm:
             if not key.startswith(prefix_norm + "/"):
@@ -206,8 +242,7 @@ async def list_blobs(prefix: str) -> tuple[dict[str, int | None], list[str]]:
             rel = key
         if not rel:
             continue
-        raw_size = obj.get("size")
-        sizes[rel] = int(raw_size) if isinstance(raw_size, (int, float)) else None
+        sizes[rel] = obj.size
         parts = rel.split("/")
         for idx in range(1, len(parts)):
             folders.add(f"{'/'.join(parts[:idx])}/")
@@ -302,28 +337,8 @@ async def alist_blob_keys(prefix: str, *, recursive: bool) -> list[str]:
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("GET %s elapsed=%.3fs", url, time.monotonic() - start)
-    if not isinstance(result, dict):
-        raise RuntimeError(
-            f"lumid-data-app /blobs returned unexpected shape: {type(result)}"
-        )
-    objects = result.get("objects")
-    if not isinstance(objects, list):
-        raise RuntimeError(
-            f"lumid-data-app /blobs response missing 'objects' list: {result!r}"
-        )
-    if result.get("truncated"):
-        raise RuntimeError(
-            f"lumid-data-app /blobs listing for prefix {prefix!r} exceeds the "
-            "10000-key server cap; cannot enumerate this prefix"
-        )
-    keys: list[str] = []
-    for obj in objects:
-        if not isinstance(obj, Mapping):
-            continue
-        k = obj.get("key")
-        if isinstance(k, str) and k:
-            keys.append(k)
-    return sorted(keys)
+    listing = _list_blobs_page(result, prefix)
+    return sorted(obj.key for obj in listing.objects if obj.key)
 
 
 async def acatalog_column_exists(schema: str, table: str, column: str) -> bool:
@@ -357,14 +372,11 @@ async def acatalog_column_exists(schema: str, table: str, column: str) -> bool:
         return False
     resp.raise_for_status()
     result = await resp.json()
-    if not isinstance(result, dict):
+    try:
+        catalog = CatalogTable.model_validate(result)
+    except ValidationError:
         return False
-    columns = result.get("columns")
-    if not isinstance(columns, list):
-        return False
-    return any(
-        isinstance(col, Mapping) and col.get("name") == column for col in columns
-    )
+    return any(row.name == column for row in catalog.columns)
 
 
 def retrieve_sample(sql: str) -> list[dict[str, Any]]:
@@ -386,16 +398,8 @@ def retrieve_sample(sql: str) -> list[dict[str, Any]]:
         timeout=envs.LUMID_DATA_TIMEOUT_SECONDS,
     )
     logger.debug("POST %s elapsed=%.3fs", url, time.monotonic() - start)
-    if not isinstance(result, dict):
-        raise RuntimeError(
-            f"lumid-data-app /retrieve returned unexpected shape: {type(result)}"
-        )
-    materialized_uri = result.get("materialized_uri")
-    if not isinstance(materialized_uri, str) or not materialized_uri:
-        raise RuntimeError(
-            "lumid-data-app /retrieve response missing 'materialized_uri': "
-            f"{result!r}"
-        )
+    reply = _validated(RetrieveResponse, result, "/retrieve")
+    materialized_uri = reply.materialized_uri
     # Reject absolute URLs — a compromised upstream could redirect the
     # bearer-attached fetch to an attacker-controlled host.
     if not materialized_uri.startswith("/"):

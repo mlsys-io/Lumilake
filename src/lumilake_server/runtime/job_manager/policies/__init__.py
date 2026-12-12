@@ -5,7 +5,6 @@ it to a :class:`BaseSchedulingPolicy` subclass. A new policy is a class plus
 one registry entry — no branches in the job manager.
 """
 
-import json
 from typing import Any
 
 from lumilake import envs
@@ -51,7 +50,7 @@ def create_scheduling_policy(
         )
     cls = SCHEDULING_POLICIES[policy]
     if custom_args is None:
-        custom_args = json.loads(envs.LUMILAKE_SCHEDULER_CUSTOM_ARGS)
+        custom_args = envs.scheduler_custom_args()
     if cls.args_model is None:
         if custom_args:
             raise ValueError(

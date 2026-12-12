@@ -5,11 +5,11 @@ A worker profile lists the task types its executors advertise under
 fraction of a card its engine reserves. An optimizer compares the two.
 """
 
-import math
 from collections.abc import Iterable, Mapping
-from typing import Any, NamedTuple, Self
+from typing import Annotated, Any, NamedTuple, Self
 
 from flowmesh.models.workers import GpuInfo, Worker
+from pydantic import BaseModel, Field, ValidationError
 
 from lumilake_hook import GpuDevice, WorkerGpu, WorkerProfile
 from lumilake_server.data_specs import (
@@ -142,18 +142,29 @@ def cpu_required_task_types(
     )
 
 
+class VllmSpec(BaseModel):
+    """The vLLM engine settings a worker's model spec carries."""
+
+    gpu_memory_utilization: (
+        Annotated[float, Field(strict=True, allow_inf_nan=False)] | None
+    ) = None
+
+
+class ModelSpec(BaseModel):
+    """A worker's model spec, its engine settings under ``vllm``."""
+
+    vllm: VllmSpec | None = None
+
+
 def model_spec_gpu_memory_utilization(model_spec: Mapping[str, Any]) -> float | None:
     """The fraction of a card's memory a model spec reserves for its vLLM engine."""
-    vllm = model_spec.get("vllm")
-    if not isinstance(vllm, Mapping):
+    try:
+        spec = ModelSpec.model_validate(model_spec)
+    except ValidationError:
         return None
-    utilization = vllm.get("gpu_memory_utilization")
-    if isinstance(utilization, bool) or not isinstance(utilization, int | float):
+    if spec.vllm is None:
         return None
-    value = float(utilization)
-    if not math.isfinite(value):
-        return None
-    return value
+    return spec.vllm.gpu_memory_utilization
 
 
 def fraction_holds_utilization(fraction: float | None, utilization: float) -> bool:

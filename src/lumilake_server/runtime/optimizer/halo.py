@@ -1,15 +1,16 @@
-import json
 import math
 import re
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from httpx2 import TransportError
 from huggingface_hub import get_safetensors_metadata, try_to_load_from_cache
 from huggingface_hub.errors import HfHubHTTPError
 from huggingface_hub.utils import NotASafetensorsRepoError, SafetensorsParsingError
+from pydantic import BaseModel, NonNegativeInt, TypeAdapter, ValidationError
 
 from lumilake import envs
 from lumilake_hook import (
@@ -114,6 +115,22 @@ class HaloResolvedTuning:
     context: HaloTuningContext
     cost_model: HaloCostModelParams
     dp: HaloDPTuningParams
+
+
+class TensorEntry(BaseModel):
+    """One safetensors tensor's header entry."""
+
+    shape: list[NonNegativeInt]
+
+
+class SafetensorsIndex(BaseModel):
+    """A sharded model's safetensors index, its weights by shard file."""
+
+    weight_map: dict[str, str]
+
+
+_HEADER = TypeAdapter(dict[str, Any])
+_TENSORS = TypeAdapter(dict[str, TensorEntry])
 
 
 class HaloOptimizer(BaseOptimizer):
@@ -1162,22 +1179,15 @@ class HaloOptimizer(BaseOptimizer):
             header_bytes = handle.read(header_size)
         if len(header_bytes) != header_size:
             raise ValueError(f"{path} has a truncated safetensors header")
-        header = json.loads(header_bytes)
-        if not isinstance(header, dict):
-            raise ValueError(f"{path} has a non-object safetensors header")
-        parameter_count = 0
-        for name, tensor in header.items():
-            if name == "__metadata__":
-                continue
-            if not isinstance(tensor, dict):
-                raise ValueError(f"{path} has an invalid tensor entry {name!r}")
-            shape = tensor.get("shape")
-            if not isinstance(shape, list) or not all(
-                isinstance(dimension, int) and dimension >= 0 for dimension in shape
-            ):
-                raise ValueError(f"{path} has an invalid shape for tensor {name!r}")
-            parameter_count += math.prod(shape)
-        return parameter_count
+        try:
+            header = _HEADER.validate_json(header_bytes)
+            header.pop("__metadata__", None)
+            tensors = _TENSORS.validate_python(header)
+        except ValidationError as exc:
+            raise ValueError(
+                f"{path} has an invalid safetensors header: {exc}"
+            ) from exc
+        return sum(math.prod(tensor.shape) for tensor in tensors.values())
 
     def _cached_parameter_count(self, model_name: str) -> int:
         """Read a model's exact parameter count from the local HF cache."""
@@ -1191,13 +1201,8 @@ class HaloOptimizer(BaseOptimizer):
             if not isinstance(cached_index, str):
                 raise ValueError("weights are not present in the local HF cache")
             with Path(cached_index).open(encoding="utf-8") as handle:
-                index = json.load(handle)
-            if not isinstance(index, dict):
-                raise ValueError("the cached safetensors index is not an object")
-            raw_weight_map = index.get("weight_map")
-            if not isinstance(raw_weight_map, dict):
-                raise ValueError("the cached safetensors index has no weight_map")
-            filenames = sorted({str(filename) for filename in raw_weight_map.values()})
+                index = SafetensorsIndex.model_validate_json(handle.read())
+            filenames = sorted(set(index.weight_map.values()))
             if not filenames:
                 raise ValueError("the cached safetensors index has no shards")
             parameter_count = 0

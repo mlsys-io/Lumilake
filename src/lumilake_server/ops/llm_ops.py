@@ -313,7 +313,7 @@ class LLMChatOp(RowwiseChatOp):
         spec = self.spec
         payload: dict[str, Any] = dict(
             messages=self.messages.id,
-            config=spec.config.to_dict(),
+            config=spec.config.model_dump(),
             return_history=spec.return_history,
             cacheable=spec.cacheable,
         )
@@ -399,7 +399,7 @@ class LLMCompletionOp(LLMOp):
     def _serialize(self) -> dict[str, Any]:
         return {
             "prompt": self.prompt.id,
-            "config": self.spec.config.to_dict(),
+            "config": self.spec.config.model_dump(),
             "cacheable": self.spec.cacheable,
         }
 
@@ -445,7 +445,7 @@ class LLMVisionOp(RowwiseChatOp):
         spec = self.spec
         payload: dict[str, Any] = dict(
             messages=self.messages.id,
-            config=spec.config.to_dict(),
+            config=spec.config.model_dump(),
             return_history=spec.return_history,
             cacheable=spec.cacheable,
             image_source=spec.image_source,
@@ -511,7 +511,7 @@ class ImageGenerationOp(LLMOp):
     def _serialize(self) -> dict[str, Any]:
         return dict(
             content=self.content.id,
-            config=self.spec.config.to_dict(),
+            config=self.spec.config.model_dump(),
             cacheable=self.spec.cacheable,
         )
 

@@ -850,23 +850,24 @@ def compute_observation(leaf_outputs: dict[str, list[str]], preview_width: int) 
     return observe(per_leaf)
 
 
+class ResultBody(BaseModel):
+    """A job result's payload, its per-graph outputs under ``outputs``."""
+
+    outputs: dict[str, Any]
+
+
+class JobResultEnvelope(BaseModel):
+    """A finished job's result, its graph outputs under ``result.outputs``."""
+
+    result: ResultBody
+
+
 def result_outputs(result: Any) -> dict[str, Any]:
     """Extract and validate the nested outputs envelope from a job result."""
-    if not isinstance(result, dict):
-        raise DriverProtocolError(
-            f"job result envelope must be a dict, got {type(result).__name__}"
-        )
-    nested = result.get("result")
-    if not isinstance(nested, dict):
-        raise DriverProtocolError(
-            "job result envelope must contain a dict 'result' field"
-        )
-    outputs = nested.get("outputs")
-    if not isinstance(outputs, dict):
-        raise DriverProtocolError(
-            "job result 'result' field must contain a dict 'outputs' field"
-        )
-    return outputs
+    try:
+        return JobResultEnvelope.model_validate(result).result.outputs
+    except ValidationError as exc:
+        raise DriverProtocolError(f"job result envelope is invalid: {exc}") from exc
 
 
 def validate_plan(raw_outputs: dict[str, Any]) -> SubgraphPlan | None:
