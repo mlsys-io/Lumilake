@@ -46,6 +46,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         plan: list[ColumnPlanEntry] = []
         row_counts: list[tuple[str, int | None]] = []
         inputs_dict = ctx.inputs_dict
+        undecoded = set(op.spec.undecoded_columns or ())
         for inp in op.inputs:
             if isinstance(inp, LambdaOp):
                 nodes.extend(self._build_python_step(inp, ctx))
@@ -66,7 +67,9 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 ctx.visited.add(inp.id)
                 plan.append(
                     ColumnPlanEntry(
-                        kind=PlanKind.LITERAL, values=inputs_dict[inp.spec.name]
+                        kind=PlanKind.LITERAL,
+                        values=inputs_dict[inp.spec.name],
+                        whole=inp.id in undecoded or None,
                     )
                 )
                 row_counts.append((inp.id, len(inputs_dict[inp.spec.name])))
@@ -74,7 +77,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             elif isinstance(inp, DataOp):
                 ctx.visited.add(inp.id)
                 plan.append(
-                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.spec.data))
+                    ColumnPlanEntry(
+                        kind=PlanKind.LITERAL,
+                        values=inp.spec.data,
+                        whole=inp.id in undecoded or None,
+                    )
                 )
                 row_counts.append((inp.id, len(inp.spec.data)))
                 continue
@@ -99,7 +106,16 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 dependencies.append(dep)
 
         row_count = self._python_step_row_count(op.id, row_counts, combines_rows=True)
-        nodes.append(self._python_step(op, plan, row_count, dependencies, ctx))
+        nodes.append(
+            self._python_step(
+                op,
+                plan,
+                undecoded,
+                row_count,
+                dependencies,
+                ctx,
+            )
+        )
         return nodes
 
     def _tag_seed_entry(
@@ -142,10 +158,30 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             dependencies.append(seed_node)
         return [*plan[:index], seeded, *plan[index + 1 :]]
 
+    def _tag_undecoded_columns(
+        self, op: LambdaOp, plan: list[ColumnPlanEntry], undecoded: set[str]
+    ) -> list[ColumnPlanEntry]:
+        """Mark the plan entries a generated fan-out reads as they stand."""
+        bound = {inp.id for inp in op.inputs}
+        if undecoded - bound:
+            raise ValueError(
+                f"LambdaOp '{op.id}' reads {sorted(undecoded - bound)} undecoded, which"
+                " are not its inputs"
+            )
+        return [
+            (
+                entry.model_copy(update={"whole": True})
+                if entry.kind is PlanKind.STAGE and entry.node in undecoded
+                else entry
+            )
+            for entry in plan
+        ]
+
     def _python_step(
         self,
         op: LambdaOp,
         plan: list[ColumnPlanEntry],
+        undecoded: set[str],
         row_count: int | None,
         dependencies: list[str],
         ctx: LoweringContext,
@@ -154,7 +190,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         data_spec = PythonData(
             code=op.spec.code,
             fn_name=op.spec.fn_name,
-            plan=self._tag_seed_entry(op, plan, ctx, dependencies),
+            plan=self._tag_undecoded_columns(
+                op,
+                self._tag_seed_entry(op, plan, ctx, dependencies),
+                undecoded,
+            ),
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS
                 if op.spec.timeout_s is None
@@ -197,6 +237,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         plan: list[ColumnPlanEntry] = []
         dependencies: list[str] = []
         row_counts: list[tuple[str, int | None]] = []
+        undecoded = set(op.spec.undecoded_columns or ())
         for inp in op.inputs:
             if isinstance(inp, LambdaOp) and inp.takes_whole_columns:
                 plan.append(ColumnPlanEntry(kind=PlanKind.STAGE, node=inp.id))
@@ -222,11 +263,21 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                     raise ValueError(
                         f"LambdaOp '{op_id}' input '{inp.id}' has no values supplied."
                     )
-                plan.append(ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(values)))
+                plan.append(
+                    ColumnPlanEntry(
+                        kind=PlanKind.LITERAL,
+                        values=values,
+                        whole=inp.id in undecoded or None,
+                    )
+                )
                 row_counts.append((inp.id, len(values)))
             elif isinstance(inp, DataOp):
                 plan.append(
-                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=list(inp.spec.data))
+                    ColumnPlanEntry(
+                        kind=PlanKind.LITERAL,
+                        values=inp.spec.data,
+                        whole=inp.id in undecoded or None,
+                    )
                 )
                 row_counts.append((inp.id, len(inp.spec.data)))
             else:
@@ -248,7 +299,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         data_spec = PythonData(
             code=op.spec.code,
             fn_name=op.spec.fn_name,
-            plan=plan,
+            plan=self._tag_undecoded_columns(op, plan, undecoded),
             mode=PythonMode(op.spec.mode),
             timeout_s=(
                 python_step.DEFAULT_TIMEOUT_SECONDS

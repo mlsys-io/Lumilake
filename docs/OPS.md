@@ -234,7 +234,9 @@ An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{no
 
 Two rows of one op that carry the same key draw the same seed, so the key form refuses a repeat at run time, naming the op and both row indices; add `pairing: shared` to the key form to allow it.
 
-The round is the round a subgraph runs in, counted from one; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing. An op that draws `n > 1` samples in its one seeded request draws all n from that request, so the set is reproducible while the individual samples are not separately addressable.
+The round is the round a subgraph runs in, counted from one; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing.
+
+A key-form chat op with `config.n` above one draws n samples of each row, each under its own seed; its `rowwise_columns` must all name a node, one of them the key's. The result holds sample j of row i at `i * n + j`; give the whole input set in one job, since a split one is refused. A rerun returns the same samples.
 
 ```yaml
 - id: Answer
@@ -246,6 +248,21 @@ The round is the round a subgraph runs in, counted from one; the proposer's open
     key:
       node: Cases
       path: items.output.case_id
+```
+
+Draw three samples per case:
+
+```yaml
+- id: Answer
+  op: LLMChatOp
+  inputs: [Cases]
+  messages: [{role: user, content: placeholder}]
+  config: {model: Qwen/Qwen3-8B, n: 3}
+  rowwise_template: "{question}"
+  rowwise_columns:
+    - {label: question, node: Cases, path: items.output.question}
+    - {label: case_id, node: Cases, path: items.output.case_id}
+  rowwise_seed: {key: {node: Cases, path: items.output.case_id}}
 ```
 
 When every upstream column a per-row chat reads is empty, the task completes with an empty result instead of running the model.

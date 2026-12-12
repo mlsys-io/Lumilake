@@ -446,6 +446,8 @@ class ColumnPlanEntry(DataSpecModel):
     label: str | None = None
     grouped: bool | None = None
     file: str | None = None
+    whole: bool | None = None
+    """Set only on a fan-out's cell entry, which hands the value on undecoded."""
 
     @field_validator("flatten")
     @classmethod

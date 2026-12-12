@@ -7,11 +7,19 @@ entry that reads the key.
 
 import copy
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from lumilake_server.data_specs import KeySeed, NodeRead
+from lumilake_server import paths
+from lumilake_server.data_specs import (
+    ExpandOnEmpty,
+    KeySeed,
+    NodeRead,
+    PythonMode,
+    ReduceOnFail,
+)
 from lumilake_server.dynamic.driver import build_round
 from lumilake_server.dynamic.template import DriverTemplate, plan_for_round
 from lumilake_server.graphs import Graph
@@ -25,7 +33,10 @@ from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import (
     NATIVE_SCOPE,
+    SAMPLE_FN_NAME,
+    SAMPLE_SEED_LABEL,
     SEED_FN_NAME,
+    keyed_seed,
     rewrite_native_keys,
     seed_entry,
     seed_op_id,
@@ -35,6 +46,7 @@ from lumilake_server.parser.native import (
     read_native_graph,
     read_native_payload,
 )
+from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.utils import lambda_runtime
 from tests.support.seeds import documented_seed
@@ -182,6 +194,27 @@ def test_the_key_form_is_refused() -> None:
             _graph(payload)
 
 
+def test_a_sample_refusal_keeps_a_percent_in_its_names() -> None:
+    """A ``%`` in the op id or a column label reaches the message, not the format."""
+    renamed = _sampled(3)
+    renamed["ops"][1]["id"] = "Ask%d"
+    column = _sampled(3)
+    column["ops"][1]["rowwise_columns"][0] = {
+        "label": "q%d",
+        "node": "Cases",
+        "path": "items.output.question",
+    }
+    for payload, cell, message in (
+        (renamed, {"question": "q"}, r"Ask%d' has no row key at case_id"),
+        (column, {"case_id": "c1"}, r"has no value for 'q%d'"),
+        (renamed, {"case_id": None, "question": "q"}, r"Ask%d' has a null row key"),
+    ):
+        entry = _fan_out(payload)
+        fn = lambda_runtime.materialize(entry.code, entry.fn_name)
+        with pytest.raises(ValueError, match=message):
+            fn((json.dumps(cell),))
+
+
 def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     """A native key form adds its row function ahead of the op reading it."""
     native = {
@@ -227,6 +260,28 @@ def test_a_native_graph_builds_each_seed_form_through_its_model() -> None:
     # An op that names no kind is the typed reader's to refuse, not this pass's.
     untyped = {"_inputs": [], "_max_iter": None, "data": ["{}"]}
     assert rewrite_native_keys({"op": untyped}, job_seed=7) == {"op": untyped}
+
+
+def test_an_unseeded_native_chat_keeps_the_reader_s_config_error() -> None:
+    """A plain native chat's bad config is the typed reader's to report, with its
+    field path, not the seed rewrite's to trip over."""
+    native = {
+        "graph": {
+            "Cases": {"_id": "Cases", "_op": "DataOp", "_inputs": [], "data": ["{}"]},
+            "Answer": {
+                "_id": "Answer",
+                "_op": "LLMChatOp",
+                "_inputs": ["Cases"],
+                "config": {"model": "m", "foo": 1},
+                "messages": "{}",
+                "rowwise_template": "{q}",
+                "rowwise_columns": [{"label": "q", "node": "Cases"}],
+            },
+        }
+    }
+    with pytest.raises(ValueError) as exc:
+        read_native_graph(read_native_payload(native, "workflow"))
+    assert "config.foo: Extra inputs are not permitted" in str(exc.value)
 
 
 def test_a_row_lambda_takes_a_seeded_key_form() -> None:
@@ -356,6 +411,215 @@ def test_a_malformed_seed_names_its_stray_field() -> None:
         parse_yaml_payload({"ops": [cases, draw]})
     assert "seed.node: Extra inputs are not permitted" in str(lambda_exc.value)
     assert "NodeRead" not in str(lambda_exc.value)
+
+
+def _sampled(samples: int, **config: Any) -> dict[str, Any]:
+    answer = copy.deepcopy(_ANSWER)
+    answer["config"] = {"model": "m", "n": samples, **config}
+    answer["rowwise_columns"].append(
+        {"label": "case_id", "node": "Cases", "path": "items.output.case_id"}
+    )
+    cases = {"id": "Cases", "op": "DataOp", "inputs": [], "data": _COLUMN}
+    return {"seed": 7, "ops": [cases, answer]}
+
+
+def _fan_out(payload: dict[str, Any]) -> LambdaOpEntry:
+    parsed = next(iter(parse_yaml_payload(payload).values()))
+    return next(
+        entry
+        for entry in parsed.ops.values()
+        if isinstance(entry, LambdaOpEntry) and entry.fn_name == SAMPLE_FN_NAME
+    )
+
+
+def _sample_cells(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    entry = _fan_out(payload)
+    fn = lambda_runtime.materialize(entry.code, entry.fn_name)
+    return [item for cell in _COLUMN for item in fn((cell,))]
+
+
+def test_a_sample_per_row_draws_the_documented_pair() -> None:
+    """Two parses of one payload give sample j of every key the same seed."""
+    cells = _sample_cells(_sampled(2))
+    keys = [row["case_id"] for row in _ROWS]
+    assert [item[SAMPLE_SEED_LABEL] for item in cells] == documented_seed(
+        keys, samples=2
+    )
+    assert [item[SAMPLE_SEED_LABEL] for item in cells] == [
+        item[SAMPLE_SEED_LABEL] for item in _sample_cells(_sampled(2))
+    ]
+
+
+def test_raising_the_sample_count_keeps_the_earlier_seeds() -> None:
+    """Samples 0 and 1 of every key keep their seeds when n goes from 2 to 3."""
+    keys = [row["case_id"] for row in _ROWS]
+    two = [item[SAMPLE_SEED_LABEL] for item in _sample_cells(_sampled(2))]
+    three = [item[SAMPLE_SEED_LABEL] for item in _sample_cells(_sampled(3))]
+    assert three[::3] + three[1::3] == two[::2] + two[1::2]
+    assert three == documented_seed(keys, samples=3)
+
+
+def test_two_keys_never_share_a_sample_seed() -> None:
+    """Two distinct keys draw disjoint seeds across all their samples."""
+    cells = _sample_cells(_sampled(3))
+    first_key = [item[SAMPLE_SEED_LABEL] for item in cells[0:3]]
+    second_key = [item[SAMPLE_SEED_LABEL] for item in cells[3:6]]
+    assert len(set(first_key + second_key)) == 6
+
+
+def test_a_sample_chat_reads_every_column_from_the_fan_out() -> None:
+    """n > 1 rewires the chat op's columns and seed to the fan-out node."""
+    parsed = next(iter(parse_yaml_payload(_sampled(3)).values()))
+    fan_out = next(
+        entry.id
+        for entry in parsed.ops.values()
+        if isinstance(entry, LambdaOpEntry) and entry.fn_name == SAMPLE_FN_NAME
+    )
+    answer = next(
+        entry for entry in parsed.ops.values() if isinstance(entry, ChatOpEntry)
+    )
+    assert answer.rowwise_seed == NodeRead(
+        node=fan_out, path=(paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted()
+    )
+    assert {column.node for column in answer.rowwise_columns or []} == {fan_out}
+    assert answer.config.n is None
+
+
+def test_a_native_sample_count_keys_each_sample() -> None:
+    """A native key form with n > 1 builds the fan-out and drops the request's n."""
+    native = next(iter(parse_yaml_payload(_payload()).values())).ops
+    chat_id = next(
+        op_id for op_id, entry in native.items() if isinstance(entry, ChatOpEntry)
+    )
+    cases_id = next(op_id for op_id, entry in native.items() if entry.op == "DataOp")
+    sampled = {
+        **native_payload(native[chat_id]),
+        "config": {"model": "m", "n": 3},
+        "rowwise_columns": [
+            {"label": "question", "node": cases_id, "path": "items.output.question"},
+            {"label": "case_id", "node": cases_id, "path": "items.output.case_id"},
+        ],
+        "rowwise_seed": {"key": {**_KEY, "node": cases_id}, "pairing": "shared"},
+    }
+    graph = {op_id: native_payload(entry) for op_id, entry in native.items()}
+    out = rewrite_native_keys({**graph, chat_id: sampled}, job_seed=7)
+    fan_out = next(key for key in out if key not in graph)
+    assert out[fan_out]["mode"] == "expand"
+    assert out[chat_id]["config"] == {"model": "m"}
+    assert out[chat_id]["rowwise_seed"] == {
+        "node": fan_out,
+        "path": (paths.WHOLE_OUTPUT + SAMPLE_SEED_LABEL).as_dotted(),
+    }
+    assert {column["node"] for column in out[chat_id]["rowwise_columns"]} == {fan_out}
+    fn = lambda_runtime.materialize(out[fan_out]["_code"], out[fan_out]["fn_name"])
+    keys = [row["case_id"] for row in _ROWS]
+    cells = [item for cell in _COLUMN for item in fn((cell,))]
+    assert [item[SAMPLE_SEED_LABEL] for item in cells] == documented_seed(
+        keys, op_id=chat_id, samples=3
+    )
+
+
+def test_a_sample_count_needs_local_node_columns() -> None:
+    """n > 1 with API mode or a literal column is refused, naming the op."""
+    api = _sampled(2)
+    api["ops"][1]["config"]["api"] = {"url": "https://x/v1"}
+    literal = _sampled(2)
+    literal["ops"][1]["rowwise_columns"].append(
+        {"label": "tone", "data": {"type": "list", "items": ["a"]}}
+    )
+    for payload, match in (
+        (api, "rowwise_seed is available only for local vLLM"),
+        (literal, "Answer' config.n > 1 needs node columns"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            parse_yaml_payload(payload)
+
+
+def test_a_sample_count_needs_a_column_binding_the_key() -> None:
+    """A keyed chat whose columns read no node the key is on is refused, naming
+    the id the user wrote rather than its internal one."""
+    sampled = _sampled(2)
+    sampled["ops"].insert(
+        1, {"id": "Cases2", "op": "DataOp", "inputs": [], "data": _COLUMN}
+    )
+    sampled["ops"][2]["rowwise_columns"] = [
+        {"label": "question", "node": "Cases2", "path": "items.output.question"},
+        {"label": "case_id", "node": "Cases2", "path": "items.output.case_id"},
+    ]
+    with pytest.raises(ValueError, match="no rowwise column binds it") as exc:
+        parse_yaml_payload(sampled)
+    assert "reads 'Cases'" in str(exc.value)
+
+
+def test_a_column_labelled_like_the_sample_seed_is_refused() -> None:
+    """A user column under the fan-out's seed label is refused, naming the op."""
+    sampled = _sampled(2)
+    sampled["ops"][1]["rowwise_columns"].append(
+        {"label": SAMPLE_SEED_LABEL, "node": "Cases", "path": "items.output.case_id"}
+    )
+    with pytest.raises(
+        ValueError, match="Answer' config.n > 1 labels a rowwise column"
+    ):
+        parse_yaml_payload(sampled)
+
+
+def test_a_whole_cell_column_hands_the_fan_out_the_raw_cell(
+    tmp_path: Path,
+) -> None:
+    """The task's own read path hands the fan-out a whole-cell column as it
+    stands, so the chat renders the cell's text, as n = 1 does."""
+    sampled = _sampled(3)
+    sampled["ops"][1]["rowwise_columns"][0] = {"label": "whole", "node": "Cases"}
+    spec = _runtime_graph(sampled)
+    fan_out = next(
+        node
+        for node in spec.nodes.values()
+        if getattr(node.data_spec, "fn_name", None) == SAMPLE_FN_NAME
+    )
+    plan = fan_out.data_spec.plan
+    assert [entry.whole for entry in plan] == [True]
+    mount = tmp_path / "lumilake-runtime.py"
+    mount.write_bytes(python_step.runtime_blob().body)
+    namespace: dict[str, Any] = {}
+    code = python_step.wrapper_source(
+        "fan-out",
+        SAMPLE_FN_NAME,
+        fan_out.data_spec.code or "",
+        plan,
+        ReduceOnFail.FAIL_GROUP,
+        ExpandOnEmpty.DROP,
+        PythonMode.EXPAND,
+    ).replace(python_step.TASK_RUNTIME_MOUNT, str(mount))
+    exec(code, namespace)
+    items = namespace["main"]({})["items"]
+    # Each sample of every cell carries the cell's own JSON text, not a decoded copy.
+    rendered = [item["output"]["whole"] for item in items]
+    assert len(rendered) == len(_COLUMN) * 3
+    assert rendered[::3] == _COLUMN
+
+
+def test_a_sample_count_must_be_at_least_one() -> None:
+    """A sub-1 n is refused, naming the field."""
+    payload = _sampled(2)
+    payload["ops"][1]["config"]["n"] = 0
+    with pytest.raises(
+        ValueError, match="config.n: Input should be greater than or equal to 1"
+    ):
+        parse_yaml_payload(payload)
+
+
+def test_a_sample_seed_is_the_runtime_prf_of_its_pair() -> None:
+    """Each generated sample seed equals the runtime PRF over ``[key, j]``."""
+    entry = _fan_out(_sampled(3))
+    fn = lambda_runtime.materialize(entry.code, entry.fn_name)
+    items = [item for cell in _COLUMN for item in fn((cell,))]
+    keys = [row["case_id"] for row in _ROWS]
+    drawn = [
+        keyed_seed(7, "Answer", None, [key, sample])
+        for key in keys
+        for sample in range(3)
+    ]
+    assert [item[SAMPLE_SEED_LABEL] for item in items] == drawn
 
 
 def test_a_generated_seed_is_pinned_for_yaml_and_native() -> None:
