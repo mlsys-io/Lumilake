@@ -125,11 +125,6 @@ class LLMChatSpec(RowwiseChatSpec):
                 "rowwise_seed is not supported with num_beams > 1: the beam path takes"
                 " no per-row seed"
             )
-        if self.config.api is not None:
-            raise ValueError(
-                "rowwise_seed is available only for local vLLM generation, not API"
-                " mode, which takes no per-row seed"
-            )
         return self
 
     @property
