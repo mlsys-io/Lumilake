@@ -30,6 +30,7 @@ from flowmesh.models.result import (
     AnyExecutorResult,
     APIResult,
     ClassificationResult,
+    DataRetrievalItem,
     DataRetrievalResult,
     EchoResult,
     EmbeddingResult,
@@ -64,10 +65,10 @@ from lumilake_server.runtime.flowmesh_client import (
     is_api_origin_trusted,
     resolve_api_credential,
 )
+from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_rows
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
-from lumilake_server.runtime.retrieval_key_check import key_problem
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     Roles,
@@ -418,6 +419,33 @@ class ShardRewriteResult:
     nodes: list[dict[str, Any]]
     worker_assignment: dict[str, list[str]]
     flowmesh_to_raw: dict[str, str]
+
+
+def retrieval_key_problem(items: list[DataRetrievalItem], column: str) -> str | None:
+    """Why one task's retrieval rows break their key ``column``, or ``None``.
+
+    A string key is its own text; any other value is compared as canonical JSON,
+    so ``1`` and ``"1"`` differ.
+    """
+    seen: dict[str, str] = {}
+    for position, item in enumerate(items):
+        where_item = f"item {position if item.index is None else item.index}"
+        table = {} if item.table is None else serialized_table(item.table)
+        if table is None:
+            return f"{where_item} of this batch has no readable column table"
+        for row_position, row in enumerate(table_rows(table)):
+            where = f"row {row_position} of {where_item}"
+            value = row.get(column)
+            if value is None:
+                return f"{where} of this batch has no key"
+            key = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+            if key in seen:
+                first = seen[key]
+                return (
+                    f"the key {key!r} is repeated at {first} and {where} of this batch"
+                )
+            seen[key] = where
+    return None
 
 
 class FlowmeshRuntimeManager:
@@ -1542,17 +1570,18 @@ class FlowmeshRuntimeManager:
         node_id: str,
         result: AnyExecutorResult,
     ) -> None:
-        """Fail a keyed retrieval whose result breaks its declared key."""
-        if not isinstance(result, DataRetrievalResult):
-            return
+        """Fail a keyed retrieval whose result lacks or repeats a key."""
         node = runtime_graph.nodes.get(node_id)
         if node is None or not isinstance(node.data_spec, RetrievalData):
             return
-        if node.data_spec.key is None:
+        if node.data_spec.key is None or not isinstance(result, DataRetrievalResult):
             return
-        problem = key_problem(node_id, result.items, node.data_spec.key.column)
+        column = node.data_spec.key.column
+        problem = retrieval_key_problem(result.items, column)
         if problem is not None:
-            raise RuntimeError(problem)
+            raise RuntimeError(
+                f"DataRetrievalOp '{node_id}' declares key {column!r}, but {problem}"
+            )
 
     def _assert_rows_one(
         self,

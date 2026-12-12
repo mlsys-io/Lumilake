@@ -10,8 +10,8 @@ from lumilake import envs
 from lumilake_server.data_specs import RetrievalData, RetrievalKey
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.runtime.retrieval_key_check import key_problem
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_manager import retrieval_key_problem
 
 _WORKFLOW = """\
 name: k
@@ -71,16 +71,16 @@ def test_a_declared_key_reaches_the_node_and_a_bad_one_is_refused(
             [_df({"case_id": {"0": "a"}}), _df({"case_id": {"0": "a"}})],
             "repeated at row 0 of item 0 and row 0 of item 1 of this batch",
         ),
-        ([_df({"case_id": {"0": None}})], "null key"),
-        ([_df({"other": {"0": "a"}})], "no such column"),
-        ([{"table": {"df": "not json"}}], "could not be read as a column table"),
+        ([_df({"case_id": {"0": None}})], "row 0 of item 0 of this batch has no key"),
+        ([_df({"other": {"0": "a"}})], "row 0 of item 0 of this batch has no key"),
+        ([{"table": {"df": "not json"}}], "has no readable column table"),
     ],
 )
 def test_a_keyed_result_is_checked_when_it_arrives(
     items: list[dict[str, Any]], problem: str | None
 ) -> None:
     typed = [DataRetrievalItem.model_validate(item) for item in items]
-    found = key_problem("Cases", typed, "case_id")
+    found = retrieval_key_problem(typed, "case_id")
     if problem is None:
         assert found is None
     else:

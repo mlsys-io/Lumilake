@@ -169,7 +169,7 @@ params:
     path: items.table.id
 ```
 
-A `sql` retrieval may declare each emitted row's record key as `key: {column: <name>}` inside its `data_spec`; see [`docs/OPS.md`](OPS.md#dataretrievalop).
+A `sql` retrieval can name the column that identifies its rows with `key: {column: <name>}`; see [`docs/OPS.md`](OPS.md#dataretrievalop).
 
 For `DataRetrievalOp` placeholders whose upstream is another `DataRetrievalOp`, set `sample_value` in the upstream `data_spec` to supply a representative value for data-profile preflight without issuing a live sample query. Use a scalar for single-column sources, or a `{column: value, ...}` mapping when downstream `path` entries project specific columns. For a `LambdaOp` upstream, set `sample_value` on the op (or the Code node's `sample-value` note) the same way — preflight never executes user code, so it needs a representative value to resolve the placeholder.
 
