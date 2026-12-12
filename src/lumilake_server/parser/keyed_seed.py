@@ -78,14 +78,14 @@ def keyed_seed(
     return seed_prf(job_seed, template_id, round_number, key, SEED_MODULUS)
 
 
-def key_parts(path: str) -> list[str]:
+def key_parts(path: str) -> list[str | int]:
     """The field names a key path drills below ``items``."""
     if not path:
         return []
     dotted = paths.DotPath(path)
     if not dotted.is_relative_to(paths.ITEMS):
         raise ValueError(f"key path must start with 'items.', got '{path}'")
-    parts = [str(part) for part in dotted.relative_to(paths.ITEMS).parts]
+    parts = list(dotted.relative_to(paths.ITEMS).parts)
     if parts[:1] == [paths.WHOLE_OUTPUT.name]:
         parts = parts[1:]
     return parts
@@ -150,7 +150,7 @@ def seed_source(
     job_seed: int,
     template_id: str,
     round_number: int | None,
-    parts: list[str],
+    parts: list[str | int],
     op_kind: str,
     shared: bool,
 ) -> str:
@@ -189,8 +189,8 @@ def key_target(
     """The key form's column, pairing and samples per row, checked for this op."""
     column = spec.key
     samples = 1
-    if op_kind == CHAT_OP:
-        samples = 1 if config is None else config.n or 1
+    if op_kind == CHAT_OP and config is not None and config.n is not None:
+        samples = config.n
     return KeyTarget(column.node, column.path, spec.pairing, samples)
 
 
@@ -258,7 +258,7 @@ class SampleFanOut:
 
 
 def sample_source(
-    columns: list[tuple[str, int, list[str]]],
+    columns: list[tuple[str, int, list[str | int]]],
     key_slot: int,
     key_path: str,
     samples: int,
@@ -302,7 +302,7 @@ def sample_source(
 
 def sample_entry(
     spec: FanOut,
-    columns: list[tuple[str, int, list[str]]],
+    columns: list[tuple[str, int, list[str | int]]],
     key_slot: int,
     inputs: list[str],
 ) -> LambdaOpEntry:
@@ -349,7 +349,7 @@ def fan_out_samples(
             f"{spec.op_kind} '{spec.op_id}' keyed seed reads '{key_node}'; no column"
             " binds it, so the fan-out cannot key each sample"
         )
-    slots: list[tuple[str, int, list[str]]] = [
+    slots: list[tuple[str, int, list[str | int]]] = [
         (column.label, fan_out_inputs.index(column.node), _column_parts(column.path))
         for column in columns
     ]
@@ -376,7 +376,7 @@ def fan_out_samples(
     )
 
 
-def _column_parts(path: str | None) -> list[str]:
+def _column_parts(path: str | None) -> list[str | int]:
     """The fields a rowwise column's declared read path drills into its value."""
     if not path:
         return []
@@ -386,7 +386,7 @@ def _column_parts(path: str | None) -> list[str]:
     field = paths.WHOLE_OUTPUT.relative_to(paths.ITEMS)
     if dotted.is_relative_to(field):
         dotted = dotted.relative_to(field)
-    return [str(part) for part in dotted.parts]
+    return list(dotted.parts)
 
 
 def _fan_out_inputs(columns: list[NodeColumn]) -> list[str]:

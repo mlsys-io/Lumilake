@@ -10,7 +10,7 @@ import json
 from typing import Any
 
 
-def seed_drill(cell: Any, parts: list[str], missing: str) -> Any:
+def seed_drill(cell: Any, parts: list[str | int], missing: str) -> Any:
     """One row's key or column, drilled through the declared parts."""
     value = cell
     if isinstance(value, str):
@@ -28,7 +28,7 @@ def seed_drill(cell: Any, parts: list[str], missing: str) -> Any:
     return value
 
 
-def seed_cell(cell: Any, parts: list[str], missing: str) -> Any:
+def seed_cell(cell: Any, parts: list[str | int], missing: str) -> Any:
     """A column value, drilled only when the column declares parts."""
     if not parts:
         return cell
