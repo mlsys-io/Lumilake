@@ -79,7 +79,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 plan.append(
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
-                        values=list(inp.spec.data),
+                        values=inp.spec.data,
                         whole=inp.id in undecoded or None,
                     )
                 )
@@ -266,7 +266,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 plan.append(
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
-                        values=list(values),
+                        values=values,
                         whole=inp.id in undecoded or None,
                     )
                 )
@@ -275,7 +275,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 plan.append(
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
-                        values=list(inp.spec.data),
+                        values=inp.spec.data,
                         whole=inp.id in undecoded or None,
                     )
                 )

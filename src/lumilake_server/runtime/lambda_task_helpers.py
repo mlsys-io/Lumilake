@@ -332,13 +332,17 @@ def _rows(
     return [tuple(c[0] if len(c) == 1 else c[i] for c in columns) for i in range(n)]
 
 
+def _keep(value: Any) -> Any:
+    return value
+
+
 def _column(
     entry: dict[str, Any], inputs: dict[str, str], read: Callable[[Any], Any]
 ) -> list[Any]:
     if entry.get("whole"):
         # A whole-cell column keeps each upstream value as it stands, so the function
         # renders the same text a rowwise chat renders for it.
-        read = lambda x: x  # noqa: E731
+        read = _keep
     if entry["kind"] == "literal":
         if "file" in entry:
             with open(entry["file"], encoding="utf-8") as fh:

@@ -236,11 +236,7 @@ Two rows of one op that carry the same key draw the same seed, so the key form r
 
 The round is the round a subgraph runs in, counted from one; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing.
 
-A key-form chat op with `config.n` above one draws n samples of each row, every sample under its own seed.
-
-It needs a `rowwise_columns` list whose entries all name a node, one of them the key's node, and it is local-only like the rest of the key form. A `rowwise_seed` that reads a column instead of a key still sends one request per row, so sample a row several times with the key form.
-
-The op's result is one list per run with one value per row and sample, in row then sample order, so sample j of row i sits at `i * n + j`; give the whole input set in one job, since a split one is refused. A rerun returns the same samples, and raising n keeps the samples already drawn.
+A key-form chat op with `config.n` above one draws n samples of each row, each under its own seed; its `rowwise_columns` must all name a node, one of them the key's. The result holds sample j of row i at `i * n + j`; give the whole input set in one job, since a split one is refused. A rerun returns the same samples.
 
 ```yaml
 - id: Answer
