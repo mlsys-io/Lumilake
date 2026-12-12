@@ -1,6 +1,6 @@
 [project]
 name = "lumilake-deploy"
-version = "0.1.11"
+version = "0.1.12rc1"
 description = "Lumilake deploy orchestration"
 readme = "README.md"
 requires-python = "<3.13,>=3.12"
@@ -10,7 +10,7 @@ authors = [
     {name = "Lumilake contributors"},
 ]
 dependencies = [
-    "lumilake-sdk==0.1.11",
+    "lumilake-sdk==0.1.12rc1",
     "docker>=7.1.0",
     "pydantic>=2.0.0",
     "pyyaml>=6.0",
