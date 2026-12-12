@@ -70,6 +70,18 @@ ops:
           node: "Stock"
 ```
 
+A `sql` retrieval can name the column that identifies each of its rows with `key: {column: <name>}`. Every row must then have a value in that column, and no two rows may share one; otherwise the job fails, naming the op, the column and the rows. For a parametrized retrieval, a key repeated across different parameter rows may not be caught.
+
+```yaml
+- id: Cases
+  op: DataRetrievalOp
+  data_spec:
+    type: lumid
+    mode: sql
+    template: SELECT case_id, text FROM cases ORDER BY case_id
+    key: {column: case_id}
+```
+
 ### FormatOp
 
 `FormatOp` interpolates upstream op outputs into a Python `str.format` template. `format_kwargs` maps each `{name}` placeholder in `template` to the user-facing id of an upstream op (or workflow input). Listing the referenced ids in `inputs:` keeps the DAG wiring explicit.

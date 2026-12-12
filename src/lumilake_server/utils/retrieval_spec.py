@@ -38,6 +38,15 @@ class RetrievalSpec(RetrievalData):
     max_steps: StrictInt | None = None
 
     @model_validator(mode="after")
+    def _key_sql_only(self) -> Self:
+        if self.key is not None and self.mode != "sql":
+            raise ValueError(
+                f"'key' is refused for mode {self.mode!r}; only a sql retrieval emits"
+                " one row per table row, so only its rows carry a column as their key"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _rows_sql_only(self) -> Self:
         if self.rows is not None and self.mode != "sql":
             raise ValueError(
