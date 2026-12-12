@@ -20,7 +20,7 @@ native graph, which is validated entry by entry and never lowered, is
 rewritten here first so its key form reaches the same typed reader.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import (
@@ -372,7 +372,7 @@ def fan_out_samples(
         ],
         seed=NodeRead(node=entry.id, path=label_path),
         # The fan-out already holds the n samples, so each request draws one.
-        config=replace(config, n=None),
+        config=config.model_copy(update={"n": None}),
     )
 
 
@@ -514,8 +514,6 @@ def _native_samples(op_id: str, native: _NativeSeedOp) -> GenerationConfig | Non
     """
     if native.op != CHAT_OP:
         return None
-    if not native.config:
-        return GenerationConfig()
     return _native_config(op_id, native.op, native.config)
 
 

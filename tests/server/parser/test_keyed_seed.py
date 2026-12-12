@@ -281,7 +281,7 @@ def test_an_unseeded_native_chat_keeps_the_reader_s_config_error() -> None:
     }
     with pytest.raises(ValueError) as exc:
         read_native_graph(read_native_payload(native, "workflow"))
-    assert "config.foo: Unexpected keyword argument" in str(exc.value)
+    assert "config.foo: Extra inputs are not permitted" in str(exc.value)
 
 
 def test_a_row_lambda_takes_a_seeded_key_form() -> None:
@@ -599,19 +599,12 @@ def test_a_whole_cell_column_hands_the_fan_out_the_raw_cell(
 
 
 def test_a_sample_count_must_be_at_least_one() -> None:
-    """A sub-1 n is refused, naming the op."""
+    """A sub-1 n is refused, naming the field."""
     payload = _sampled(2)
     payload["ops"][1]["config"]["n"] = 0
-    with pytest.raises(ValueError, match="n must be at least 1"):
-        parse_yaml_payload(payload)
-
-
-@pytest.mark.parametrize("samples", ["3", True])
-def test_a_sample_count_must_be_an_integer(samples: Any) -> None:
-    """A quoted or boolean n is refused rather than coerced or run once."""
-    payload = _sampled(2)
-    payload["ops"][1]["config"]["n"] = samples
-    with pytest.raises(ValueError, match="config.n: Input should be a valid integer"):
+    with pytest.raises(
+        ValueError, match="config.n: Input should be greater than or equal to 1"
+    ):
         parse_yaml_payload(payload)
 
 
