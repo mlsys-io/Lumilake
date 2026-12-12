@@ -362,7 +362,7 @@ def _column(
         raise ValueError(f"upstream {entry['node']!r} produced no items")
     path = entry.get("path")
     if path:
-        parts = path.split(".")
+        parts = [part for part in re.split(r"[.\[\]]", path) if part]
         return [
             _walk_path(i, parts, f"{entry['node']} item {idx} path {path}")
             for idx, i in enumerate(items)

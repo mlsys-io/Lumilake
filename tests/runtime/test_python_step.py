@@ -529,6 +529,20 @@ def _stage(tmp_path: Path, name: str, result: dict[str, Any]) -> str:
     return str(stage)
 
 
+def test_wrapper_reads_an_indexed_path_into_an_api_reply(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    reply = {"choices": [{"message": {"content": '{"eligibility": "yes"}'}}]}
+    api_dir = _stage(tmp_path, "api", {"items": [{"index": 0, "json": reply}]})
+    out = _run_wrapper(
+        task_runtime_path,
+        "def keep(row):\n    return row[0]\n",
+        [{"kind": "stage", "node": "api", "path": "json.choices[0].message.content"}],
+        {"api": api_dir},
+    )
+    assert out["items"][0]["output"] == '{"eligibility": "yes"}'
+
+
 def test_wrapper_applies_fn_per_row_and_broadcasts(
     task_runtime_path: Path, tmp_path: Path
 ) -> None:
