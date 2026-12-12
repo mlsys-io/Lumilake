@@ -70,6 +70,18 @@ ops:
           node: "Stock"
 ```
 
+A retrieval may declare each emitted row's record key as `key: {column: <name>}` inside its `data_spec`. The named column's value is each emitted row's key, read at `items.table.<name>` like any other column; without it a row has no logical key and only a position names it. A `key` must be a mapping holding only `column`, and only a `sql` retrieval may declare one. Each task's result is checked as it arrives: a row without the column, a null key or a repeated key fails the job, naming the op, the key column and the row positions. One task's result is checked at a time, so a key repeated across the tasks of a parametrized retrieval is not caught.
+
+```yaml
+- id: Cases
+  op: DataRetrievalOp
+  data_spec:
+    type: lumid
+    mode: sql
+    template: SELECT case_id, text FROM cases ORDER BY case_id
+    key: {column: case_id}
+```
+
 ### FormatOp
 
 `FormatOp` interpolates upstream op outputs into a Python `str.format` template. `format_kwargs` maps each `{name}` placeholder in `template` to the user-facing id of an upstream op (or workflow input). Listing the referenced ids in `inputs:` keeps the DAG wiring explicit.

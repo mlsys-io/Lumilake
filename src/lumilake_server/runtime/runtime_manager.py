@@ -67,6 +67,7 @@ from lumilake_server.runtime.flowmesh_client import (
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.retrieval_key_check import key_problem
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     Roles,
@@ -1535,6 +1536,27 @@ class FlowmeshRuntimeManager:
         )
         return result
 
+    def _assert_retrieval_key(
+        self,
+        runtime_graph: RuntimeGraph,
+        node_ids: list[str],
+        result: AnyExecutorResult,
+    ) -> None:
+        """Fail a keyed retrieval whose result breaks its declared key."""
+        if not isinstance(result, DataRetrievalResult):
+            return
+        items = result.model_dump(mode="json").get("items")
+        for node_id in node_ids:
+            node = runtime_graph.nodes.get(node_id)
+            if node is None or not isinstance(node.data_spec, RetrievalData):
+                continue
+            column = node.data_spec.key.column if node.data_spec.key else None
+            if column is None:
+                continue
+            problem = key_problem(node_id, items, column)
+            if problem is not None:
+                raise RuntimeError(problem)
+
     def _assert_rows_one(
         self,
         runtime_graph: RuntimeGraph,
@@ -1791,6 +1813,9 @@ class FlowmeshRuntimeManager:
                         )
                         self._assert_rows_one(
                             request_info.runtime_graph, node_id, task_result
+                        )
+                        self._assert_retrieval_key(
+                            request_info.runtime_graph, [node_id], task_result
                         )
                         downloaded_tasks.add(tid)
 
