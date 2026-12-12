@@ -61,8 +61,21 @@ def _build(mutate: Callable[[dict[str, Any]], None]) -> Any:
     return nodes[node_id]
 
 
-def test_rowwise_seed_lowers_to_task_seeds() -> None:
-    node = _build(lambda payload: None)
+def _on_an_api_backend(payload: dict[str, Any]) -> None:
+    payload["ops"][1]["config"].update(
+        api={"url": "https://llm.example/v1", "authorization": "Bearer t"}
+    )
+
+
+@pytest.mark.parametrize(
+    "mutate, task_type",
+    [(lambda payload: None, "inference"), (_on_an_api_backend, "api")],
+)
+def test_rowwise_seed_lowers_to_task_seeds(
+    mutate: Callable[[dict[str, Any]], None], task_type: str
+) -> None:
+    node = _build(mutate)
+    assert node.task_type == task_type
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
         "node": next(dep for dep in node.dependencies if "Seeds" in dep),
         "path": "value.items.value",
@@ -104,7 +117,6 @@ def _seed_from_a_text_chat(payload: dict[str, Any]) -> None:
     [
         (lambda p: p["ops"][1].pop("rowwise_template"), "rowwise_template"),
         (lambda p: p["ops"][1]["config"].update(num_beams=3), "num_beams"),
-        (lambda p: p["ops"][1]["config"].update(api={"url": "x"}), "API"),
         (lambda p: p["ops"][1]["inputs"].remove("Seeds"), "in the op's inputs"),
         (_seed_from_a_format, "one value per row"),
         (_seed_from_a_text_chat, "one value per row"),
