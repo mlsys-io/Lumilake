@@ -43,8 +43,8 @@ data_token_var: ContextVar[str | None] = ContextVar("lumid_data_token", default=
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-_RATE_LIMIT_RETRIES = 4
-_RATE_LIMIT_MAX_WAIT_S = 60.0
+_RETRIES_BY_STATUS = {429: 4, 502: 10, 503: 10, 504: 10}
+_RETRY_MAX_WAIT_S = 60.0
 
 
 class BlobRow(BaseModel):
@@ -149,37 +149,49 @@ def _default_headers(job_scoped: bool) -> dict[str, str]:
     return headers
 
 
-def _rate_limit_wait_s(resp: requests.Response, attempt: int) -> float:
+def _retry_wait_s(resp: requests.Response, attempt: int) -> float:
+    """The wait before resending after ``resp``, honouring ``Retry-After``."""
     try:
         wait = float(resp.headers["Retry-After"])
     except (KeyError, ValueError):
         wait = 2.0**attempt
-    return min(max(wait, 0.0), _RATE_LIMIT_MAX_WAIT_S)
+    return min(max(wait, 0.0), _RETRY_MAX_WAIT_S)
 
 
-def _send_rate_limited(
+def _send_with_retry(
     send: Callable[[], requests.Response], method: str, url: str
 ) -> requests.Response:
-    """Send a blob request, waiting out HTTP 429 per ``Retry-After``.
+    """Send a blob request, waiting out HTTP 429/502/503/504.
 
     lumid-data-app rate-limits each token with a fixed window, so a burst of
-    archive writes from one job can briefly exceed it.
+    archive writes from one job can briefly exceed it. It answers 503 while it
+    cannot validate the bearer (lum.id unreachable), and a proxy in front of it
+    answers 502/504 while it restarts; each clears on its own, and a job whose
+    record write fails on one is lost. ``Retry-After`` is honoured when the
+    reply carries it. Without it, waits double up to ``_RETRY_MAX_WAIT_S``
+    over the status's budget in ``_RETRIES_BY_STATUS``: about 15 s for 429,
+    and about five minutes for the unavailability statuses.
     """
-    for attempt in range(_RATE_LIMIT_RETRIES):
+    attempt = 0
+    while True:
         resp = send()
-        if resp.status_code != 429:
+        if resp.status_code not in _RETRIES_BY_STATUS:
             return resp
-        wait = _rate_limit_wait_s(resp, attempt)
+        retries = _RETRIES_BY_STATUS[resp.status_code]
+        if attempt >= retries:
+            return resp
+        wait = _retry_wait_s(resp, attempt)
         logger.warning(
-            "%s %s rate-limited by lumid-data-app; retrying in %.1fs (%d/%d)",
+            "%s %s answered HTTP %d by lumid-data-app; retrying in %.1fs (%d/%d)",
             method,
             url,
+            resp.status_code,
             wait,
             attempt + 1,
-            _RATE_LIMIT_RETRIES,
+            retries,
         )
         time.sleep(wait)
-    return send()
+        attempt += 1
 
 
 def profile(
@@ -252,14 +264,14 @@ async def list_blobs(prefix: str) -> tuple[dict[str, int | None], list[str]]:
 def put_blob(key: str, body: bytes, content_type: str) -> None:
     """PUT /blobs/<key> — upload ``body`` as ``content_type``.
 
-    Retries HTTP 429 per ``Retry-After``; raises ``RuntimeError`` on HTTP 413
-    (quota exceeded).
+    Retries HTTP 429 and 502/503/504 per ``Retry-After``, else with backoff;
+    raises ``RuntimeError`` on HTTP 413 (quota exceeded).
     """
     url = f"{_base_url()}/blobs/{encode_blob_key(key)}"
     logger.info("PUT %s body_bytes=%d", url, len(body))
     start = time.monotonic()
     headers = {**_default_headers(job_scoped=False), "Content-Type": content_type}
-    resp = _send_rate_limited(
+    resp = _send_with_retry(
         lambda: request(
             "PUT",
             url,
@@ -288,14 +300,14 @@ def put_blob(key: str, body: bytes, content_type: str) -> None:
 def get_blob(key: str) -> tuple[bytes, str]:
     """GET /blobs/<key> — return ``(body, content_type)``.
 
-    Retries HTTP 429 per ``Retry-After``; raises ``BlobNotFound`` when the
-    server returns 404.
+    Retries HTTP 429 and 502/503/504 per ``Retry-After``, else with backoff;
+    raises ``BlobNotFound`` when the server returns 404.
     """
     url = f"{_base_url()}/blobs/{encode_blob_key(key)}"
     logger.info("GET %s", url)
     start = time.monotonic()
     headers = _default_headers(job_scoped=False)
-    resp = _send_rate_limited(
+    resp = _send_with_retry(
         lambda: get(
             url,
             headers=headers,

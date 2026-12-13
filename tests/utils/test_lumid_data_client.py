@@ -322,6 +322,34 @@ class TestRateLimitRetry:
             assert get_blob("k.txt") == (b"x", "a/b")
         assert sleeps == [1.0, 2.0]
 
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    def test_put_blob_retries_while_lumid_data_is_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch, status: int
+    ) -> None:
+        sleeps: list[float] = []
+        monkeypatch.setattr(m.time, "sleep", sleeps.append)
+        unavailable = _make_sync_response(status)
+        ok = _make_sync_response(200)
+        with _session() as mock_req:
+            mock_req.put.side_effect = [unavailable, ok]
+            put_blob("k.json", b"{}", "application/json")
+        assert mock_req.put.call_count == 2
+        assert sleeps == [1.0]
+        ok.raise_for_status.assert_called_once()
+
+    def test_put_blob_does_not_retry_unauthorized(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sleeps: list[float] = []
+        monkeypatch.setattr(m.time, "sleep", sleeps.append)
+        denied = _make_sync_response(401)
+        with _session() as mock_req:
+            mock_req.put.return_value = denied
+            with pytest.raises(RuntimeError, match="HTTP 401"):
+                put_blob("k.json", b"{}", "application/json")
+        assert mock_req.put.call_count == 1
+        assert sleeps == []
+
     def test_put_blob_raises_after_retries_exhausted(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -332,8 +360,39 @@ class TestRateLimitRetry:
             mock_req.put.return_value = limited
             with pytest.raises(RuntimeError, match="HTTP 429"):
                 put_blob("k.json", b"{}", "application/json")
-        assert mock_req.put.call_count == m._RATE_LIMIT_RETRIES + 1
-        assert sleeps == [m._RATE_LIMIT_MAX_WAIT_S] * m._RATE_LIMIT_RETRIES
+        retries = m._RETRIES_BY_STATUS[429]
+        assert mock_req.put.call_count == retries + 1
+        assert sleeps == [m._RETRY_MAX_WAIT_S] * retries
+
+    @pytest.mark.parametrize("status", [502, 503, 504])
+    def test_unavailability_without_retry_after_spans_minutes(
+        self, monkeypatch: pytest.MonkeyPatch, status: int
+    ) -> None:
+        """A 503 from the lum.id outage carries no Retry-After; the budget must
+        still cover the minutes it lasts, not the ~15 s a 429 budget gives."""
+        sleeps: list[float] = []
+        monkeypatch.setattr(m.time, "sleep", sleeps.append)
+        unavailable = _make_sync_response(status)
+        with _session() as mock_req:
+            mock_req.put.return_value = unavailable
+            with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+                put_blob("k.json", b"{}", "application/json")
+        retries = m._RETRIES_BY_STATUS[status]
+        assert mock_req.put.call_count == retries + 1
+        assert sleeps == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0, 60.0]
+        assert sum(sleeps) >= 5 * 60
+
+    def test_unavailability_honours_retry_after(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sleeps: list[float] = []
+        monkeypatch.setattr(m.time, "sleep", sleeps.append)
+        unavailable = _make_sync_response(503, headers={"Retry-After": "45"})
+        ok = _make_sync_response(200)
+        with _session() as mock_req:
+            mock_req.put.side_effect = [unavailable, ok]
+            put_blob("k.json", b"{}", "application/json")
+        assert sleeps == [45.0]
 
 
 class TestRequestIdForwarding:

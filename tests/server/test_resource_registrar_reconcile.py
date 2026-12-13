@@ -2,6 +2,7 @@
 
 import datetime as dt
 import logging
+import threading
 from collections.abc import Collection
 from typing import Any
 
@@ -124,3 +125,30 @@ async def test_reconcile_empty_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     await reconcile_registrars(logger)
 
     assert registrar.reconciled[0] == []
+
+
+@pytest.mark.asyncio
+async def test_reconcile_reads_the_index_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # iter_summaries is a blocking blob read that can wait minutes out on a
+    # 503; running it on the startup loop would hold up every other request.
+    storage = _make_storage_with_jobs(["job-1"])
+    read_threads: list[threading.Thread] = []
+    real_iter = storage.iter_summaries
+
+    def _recording_iter(*args: Any, **kwargs: Any) -> Any:
+        read_threads.append(threading.current_thread())
+        return real_iter(*args, **kwargs)
+
+    storage.iter_summaries = _recording_iter  # type: ignore[method-assign]
+    monkeypatch.setattr(job_storage_module, "_job_storage", storage)
+
+    registrar = _RecordingRegistrar()
+    monkeypatch.setattr(hooks, "RESOURCE_REGISTRARS", [registrar])
+
+    await reconcile_registrars(logging.getLogger("test.reconcile"))
+
+    assert read_threads
+    assert read_threads[0] is not threading.main_thread()
+    assert {r.id for r in registrar.reconciled[0]} == {"job-1"}
