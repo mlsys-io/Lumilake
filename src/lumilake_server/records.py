@@ -107,8 +107,6 @@ class JobRecord(BaseModel):
     lumid_job_id: str | None = None
     store: bool = False
     reuse: bool = False
-    round: int | None = None
-    """The zero-based round this job names for its records, or ``None``."""
     reuse_decisions: list[OpDecision] = Field(default_factory=list)
     """The reuse plan's per-op decisions, empty when the job did not reuse."""
     store_refusals: list[StoreRefusal] = Field(default_factory=list)

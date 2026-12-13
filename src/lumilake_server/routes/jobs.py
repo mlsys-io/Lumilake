@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, NoReturn, Self
+from typing import Any, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
 
@@ -531,17 +531,6 @@ def _dispatch_workflow_to_graph_specs(
     graph_specs.update(parsed_graphs)
 
 
-def _refuse_dynamic_round(name: str | None, idx: int) -> NoReturn:
-    """Refuse ``round`` on a dynamic submission, whose chain round names its records."""
-    raise HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        detail=(
-            f"dynamic workflow '{name or idx}' sets round; a dynamic"
-            " run names its records by its chain round"
-        ),
-    )
-
-
 def _workflow_flags(workflow_payload: Any, graph_name: str) -> RecordFlags:
     """The record-store flags a workflow sets at its top level, off unless set.
 
@@ -860,21 +849,6 @@ class JobWorkflowRequest[ItemT](BaseModel):
     lumid_job: LumidJobBinding | None = Field(
         default=None,
         description="Run this submission as a lum.id/data job (see LumidJobBinding).",
-    )
-    round: int | None = Field(
-        default=None,
-        ge=0,
-        description=(
-            "Zero-based round this job names for its stored records. Omitted,"
-            " the job stores at round 0 and a keyed row draws with no round. Set,"
-            " the records are stored at `round + 1` and, for a YAML workflow, a"
-            " keyed row draws at `round + 1`, which is where a template-driven"
-            " dynamic round of that index stores and seeds; an API- or"
-            " proposer-driven dynamic round stores one round above its seed, so"
-            " `round` matches such a round's seed or its address, not both. A"
-            " native or n8n payload moves its records but not its seeds. A"
-            " dynamic workflow refuses it."
-        ),
     )
 
 
@@ -2756,7 +2730,6 @@ async def _run_job(
     suppress_hooks: bool = False,
     chain_id: str | None = None,
     chain_round: int = 0,
-    record_round: int | None = None,
     store: bool = False,
     reuse: bool = False,
 ) -> None:
@@ -2822,7 +2795,6 @@ async def _run_job(
                 hardware_requirements=hardware_requirements,
                 chain_id=chain_id,
                 chain_round=chain_round,
-                record_round=record_round,
                 store=store,
                 reuse=reuse,
             ),
@@ -3184,8 +3156,6 @@ async def preview_job(
                 detail="dynamic workflow requires exactly one entry per submission",
             )
         if is_dynamic:
-            if preview_request.round is not None:
-                _refuse_dynamic_round(entry.name, idx)
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             if dynamic_spec.driver.api is not None:
                 raise HTTPException(
@@ -3265,9 +3235,6 @@ async def preview_job(
             graph_name=graph_name,
             graph_specs=graph_specs,
             idx=idx,
-            round_number=(
-                None if preview_request.round is None else preview_request.round + 1
-            ),
         )
         slice_length, _ = _input_shape(first_batch)
         workflow_slices[graph_name] = WorkflowSliceMeta(
@@ -3673,7 +3640,6 @@ async def submit_job(
     dynamic_spec: DynamicSpec | None = None
     store_records = False
     reuse_records = False
-    seed_round = None if submit_request.round is None else submit_request.round + 1
     for idx, entry in enumerate(entries):
         dynamic_output_location: dict[str, Any] | None = None
         try:
@@ -3691,8 +3657,6 @@ async def submit_job(
                 detail="dynamic workflow requires exactly one entry per submission",
             )
         if is_dynamic:
-            if submit_request.round is not None:
-                _refuse_dynamic_round(entry.name, idx)
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             store_records = store_records or dynamic_spec.store
             reuse_records = reuse_records or dynamic_spec.reuse
@@ -3793,7 +3757,7 @@ async def submit_job(
                     graph_specs=graph_specs,
                     idx=idx,
                     parser_scope=name,
-                    round_number=seed_round,
+                    round_number=None,
                 )
                 slice_start += slice_length
 
@@ -3856,7 +3820,6 @@ async def submit_job(
         ),
         store=store_records,
         reuse=reuse_records,
-        round=submit_request.round,
     )
 
     async with jobs_lock:
@@ -3908,7 +3871,6 @@ async def submit_job(
                 graphs,
                 store=record.store,
                 reuse=record.reuse,
-                record_round=record.round,
             )
         )
     request.app.state.background_tasks.add(task)

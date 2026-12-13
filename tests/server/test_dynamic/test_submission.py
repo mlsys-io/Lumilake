@@ -27,12 +27,10 @@ from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import OutputOp
 from lumilake_server.ops.entries import (
     FormatOpEntry,
-    LambdaOpEntry,
     MessageOpEntry,
     OpEntry,
     RetrievalOpEntry,
 )
-from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
@@ -1907,62 +1905,3 @@ async def test_reuse_flag_requires_store_and_reaches_the_job(
     assert (record.store, record.reuse) == (True, True)
     assert all(job_routes.jobs[child].reuse for child in record.child_job_ids)
     assert refused.status_code == 422 and "reuse" in refused.text
-
-
-@pytest.mark.anyio
-async def test_a_dynamic_submission_refuses_a_named_round(
-    app: FastAPI, job_routes: Any
-) -> None:
-    """A dynamic run names its own rounds, so a submission with ``round`` is refused."""
-    body = _submit_body(_VALID_DYNAMIC_YAML)
-    body["round"] = 2
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        resp = await client.post(
-            "/jobs",
-            json=body,
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
-    assert resp.status_code == 422
-    assert "round" in resp.text
-
-
-_SEEDED_STATIC = """name: keyed
-seed: 7
-inputs: {Symbols: []}
-ops:
-  - {id: Rows, op: DataOp, inputs: [], data: ['{"case_id": "c1"}']}
-  - {id: Answer, op: LLMChatOp, inputs: [Rows], config: {model: m},
-     messages: [{role: user, content: hi}], rowwise_template: "{v}",
-     rowwise_columns: [{label: v, node: Rows}],
-     rowwise_seed: {key: {node: Rows, path: items.output.case_id}}}
-outputs: [{name: out, ref: Answer}]"""
-
-
-@pytest.mark.anyio
-async def test_static_round_reaches_address_and_seed(
-    app: FastAPI, job_routes: Any
-) -> None:
-    """No round stores at 0 and draws none; round r stores and draws at r + 1."""
-    server = job_routes._fake_runtime_server
-    for extra, address, drawn in (({}, 0, None), ({"round": 3}, 4, 4)):
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            resp = await client.post(
-                "/jobs",
-                json={**_submit_body(_SEEDED_STATIC), **extra},
-                headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-            )
-        await _run_background(app)
-        assert resp.status_code == 200
-        ops = next(iter(server.parse_query_calls[-1].values())).ops
-        seed = next(
-            e
-            for e in ops.values()
-            if isinstance(e, LambdaOpEntry) and e.fn_name == keyed_seed.SEED_FN_NAME
-        )
-        assert server.configs[-1].semantic_round == address
-        literal = seed.code.split("_ROUND")[1].split("=")[1].split()[0]
-        assert (None if literal == "None" else int(literal)) == drawn

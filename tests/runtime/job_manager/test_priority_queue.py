@@ -62,7 +62,8 @@ def _build_job(
     data_credential_digest: str | None = None,
     store: bool = False,
     reuse: bool = False,
-    record_round: int | None = None,
+    chain_round: int = 0,
+    chain_id: str | None = None,
 ) -> Job:
     runtime_graph = build_dummy_runtime_graph(graph_name)
     owner = request_id if user_id is None else user_id
@@ -81,7 +82,8 @@ def _build_job(
             hardware_requirements=hardware_requirements,
             store=store,
             reuse=reuse,
-            record_round=record_round,
+            chain_round=chain_round,
+            chain_id=chain_id,
         ),
         dispatch_token=dispatch_token,
         api_credential_digest=api_credential_digest,
@@ -196,18 +198,20 @@ async def test_select_batch_partitions_by_principal_id() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reuse_jobs_at_different_rounds_take_different_batches() -> None:
-    """Two reusing jobs at different rounds land in separate batches."""
+async def test_reuse_jobs_at_different_chain_rounds_take_different_batches() -> None:
+    """Two reusing jobs of one chain at different rounds land in separate batches."""
     manager = PriorityJobManager(
         optimizer=MagicMock(spec=BaseOptimizer),
         quantums=_priority_quantums(8),
     )
 
     await manager.enqueue(
-        _build_job("req-a", "graph-a", store=True, reuse=True, record_round=0)
+        _build_job("req-a", "graph-a", store=True, reuse=True, chain_id="chain")
     )
     await manager.enqueue(
-        _build_job("req-b", "graph-b", store=True, reuse=True, record_round=1)
+        _build_job(
+            "req-b", "graph-b", store=True, reuse=True, chain_id="chain", chain_round=1
+        )
     )
 
     first = await manager.select_batch(2)
