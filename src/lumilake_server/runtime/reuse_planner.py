@@ -7,7 +7,7 @@ A miss names its cause from the newest entry the address holds.
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -79,7 +79,7 @@ from lumilake_server.runtime.record_writer import (
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
-from lumilake_server.schemas.record import DecisionState, OpDecision, RecordOutcome
+from lumilake_server.schemas.record import DecisionState, OpDecision
 from lumilake_server.utils.job_storage import JobStorage
 
 _PLACEABLE_MODES = frozenset({None, PythonMode.ROW, PythonMode.PARSE})
@@ -299,12 +299,11 @@ class _Input:
 @dataclass(frozen=True)
 class _Decision:
     """One op's outcome: a reason it misses whole, its entries when it hits, or the
-    earlier records a partially served op keeps, with each record's own outcome."""
+    earlier records a partially served op keeps."""
 
     reason: str | None = None
     entries: list[RecordEntry] | None = None
     partial: PartialRecords | None = None
-    outcomes: list[RecordOutcome] = field(default_factory=list)
 
 
 _NO_WRITTEN: dict[str, list[RecordEntry]] = {}
@@ -370,9 +369,6 @@ class ReusePlanner:
         decision = ReusePlan(outputs=runtime_graph.output_node_map.copy())
         missing: dict[str, str] = {}
         """Each missed node's own first reason, so what it feeds names that."""
-        first_misses: dict[str, str] = {}
-        """Each missed node's first missed record's own reason, which a reader of a
-        partial op names as its input cause when it cannot probe per record."""
         order = runtime_graph.topological_order()
         stored: dict[str, list[RecordEntry]] = written.copy()
         plans = resolve_plans(runtime_graph, order)
@@ -423,9 +419,6 @@ class ReusePlanner:
                         )
                     )
                     missing[node_id] = "partial children"
-                    first_misses[node_id] = (
-                        _first_missed_reason(decision) or "partial children"
-                    )
                     continue
                 answered_children = [entry for group in children for entry in group]
                 decision.decisions.append(
@@ -467,15 +460,9 @@ class ReusePlanner:
                             node=node_id,
                             decision=DecisionState.MISS,
                             reason=group_reason,
-                            outcomes=_group_miss_outcomes(
-                                plan, missing, group_reason, slots
-                            ),
                         )
                     )
                     missing[node_id] = group_reason
-                    first_misses[node_id] = (
-                        _first_missed_reason(decision) or group_reason
-                    )
                     continue
                 if missed_groups:
                     decision.partial[node_id] = PartialRecords(
@@ -489,24 +476,9 @@ class ReusePlanner:
                             decision=DecisionState.MISS,
                             reason=group_reason,
                             records=len(missed_groups),
-                            outcomes=[
-                                RecordOutcome(
-                                    record=slot.key,
-                                    decision=(
-                                        DecisionState.HIT
-                                        if slot.served is not None
-                                        else DecisionState.MISS
-                                    ),
-                                    reason=slot.reason,
-                                )
-                                for slot in slots
-                            ],
                         )
                     )
                     missing[node_id] = group_reason
-                    first_misses[node_id] = (
-                        _first_missed_reason(decision) or group_reason
-                    )
                     continue
                 answered_hit = [answered[key] for key in hit_groups]
                 decision.decisions.append(
@@ -515,10 +487,6 @@ class ReusePlanner:
                         node=node_id,
                         decision=DecisionState.HIT,
                         records=len(answered_hit),
-                        outcomes=[
-                            RecordOutcome(record=slot.key, decision=DecisionState.HIT)
-                            for slot in slots
-                        ],
                     )
                 )
                 if not self._accept_hit(
@@ -547,9 +515,8 @@ class ReusePlanner:
                 runtime_graph=runtime_graph,
                 node_id=node_id,
                 groups=groups,
-                first_misses=first_misses,
             )
-            reason, hit, outcomes = outcome.reason, outcome.entries, outcome.outcomes
+            reason, hit = outcome.reason, outcome.entries
             if outcome.partial is not None:
                 merge_step = _merge_step(plan.op.task_type, outcome.partial)
                 carries = not merge_step or node_id not in runtime_graph.output_node_map
@@ -575,28 +542,13 @@ class ReusePlanner:
                             or ("partial records" if carries else "value not servable")
                         ),
                         records=(
-                            len(outcomes)
+                            _counted(plan, list(outcome.partial.keys), inputs)
                             if refusal is not None
                             else len(outcome.partial.missed)
-                        ),
-                        outcomes=(
-                            outcomes
-                            if refusal is None
-                            else [
-                                RecordOutcome(
-                                    record=row.record,
-                                    decision=DecisionState.MISS,
-                                    reason=refusal,
-                                )
-                                for row in outcomes
-                            ]
                         ),
                     )
                 )
                 missing[node_id] = refusal or reason or "no entry"
-                first_misses[node_id] = (
-                    refusal or _first_missed_reason(decision) or reason or "no entry"
-                )
                 continue
             decision.decisions.append(
                 RecordDecision(
@@ -609,7 +561,6 @@ class ReusePlanner:
                     records=(
                         len(hit) if hit is not None else _counted(plan, records, inputs)
                     ),
-                    outcomes=outcomes,
                 )
             )
             if hit is None:
@@ -651,18 +602,7 @@ class ReusePlanner:
             return True
         decision.refused.add(node_id)
         decision.decisions[-1] = decision.decisions[-1].model_copy(
-            update={
-                "decision": DecisionState.MISS,
-                "reason": unserved,
-                "outcomes": [
-                    RecordOutcome(
-                        record=outcome.record,
-                        decision=DecisionState.MISS,
-                        reason=unserved,
-                    )
-                    for outcome in decision.decisions[-1].outcomes
-                ],
-            }
+            update={"decision": DecisionState.MISS, "reason": unserved}
         )
         return False
 
@@ -686,14 +626,6 @@ class ReusePlanner:
                 decision=DecisionState.MISS,
                 reason="unversioned upstream",
                 records=len(keys),
-                outcomes=[
-                    RecordOutcome(
-                        record=key,
-                        decision=DecisionState.MISS,
-                        reason="unversioned upstream",
-                    )
-                    for key in keys
-                ],
             )
         )
         decision.content[plan.op.node_id] = ContentRecords(
@@ -735,12 +667,6 @@ class ReusePlanner:
                     decision=DecisionState.MISS,
                     reason=reason,
                     records=len(keys),
-                    outcomes=[
-                        RecordOutcome(
-                            record=key, decision=DecisionState.MISS, reason=reason
-                        )
-                        for key in keys
-                    ],
                 )
             )
             missing[plan.op.node_id] = reason
@@ -913,47 +839,21 @@ class ReusePlanner:
         runtime_graph: RuntimeGraph,
         node_id: str,
         groups: Mapping[str, list[int]] | None = None,
-        first_misses: Mapping[str, str] | None = None,
     ) -> _Decision:
-        """One op's outcome: a miss reason, its entries, or its kept records, with one
-        reported outcome per record."""
+        """One op's outcome: a miss reason, its entries, or its kept records."""
         if reads_unversioned(plan.op):
-            return _Decision(
-                "unversioned upstream",
-                outcomes=_whole_op_outcomes(records, "unversioned upstream"),
-            )
+            return _Decision("unversioned upstream")
         if plan.op.task_type not in _SERVED_TASKS:
-            return _Decision(
-                "value not servable",
-                outcomes=_whole_op_outcomes(records, "value not servable"),
-            )
-        upstream = _upstream_cause(
-            plan,
-            missing,
-            first_misses or {},
-        )
+            return _Decision("value not servable")
+        upstream = _upstream_cause(plan, missing)
         if upstream is not None:
-            return _Decision(
-                _UPSTREAM_MISS,
-                outcomes=_whole_op_outcomes(records, f"{_UPSTREAM_MISS}: {upstream}"),
-            )
+            return _Decision(f"{_UPSTREAM_MISS}: {upstream}")
         if _decides_its_own_records(plan):
-            return _Decision(
-                "records decided at run time",
-                outcomes=_whole_op_outcomes(records, "records decided at run time"),
-            )
+            return _Decision("records decided at run time")
         if records is None:
-            return _Decision(
-                "unkeyed row",
-                outcomes=[
-                    RecordOutcome(
-                        record=None, decision=DecisionState.MISS, reason="unkeyed row"
-                    )
-                ],
-            )
+            return _Decision("unkeyed row")
         named = [item.named for item in inputs]
         entries: list[RecordEntry] = []
-        outcomes: list[RecordOutcome] = []
         source = RecordSource(job=job_id, round=round_number, task_id="")
         seeded = _seeded_records(plan, stored, runtime_graph, decision.key_paths)
         versions = effect_versions(plan.op)
@@ -964,12 +864,7 @@ class ReusePlanner:
         for position, record in enumerate(records):
             draw = _planned_realization(plan, records, position, source, seeded)
             if draw is None:
-                return _Decision(
-                    "no realization",
-                    outcomes=_missed_from(
-                        outcomes, records, position, "no realization"
-                    ),
-                )
+                return _Decision("no realization")
             if plan.join_inputs:
                 input_digests, input_value_digests, membership = _join_row_inputs(
                     plan, inputs, position, record, round_number
@@ -991,32 +886,23 @@ class ReusePlanner:
                 versions,
             )
             reason = _entry_miss_reason(entry)
-            found = None if reason is not None else entry
-            if found is not None:
-                decision.held[found.digest] = found
-                entries.append(found)
-                slots.append(found.value)
-                outcomes.append(
-                    RecordOutcome(record=record, decision=DecisionState.HIT)
-                )
+            if reason is None and entry is not None:
+                decision.held[entry.digest] = entry
+                entries.append(entry)
+                slots.append(entry.value)
                 continue
-            cause = reason
-            outcomes.append(
-                RecordOutcome(record=record, decision=DecisionState.MISS, reason=cause)
-            )
             if first_reason is None:
-                first_reason = cause
+                first_reason = reason
             missed.append(position)
             slots.append(python_step.MISSED)
         if not missed:
-            return _Decision(entries=entries, outcomes=outcomes)
+            return _Decision(entries=entries)
         if len(missed) == len(records) or not served:
             # No record of this op survives, so it re-runs whole.
-            return _Decision(first_reason, outcomes=outcomes)
+            return _Decision(first_reason)
         return _Decision(
             entries=entries,
             partial=PartialRecords(keys=list(records), served=slots, missed=missed),
-            outcomes=outcomes,
         )
 
 
@@ -1174,10 +1060,10 @@ def output_shape(plan: RecordPlan, path: str | None) -> OutputShape | None:
     )
     if path is None or path == "":
         return OutputShape(whole_list=whole_list, whole_run=whole_run)
-    field = _stored_path(path)
-    if field is None:
+    stored = _stored_path(path)
+    if stored is None:
         return None
-    return OutputShape(path=field, whole_list=whole_list, whole_run=whole_run)
+    return OutputShape(path=stored, whole_list=whole_list, whole_run=whole_run)
 
 
 def output_runs(shape: OutputShape, entries: Sequence[RecordEntry]) -> bool:
@@ -1320,13 +1206,13 @@ def _model_entry_values(
     entries: Sequence[RecordEntry], path: Any, typed: bool
 ) -> list[Any]:
     """Every value a model op reads from a hit at ``path``, in record order."""
-    field = _stored_path(path)
-    if field is None:
+    stored = _stored_path(path)
+    if stored is None:
         return [_UNSET]
     values = [
-        _value_at_path(value, field, decode=False) for value in hit_values(entries)
+        _value_at_path(value, stored, decode=False) for value in hit_values(entries)
     ]
-    whole_output = typed and field == "" and path in _OUTPUT_ENVELOPES
+    whole_output = typed and stored == "" and path in _OUTPUT_ENVELOPES
     if not whole_output:
         return values
     return [_UNSET if v is _UNSET else _output_text(v) for v in values]
@@ -1520,18 +1406,12 @@ def _keep_seed_nodes_dispatched(runtime_graph: RuntimeGraph, plan: ReusePlan) ->
     for node_id, reader in readers.items():
         name = runtime_graph.op_names.get(reader, reader)
         decision = plan.decisions[placed[node_id]]
-        reason = f"read by dispatched '{name}'"
-        update = {
-            "decision": DecisionState.MISS,
-            "reason": reason,
-            "outcomes": [
-                RecordOutcome(
-                    record=outcome.record, decision=DecisionState.MISS, reason=reason
-                )
-                for outcome in decision.outcomes
-            ],
-        }
-        plan.decisions[placed[node_id]] = decision.model_copy(update=update)
+        plan.decisions[placed[node_id]] = decision.model_copy(
+            update={
+                "decision": DecisionState.MISS,
+                "reason": f"read by dispatched '{name}'",
+            }
+        )
         del plan.hits[node_id]
 
 
@@ -2346,85 +2226,25 @@ def _reads_literal_ref(
     return True
 
 
-def _whole_op_outcomes(
-    records: list[str | None] | None, reason: str | None
-) -> list[RecordOutcome]:
-    """One miss row per record of an op that missed without probing."""
-    return _missed_from([], [None] if records is None else records, 0, reason)
-
-
-def _upstream_cause(
-    plan: RecordPlan, missing: Mapping[str, str], first_misses: Mapping[str, str]
-) -> str | None:
-    """The first upstream node's own miss cause. A partially served input hands the
-    real reason its first record missed, not the whole-op ``no entry`` its short
-    cause names, so the reader that re-runs names the cause that actually happened."""
+def _upstream_cause(plan: RecordPlan, missing: Mapping[str, str]) -> str | None:
+    """The first missed input node's own cause, which a reader that re-runs names."""
     for node in input_nodes(plan):
         found = missing.get(node)
-        if found is None:
-            continue
-        return first_misses.get(node, found)
+        if found is not None:
+            return found
     return None
-
-
-def _first_missed_reason(decision: ReusePlan) -> str | None:
-    """The first reason among the last op's missed record outcomes."""
-    if not decision.decisions:
-        return None
-    for outcome in decision.decisions[-1].outcomes:
-        if outcome.decision is DecisionState.MISS and outcome.reason is not None:
-            return outcome.reason
-    return None
-
-
-def _group_miss_outcomes(
-    plan: RecordPlan,
-    missing: Mapping[str, str],
-    group_reason: str,
-    slots: Sequence[GroupSlot],
-) -> list[RecordOutcome]:
-    """Each live group's own miss cause, or one whole-op row naming the input cause when
-    this run's rows are not known before the op runs."""
-    if slots:
-        return [
-            RecordOutcome(
-                record=slot.key, decision=DecisionState.MISS, reason=slot.reason
-            )
-            for slot in slots
-        ]
-    upstream = _upstream_cause(plan, missing, {})
-    cause = group_reason
-    if upstream is not None and group_reason in ("unkeyed row", "input dispatched"):
-        cause = f"{_UPSTREAM_MISS}: {upstream}"
-    return _whole_op_outcomes(None, cause)
 
 
 def _miss_cause(
     plan: RecordPlan, missing: Mapping[str, str], reason: str | None
 ) -> str:
-    """The cause a missed node hands its dependents."""
+    """The cause a missed node hands its dependents: its own, else its first missed
+    input's."""
     if reason is None:
         return "no entry"
     if reason == _UPSTREAM_MISS:
-        return _upstream_cause(plan, missing, {}) or reason
+        return _upstream_cause(plan, missing) or reason
     return reason
-
-
-def _missed_from(
-    served: Sequence[RecordOutcome],
-    records: Sequence[str | None],
-    position: int,
-    reason: str | None = None,
-) -> list[RecordOutcome]:
-    """The rows already served, then every record from ``position`` as a miss carrying
-    ``reason``."""
-    return [
-        *served,
-        *(
-            RecordOutcome(record=record, decision=DecisionState.MISS, reason=reason)
-            for record in records[position:]
-        ),
-    ]
 
 
 def _entry_miss_reason(entry: RecordEntry | None) -> str | None:

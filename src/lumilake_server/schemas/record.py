@@ -3,13 +3,7 @@
 from enum import StrEnum
 from typing import Self
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictBool,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 from pydantic_core import PydanticCustomError
 
 
@@ -39,17 +33,6 @@ class RecordFlags(BaseModel):
         return self
 
 
-class RecordOutcome(BaseModel):
-    """One record's decision: served by the store, or the reason it ran."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    record: str | None = None
-    """The record key; ``None`` for an op whose rows carry no logical key."""
-    decision: DecisionState
-    reason: str | None = None
-
-
 class OpDecision(BaseModel):
     """One op's reported decision, without the internal planned node."""
 
@@ -59,9 +42,6 @@ class OpDecision(BaseModel):
     decision: DecisionState
     reason: str | None = None
     records: int = 0
-    outcomes: list[RecordOutcome] = Field(default_factory=list)
-    """One row per record, each served or missed on its own, so a revision that
-    touched one key names that key."""
 
 
 class StoreRefusal(BaseModel):

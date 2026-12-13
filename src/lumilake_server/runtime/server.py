@@ -769,7 +769,6 @@ class LumilakeServer:
                 ),
             )
             counted.records += decision.records
-            counted.outcomes.extend(decision.outcomes)
             if counted.decision is DecisionState.HIT and (
                 decision.decision is DecisionState.MISS
             ):

@@ -458,8 +458,6 @@ async def test_one_changed_row_recomputes_only_that_row(
         "Ask": ("miss", "partial records"),
         "After": ("miss", "partial records"),
     }
-    (ask,) = [d for d in outputs["reuse_decisions"] if d.op == "Ask"]
-    assert {o.record: o.decision for o in ask.outcomes} == {"a": "hit", "b": "miss"}
     stored = c_keys(job_storage, "req-2")
     assert (
         stored["Ask", "a"] == first["Ask", "a"]
