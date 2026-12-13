@@ -1444,16 +1444,6 @@ def _plan_column(
     )
 
 
-def served_lists(entries: Sequence[RecordEntry], grouped: bool) -> list[list[Any]]:
-    """A hit producer's item outputs: one list per keyed row, one whole-op value, or
-    every keyed row folded into the one grouped list a local chat emits."""
-    if entries[0].address.record is None:
-        return [[output] for output in entries[0].value]
-    if grouped:
-        return [[[entry.value for entry in entries]]]
-    return [[entry.value] for entry in entries]
-
-
 def served_column(
     entries: Sequence[RecordEntry],
     entry: ColumnPlanEntry,
@@ -1464,14 +1454,13 @@ def served_column(
     if entry.grouped:
         return None
     items: list[Any] = []
-    for values in served_lists(entries, grouped):
-        for item in values:
-            if wrapping is ItemWrapping.TEXT:
-                items.append({"output": _output_text(item), "value": item})
-            elif wrapping is ItemWrapping.OUTPUT:
-                items.append({"output": item})
-            else:
-                items.append(item)
+    for value in _served_values(entries, grouped, flat=wrapping is None):
+        if wrapping is ItemWrapping.TEXT:
+            items.append({"output": _output_text(value), "value": value})
+        elif wrapping is ItemWrapping.OUTPUT:
+            items.append({"output": value})
+        else:
+            items.append(value)
     try:
         return items_column(
             entry.model_dump(exclude_none=True, exclude={"values"}),
@@ -1481,6 +1470,20 @@ def served_column(
         )
     except ValueError:
         return None
+
+
+def _served_values(
+    entries: Sequence[RecordEntry], grouped: bool, *, flat: bool = False
+) -> list[Any]:
+    """A hit producer's item values, one per item its step emitted: a keyed producer's
+    one per record, a whole-op producer's own list, or the one grouped list a local chat
+    emits. A column with no item envelope keeps a one-value producer whole."""
+    if entries[0].address.record is None:
+        value = entries[0].value
+        return list(value) if flat and isinstance(value, list) else [value]
+    if grouped:
+        return [[entry.value for entry in entries]]
+    return [entry.value for entry in entries]
 
 
 def _as_is(value: Any) -> Any:
@@ -1724,11 +1727,10 @@ def _served_rows(plan: ReusePlan, source: RuntimeOp) -> list[Mapping[str, Any]] 
     if not entries:
         return None
     bare = source.task_type == PYTHON_TASK_TYPE and not typed_row_step(source)
-    wrapped = _wrap(source)
+    wrapped = None if bare else _wrap(source)
     return [
-        _served_item(item, None if bare else wrapped)
-        for entries_of_row in served_lists(entries, grouped_local_chat(source))
-        for item in entries_of_row
+        _served_item(value, wrapped)
+        for value in _served_values(entries, grouped_local_chat(source))
     ]
 
 
