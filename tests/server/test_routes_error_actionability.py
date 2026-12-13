@@ -60,6 +60,12 @@ class _FakeRuntimeServer:
     def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
         return []
 
+    async def publish_records_for_request(self, request_id: str) -> list[Any]:
+        return []
+
+    def drop_records_for_request(self, request_id: str) -> None:
+        return None
+
     def store_refusals_for_request(self, request_id: str) -> list[Any]:
         return []
 

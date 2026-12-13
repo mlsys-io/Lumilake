@@ -37,6 +37,17 @@ class RecordClash(ValueError):
         self.reason = reason
 
 
+class RecordConflict(BaseModel):
+    """A stored record at the digest this job computed holds a different value, so
+    this job's publication is refused rather than overwriting it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: str
+    record: str | None = None
+    round_number: int = 0
+
+
 class RecordStatus(StrEnum):
     """Whether a stored record is a result or a failure marker."""
 

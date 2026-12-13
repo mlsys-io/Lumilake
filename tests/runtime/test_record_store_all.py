@@ -132,7 +132,7 @@ async def w_write(
         for n, vs in results.items()
     }
     task_results |= {f"task-{n}": v for n, v in (raw or {}).items()}
-    written = await writer.write(
+    written, publication = await writer.write(
         job_id=job_id,
         member_job_ids=[job_id],
         round_number=round_number,
@@ -140,6 +140,7 @@ async def w_write(
         results=task_results,
         node_task_map={w_node_id(graph, n): f"task-{n}" for n in results},
     )
+    await writer.publish(publication, job_id=job_id)
     return storage, sum(len(entries) for entries in written.values())
 
 
@@ -463,6 +464,10 @@ def c_run(
         result = await c_worker.manager.process_request(
             info, schedule, list(schedule.worker_assignment)
         )
+        result["store_refusals"] = [
+            *result["store_refusals"],
+            *await c_worker.manager.publish_records(request_id),
+        ]
         result["output_node_map"] = dict(info.output_node_map)
         return result
 
@@ -683,6 +688,41 @@ async def test_a_partial_expand_keeps_its_child_counts(
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_in_the_main_run_stores_nothing_of_the_job(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A clash in the main run refuses the job's whole publication: the phase's
+    records and index rows are not saved either."""
+    clash = {**c_TAG, "code": "def tag(c):\n    return {'id': 'k1', 't': c[0]['t']}\n"}
+    outputs = await c_run(
+        c_workflow([clash, c_CHAT, c_AFTER], c_ROWS, "After"), "req-1"
+    )
+    assert outputs["flat_outputs"]
+    assert {(r.op, r.record) for r in outputs["store_refusals"]} == {("Tag", "k1")}
+    assert read_index(job_storage, "req-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_later_failed_batch_publishes_nothing_of_the_job(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    c_worker: c_Worker,
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """Two batches store one job: the first succeeds, the second fails, and the
+    job publishes none of the first batch's records, so nothing answers another job."""
+    graph = c_workflow([c_TAG, c_CHAT, c_AFTER], c_ROWS, "After")
+    before = len(c_worker.submissions)
+    c_worker.fail_after = before + 2
+    with pytest.raises(Exception):
+        await c_run(graph, "req-1")
+    c_worker.fail_after = None
+    assert read_index(job_storage, "req-1") is None
+    plan, _ = r_planned(job_storage, graph, job_id="req-2")
+    assert plan.hits == {}
+
+
+@pytest.mark.asyncio
 async def test_a_failed_job_stores_nothing(
     c_run: Callable[..., Awaitable[dict[str, Any]]],
     c_worker: c_Worker,
@@ -701,43 +741,37 @@ async def test_a_failed_job_stores_nothing(
     assert plan.hits == {}
 
 
-def test_a_fork_keeps_each_jobs_own_chain() -> None:
-    """Two jobs that store different values under one key fork the record; each job's
-    index, its reader and its lineage name its own fork, not the other job's."""
+def test_a_conflicting_value_refuses_the_second_jobs_records() -> None:
+    """Two jobs computing different values at one signature: the first stores, the
+    second's publication is refused, and the stored record keeps its value."""
     storage = InMemoryJobStorage()
     graph = w_runtime_graph(w_payload())
     mark_name = w_declared_name(graph, "Mark")
-    join_name = w_declared_name(graph, "Join")
-    second = {"Mark": [{"id": "a", "text": "Y"}], "Join": [{"id": "a", "text": "Y!"}]}
     first = {"Mark": [{"id": "a", "text": "X"}], "Join": [{"id": "a", "text": "X!"}]}
+    second = {"Mark": [{"id": "a", "text": "Y"}], "Join": [{"id": "a", "text": "Y!"}]}
     asyncio.run(w_write(graph, first, storage=storage, job_id="req-1"))
+    stored = {e.address.op: e for e in w_entries(storage, "req-1")}
 
-    async def deferred(job: str, values: Mapping[str, list[Any]]) -> None:
-        writer = RecordWriter(storage=storage, enabled=True, logger=w_LOG)
-        written = await writer.write(
-            job_id=job,
-            member_job_ids=[job],
+    writer = RecordWriter(storage=storage, enabled=True, logger=w_LOG)
+    _, publication = asyncio.run(
+        writer.write(
+            job_id="req-2",
+            member_job_ids=["req-2"],
             round_number=0,
             runtime_graph=graph,
             results={
-                f"task-{job}-{name}": {"items": [{"output": v, "value": v} for v in vs]}
-                for name, vs in values.items()
+                f"task-{name}": {"items": [{"output": v, "value": v}]}
+                for name, vs in second.items()
+                for v in vs
             },
-            node_task_map={w_node_id(graph, n): f"task-{job}-{n}" for n in values},
-            deferred=True,
+            node_task_map={w_node_id(graph, n): f"task-{n}" for n in second},
         )
-        await writer.commit(
-            [(node_id, e) for node_id, group in written.items() for e in group],
-            member_job_ids=[job],
-        )
-
-    asyncio.run(deferred("req-2", second))
-    entries = {e.address.op: e for e in w_entries(storage, "req-2")}
-    assert entries[mark_name].digest in entries[join_name].input_digests
-    parents = [read_entry(storage, d) for d in entries[join_name].input_digests]
-    assert [(p.address.op, p.source.job) for p in parents if p] == [
-        (mark_name, "req-2")
-    ]
+    )
+    conflicts = asyncio.run(writer.publish(publication, job_id="req-2"))
+    assert [conflict.op for conflict in conflicts] == [mark_name]
+    assert read_index(storage, "req-2") is None
+    reread = read_entry(storage, stored[mark_name].digest)
+    assert reread is not None and reread.value == stored[mark_name].value
 
 
 @pytest.mark.asyncio

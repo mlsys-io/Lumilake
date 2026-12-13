@@ -778,6 +778,37 @@ class LumilakeServer:
                 counted.reason = decision.reason
         return list(merged.values())
 
+    async def publish_records_for_request(self, request_id: str) -> list[StoreRefusal]:
+        """Publish a storing job's drafted records at its success boundary, once
+        every batch has finished, and return each conflict that refused them.
+
+        A record the store already holds with another value refuses this job's
+        publication: its own results stand, and no stored record is overwritten."""
+        manager = self.runtime_manager
+        conflicts = await manager.publish_records(request_id)
+        state = self._requests.get(request_id)
+        refusals = [
+            StoreRefusal(
+                op=conflict.op,
+                record=conflict.record or "",
+                round=conflict.round_number,
+                reason=(
+                    f"stored record at {conflict.op!r}/{conflict.record!r} holds"
+                    " another value"
+                ),
+            )
+            for conflict in conflicts
+        ]
+        if state is not None:
+            for refusal in refusals:
+                if refusal not in state.store_refusals:
+                    state.store_refusals.append(refusal)
+        return refusals
+
+    def drop_records_for_request(self, request_id: str) -> None:
+        """Drop a failed or cancelled job's drafted records, so they never publish."""
+        self.runtime_manager.drop_publication(request_id)
+
     def store_refusals_for_request(self, request_id: str) -> list[StoreRefusal]:
         """Each record write this request refused, in the order they happened."""
         state = self._requests.get(request_id)

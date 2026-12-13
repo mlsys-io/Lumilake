@@ -70,9 +70,14 @@ from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
 from lumilake_server.runtime.record_keys import is_child_count_key
-from lumilake_server.runtime.record_store import RecordClash, RecordEntry
+from lumilake_server.runtime.record_store import (
+    RecordClash,
+    RecordConflict,
+    RecordEntry,
+)
 from lumilake_server.runtime.record_writer import (
     NodeRecords,
+    Publication,
     RecordWriter,
     content_addressed,
     read_back_records,
@@ -899,10 +904,6 @@ class FlowmeshRuntimeManager:
         log_level: LogLevel | None = None,
     ) -> None:
         self.logger = init_child_logger("FlowmeshSubmitter", logger, log_level)
-        self._pending: dict[str, dict[str, tuple[str, RecordEntry]]] = {}
-        """Each request's phase and level entries by digest, with the node that
-        wrote each, uncommitted until the job succeeds, so a later level of the
-        same job still serves them."""
         self._runtime_builder = RuntimeGraphBuilder(logger=self.logger)
 
         self._task_status_lock = asyncio.Lock()  # Used when modifying task status maps
@@ -952,6 +953,9 @@ class FlowmeshRuntimeManager:
         # Every FlowMesh workflow one request submitted, so an abort after a
         # sub-run fails or times out stops that sub-run's tasks too.
         self._request_submits: dict[str, list[str]] = {}
+        # Each storing job's new records, drafted across its batches and published
+        # once when the job succeeds; a failed or cancelled job drops them.
+        self._publications: dict[str, Publication] = {}
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -2115,7 +2119,6 @@ class FlowmeshRuntimeManager:
             self._reuse_content_reads.pop(request_info.request_id, None)
             self._reuse_read_responses.pop(request_info.request_id, None)
             self._reuse_read_outputs.pop(request_info.request_id, None)
-            self._pending.pop(request_info.request_id, None)
 
     async def _process_request(
         self,
@@ -2483,7 +2486,6 @@ class FlowmeshRuntimeManager:
                 prompts[output_op_id] = output_prompts
 
         self.logger.info(f"Aggregated {len(flat_outputs)} output results.")
-        await self._flush_deferred_writes(request_info)
         if reuse_plan is not None:
             self._add_reused_outputs(request_info, reuse_plan, flat_outputs)
         if request_info.store_records and (reuse_plan is not None or stored_responses):
@@ -2530,7 +2532,6 @@ class FlowmeshRuntimeManager:
         """The batch result of a request the store answered in full."""
         flat_outputs: dict[str, Any] = {}
         self._add_reused_outputs(request_info, plan, flat_outputs)
-        await self._flush_deferred_writes(request_info)
         if request_info.store_records:
             await self._write_records(
                 request_info,
@@ -2613,54 +2614,51 @@ class FlowmeshRuntimeManager:
         )
         return plan, schedule
 
-    def _remember_pending(
-        self, request_info: RequestInfo, written: Mapping[str, list[RecordEntry]]
-    ) -> None:
-        """Keep a phase's or level's uncommitted entries for this job's later plans."""
+    def _draft(self, request_info: RequestInfo, written: Publication) -> None:
+        """Keep a batch's drafted records for its job's single publication."""
         if not request_info.store_records:
             return
-        pending = self._pending.setdefault(request_info.request_id, {})
-        for node_id, entries in written.items():
-            for entry in entries:
-                pending[entry.digest] = (node_id, entry)
+        for member in sorted(request_info.member_request_ids) or [
+            request_info.request_id
+        ]:
+            current = self._publications.get(member)
+            if current is None:
+                self._publications[member] = written
+                continue
+            current.adopt(written)
 
-    async def _flush_deferred_writes(self, request_info: RequestInfo) -> None:
-        """Save, address and index the records the phase and levels wrote, once
-        the job succeeded; a failed job drops them, so no plan can find them.
+    def pending_entries(self, request_id: str) -> dict[str, RecordEntry]:
+        """The request's drafted entries by digest, for a later plan to serve."""
+        publication = self._publications.get(request_id)
+        if publication is None:
+            return {}
+        return {entry.digest: entry for entry in publication.entries}
 
-        The flush runs the writer's own commit path over the entries it kept, so a
-        value another job stored under the same digest is forked, each address
-        points at its newest entry, and each member's index holds only the nodes
-        that member owns and asked to store."""
-        pending = self._pending.pop(request_info.request_id, None) or {}
-        if not request_info.store_records or not pending:
-            return
+    async def publish_records(self, job_id: str) -> list[RecordConflict]:
+        """Publish one job's drafted records at its success boundary, once every
+        batch has finished, and return the publication's conflicts."""
+        publication = self._publications.pop(job_id, None)
+        if publication is None or not (
+            publication.entries or publication.has_index_rows
+        ):
+            return []
         writer = RecordWriter(
             storage=get_job_storage(), enabled=True, logger=self.logger
         )
         try:
-            request_info.store_forks |= await writer.commit(
-                list(pending.values()),
-                member_job_ids=sorted(request_info.member_request_ids)
-                or [request_info.request_id],
-                member_store=request_info.member_store,
-                member_rounds=request_info.member_rounds,
-                node_owners=request_info.task_owner_members,
-            )
+            return await writer.publish(publication, job_id=job_id)
         except (ArchiveError, ValueError) as exc:
             self.logger.warning(
-                "Record store commit failed for job %s (%s); job results are"
+                "Record store publish failed for job %s (%s); job results are"
                 " unaffected",
-                request_info.request_id,
+                job_id,
                 exc,
             )
+            return []
 
-    def _pending_entries(self, request_id: str) -> dict[str, RecordEntry]:
-        """The request's uncommitted entries by digest, for a later plan to serve."""
-        return {
-            digest: entry
-            for digest, (_, entry) in self._pending.get(request_id, {}).items()
-        }
+    def drop_publication(self, request_id: str) -> None:
+        """Drop a request's unpublished records, so a later job never reuses them."""
+        self._publications.pop(request_id, None)
 
     async def _plan_levels(
         self, request_info: RequestInfo, schedule: Schedule, worker_ids: Sequence[str]
@@ -2695,7 +2693,7 @@ class FlowmeshRuntimeManager:
                 ReusePlanner(
                     storage=get_job_storage(),
                     logger=self.logger,
-                    pending=self._pending_entries(request_info.request_id),
+                    pending=self.pending_entries(request_info.request_id),
                 ).plan,
                 runtime_graph=source,
                 round_number=request_info.round_number,
@@ -2785,8 +2783,6 @@ class FlowmeshRuntimeManager:
             content_nodes=set(plan.content),
             served=_served_for_level(plan, written, graph, content),
             held=plan.held,
-            indexed=False,
-            deferred=True,
         )
         self.logger.info(
             "Record reuse ran %d node(s) of job %s before planning: %s",
@@ -2936,7 +2932,7 @@ class FlowmeshRuntimeManager:
             ReusePlanner(
                 storage=get_job_storage(),
                 logger=self.logger,
-                pending=self._pending_entries(request_info.request_id),
+                pending=self.pending_entries(request_info.request_id),
             ).plan,
             runtime_graph=request_info.runtime_graph,
             round_number=request_info.round_number,
@@ -2994,8 +2990,6 @@ class FlowmeshRuntimeManager:
             served=writer_records(plan, content),
             content_nodes=set(content),
             held=plan.held,
-            indexed=False,
-            deferred=True,
         )
         self.logger.info(
             "Record reuse ran %d step(s) of job %s before planning: %s",
@@ -3065,22 +3059,19 @@ class FlowmeshRuntimeManager:
         content_nodes: Collection[str] = (),
         alias: Mapping[str, str] | None = None,
         held: Mapping[str, RecordEntry] | None = None,
-        indexed: bool = True,
-        deferred: bool = False,
     ) -> dict[str, list[RecordEntry]]:
-        """Write this batch's records once; a write error never fails the job.
-        Returns the entries written for each producing node, by node id, with an
-        expand's child counts left out: they are not a record of its step."""
+        """Draft this batch's records into its job's publication; a write error never
+        fails the job. Returns the entries drafted for each producing node, by node
+        id, with an expand's child counts left out: they are not a record of its
+        step."""
         writer = RecordWriter(
             storage=get_job_storage(),
             enabled=request_info.store_records,
             logger=self.logger,
         )
-        if deferred:
-            writer.defer()
         job_ids = sorted(request_info.member_request_ids) or [request_info.request_id]
         try:
-            written = await writer.write(
+            written, publication = await writer.write(
                 job_id=job_ids[0],
                 member_job_ids=job_ids,
                 round_number=request_info.round_number,
@@ -3094,9 +3085,6 @@ class FlowmeshRuntimeManager:
                 content_nodes=content_nodes,
                 alias=alias,
                 held=held,
-                forked=request_info.store_forks,
-                indexed=indexed,
-                deferred=deferred,
             )
         except RecordClash as exc:
             self.logger.warning(
@@ -3113,6 +3101,8 @@ class FlowmeshRuntimeManager:
                     reason=exc.reason,
                 )
             )
+            for member in job_ids:
+                self.drop_publication(member)
             return {}
         except (ArchiveError, ValueError) as exc:
             self.logger.warning(
@@ -3120,12 +3110,10 @@ class FlowmeshRuntimeManager:
                 job_ids[0],
                 exc,
             )
+            for member in job_ids:
+                self.drop_publication(member)
             return {}
-        if deferred:
-            # The pending publication keeps every entry, an expand's child counts
-            # included: the next plan needs them to serve the expansion whole. The
-            # caller reads only the step's own records.
-            self._remember_pending(request_info, written)
+        self._draft(request_info, publication)
         return _own_written(written)
 
     async def _build_task_spec(

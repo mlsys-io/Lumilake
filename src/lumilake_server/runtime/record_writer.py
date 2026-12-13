@@ -9,11 +9,10 @@ whose values were returned, and a stored value is redacted.
 """
 
 import asyncio
-import functools
 import json
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
-from typing import Any
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any, Self
 from weakref import WeakValueDictionary
 
 from lumilake.log import Logger
@@ -40,6 +39,7 @@ from lumilake_server.runtime.record_store import (
     RecordAddress,
     RecordAddressEntry,
     RecordClash,
+    RecordConflict,
     RecordEntry,
     RecordIndex,
     RecordIndexEntry,
@@ -128,31 +128,11 @@ class RecordInput:
 
 
 class Draft:
-    """One record's entry before it is saved: the entry at its canonical digest, and the
-    signature it was signed with, so a fork re-signs the same fields with another
-    realization."""
+    """One record's entry before it is saved."""
 
-    def __init__(
-        self,
-        *,
-        entry: RecordEntry,
-        failed: bool,
-        sign: Callable[..., str],
-    ) -> None:
+    def __init__(self, *, entry: RecordEntry, failed: bool) -> None:
         self.entry = entry
         self.failed = failed
-        self.sign = sign
-        """The signature bound to this draft's spec, address and inputs; called
-        with ``realization``."""
-
-    def resigned(self, realization: RecordRealization) -> RecordEntry:
-        """The entry at the digest ``realization`` gives it."""
-        return self.entry.model_copy(
-            update={
-                "digest": self.sign(realization=realization),
-                "realization": realization,
-            }
-        )
 
 
 class NodeRecords:
@@ -321,21 +301,90 @@ class RecordPlan:
         return _mode_of(self.op) or PythonMode.ROW
 
 
+class Publication:
+    """A job's new records, drafted as its batches ran and published once at its
+    success boundary: no batch saves an entry, an address or an index row first."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, RecordEntry] = {}
+        self._targets: dict[str, list[tuple[str, int]]] = {}
+        self._served: dict[str, list[tuple[RecordEntry, int]]] = {}
+
+    @property
+    def entries(self) -> list[RecordEntry]:
+        """Every entry this publication will save, in draft order."""
+        return list(self._entries.values())
+
+    def add(
+        self,
+        entry: RecordEntry,
+        targets: Sequence[tuple[str, int]],
+        held: Mapping[str, RecordEntry],
+    ) -> None:
+        """Draft one record: a value the plan already holds there stands instead."""
+        kept = held.get(entry.digest)
+        if kept is not None and kept.value_digest == entry.value_digest:
+            return
+        self._entries[entry.digest] = entry
+        self._targets[entry.digest] = list(
+            dict.fromkeys([*self._targets.get(entry.digest, []), *targets])
+        )
+
+    def index_served(
+        self,
+        served: Mapping[str, NodeRecords],
+        *,
+        member_job_ids: Sequence[str],
+        store: Mapping[str, bool],
+        rounds: Mapping[str, int],
+        owners: Mapping[str, set[str]],
+    ) -> None:
+        """List the entries a reuse plan served in each storing member's index."""
+        for node_id, node_records in served.items():
+            if not node_records.entries:
+                continue
+            for member in _storing_owners(
+                node_id, member_job_ids, store=store, owners=owners
+            ):
+                self._served.setdefault(member, []).extend(
+                    (entry, rounds.get(member, entry.address.round))
+                    for entry in node_records.entries
+                )
+
+    def adopt(self, stored: Self) -> None:
+        """Keep what another batch of the same job already drafted."""
+        for digest, entry in stored._entries.items():
+            self._entries.setdefault(digest, entry)
+            self._targets.setdefault(digest, stored._targets[digest])
+        for member, rows in stored._served.items():
+            self._served.setdefault(member, []).extend(rows)
+
+    @property
+    def has_index_rows(self) -> bool:
+        """Whether the publication lists the records its job's store served it."""
+        return any(self._served.values())
+
+    def index_rows(self, saved: set[str]) -> dict[str, list[tuple[RecordEntry, int]]]:
+        """Each member's index additions: the records the store served it, and this
+        job's own saved records."""
+        rows: dict[str, list[tuple[RecordEntry, int]]] = {
+            member: list(served) for member, served in self._served.items()
+        }
+        for digest in saved:
+            for member, member_round in self._targets[digest]:
+                rows.setdefault(member, []).append(
+                    (self._entries[digest], member_round)
+                )
+        return rows
+
+
 class RecordWriter:
     """Writes one batch's records once."""
 
-    def __init__(
-        self,
-        *,
-        storage: JobStorage,
-        enabled: bool,
-        logger: Logger,
-        deferred: bool = False,
-    ) -> None:
+    def __init__(self, *, storage: JobStorage, enabled: bool, logger: Logger) -> None:
         self._storage = storage
         self._enabled = enabled
         self.logger = logger
-        self._deferred = deferred
 
     async def write(
         self,
@@ -353,19 +402,13 @@ class RecordWriter:
         content_nodes: Collection[str] = (),
         alias: Mapping[str, str] | None = None,
         held: Mapping[str, RecordEntry] | None = None,
-        forked: Mapping[str, str] | None = None,
-        indexed: bool = True,
-        deferred: bool = False,
-    ) -> dict[str, list[RecordEntry]]:
-        """Write the records of every node this batch produced and return the entries
-        written for each producing node, by node id."""
+    ) -> tuple[dict[str, list[RecordEntry]], Publication]:
+        """Draft the records of every node this batch produced, returning the entries
+        for each producing node by node id and the publication they join."""
         if not self._enabled:
-            return {}
+            return {}, Publication()
         aliases = {} if alias is None else alias
         held_entries = {} if held is None else held
-        # Each drafted digest the job's phase or level commit forked, so a reader
-        # of it signs over the digest the fork was saved at.
-        forks = {} if forked is None else dict(forked)
         order = runtime_graph.topological_order()
         plans = resolve_plans(runtime_graph, order, served, aliases)
         records, items_of = _collect_node_records(
@@ -377,7 +420,7 @@ class RecordWriter:
         rounds_of = {} if member_rounds is None else member_rounds
         owners_of = {} if node_owners is None else node_owners
         unversioned: set[str] = set()
-        written: list[tuple[RecordEntry, list[tuple[str, int]]]] = []
+        drafted: list[tuple[RecordEntry, list[tuple[str, int]]]] = []
         per_node: dict[str, list[RecordEntry]] = {}
         written_ops = set()
         pending: list[
@@ -427,12 +470,7 @@ class RecordWriter:
                 (target, plan, node_records, list(_members_by_round(targets)), versions)
             )
         _refuse_key_clashes(pending)
-        # The check above has already refused a key clash, so no node below is
-        # refused mid-batch. Committing one node before drafting the next keeps a
-        # consumer's draft signed with its producer's committed digest, which a
-        # fork of that producer re-signs.
         for target, plan, node_records, node_rounds, versions in pending:
-            node_drafts: list[tuple[Draft, list[tuple[str, int]]]] = []
             for member_round, members in node_rounds:
                 source = RecordSource(
                     job=job_id,
@@ -452,165 +490,70 @@ class RecordWriter:
                     source=source,
                     round_number=member_round,
                 )
-                node_drafts.extend(
-                    (draft, [(member, member_round) for member in members])
-                    for draft in drafts
+                node_entries = [draft.entry for draft in drafts]
+                per_node.setdefault(target, []).extend(node_entries)
+                drafted.extend(
+                    (entry, [(member, member_round) for member in members])
+                    for entry in node_entries
                 )
-            if forks:
-                node_drafts = [
-                    (_through_fork(draft, forks), members)
-                    for draft, members in node_drafts
-                ]
-            if deferred or self._deferred:
-                node_written = [draft.entry for draft, _ in node_drafts]
-            else:
-                node_written = await self._commit_drafts(
-                    [draft for draft, _ in node_drafts], held_entries
-                )
-            per_node.setdefault(target, []).extend(node_written)
-            written.extend(
-                (entry, members)
-                for entry, (_, members) in zip(node_written, node_drafts)
-            )
-            for entry in node_written:
-                _register(
-                    node_records,
-                    entry.address.record,
-                    entry.digest,
-                    entry.value_digest,
-                    entry.address.round,
-                )
-        entries = [entry for entry, _ in written]
-        if entries and (deferred or self._deferred):
-            return per_node
-        if entries:
-            await self._write_addresses(entries)
-            if not indexed:
-                return per_node
-            indexed_members = {
-                member for _, targets in written for member, _ in targets
-            }
-            for member in sorted(indexed_members):
-                await self._write_index(
-                    member,
-                    [
-                        (entry, member_round)
-                        for entry, targets in written
-                        for target_member, member_round in targets
-                        if target_member == member
-                    ],
-                )
-            self.logger.info(
-                "Record store wrote %d record(s) for job(s) %s round %d",
-                len(entries),
-                ", ".join(sorted(indexed_members)),
-                round_number,
-            )
-        await self._index_served(
-            member_job_ids,
-            await _through_forks(self._storage, served or {}, forks),
+                for entry in node_entries:
+                    _register(
+                        node_records,
+                        entry.address.record,
+                        entry.digest,
+                        entry.value_digest,
+                        entry.address.round,
+                    )
+        publication = Publication()
+        for entry, targets in drafted:
+            publication.add(entry, targets, held_entries)
+        publication.index_served(
+            served or {},
+            member_job_ids=member_job_ids,
             store=store,
             rounds=rounds_of,
             owners=owners_of,
         )
-        return per_node
+        return per_node, publication
 
-    def defer(self) -> None:
-        """Hand this write's entries back in memory for the job to commit later."""
-        self._deferred = True
+    async def publish(
+        self, publication: Publication, *, job_id: str
+    ) -> list[RecordConflict]:
+        """Save a job's whole new publication, or none of it.
 
-    async def commit(
-        self,
-        pending: Sequence[tuple[str, RecordEntry]],
-        *,
-        member_job_ids: Sequence[str],
-        member_store: Mapping[str, bool] | None = None,
-        member_rounds: Mapping[str, int] | None = None,
-        node_owners: Mapping[str, set[str]] | None = None,
-    ) -> dict[str, str]:
-        """Save a deferred write's entries once its job succeeded, then point each
-        address at its newest entry and index each member's own nodes. Returns
-        each drafted digest a fork replaced, mapped to the digest it was saved at,
-        so a later write of the same job signs its readers over the fork.
-
-        A value another job stored under the same digest meanwhile forks the
-        entry, as the dispatch-time commit does, so no value is dropped. Entries
-        arrive in write order, so a reader drafted before its producer's fork is
-        re-signed over the digest that fork was saved at."""
-        if not self._enabled or not pending:
-            return {}
-        store = {} if member_store is None else member_store
-        rounds_of = {} if member_rounds is None else member_rounds
-        owners_of = {} if node_owners is None else node_owners
-        committed: list[tuple[RecordEntry, list[tuple[str, int]]]] = []
-        forked: dict[str, str] = {}
-        for node_id, entry in pending:
-            members = _storing_owners(
-                node_id, member_job_ids, store=store, owners=owners_of
-            )
-            if not members:
-                continue
-            original = entry.digest
-            if any(digest in forked for digest in entry.input_digests):
-                entry = _resign_reader(entry, forked)
-            saved = await self._fork_or_save(entry)
-            if saved.digest != original:
-                forked[original] = saved.digest
-            committed.append(
-                (
-                    saved,
-                    [
-                        (member, rounds_of.get(member, saved.address.round))
-                        for member in members
-                    ],
-                )
-            )
-        if not committed:
-            return forked
-        await self._write_addresses([entry for entry, _ in committed])
-        indexed = {member for _, targets in committed for member, _ in targets}
-        for member in sorted(indexed):
-            await self._write_index(
-                member,
-                [
-                    (entry, member_round)
-                    for entry, targets in committed
-                    for target_member, member_round in targets
-                    if target_member == member
-                ],
-            )
-        self.logger.info(
-            "Record store committed %d deferred record(s) for job(s) %s",
-            len(committed),
-            ", ".join(sorted(indexed)),
-        )
-        return forked
-
-    async def _fork_or_save(self, entry: RecordEntry) -> RecordEntry:
-        """One deferred entry: a value the store already holds at its digest answers
-        instead; another value there forks the entry under a fresh realization, so
-        the forked entry is saved at its own digest."""
-        async with _DIGEST_LOCKS.setdefault(entry.digest, asyncio.Lock()):
+        Preflight every entry against the store first: a value the store already
+        holds at the digest answers instead of being written, and a different value
+        there refuses this job's publication, so no stored record is overwritten
+        and no job reads a value it did not compute. Only then are the entries,
+        their addresses and the members' index rows saved."""
+        saved: list[RecordEntry] = []
+        conflicts: list[RecordConflict] = []
+        for entry in publication.entries:
             stored = await asyncio.to_thread(read_entry, self._storage, entry.digest)
-            if stored is not None:
-                if (
-                    entry.status is RecordStatus.FAILED
-                    or stored.value_digest == entry.value_digest
-                ):
-                    return stored
-                entry = self._resign(entry)
+            if stored is None:
+                saved.append(entry)
+            elif stored.value_digest != entry.value_digest:
+                conflicts.append(
+                    RecordConflict(
+                        op=entry.address.op,
+                        record=entry.address.record,
+                        round_number=entry.address.round,
+                    )
+                )
+        if conflicts:
+            return conflicts
+        for entry in saved:
             await asyncio.to_thread(self._save_entry, entry)
-            return entry
-
-    @staticmethod
-    def _resign(entry: RecordEntry) -> RecordEntry:
-        """A stored entry re-signed under a realization nothing reproduces, so the
-        forked value gets a digest of its own."""
-        return _resigned(
-            entry,
-            input_digests=list(entry.input_digests),
-            realization=_draw_unique_to(entry.source, entry.realization.seed),
-        )
+        if saved:
+            await self._write_addresses(saved)
+        index_rows = publication.index_rows({entry.digest for entry in saved})
+        for member in sorted(index_rows):
+            await self._write_index(member, index_rows[member])
+        if saved:
+            self.logger.info(
+                "Record store published %d record(s) for job %s", len(saved), job_id
+            )
+        return []
 
     async def _write_addresses(self, entries: Sequence[RecordEntry]) -> None:
         """Point each written record's address at its newest entry, concurrently."""
@@ -653,43 +596,8 @@ class RecordWriter:
                     ],
                 )
 
-    async def _commit_drafts(
-        self, drafts: Sequence[Draft], held: Mapping[str, RecordEntry]
-    ) -> list[RecordEntry]:
-        """Save one node's drafts concurrently and return the entry each one registered,
-        in draft order."""
-        return await asyncio.gather(
-            *(self._commit_draft(draft, held) for draft in drafts)
-        )
-
-    async def _commit_draft(
-        self, draft: Draft, held: Mapping[str, RecordEntry]
-    ) -> RecordEntry:
-        """Save one draft under its digest's lock."""
-        async with _DIGEST_LOCKS.setdefault(draft.entry.digest, asyncio.Lock()):
-            plan_held = held.get(draft.entry.digest)
-            if plan_held is not None and (
-                draft.failed or plan_held.value_digest == draft.entry.value_digest
-            ):
-                return plan_held
-            stored = await asyncio.to_thread(
-                read_entry, self._storage, draft.entry.digest
-            )
-            if stored is not None and (
-                draft.failed or stored.value_digest == draft.entry.value_digest
-            ):
-                return stored
-            entry = draft.entry
-            if stored is not None:
-                entry = draft.resigned(
-                    _draw_unique_to(draft.entry.source, draft.entry.realization.seed)
-                )
-            await asyncio.to_thread(self._save_entry, entry)
-            return entry
-
     def _save_entry(self, entry: RecordEntry) -> None:
-        """Save one probed entry: a fresh digest its probe found absent, or a fork of
-        one that holds another value."""
+        """Save one published entry at its own digest."""
         self._storage.save_blob(
             entry_object_name(entry.digest),
             entry.body(),
@@ -1047,27 +955,25 @@ class RecordWriter:
         membership: list[InputMembership] | None = None,
         member_keys: list[str] | None = None,
     ) -> Draft:
-        """One record's draft, at the signature its inputs decide and signed so a fork
-        can re-sign it; ``write`` probes each draft's digest."""
+        """One record's draft at the signature its inputs decide."""
         address = RecordAddress(
             op=plan.op_name,
             record=record,
             round=source.round,
             scope=plan.scope,
         )
-        sign = functools.partial(
-            failed_record_digest if failed else entry_digest,
-            spec_digest=plan.spec_digest,
-            address=address,
-            input_digests=input_digests,
-            input_values=input_values,
-            versions=versions,
-            membership=membership,
-        )
+        signature = failed_record_digest if failed else entry_digest
         return Draft(
-            sign=sign,
             entry=RecordEntry(
-                digest=sign(realization=realization),
+                digest=signature(
+                    spec_digest=plan.spec_digest,
+                    address=address,
+                    input_digests=input_digests,
+                    input_values=input_values,
+                    realization=realization,
+                    versions=versions,
+                    membership=membership,
+                ),
                 address=address,
                 spec_digest=plan.spec_digest,
                 status=RecordStatus.FAILED if failed else RecordStatus.OK,
@@ -1138,49 +1044,6 @@ class RecordWriter:
             )
 
 
-async def _through_forks(
-    storage: JobStorage,
-    served: Mapping[str, NodeRecords],
-    forked: Mapping[str, str],
-) -> dict[str, NodeRecords]:
-    """The served records with each forked digest replaced by the entry this job
-    saved for it, so a job whose phase forked a producer lists, and reads, its
-    own fork rather than the value another job stored there."""
-    if not forked:
-        return dict(served)
-    forks = await asyncio.gather(
-        *(
-            asyncio.to_thread(read_entry, storage, digest)
-            for digest in set(forked.values())
-        )
-    )
-    saved = {fork.digest: fork for fork in forks if fork is not None}
-    out: dict[str, NodeRecords] = {}
-    for node_id, node_records in served.items():
-        entries = [
-            (
-                saved.get(forked[entry.digest], entry)
-                if entry.digest in forked and forked[entry.digest] in saved
-                else entry
-            )
-            for entry in node_records.entries
-        ]
-        out[node_id] = NodeRecords(
-            keyed=node_records.keyed,
-            values=node_records.values,
-            keys=node_records.keys,
-            paths=node_records.paths,
-            items=node_records.items,
-            entries=entries,
-        )
-        for entry in entries:
-            out[node_id].digests[entry.address.record, entry.address.round] = (
-                entry.digest,
-                entry.value_digest,
-            )
-    return out
-
-
 def _index_order(
     item: tuple[tuple[str, str | None, int, str | None], str],
 ) -> tuple[str, int, str, int, str]:
@@ -1237,64 +1100,6 @@ def _refuse_duplicate_keys(
                 round_number=round_number,
                 reason=reason,
             )
-
-
-def _resign_reader(entry: RecordEntry, forked: Mapping[str, str]) -> RecordEntry:
-    """A reader re-signed over the digests its forked producers were saved at, so its
-    lineage names this job's fork rather than the other job's record."""
-    return _resigned(
-        entry,
-        input_digests=[forked.get(digest, digest) for digest in entry.input_digests],
-        realization=entry.realization,
-    )
-
-
-def _resigned(
-    entry: RecordEntry,
-    *,
-    input_digests: list[str],
-    realization: RecordRealization,
-) -> RecordEntry:
-    """One entry re-signed over its existing spec, values, versions and membership
-    but other input digests and another draw, so a fork or a reader of a fork lands
-    at the digest it was saved under."""
-    sign = _signer(entry, input_digests)
-    return entry.model_copy(
-        update={
-            "input_digests": input_digests,
-            "digest": sign(realization=realization),
-            "realization": realization,
-        }
-    )
-
-
-def _through_fork(draft: Draft, forked: Mapping[str, str]) -> Draft:
-    """One draft with each input digest a fork replaced signed over the digest this
-    job saved it at, its signer rebuilt so a later fork of it signs the same
-    digests it lists."""
-    if not any(digest in forked for digest in draft.entry.input_digests):
-        return draft
-    entry = _resign_reader(draft.entry, forked)
-    return Draft(
-        entry=entry,
-        failed=draft.failed,
-        sign=_signer(entry, entry.input_digests),
-    )
-
-
-def _signer(entry: RecordEntry, input_digests: Sequence[str]) -> Callable[..., str]:
-    """The signature bound to one entry's spec, address, values, versions and
-    membership, over the input digests given, so a re-signed entry and any later
-    fork of it both sign the digests it actually lists."""
-    return functools.partial(
-        failed_record_digest if entry.status is RecordStatus.FAILED else entry_digest,
-        spec_digest=entry.spec_digest,
-        address=entry.address,
-        input_digests=list(input_digests),
-        input_values=entry.input_values,
-        versions=entry.versions,
-        membership=entry.membership,
-    )
 
 
 def _register(

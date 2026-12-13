@@ -2859,6 +2859,12 @@ async def _run_job(
                 "Failed to resolve job-manager timing for job %s",
                 job_id,
             )
+        # Records publish only after the whole job succeeded; a failure or a
+        # cancellation drops everything its batches drafted.
+        if validated_result.error_info:
+            server.drop_records_for_request(job_id)
+        else:
+            await server.publish_records_for_request(job_id)
         already_terminal = False
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
@@ -2927,6 +2933,7 @@ async def _run_job(
                 )
     except RequestCancelledError:
         logger.info("Job %s cancelled", job_id)
+        server.drop_records_for_request(job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
                 _attach_dispatches_and_task_ids(record, server)
@@ -2935,6 +2942,7 @@ async def _run_job(
         return
     except Exception as exc:  # pragma: no cover
         logger.exception("Job %s failed with exception", job_id)
+        server.drop_records_for_request(job_id)
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
                 _attach_dispatches_and_task_ids(record, server)
