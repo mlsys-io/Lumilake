@@ -1332,18 +1332,6 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
         )
 
 
-def _materialize(spec: dict[str, Any], published: dict[str, Any], root: Path) -> Any:
-    """Run a generated step with its blobs written under ``root``."""
-    for blob in spec["blobs"]:
-        body = next(b for b in published.values() if b.sha256 == blob["sha256"])
-        target = root / blob["mountPath"].removeprefix("/mnt/blobs/")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(body.body)
-    namespace: dict[str, Any] = {}
-    exec(spec["code"].replace("/mnt/blobs", str(root)), namespace)
-    return namespace["main"]
-
-
 @pytest.mark.parametrize("bad", [1, "yes", 0.0])
 def test_lambda_spec_rejects_a_non_bool_cache(bad: Any) -> None:
     with pytest.raises(ValueError, match="cache"):
