@@ -644,6 +644,44 @@ async def test_an_archive_failure_keeps_the_computed_result(
     assert outputs["flat_outputs"]
 
 
+c_SPLIT = {
+    "id": "Split",
+    "op": "LambdaOp",
+    "inputs": ["Tag"],
+    "mode": "expand",
+    "fn_name": "split",
+    "code": "def split(c):\n    return [c[0]['t'], c[0]['t'] + 'z']\n",
+}
+
+c_ASK_SPLIT = {**c_CHAT, "inputs": ["Split"], "id": "Ask", "key": None}
+c_ASK_SPLIT.pop("key")
+c_ASK_SPLIT["rowwise_columns"] = [
+    {"label": "v", "node": "Split", "path": "items.output"}
+]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_expand_keeps_its_child_counts(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    c_worker: c_Worker,
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A reusing job's expand stores each parent's child count, so the next run
+    serves the whole expansion instead of dispatching it again."""
+    ops: list[dict[str, Any]] = [c_TAG, c_SPLIT, c_ASK_SPLIT]
+    graph = c_workflow(ops, c_ROWS, "Ask")
+    await c_run(graph, "req-1")
+    records = c_keys(job_storage, "req-1")
+    assert any(str(record).endswith("\x1fcount") for _op, record in records)
+    before = len(c_worker.submissions)
+    outputs = await c_run(graph, "req-2")
+    assert c_reasons(outputs)["Split"] == ("hit", None)
+    split = w_node_id(graph, "Split")
+    assert not [
+        node for run in c_worker.submissions[before:] for node in run if node == split
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_failed_job_stores_nothing(
     c_run: Callable[..., Awaitable[dict[str, Any]]],

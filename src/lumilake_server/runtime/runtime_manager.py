@@ -2788,7 +2788,6 @@ class FlowmeshRuntimeManager:
             indexed=False,
             deferred=True,
         )
-        self._remember_pending(request_info, _own_written(wrote))
         self.logger.info(
             "Record reuse ran %d node(s) of job %s before planning: %s",
             len(wave),
@@ -2998,7 +2997,6 @@ class FlowmeshRuntimeManager:
             indexed=False,
             deferred=True,
         )
-        self._remember_pending(request_info, _own_written(written))
         self.logger.info(
             "Record reuse ran %d step(s) of job %s before planning: %s",
             len(phase),
@@ -3123,6 +3121,11 @@ class FlowmeshRuntimeManager:
                 exc,
             )
             return {}
+        if deferred:
+            # The pending publication keeps every entry, an expand's child counts
+            # included: the next plan needs them to serve the expansion whole. The
+            # caller reads only the step's own records.
+            self._remember_pending(request_info, written)
         return _own_written(written)
 
     async def _build_task_spec(
