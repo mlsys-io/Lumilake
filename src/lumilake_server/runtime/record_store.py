@@ -52,9 +52,20 @@ def canonical_json(value: Any) -> str:
 
 
 def key_text(value: Any) -> str:
-    """A record key as the text its address carries: a string is its own text and any
-    other JSON value is written canonically."""
-    return value if isinstance(value, str) else canonical_json(value)
+    """A record key as the text its address carries: a string that is not itself JSON
+    is its own text, so ordinary ids stay readable, and anything else is written
+    canonically, so a number 1 and the text "1" are two keys."""
+    if isinstance(value, str) and not _parses_as_json(value):
+        return value
+    return canonical_json(value)
+
+
+def _parses_as_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
 
 
 def digest_of(value: Any) -> str:

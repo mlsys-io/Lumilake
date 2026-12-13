@@ -29,6 +29,7 @@ from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.record_store import (
     RecordEntry,
+    key_text,
 )
 from lumilake_server.runtime.record_writer import (
     RecordWriter,
@@ -707,6 +708,14 @@ async def test_a_reusing_job_reports_its_decisions(
     assert set(decisions) == {"Tag", "Ask", "After"}
     assert decisions["Tag"].decision == "hit"
     assert decisions["Ask"].reason == "partial records"
+
+
+def test_a_number_and_its_text_stay_two_record_keys() -> None:
+    """The store names a record by its value's type as well as its text, so a number 1
+    and the text "1" never share a record, while an ordinary id stays readable."""
+    assert key_text(1) != key_text("1")
+    assert key_text(1) == key_text(1)
+    assert key_text("a") == "a"
 
 
 @pytest.mark.asyncio

@@ -2377,10 +2377,7 @@ def _node_keys(
     """The key of each record of one node, in row order: its own, else its declared
     input's, else its one keyed input's at the same position."""
     if plan.column is not None:
-        return [
-            None if value.get(plan.column) is None else key_text(value[plan.column])
-            for value in values
-        ]
+        return [key_text(value.get(plan.column)) for value in values]
     own = (
         None
         if plan.key_path is None

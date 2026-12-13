@@ -53,14 +53,14 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         if marker is not None:
             entries.append((None, None, [i], marker))
             continue
-        key = _group_text(value)
-        if key not in by_key:
-            by_key[key] = len(entries)
-            entries.append((key, value, [], None))
-        entries[by_key[key]][2].append(i)
+        group = _group_text(value)
+        if group not in by_key:
+            by_key[group] = len(entries)
+            entries.append((group, value, [], None))
+        entries[by_key[group]][2].append(i)
     slots = _served_groups(inputs)
     items = []
-    for _key, by_value, members, own in entries:
+    for key, by_value, members, own in entries:
         if _served_group(slots, by_value) is not None:
             continue
         if own is not None:
@@ -93,9 +93,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 continue
         value = fn(rows)
         reject_reserved_key(value, _NODE)
-        items.append(
-            {"output": value, "key": _group_text(by_value), "members": members}
-        )
+        items.append({"output": value, "key": key, "members": members})
     if slots is None:
         return {"items": items}
     # A partial run emits every live group in group order: a served one holds the
@@ -118,6 +116,18 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     return {"items": merged}
 
 
+def _group_text(value: Any) -> str:
+    # A group's record key is the planner's own spelling: a string that is not itself
+    # JSON is its own text, anything else its canonical JSON, so a number 1 and the
+    # text "1" stay two groups and a stored slot matches its own group.
+    if isinstance(value, str):
+        try:
+            json.loads(value)
+        except ValueError:
+            return value
+    return _canonical_json(value)
+
+
 def _served_groups(inputs: dict[str, str]) -> list[dict[str, Any]] | None:
     # A partial run's live groups in order: each one's key and live members, and the
     # store's own output for a group it answered.
@@ -125,12 +135,6 @@ def _served_groups(inputs: dict[str, str]) -> list[dict[str, Any]] | None:
     if entry is None:
         return None
     return _column(entry, inputs, lambda v: v)
-
-
-def _group_text(value: Any) -> str:
-    # The planner spells a group key with the record store's canonical JSON, and this
-    # step compares that spelling, so a slot matches its own group.
-    return value if isinstance(value, str) else _canonical_json(value)
 
 
 def _served_group(
