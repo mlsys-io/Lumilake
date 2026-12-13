@@ -321,14 +321,8 @@ class Publication:
         entry: RecordEntry,
         targets: Sequence[tuple[str, int]],
         held: Mapping[str, RecordEntry],
-        *,
-        failed: bool = False,
     ) -> None:
-        """Draft one record: a value the plan already holds there stands instead,
-        and a failed record's marker refuses the whole publication."""
-        if failed:
-            self.failed = True
-            return
+        """Draft one record: a value the plan already holds there stands instead."""
         kept = held.get(entry.digest)
         if kept is not None and kept.value_digest == entry.value_digest:
             return
@@ -513,12 +507,12 @@ class RecordWriter:
                     )
         publication = Publication()
         for entry, targets in drafted:
-            publication.add(
-                entry,
-                targets,
-                held_entries,
-                failed=entry.status is RecordStatus.FAILED,
-            )
+            if entry.status is RecordStatus.FAILED:
+                # The job's own result already carries the failure: it publishes
+                # no records at all, so a later job cannot reuse a half result.
+                publication.failed = True
+                continue
+            publication.add(entry, targets, held_entries)
         publication.index_served(
             served or {},
             member_job_ids=member_job_ids,
