@@ -3,6 +3,7 @@
 import pytest
 from flowmesh.models.result import DataRetrievalResult
 
+from lumilake_server.data_specs import RetrievalData
 from lumilake_server.dynamic.driver import DriverProtocolError, validate_library
 from lumilake_server.dynamic.library import read_library
 from lumilake_server.graphs import Graph
@@ -14,13 +15,19 @@ from lumilake_server.utils.retrieval_spec import RetrievalSpec
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 
 
-def _graph(template: str, extra: str = "") -> Graph:
+def _graph(
+    template: str,
+    extra: str = "",
+    ops: str = "",
+    inputs: str = "[Stock]",
+    param: str = 'node: "Stock"',
+) -> Graph:
     template = template.replace("\n", "\\n")
     doc = (
-        'name: order\ninputs:\n  Stock: [NVDA]\nops:\n  - id: "Retrieve"\n    op:'
-        " DataRetrievalOp\n    inputs: [Stock]\n    data_spec:\n      type: lumid\n    "
-        f'  mode: sql\n{extra}      template: "{template}"\n      params:\n        -'
-        ' label: symbol\n          node: "Stock"\n'
+        f'name: order\ninputs:\n  Stock: [NVDA]\nops:\n{ops}  - id: "Retrieve"\n    op:'
+        f" DataRetrievalOp\n    inputs: {inputs}\n    data_spec:\n      type: lumid\n"
+        f'      mode: sql\n{extra}      template: "{template}"\n      params:\n'
+        f"        - label: symbol\n          {param}\n"
     )
     return Graph.from_entries(parse_yaml_payload(doc)["order"])
 
@@ -185,6 +192,39 @@ def test_rows_one_checks_its_bound() -> None:
     with pytest.raises(RuntimeError, match=r"_Retrieve_.*\[3\] of this batch"):
         manager._assert_rows_one(runtime, node_id, DataRetrievalResult(items=items))
     manager._assert_rows_one(runtime, node_id, DataRetrievalResult(items=[{}]))
+
+
+_SYMBOLS = (
+    '  - id: "Symbols"\n    op: LambdaOp\n    mode: list\n    fn_name: symbols\n'
+    '    code: |\n      def symbols(items):\n          return [{"s": "NVDA"}]\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("param", "skips"),
+    [
+        ('node: "Symbols"\n          path: "items.output.s"', True),
+        ('node: "Stock"', False),
+        ("data: {type: list, items: [a, b]}", False),
+    ],
+    ids=["upstream-node", "workflow-input", "literal"],
+)
+def test_the_skip_flag_follows_a_param_bound_to_an_upstream_node(
+    param: str, skips: bool
+) -> None:
+    graph = _graph(
+        "SELECT a FROM t WHERE b = {symbol} ORDER BY a",
+        ops=_SYMBOLS,
+        inputs="[Stock, Symbols]",
+        param=param,
+    )
+    runtime = RuntimeGraphBuilder().build(graph.compile(Stock=["NVDA"]))
+    (node,) = [n for n in runtime.nodes.values() if n.task_type == "data_retrieval"]
+
+    assert node.skip_when_all_inputs_empty is skips
+    if skips:
+        assert isinstance(node.data_spec, RetrievalData)
+        assert node.data_spec.params[0].path == "value.items.output.s"
 
 
 @pytest.mark.parametrize("template", ["SELECT a FROM t", "SELECT a FROM t ORDER BY a"])
