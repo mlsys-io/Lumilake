@@ -35,11 +35,6 @@ from lumilake_server.utils.job_storage import ArchiveError, InMemoryJobStorage
 from tests.runtime.runtime_manager.conftest import job_storage as job_storage
 
 
-def w_code(fn: str, body: str) -> str:
-    head = f"def {fn}(c):\n    import json\n    return ["
-    return f"{head}{body} for r in map(json.loads, c[0])]\n"
-
-
 def w_named(
     name: str,
     ops: list[dict[str, Any]],
@@ -56,33 +51,6 @@ w_LOG = logging.getLogger("test.record_store")
 def w_op(op_id: str, op: str = "LambdaOp", **fields: Any) -> dict[str, Any]:
     mode = {} if op != "LambdaOp" else {"mode": "row"}
     return {"id": op_id, "op": op, **mode, **fields}
-
-
-def w_keyed_op(op_id: str, source: str, fn: str, code: str) -> dict[str, Any]:
-    key = {"node": source, "path": "id"}
-    return w_op(op_id, inputs=[source], fn_name=fn, code=code, key=key)
-
-
-w_CODE_KEYED = w_code("keyed", "{'id': r['id'], 'text': r['text'].upper()}")
-
-w_CODE_SECOND = w_code("second", "{'id': r['id'], 'text': r['text'] + '!'}")
-
-w_ROWS = ['{"id": "a", "text": "one"}', '{"id": "b", "text": "two"}']
-
-w_WORKFLOW: dict[str, Any] = w_named(
-    "keyed",
-    [
-        w_keyed_op("Mark", "Rows", "keyed", w_CODE_KEYED),
-        w_keyed_op("Join", "Mark", "second", w_CODE_SECOND),
-    ],
-    {"Rows": list(w_ROWS)},
-    [{"name": "joined", "ref": "Join"}],
-)
-
-
-def w_payload(inputs: dict[str, list[str]] | None = None) -> dict[str, Any]:
-    workflow = yaml.safe_load(yaml.safe_dump(w_WORKFLOW))
-    return workflow if inputs is None else {**workflow, "inputs": inputs}
 
 
 def w_runtime_graph(
@@ -474,11 +442,6 @@ def c_keys(storage: InMemoryJobStorage, job_id: str) -> dict[tuple[str, Any], st
 w_CODE_LIST = "def keep(c):\n    return c[0]\n"
 
 
-def w_rows(text: str = "ONE") -> dict[str, list[Any]]:
-    row = {"id": "a", "text": text}
-    return {"Mark": [row], "Join": [{**row, "text": text + "!"}]}
-
-
 r_LOG = logging.getLogger("t")
 
 
@@ -538,7 +501,7 @@ async def test_an_unchanged_rerun_serves_every_record(
     workflow = w_named(
         "whole",
         [w_op("Keep", inputs=["Rows"], fn_name="keep", mode="list", code=w_CODE_LIST)],
-        {"Rows": list(w_ROWS)},
+        {"Rows": ['{"id": "a", "text": "one"}', '{"id": "b", "text": "two"}']},
         [{"name": "kept", "ref": "Keep"}],
     )
     await c_run(w_runtime_graph(workflow), "req-3")
