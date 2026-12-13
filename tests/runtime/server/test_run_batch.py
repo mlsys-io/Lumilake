@@ -1082,6 +1082,40 @@ def test_relocate_artifacts_rewrites_nested_uri_in_json_encoded_output(
     assert data == payload_bytes
 
 
+def test_relocate_copies_an_artifact_shared_by_outputs_and_histories_once(
+    server_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One cache spans both maps, so a file referenced by both is copied once."""
+    server = server_factory()
+    storage = get_job_storage()
+    source_id = "exec-shared"
+    target_id = "req-shared"
+    filename = "Embed-embeddings.safetensors"
+    source_uri = storage.save_artifact(
+        source_id, filename, b"bytes", "application/octet-stream"
+    )
+    copies: list[tuple[str, str]] = []
+    real_save = storage.save_artifact
+
+    def _recording_save(
+        request_id: str, name: str, data: bytes, content_type: str
+    ) -> str:
+        copies.append((request_id, name))
+        return real_save(request_id, name, data, content_type)
+
+    monkeypatch.setattr(storage, "save_artifact", _recording_save)
+    relocated_outputs, relocated_histories = server._relocate_artifacts_by_workflow(
+        {"wf": {"output": [source_uri]}},
+        {"wf": {"chat": [source_uri]}},
+        workflow_request_map={"wf": target_id},
+        source_request_id=source_id,
+    )
+
+    assert copies == [(target_id, filename)]
+    assert target_id in relocated_outputs["wf"]["output"][0]
+    assert relocated_outputs["wf"]["output"][0] == relocated_histories["wf"]["chat"][0]
+
+
 class _ListLambdaRuntimeManager(RecordingRuntimeManager):
     """Fakes FlowMesh dispatch but runs the real list-Lambda aggregation,
     proving the whole-list output satisfies `_process_batch`'s demux."""
