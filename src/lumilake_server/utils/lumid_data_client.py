@@ -44,6 +44,7 @@ data_token_var: ContextVar[str | None] = ContextVar("lumid_data_token", default=
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _RATE_LIMIT_RETRIES = 4
+_RETRY_STATUSES = frozenset({429, 502, 503, 504})
 _RATE_LIMIT_MAX_WAIT_S = 60.0
 
 
@@ -160,20 +161,24 @@ def _rate_limit_wait_s(resp: requests.Response, attempt: int) -> float:
 def _send_rate_limited(
     send: Callable[[], requests.Response], method: str, url: str
 ) -> requests.Response:
-    """Send a blob request, waiting out HTTP 429 per ``Retry-After``.
+    """Send a blob request, waiting out HTTP 429/502/503/504 per ``Retry-After``.
 
     lumid-data-app rate-limits each token with a fixed window, so a burst of
-    archive writes from one job can briefly exceed it.
+    archive writes from one job can briefly exceed it. It answers 503 while it
+    cannot validate the bearer (lum.id unreachable), and a proxy in front of it
+    answers 502/504 while it restarts; each clears on its own, and a job whose
+    record write fails on one is lost.
     """
     for attempt in range(_RATE_LIMIT_RETRIES):
         resp = send()
-        if resp.status_code != 429:
+        if resp.status_code not in _RETRY_STATUSES:
             return resp
         wait = _rate_limit_wait_s(resp, attempt)
         logger.warning(
-            "%s %s rate-limited by lumid-data-app; retrying in %.1fs (%d/%d)",
+            "%s %s answered HTTP %d by lumid-data-app; retrying in %.1fs (%d/%d)",
             method,
             url,
+            resp.status_code,
             wait,
             attempt + 1,
             _RATE_LIMIT_RETRIES,
