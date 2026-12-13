@@ -2862,6 +2862,7 @@ class FlowmeshRuntimeManager:
             request_info, sub_graph, schedule=_sub_schedule(schedule, node_ids)
         )
         self._resolve_api_credentials(request_info.member_request_ids, task_spec)
+        self._resolve_data_credentials(request_info.member_request_ids, task_spec)
         task_spec["metadata"]["annotations"]["custom"] = {
             "lumilake_submit_id": uuid.uuid4().hex
         }

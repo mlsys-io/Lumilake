@@ -11,6 +11,11 @@ import copy
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from lumilake_server.runtime.optimizer.base import Schedule
+from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import (
     DataCredential,
     FlowmeshRuntimeManager,
@@ -111,3 +116,42 @@ def test_resolve_without_a_job_credential_keeps_the_server_token() -> None:
     data = spec["spec"]["graph"]["nodes"][0]["spec"]["data"]
     assert data["lumid_data_token"] == "server-token"
     assert data["lumid_data_url"] == "https://lum.id/data"
+
+
+@pytest.mark.asyncio
+async def test_a_sub_run_resolves_the_callers_data_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reusing job's phase and level sub-runs also point their data specs at the
+    caller's job credential, not the server's LUMID_DATA_TOKEN."""
+    manager = FlowmeshRuntimeManager()
+    info = RequestInfo(
+        request_id="exec-1",
+        runtime_graphs={},
+        data_profile_graphs={},
+        member_request_ids={"req-1"},
+    )
+    info.runtime_graph = RuntimeGraph(nodes={}, node_order=[])
+    info.batch_id = "batch-1"
+    calls: list[set[str]] = []
+
+    async def _build(_self: Any, _info: Any, _graph: Any, schedule: Any = None):
+        return (
+            {"metadata": {"annotations": {}}, "spec": {"graph": {"nodes": []}}},
+            [],
+            {},
+        )
+
+    async def _submit(_self: Any, _task_yaml: str, _submit_id: str):
+        raise RuntimeError("stop after submit")
+
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_build_task_spec", _build)
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_submit_workflow", _submit)
+    monkeypatch.setattr(
+        FlowmeshRuntimeManager,
+        "_resolve_data_credentials",
+        lambda _self, members, _spec: calls.append(set(members)),
+    )
+    with pytest.raises(RuntimeError, match="stop after submit"):
+        await manager._submit_sub_run(info, Schedule(worker_assignment={}), [], "phase")
+    assert calls == [{"req-1"}]
