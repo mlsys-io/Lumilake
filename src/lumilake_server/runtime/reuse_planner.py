@@ -39,12 +39,10 @@ from lumilake_server.runtime.record_store import (
     EffectVersions,
     InputMembership,
     RecordAddress,
-    RecordAddressEntry,
     RecordEntry,
     RecordRealization,
     RecordSource,
     RecordStatus,
-    address_object_name,
     data_spec_dict,
     digest_of,
     effect_versions,
@@ -84,7 +82,7 @@ from lumilake_server.runtime.record_writer import (
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.schemas.record import DecisionState, OpDecision, RecordOutcome
-from lumilake_server.utils.job_storage import ArchiveNotFound, JobStorage
+from lumilake_server.utils.job_storage import JobStorage
 
 _PLACEABLE_MODES = frozenset({None, PythonMode.ROW, PythonMode.PARSE})
 """A python step's modes whose rows a merge step can place back by key."""
@@ -355,12 +353,6 @@ class ReusePlanner:
                 membership=membership,
             )
         )
-
-    def _read_address(
-        self, scope: str, record: str | None, round_number: int
-    ) -> RecordEntry | None:
-        """The newest entry the store holds at one address."""
-        return read_address_entry(self._storage, scope, record, round_number)
 
     def _read(self, digest: str) -> RecordEntry | None:
         """One entry by digest: this job's own uncommitted write, else the store."""
@@ -895,22 +887,7 @@ class ReusePlanner:
             answered = _entry_miss_reason(entry) is None
             if answered and entry is not None:
                 entries[group_key] = entry
-            reason = (
-                None
-                if answered
-                else (
-                    _changed_reason(
-                        self._read_address(plan.scope, group_key, round_number),
-                        spec_digest=plan.spec_digest,
-                        versions=versions,
-                        realization=RecordRealization(),
-                        input_digests=input_digests,
-                        input_values=input_values,
-                        membership=membership,
-                    )
-                    or _entry_miss_reason(entry)
-                )
-            )
+            reason = None if answered else _entry_miss_reason(entry)
             slots.append(
                 GroupSlot(
                     key=group_key,
@@ -1022,18 +999,7 @@ class ReusePlanner:
                     RecordOutcome(record=record, decision=DecisionState.HIT)
                 )
                 continue
-            cause = (
-                _changed_reason(
-                    self._read_address(plan.scope, record, round_number),
-                    spec_digest=plan.spec_digest,
-                    versions=versions,
-                    realization=draw,
-                    input_digests=input_digests,
-                    input_values=input_value_digests,
-                    membership=membership,
-                )
-                or reason
-            )
+            cause = reason
             outcomes.append(
                 RecordOutcome(record=record, decision=DecisionState.MISS, reason=cause)
             )
@@ -2496,50 +2462,3 @@ def _entry_miss_reason(entry: RecordEntry | None) -> str | None:
     if digest_of(entry.value) != entry.value_digest:
         return "value not servable"
     return None
-
-
-def read_address_entry(
-    storage: JobStorage, scope: str, record: str | None, round_number: int
-) -> RecordEntry | None:
-    """The newest entry written at one address; a corrupt object raises."""
-    try:
-        body, _ = storage.load_blob(address_object_name(scope, record, round_number))
-    except ArchiveNotFound:
-        return None
-    return read_entry(storage, RecordAddressEntry.from_body(body).digest)
-
-
-def _changed_reason(
-    previous: RecordEntry | None,
-    *,
-    spec_digest: str,
-    versions: EffectVersions,
-    realization: RecordRealization,
-    input_digests: list[str],
-    input_values: list[str],
-    membership: list[InputMembership],
-) -> str | None:
-    """Why this record misses: the first fact that differs from its stored entry."""
-    if previous is None:
-        return None
-    if previous.status is not RecordStatus.OK:
-        return "failed entry"
-    if _version_changed(previous, versions):
-        return "version changed"
-    if previous.spec_digest != spec_digest:
-        return "spec changed"
-    if previous.realization != realization:
-        return "realization changed"
-    if previous.membership != membership:
-        return "membership changed"
-    if previous.input_values != input_values:
-        return "input changed"
-    if previous.input_digests != input_digests:
-        return "input changed"
-    return "spec changed"
-
-
-def _version_changed(previous: RecordEntry, versions: EffectVersions) -> bool:
-    """A model revision or image the record was made with differs from this run's."""
-    before = previous.versions
-    return before.revision != versions.revision or before.image != versions.image

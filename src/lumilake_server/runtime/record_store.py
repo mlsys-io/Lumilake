@@ -516,12 +516,6 @@ def index_object_name(job_id: str) -> str:
     return f"{RECORD_PREFIX}/jobs/{job_id}.json"
 
 
-def address_object_name(scope: str, record: str | None, round_number: int) -> str:
-    """One record's address object: the newest entry written there."""
-    address = digest_of({"record": address_text(record)})
-    return f"{RECORD_PREFIX}/addresses/{scope}/{round_number}/{address}.json"
-
-
 class RecordIndexEntry(BaseModel):
     """One entry a job's index lists."""
 
@@ -566,27 +560,6 @@ class RecordIndex(BaseModel):
             for entry in self.entries
             if entry.op == op and entry.record == record and entry.round == round_number
         ]
-
-
-class RecordAddressEntry(BaseModel):
-    """The newest digest written at one logical address."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    digest: str
-    written_at: float
-
-    def body(self) -> bytes:
-        return canonical_json(self.model_dump(mode="json")).encode("utf-8")
-
-    @classmethod
-    def from_body(cls, body: bytes) -> Self:
-        return cls.model_validate(json.loads(body.decode("utf-8")))
-
-
-def address_text(record: str | None) -> str:
-    """A record's key as the address index names it; the whole op is ``""``."""
-    return "" if record is None else record
 
 
 def retrieval_key_column(data_spec: Any) -> str | None:

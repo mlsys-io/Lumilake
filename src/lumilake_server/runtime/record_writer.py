@@ -37,7 +37,6 @@ from lumilake_server.runtime.record_store import (
     EffectVersions,
     InputMembership,
     RecordAddress,
-    RecordAddressEntry,
     RecordClash,
     RecordConflict,
     RecordEntry,
@@ -46,7 +45,6 @@ from lumilake_server.runtime.record_store import (
     RecordRealization,
     RecordSource,
     RecordStatus,
-    address_object_name,
     canonical_json,
     data_spec_dict,
     declared_seed,
@@ -544,8 +542,6 @@ class RecordWriter:
             return conflicts
         for entry in saved:
             await asyncio.to_thread(self._save_entry, entry)
-        if saved:
-            await self._write_addresses(saved)
         index_rows = publication.index_rows({entry.digest for entry in saved})
         for member in sorted(index_rows):
             await self._write_index(member, index_rows[member])
@@ -554,22 +550,6 @@ class RecordWriter:
                 "Record store published %d record(s) for job %s", len(saved), job_id
             )
         return []
-
-    async def _write_addresses(self, entries: Sequence[RecordEntry]) -> None:
-        """Point each written record's address at its newest entry, concurrently."""
-        await asyncio.gather(
-            *(asyncio.to_thread(self._save_address, entry) for entry in entries)
-        )
-
-    def _save_address(self, entry: RecordEntry) -> None:
-        """Save one record's newest entry at its own address object."""
-        self._storage.save_blob(
-            address_object_name(
-                entry.address.scope, entry.address.record, entry.address.round
-            ),
-            RecordAddressEntry(digest=entry.digest, written_at=entry.written_at).body(),
-            "application/json",
-        )
 
     async def _index_served(
         self,
