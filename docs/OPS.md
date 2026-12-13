@@ -83,24 +83,6 @@ A `sql` retrieval can name the column that identifies each of its rows with `key
 ```
 A retrieval with a parameter bound to an upstream node renders its template once per upstream row. When every such parameter reads no rows, FlowMesh skips the retrieval and the step emits no records, under `rows: table` too. A retrieval whose parameters are literal values or workflow inputs always runs.
 
-### Per-record store keys
-
-Any op may declare `key: {node, path}` to name its records' logical keys, so a job submitted with `store: true` writes one entry per key instead of one for the whole op. `node` names an op or input of the workflow, and `path` drills into its rows; `path` may also name several paths, and the key is then the values at those paths in order, the way a join's composite `by` forms its key. A row-mode or `aligned` `LambdaOp`, a `ParseOp` or a one-row-in-one-row-out model op needs no declaration: it inherits its single keyed input's key by position, and one keyed on an input reads it from the literal column that input feeds it. An expand, a reduce and a join key their own records from their children, groups and `by` values; a `key:` on one is refused at submit. An op that is not one-to-one over rows (a `list` `LambdaOp`, or a list, pairs, regroup or reduce model op) decides how many records it has only by running, so an unchanged resubmission misses it with the reason `records decided at run time` when it declares `key:` on another node.
-
-```yaml
-  - id: Answer
-    op: LambdaOp
-    inputs: [Cases]
-    fn_name: answer
-    mode: row
-    code: "def answer(c):\n    return c[0]\n"
-    key: {node: Cases, path: case_id}
-```
-
-An unknown `node` id is refused at submit, and so is a `node` naming an op the keyed op does not read: listing it in `inputs:` is what lets the key be read from the rows it feeds, while a workflow input the op does not list still keys it from the literal column that input fills.
-
-See [`docs/WORKFLOWS.md`](WORKFLOWS.md#per-record-store-store) for the `store:` flag.
-
 ### FormatOp
 
 `FormatOp` interpolates upstream op outputs into a Python `str.format` template. `format_kwargs` maps each `{name}` placeholder in `template` to the user-facing id of an upstream op (or workflow input). Listing the referenced ids in `inputs:` keeps the DAG wiring explicit.
@@ -263,8 +245,9 @@ An optional `rowwise_seed` gives each row its own sampling seed, in local and AP
 
 `rowwise_seed` also takes a key form, `{key: {node, path}}`, which derives each row's seed from its key: the first 8 bytes of SHA-256 over `[seed, op id, round, key]` as canonical JSON, reduced mod 2^31. The job's top-level `seed` (default 0), the op id and the dynamic round number are the other inputs, so two rows with the same key draw the same seed. The path names dict fields only, and a key read under it keeps its JSON type, so `"123"` and `123` differ; a key that is the whole cell is read as its text, so an object or array cell is parsed back and a null one is the text `null`, which draws like any other string. The parser generates a row-mode `LambdaOp` whose id a user op cannot hold. The key form needs `rowwise_template`, takes no other `rowwise_seed` field beside `key` and the optional `pairing`, and fails the job naming the op and row on a missing key. The key's node must be a known id, listed in the op's `inputs:` or a workflow input, which is always built.
 
-Two rows of one op that carry the same key draw the same seed, so the key form refuses a repeat, naming the op and both row indices; add `pairing: shared` to the key form to allow it. At submit the check covers a key column the submission can see in full, over the whole input set before the job is split into slices, and a dynamic round checks its own key columns the same way when it is built, over the run input and the values it forwards. The generated seed step repeats the check over the rows one task sees, so a column an upstream op produces still fails when that task holds the repeating rows. The round is the round a subgraph runs in, counted from one: a dynamic round's own index, a static submission's `round` field plus one, or no round at all for a static job that names none; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing.
+Two rows of one op that carry the same key draw the same seed, so the key form refuses a repeat at run time, naming the op and both row indices; add `pairing: shared` to the key form to allow it.
 
+The round is the round a subgraph runs in, counted from one; the proposer's opening round and the API planner's opening pass run no user op, so no keyed draw takes their number. Renumbering rounds changes every draw, so a rerun or any later coalescing must keep a job's round numbers. A retry of a failed task draws the same seed, and changing the job seed, the op id, the round or the key is a deliberate unpairing.
 
 A key-form chat op with `config.n` above one draws n samples of each row, each under its own seed; its `rowwise_columns` must all name a node, one of them the key's. The result holds sample j of row i at `i * n + j`; give the whole input set in one job, since a split one is refused. A rerun returns the same samples.
 
@@ -317,6 +300,20 @@ ops:
 ### LLMVisionOp
 
 `LLMVisionOp` runs vision-language generation over images. When it declares a `rowwise_template` and its `image_source` is a `DataRetrievalOp`, it renders one prompt per image (row-major across all symbols) and returns the model's outputs grouped one list per symbol, read at `value.items.output`. The image source defines the per-symbol groups (one prompt per image); any other retrieval column must have the same per-symbol counts.
+
+### Per-record store keys
+
+Any op may declare `key: {node, path}` to name its records' logical keys, so a job submitted with `store: true` writes one entry per key instead of one for the whole op. `node` names an op or input of the workflow and `path` drills into its rows; several paths form a composite key. A row-mode, `aligned` or `parse` step and a one-row-in-one-row-out model op inherit their single keyed input's key by position; an expand, a reduce and a join key their own records, so a `key:` on one is refused at submit. An unknown `node`, or one the op does not read, is refused at submit.
+
+```yaml
+  - id: Answer
+    op: LambdaOp
+    inputs: [Cases]
+    fn_name: answer
+    mode: row
+    code: "def answer(c):\n    return c[0]\n"
+    key: {node: Cases, path: case_id}
+```
 
 ### LambdaOp
 
@@ -492,10 +489,6 @@ Router branches are disjoint, so a case lands in one branch and the other branch
 A first-input row carrying a failed record makes its output row that marker, and a marked further or attach row turns its key's output row into its marker; a marked further-input row whose key cannot be read fails the job.
 
 `on_missing` governs the keys an attach source lacks, and under `how: left` or `full` the keys a further input lacks; it defaults to `null_fill`: `null_fill` leaves the field out when the source lacks the row's key, and `fail_row` marks that row as failed instead. A duplicate key the declared `cardinality` does not allow, a duplicate `row_key`, an unpaired attach column and a field two inputs disagree on fail the job under either policy.
-
-A duplicate key and an attach length mismatch fail the job under either policy.
-
-`row_key` (one dotted path or a list, naming every `by` path) lets the first input hold several rows per `by` key, each unique by its `row_key` value. Each keeps its own output row, and every further input's row for that key reaches all of them. An attach over the first input fills its own row; any other attach value reaches every row of its key. A duplicate `row_key` fails the job, and a marked first-input row passes through as its marker. A stored broadcast join keys each output row by its `row_key` value, so rows sharing a `by` value keep their own records.
 
 ```yaml
 ops:
