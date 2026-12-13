@@ -2863,11 +2863,12 @@ class FlowmeshRuntimeManager:
         )
         self._resolve_api_credentials(request_info.member_request_ids, task_spec)
         self._resolve_data_credentials(request_info.member_request_ids, task_spec)
+        submit_id = uuid.uuid4().hex
         task_spec["metadata"]["annotations"]["custom"] = {
-            "lumilake_submit_id": uuid.uuid4().hex
+            "lumilake_submit_id": submit_id
         }
         task_yaml, _ = await asyncio.to_thread(_dump_task_spec_yaml, task_spec)
-        workflow_id, task_ids = await self._submit_workflow(task_yaml, uuid.uuid4().hex)
+        workflow_id, task_ids = await self._submit_workflow(task_yaml, submit_id)
         self._request_submits.setdefault(request_info.request_id, []).append(
             workflow_id
         )

@@ -3,9 +3,11 @@ double-submitting.
 """
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 from flowmesh.exceptions import APIError
 from flowmesh.models.tasks import TaskInfo
 from flowmesh.models.workflows import (
@@ -14,6 +16,9 @@ from flowmesh.models.workflows import (
     WorkflowSubmitTaskEntry,
 )
 
+from lumilake_server.runtime.optimizer.base import Schedule
+from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.runtime.runtime_manager.conftest import task_info
 from tests.support.retry import record_sleep
@@ -170,3 +175,49 @@ async def test_submit_400_raises_immediately(
     assert workflows.submit_calls == 1
     assert workflows.list_calls == 0
     assert delays == []
+
+
+@pytest.mark.asyncio
+async def test_a_sub_run_submits_under_the_identity_it_annotates(
+    flowmesh_manager: FlowmeshRuntimeManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sub-run's adoption lookup searches for the submit id its task carries, so
+    a transient response failure cannot submit the same work twice."""
+    manager = flowmesh_manager
+    info = RequestInfo(
+        request_id="exec-1",
+        runtime_graphs={},
+        data_profile_graphs={},
+        member_request_ids={"req-1"},
+    )
+    info.runtime_graph = RuntimeGraph(nodes={}, node_order=[])
+    info.batch_id = "batch-1"
+    submitted: list[str] = []
+    looked_up: list[str] = []
+
+    async def _build(_self: Any, _info: Any, _graph: Any, schedule: Any = None):
+        spec = {"metadata": {"annotations": {}}, "spec": {"graph": {"nodes": []}}}
+        return spec, [], {}
+
+    class _SubmittingWorkflows:
+        async def submit(self, task_yaml: str) -> Any:
+            submitted.append(task_yaml)
+            raise _api_error(502)
+
+        async def list(self) -> list[Workflow]:
+            return []
+
+    async def _find(_self: Any, submit_id: str, _since: Any):
+        looked_up.append(submit_id)
+        return None
+
+    fm = SimpleNamespace(workflows=_SubmittingWorkflows(), tasks=_FakeTasks({}))
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda _self: fm))
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_build_task_spec", _build)
+    monkeypatch.setattr(FlowmeshRuntimeManager, "_find_submitted_workflow", _find)
+    record_sleep(monkeypatch)
+    with pytest.raises(APIError):
+        await manager._submit_sub_run(info, Schedule(worker_assignment={}), [], "phase")
+    annotated = yaml.safe_load(submitted[0])["metadata"]["annotations"]["custom"]
+    assert looked_up and set(looked_up) == {annotated["lumilake_submit_id"]}
