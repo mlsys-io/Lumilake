@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import yaml
-from flowmesh.models.result import APIResult, InferenceResult, PythonResult
+from flowmesh.models.result import InferenceResult, PythonResult
 from flowmesh.models.tasks import TaskStatusPage
 
 from lumilake import envs
@@ -21,7 +21,7 @@ from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.base import Schedule
-from lumilake_server.runtime.record_writer import RecordWriter, read_index
+from lumilake_server.runtime.record_writer import read_index
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.reuse_planner import (
     ReusePlan,
@@ -33,17 +33,6 @@ from lumilake_server.runtime.runtime_manager import (
 )
 from lumilake_server.utils.job_storage import ArchiveError, InMemoryJobStorage
 from tests.runtime.runtime_manager.conftest import job_storage as job_storage
-
-
-def w_named(
-    name: str,
-    ops: list[dict[str, Any]],
-    inputs: dict[str, Any],
-    outputs: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """One workflow document: its name, inputs, ops and outputs."""
-    return {"name": name, "inputs": inputs, "ops": ops, "outputs": outputs}
-
 
 w_LOG = logging.getLogger("test.record_store")
 
@@ -65,40 +54,6 @@ def w_runtime_graph(
 
 def w_node_id(graph: Any, op_suffix: str) -> str:
     return next(i[0] for o, i in graph.dsl_to_runtime.items() if f"_{op_suffix}_" in o)
-
-
-async def w_write(
-    graph: Any,
-    results: dict[str, Any],
-    *,
-    storage: InMemoryJobStorage | None = None,
-    round_number: int = 0,
-    job_id: str = "req-1",
-    enabled: bool = True,
-    raw: dict[str, Any] | None = None,
-) -> tuple[InMemoryJobStorage, int]:
-    """Store one batch; ``raw`` supplies an op's real response shape."""
-    storage = storage or InMemoryJobStorage()
-    writer = RecordWriter(storage=storage, enabled=enabled, logger=w_LOG)
-    task_results = {
-        f"task-{n}": {"items": [{"output": v, "value": v} for v in vs]}
-        for n, vs in results.items()
-    }
-    task_results |= {f"task-{n}": v for n, v in (raw or {}).items()}
-    written, publication = await writer.write(
-        job_id=job_id,
-        member_job_ids=[job_id],
-        round_number=round_number,
-        runtime_graph=graph,
-        results=task_results,
-        node_task_map={w_node_id(graph, n): f"task-{n}" for n in results},
-    )
-    await writer.publish(publication, job_id=job_id)
-    return storage, sum(len(entries) for entries in written.values())
-
-
-def w_declared_name(graph: Any, name: str) -> str:
-    return graph.op_names[w_node_id(graph, name)]
 
 
 def r_decisions(plan: ReusePlan) -> dict[str, tuple[str, str | None]]:
@@ -224,36 +179,6 @@ def c_python_result(response: dict[str, Any]) -> PythonResult:
     return PythonResult(exit_code=0, value={"items": response["items"]})
 
 
-def c_api_result(response: dict[str, Any]) -> APIResult:
-    """A hosted chat's typed result: one group item whose ``rows`` carry the same
-    per-row texts the task wrote, each in its own ``json`` choice."""
-    rows = [row for item in response["items"] for row in item["rows"]]
-    return APIResult.model_validate(
-        {
-            "executor": "api",
-            "method": "POST",
-            "url": "http://model",
-            "status_code": 200,
-            "items": [
-                {
-                    "index": 0,
-                    "rows": [
-                        {
-                            "index": at,
-                            "url": "http://model",
-                            "status_code": 200,
-                            "json": {
-                                "choices": [{"message": {"content": row["text"]}}]
-                            },
-                        }
-                        for at, row in enumerate(rows)
-                    ],
-                }
-            ],
-        }
-    )
-
-
 def c_inference_result(model: str, items: list[dict[str, Any]]) -> InferenceResult:
     """A local model's typed result: each item grew its required row fields."""
     return InferenceResult.model_validate(
@@ -271,8 +196,6 @@ def c_as_result(op: Any, response: dict[str, Any]) -> Any:
     """One response as the typed SDK result its task type returns on the wire."""
     if op.task_type == "python":
         return c_python_result(response)
-    if op.task_type == "api":
-        return c_api_result(response)
     return c_inference_result("m", response["items"])
 
 
@@ -315,8 +238,6 @@ def c_answer(op: Any, done: Mapping[str, list[Any]]) -> dict[str, Any]:
         )
         for at in range(width)
     ]
-    if op.task_type == "api":
-        return {"items": [{"rows": [{"text": text} for text in texts]}]}
     if spec.type == "dataframe":
         return {"items": [{"output": text} for text in texts]}
     prompt = [{"role": "user", "content": "x"}]
@@ -498,12 +419,16 @@ async def test_an_unchanged_rerun_serves_every_record(
     assert c_worker.submissions[before:] == []
     assert read_index(job_storage, "req-2") is not None
 
-    workflow = w_named(
-        "whole",
-        [w_op("Keep", inputs=["Rows"], fn_name="keep", mode="list", code=w_CODE_LIST)],
-        {"Rows": ['{"id": "a", "text": "one"}', '{"id": "b", "text": "two"}']},
-        [{"name": "kept", "ref": "Keep"}],
-    )
+    workflow = {
+        "name": "whole",
+        "inputs": {
+            "Rows": ['{"id": "a", "text": "one"}', '{"id": "b", "text": "two"}']
+        },
+        "ops": [
+            w_op("Keep", inputs=["Rows"], fn_name="keep", mode="list", code=w_CODE_LIST)
+        ],
+        "outputs": [{"name": "kept", "ref": "Keep"}],
+    }
     await c_run(w_runtime_graph(workflow), "req-3")
     assert [record for _op, record in c_keys(job_storage, "req-3")] == [None]
     plan, sent = r_planned(job_storage, w_runtime_graph(workflow))
