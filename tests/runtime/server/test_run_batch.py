@@ -1129,12 +1129,10 @@ class _ListLambdaRuntimeManager(RecordingRuntimeManager):
         *,
         items: list[dict[str, Any]],
         history: list[dict[str, str]] | None = None,
-        answered: list[dict[str, str]] | None = None,
     ) -> None:
         super().__init__()
         self._items = items
         self._history = history
-        self._answered = answered
 
     async def process_request(
         self,
@@ -1142,15 +1140,6 @@ class _ListLambdaRuntimeManager(RecordingRuntimeManager):
         schedule: Schedule,
         worker_ids: list[str],
     ) -> dict[str, Any]:
-        if self._answered is not None:
-            (node,) = request_info.output_node_map
-            request_info.runtime_graph = RuntimeGraph(
-                nodes={}, node_order=[], output_node_map={}
-            )
-            return {
-                "flat_outputs": {node: [json.dumps(self._answered)]},
-                "chat_histories": {},
-            }
         flowmesh_manager = FlowmeshRuntimeManager()
         flat_outputs: dict[str, list[str]] = {}
         histories: dict[str, list[list[dict[str, str]]]] = {}
