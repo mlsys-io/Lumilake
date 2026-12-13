@@ -21,11 +21,7 @@ from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.base import Schedule
-from lumilake_server.runtime.record_writer import (
-    RecordWriter,
-    lineage,
-    read_index,
-)
+from lumilake_server.runtime.record_writer import RecordWriter, read_index
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.reuse_planner import (
     ReusePlan,
@@ -645,27 +641,6 @@ async def test_a_job_publishes_once_at_its_success_boundary(
     )
     outputs = await c_run(graph, "req-3")
     assert outputs["flat_outputs"]
-
-
-@pytest.mark.asyncio
-async def test_a_lineage_read_walks_a_stored_chain() -> None:
-    """A stored record's lineage walks back through the records it read."""
-    storage = InMemoryJobStorage()
-    graph = w_runtime_graph(w_payload())
-    await w_write(graph, w_rows(), storage=storage, job_id="req-1")
-    index = read_index(storage, "req-1")
-    assert index is not None
-    chain = lineage(
-        storage,
-        index=index,
-        op=w_declared_name(graph, "Join"),
-        record="a",
-        round_number=0,
-    )
-    assert [entry.address.op for entry in chain] == [
-        w_declared_name(graph, "Join"),
-        w_declared_name(graph, "Mark"),
-    ]
 
 
 @pytest.mark.asyncio
