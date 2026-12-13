@@ -186,12 +186,10 @@ def test_the_key_form_is_refused() -> None:
         fn = lambda_runtime.materialize(entry.code, entry.fn_name)
         with pytest.raises(ValueError, match=message):
             fn((json.dumps(cell),))
-    missing, api = _payload(), _payload()
+    missing = _payload()
     missing["ops"][1].pop("rowwise_template")
-    api["ops"][1]["config"]["api"] = {"url": "x"}
-    for payload, match in ((missing, "rowwise"), (api, "API")):
-        with pytest.raises(ValueError, match=match):
-            _graph(payload)
+    with pytest.raises(ValueError, match="rowwise"):
+        _graph(missing)
 
 
 def test_a_sample_refusal_keeps_a_percent_in_its_names() -> None:
@@ -519,20 +517,26 @@ def test_a_native_sample_count_keys_each_sample() -> None:
     )
 
 
-def test_a_sample_count_needs_local_node_columns() -> None:
-    """n > 1 with API mode or a literal column is refused, naming the op."""
-    api = _sampled(2)
-    api["ops"][1]["config"]["api"] = {"url": "https://x/v1"}
+def test_a_sample_count_needs_node_columns() -> None:
+    """n > 1 with a literal column is refused, naming the op."""
     literal = _sampled(2)
     literal["ops"][1]["rowwise_columns"].append(
         {"label": "tone", "data": {"type": "list", "items": ["a"]}}
     )
-    for payload, match in (
-        (api, "rowwise_seed is available only for local vLLM"),
-        (literal, "Answer' config.n > 1 needs node columns"),
-    ):
-        with pytest.raises(ValueError, match=match):
-            parse_yaml_payload(payload)
+    with pytest.raises(ValueError, match="Answer' config.n > 1 needs node columns"):
+        parse_yaml_payload(literal)
+
+
+def test_an_api_sample_count_sends_each_sample_its_own_seed() -> None:
+    """An API chat with n > 1 reads one seed per fanned-out sample row."""
+    api = _sampled(2)
+    api["ops"][1]["config"]["api"] = {"url": "https://x/v1", "authorization": "k"}
+    task = next(
+        op for op in _runtime_graph(api).nodes.values() if op.task_type == "api"
+    )
+    assert task.data_spec.seeds is not None
+    assert task.data_spec.seeds.path == "value.items.output.__seed"
+    assert "n" not in task.api_spec["json"]
 
 
 def test_a_sample_count_needs_a_column_binding_the_key() -> None:
