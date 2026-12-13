@@ -46,7 +46,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import (
     FlowmeshRuntimeManager,
 )
-from lumilake_server.utils.job_storage import InMemoryJobStorage
+from lumilake_server.utils.job_storage import ArchiveError, InMemoryJobStorage
 from tests.runtime.runtime_manager.conftest import job_storage as job_storage
 
 
@@ -614,6 +614,34 @@ async def test_a_key_clash_is_refused_and_nothing_is_stored(
         ("Tag", "k1", 0)
     }
     assert read_index(job_storage, "req-1") is None
+
+
+class c_RefusingArchive(InMemoryJobStorage):
+    """An archive whose record writes fail, so a store publication fails after the
+    computation succeeded."""
+
+    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        if key.startswith("records/"):
+            raise ArchiveError("archive unavailable")
+        return super().save_blob(key, data, content_type)
+
+
+@pytest.mark.asyncio
+async def test_an_archive_failure_keeps_the_computed_result(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    c_worker: c_Worker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store write that fails in the archive warns and skips the records; the
+    job's own result still stands."""
+    monkeypatch.setattr(
+        "lumilake_server.runtime.runtime_manager.get_job_storage",
+        lambda: c_RefusingArchive(),
+    )
+    outputs = await c_run(
+        c_workflow([c_TAG, c_CHAT, c_AFTER], c_AMENDED, "After"), "req-1"
+    )
+    assert outputs["flat_outputs"]
 
 
 @pytest.mark.asyncio

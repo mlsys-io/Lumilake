@@ -2638,14 +2638,22 @@ class FlowmeshRuntimeManager:
         writer = RecordWriter(
             storage=get_job_storage(), enabled=True, logger=self.logger
         )
-        request_info.store_forks |= await writer.commit(
-            list(pending.values()),
-            member_job_ids=sorted(request_info.member_request_ids)
-            or [request_info.request_id],
-            member_store=request_info.member_store,
-            member_rounds=request_info.member_rounds,
-            node_owners=request_info.task_owner_members,
-        )
+        try:
+            request_info.store_forks |= await writer.commit(
+                list(pending.values()),
+                member_job_ids=sorted(request_info.member_request_ids)
+                or [request_info.request_id],
+                member_store=request_info.member_store,
+                member_rounds=request_info.member_rounds,
+                node_owners=request_info.task_owner_members,
+            )
+        except (ArchiveError, ValueError) as exc:
+            self.logger.warning(
+                "Record store commit failed for job %s (%s); job results are"
+                " unaffected",
+                request_info.request_id,
+                exc,
+            )
 
     def _pending_entries(self, request_id: str) -> dict[str, RecordEntry]:
         """The request's uncommitted entries by digest, for a later plan to serve."""
