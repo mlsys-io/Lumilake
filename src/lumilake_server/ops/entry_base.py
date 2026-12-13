@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
+from lumilake_server.ops.ops import RecordKey, record_key
+
 CLOSED = ConfigDict(extra="forbid", populate_by_name=True)
 
 
@@ -16,6 +18,16 @@ class OpEntry(BaseModel):
     op: StrictStr
     inputs: list[StrictStr] = Field(default_factory=list)
     max_iter: StrictInt | None = None
+    declared_id: StrictStr | None = None
+    """The id the workflow declared for this op, surviving its internal id."""
+    key: RecordKey | None = None
+    """A declared record key: the node carrying row keys and the path into it."""
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def _key_named(cls, value: Any) -> Any:
+        """A declared key names its node; an invalid one raises naming the field."""
+        return value if value is None else record_key(value, "")
 
     @field_validator("id", "op")
     @classmethod

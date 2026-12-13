@@ -5,6 +5,7 @@ from typing import Any
 
 from .preamble import (
     ReduceOnFail,
+    _canonical_json,
     _column,
     _rows,
     _walk_path,
@@ -24,14 +25,17 @@ _PLAN = json.loads("__PLAN__")
 _BY = "__BY__"
 _BY_PATH = _BY.split(".")
 _ON_FAIL = "__ON_FAIL__"
+_SERVED_ROLE = "__SERVED_ROLE__"
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     fn = materialize(_USER_CODE, _FN_NAME)
-    columns = [_column(entry, inputs, decode) for entry in _PLAN]
-    entries: list[tuple[str | None, list[tuple[Any, ...]], dict[str, Any] | None]] = []
+    data = [entry for entry in _PLAN if entry.get("role") != _SERVED_ROLE]
+    columns = [_column(entry, inputs, decode) for entry in data]
+    decoded_rows = _rows(columns, data, _NODE)
+    entries: list[tuple[str | None, Any, list[int], dict[str, Any] | None]] = []
     by_key: dict[str, int] = {}
-    for i, row in enumerate(_rows(columns, _PLAN, _NODE)):
+    for i, row in enumerate(decoded_rows):
         try:
             value = _walk_path(row[0], _BY_PATH, f"row {i}")
         except ValueError as exc:
@@ -43,34 +47,112 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             # Only a row whose key cannot be read has no key: it is the marker itself,
             # or the key path reaches one. Its group is itself, and it emits that
             # marker.
-            entries.append((None, [row], marker))
+            entries.append((None, None, [i], marker))
             continue
         marker = failure_of(value)
         if marker is not None:
-            entries.append((None, [row], marker))
+            entries.append((None, None, [i], marker))
             continue
-        key = json.dumps(value, sort_keys=True)
+        key = _group_text(value)
         if key not in by_key:
             by_key[key] = len(entries)
-            entries.append((key, [], None))
-        entries[by_key[key]][1].append(row)
+            entries.append((key, value, [], None))
+        entries[by_key[key]][2].append(i)
+    slots = _served_groups(inputs)
     items = []
-    for _key, rows, own in entries:
+    for _key, by_value, members, own in entries:
+        if _served_group(slots, by_value) is not None:
+            continue
         if own is not None:
             # The group is the one row without a key, and it emits its marker, which
             # names the op that failed rather than this one.
-            items.append({"output": own})
+            items.append({"output": own, "key": by_value, "members": members})
             continue
+        rows = [decoded_rows[i] for i in members]
         markers = [m for m in map(carried_marker, rows) if m is not None]
         if markers:
             if ReduceOnFail(_ON_FAIL) is ReduceOnFail.FAIL_GROUP:
-                items.append({"output": markers[0]})
+                items.append(
+                    {"output": markers[0], "key": by_value, "members": members}
+                )
                 continue
             rows = [row for row in rows if carried_marker(row) is None]
+            members = [
+                index
+                for index in members
+                if carried_marker(decoded_rows[index]) is None
+            ]
             if not rows:
-                items.append({"output": fail_marker(_NODE, "empty group")})
+                items.append(
+                    {
+                        "output": fail_marker(_NODE, "empty group"),
+                        "key": by_value,
+                        "members": members,
+                    }
+                )
                 continue
         value = fn(rows)
         reject_reserved_key(value, _NODE)
-        items.append({"output": value})
-    return {"items": items}
+        items.append(
+            {"output": value, "key": _group_text(by_value), "members": members}
+        )
+    if slots is None:
+        return {"items": items}
+    # A partial run emits every live group in group order: a served one holds the
+    # store's own output, a missed one the item this run computed for it.
+    computed = iter(items)
+    merged = []
+    for slot in slots:
+        if slot.get("served") is not None:
+            merged.append(_served_item(slot))
+            continue
+        item = next(computed, None)
+        if item is None:
+            raise ValueError(f"{_NODE}: no computed group for {slot['key']!r}")
+        merged.append(item)
+    rest = list(computed)
+    if rest:
+        raise ValueError(
+            f"{_NODE}: {len(items)} computed group(s) over {len(slots)} live group(s)"
+        )
+    return {"items": merged}
+
+
+def _served_groups(inputs: dict[str, str]) -> list[dict[str, Any]] | None:
+    # A partial run's live groups in order: each one's key and live members, and the
+    # store's own output for a group it answered.
+    entry = next((e for e in _PLAN if e.get("role") == _SERVED_ROLE), None)
+    if entry is None:
+        return None
+    return _column(entry, inputs, lambda v: v)
+
+
+def _group_text(value: Any) -> str:
+    # The planner spells a group key with the record store's canonical JSON, and this
+    # step compares that spelling, so a slot matches its own group.
+    return value if isinstance(value, str) else _canonical_json(value)
+
+
+def _served_group(
+    slots: list[dict[str, Any]] | None, by_value: Any
+) -> dict[str, Any] | None:
+    if slots is None:
+        return None
+    record = _group_text(by_value)
+    return next(
+        (
+            slot
+            for slot in slots
+            if slot["key"] == record and slot.get("served") is not None
+        ),
+        None,
+    )
+
+
+def _served_item(slot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "output": slot["served"],
+        "key": slot["key"],
+        "members": slot["members"],
+        "served": True,
+    }

@@ -82,6 +82,9 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
 
+        def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
+            return []
+
         def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
             return []
 
@@ -196,6 +199,9 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
 
+        def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
+            return []
+
         def optimization_seconds_for_request(self, *_a: Any) -> float:
             return 0.0
 
@@ -302,6 +308,9 @@ async def test_run_job_keeps_workflow_dispatches(
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
 
+        def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
+            return []
+
         def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
             return [
                 WorkflowDispatch(
@@ -319,7 +328,7 @@ async def test_run_job_keeps_workflow_dispatches(
                     execution_request_id="exec-1",
                     batch_workflow_ids=["wf-1"],
                     workers=["cpu-0"],
-                    flowmesh_workflow_id="fm-1",
+                    flowmesh_workflow_ids=["fm-1"],
                 )
             ]
 
@@ -352,7 +361,11 @@ async def test_run_job_keeps_workflow_dispatches(
         saved.append(
             (
                 saved_record.status,
-                [row.flowmesh_workflow_id for row in saved_record.workflow_dispatches],
+                [
+                    flowmesh_id
+                    for row in saved_record.workflow_dispatches
+                    for flowmesh_id in row.flowmesh_workflow_ids
+                ],
                 saved_record.job_task_ids,
             )
         )
@@ -402,7 +415,7 @@ async def test_run_job_keeps_workflow_dispatches(
     )
     assert len(record.workflow_dispatches) == 1
     assert record.workflow_dispatches[0].workflow_id == "wf-1"
-    assert record.workflow_dispatches[0].flowmesh_workflow_id == "fm-1"
+    assert record.workflow_dispatches[0].flowmesh_workflow_ids == ["fm-1"]
     for status, flowmesh_ids, task_ids in saved:
         if status in TERMINAL_JOB_STATUSES:
             assert flowmesh_ids == ["fm-1"], status

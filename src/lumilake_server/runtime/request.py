@@ -10,6 +10,7 @@ from lumilake_server.runtime.protocol import (
 )
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.utils.queue import TSQueue
+from lumilake_server.schemas.record import StoreRefusal
 
 
 @dataclass(slots=True)
@@ -41,6 +42,27 @@ class RequestInfo:
     """The selected workers whose profile has a GPU, read from the same
     profiles the optimizer scheduled with. CPU nodes offer every other
     selected worker, so an idle GPU worker never takes a CPU step."""
+
+    store_records: bool = False
+    """Whether any member job asked for the record store; only a storing member
+    writes and indexes."""
+    member_store: dict[str, bool] = field(default_factory=dict)
+    """Whether each member job asked for the store, keyed by job id."""
+    member_rounds: dict[str, int] = field(default_factory=dict)
+    """The semantic round each member job's ops belong to."""
+    round_number: int = 0
+    """The semantic round this batch's ops belong to, ``0`` for a standalone
+    job."""
+
+    reuse_records: bool = False
+    """Whether a member job asked to reuse the store."""
+    member_reuse: dict[str, bool] = field(default_factory=dict)
+    """Whether each member job asked for reuse, keyed by job id."""
+    store_refusals: list[StoreRefusal] = field(default_factory=list)
+    """Each record write this batch refused, so the job reports it."""
+    store_forks: dict[str, str] = field(default_factory=dict)
+    """Each drafted digest the phase or level commit forked, mapped to the digest
+    it was saved at, so the main run signs its readers over the fork."""
 
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)

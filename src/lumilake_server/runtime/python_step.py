@@ -15,11 +15,11 @@ from typing import Any
 from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
-    SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
     ParseSpec,
     PlanKind,
+    PlanRole,
     PythonData,
     PythonMode,
     ReduceOnFail,
@@ -36,6 +36,9 @@ LITERAL_INLINE_MAX_BYTES = 1024
 LITERAL_MOUNT_ROOT = "/mnt/blobs/literals"
 
 WHOLE_RESULT_MODES = frozenset({PythonMode.LIST, PythonMode.EXPAND, PythonMode.REDUCE})
+MISSED = "\x00lumilake-missed"
+"""The slot a partial model run fills: the merge step reads it back as the position of
+a computed row."""
 WHOLE_RESULT_LAMBDA_WORDS = "a list, expand or reduce Lambda"
 BACKEND = "python"
 DEFAULT_TIMEOUT_SECONDS = 600
@@ -78,6 +81,36 @@ def flatten_source(node_id: str, plan: ColumnPlan, template: str) -> str:
             "__MOUNT__": TASK_RUNTIME_MOUNT,
             "__PLAN__": plan_json(plan),
             "__TEMPLATE__": template,
+        },
+    )
+
+
+def merge_source(node_id: str, plan: ColumnPlan) -> str:
+    """The python-task code for a merge step: one item per live record, the store's
+    value or the one the partial run computed, in live order."""
+    return render(
+        program("merge_task"),
+        {
+            "__OP_ID__": node_id,
+            "__MODULE__": TASK_RUNTIME_MODULE,
+            "__MOUNT__": TASK_RUNTIME_MOUNT,
+            "__PLAN__": plan_json(plan),
+            "__MISSED__": MISSED,
+        },
+    )
+
+
+def pass_through_source(node_id: str, plan: ColumnPlan) -> str:
+    """The python-task code for a pass-through step whose producer the store served:
+    it carries the rows as literals, since no task emitted them, and a list above
+    the inline cutoff is mounted, so the code reads it by entry."""
+    return render(
+        program("pass_task"),
+        {
+            "__OP_ID__": node_id,
+            "__MODULE__": TASK_RUNTIME_MODULE,
+            "__MOUNT__": TASK_RUNTIME_MOUNT,
+            "__PLAN__": plan_json(plan),
         },
     )
 
@@ -144,7 +177,9 @@ def runtime_blob() -> PublishedBlob:
 
 
 def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:
-    """The mounted blob for one literal entry, or None when it stays inline."""
+    """The mounted blob for one entry's values, or None when they stay inline."""
+    if entry.values is None:
+        return None
     encoded = json.dumps(entry.values, ensure_ascii=False).encode("utf-8")
     if len(encoded) <= LITERAL_INLINE_MAX_BYTES:
         return None
@@ -161,11 +196,9 @@ def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:
 
 
 def literal_blobs(plan: ColumnPlan) -> dict[str, PublishedBlob]:
-    """Content-addressed JSON blobs for literal payloads above the inline cutoff."""
+    """Content-addressed JSON blobs for plan values above the inline cutoff."""
     blobs: dict[str, PublishedBlob] = {}
     for entry in plan:
-        if entry.kind is not PlanKind.LITERAL:
-            continue
         blob = literal_blob(entry)
         if blob is not None:
             blobs[blob.key] = blob
@@ -191,8 +224,6 @@ def resolve_plan(
     task_plan = [entry.model_copy() for entry in plan]
     mounts: dict[str, PublishedBlob] = {}
     for entry in task_plan:
-        if entry.kind is not PlanKind.LITERAL:
-            continue
         blob = literal_blob(entry)
         if blob is None:
             continue
@@ -257,8 +288,12 @@ def wrapper_source(
         "__FN_NAME__": fn_name,
         "__PLAN__": plan_json(plan),
     }
+    if program_name in ("wrapper_row", "wrapper_expand", "wrapper_reduce"):
+        slots["__SERVED_ROLE__"] = PlanRole.SERVED.value
+    if program_name == "wrapper_row":
+        slots["__MISSED__"] = MISSED
     if mode not in UNSEEDED_MODES:
-        slots["__SEED_ROLE__"] = SEED_ROLE
+        slots["__SEED_ROLE__"] = PlanRole.SEED.value
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
         slots["__ON_FAIL__"] = on_fail.value
@@ -299,6 +334,10 @@ def flowmesh_spec(
         code = pairs_source(node_id, plan)
     elif mode is PythonMode.FLATTEN_STEP:
         code = flatten_step_source(node_id, plan)
+    elif mode is PythonMode.MERGE:
+        code = merge_source(node_id, plan)
+    elif mode is PythonMode.PASS_THROUGH:
+        code = pass_through_source(node_id, plan)
     elif mode is PythonMode.PARSE:
         code = parse_source(node_id, plan, _required(data_spec.parse, "parse", mode))
     else:
@@ -327,7 +366,13 @@ def flowmesh_spec(
         _blob_entry(blob) for blob in literal_mounts
     ]
     stages = list(
-        dict.fromkeys(entry.node for entry in plan if entry.kind is PlanKind.STAGE)
+        dict.fromkeys(
+            entry.node
+            for entry in plan
+            if entry.kind is PlanKind.STAGE
+            and entry.values is None
+            and entry.file is None
+        )
     )
     if stages:
         spec["inputs"] = [{"stage": stage} for stage in stages]

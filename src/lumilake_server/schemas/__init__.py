@@ -6,6 +6,7 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
+from lumilake_server.schemas.record import RecordFlags
 from lumilake_server.schemas.response import OkResponse
 from lumilake_server.schemas.worker import WorkerInfo, WorkerStatus
 
@@ -17,6 +18,7 @@ __all__ = [
     "OkResponse",
     "ProgressDetails",
     "ProgressStep",
+    "RecordFlags",
     "RuntimeStatus",
     "S3Location",
     "WorkerInfo",

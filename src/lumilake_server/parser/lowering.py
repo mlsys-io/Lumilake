@@ -40,6 +40,7 @@ from lumilake_server.ops.entries import (
     op_id_prefix,
 )
 from lumilake_server.ops.llm_ops import RowwiseMessages
+from lumilake_server.ops.ops import RecordKey
 from lumilake_server.ops.util_ops import check_seed_mode
 from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import ParsedGraph, make_id
@@ -122,7 +123,9 @@ def lower_workflow(
         if input_name in user_id_to_internal:
             raise ValueError(f"duplicate id '{input_name}' (input collides with op)")
         op_id = make_id(scope, "input", input_name)
-        graph_ops[op_id] = InputOpEntry(id=op_id, op=OpType.INPUT, name=input_name)
+        graph_ops[op_id] = InputOpEntry(
+            id=op_id, op=OpType.INPUT, name=input_name, declared_id=input_name
+        )
         user_id_to_internal[input_name] = op_id
 
     for entry in expanded:
@@ -144,12 +147,14 @@ def lower_workflow(
             if [ref for ref in entry.inputs if refs.target(ref) in pending]:
                 continue
             lowered = _lower(entry, refs, lowering)
+            lowered.declared_id = user_id
             lowering.queue(lowered)
             pending.pop(user_id)
             progress = True
         if not progress:
             raise ValueError(f"cycle detected in YAML workflow ops: {sorted(pending)}")
 
+    _bind_declared_keys(graph_ops, user_id_to_internal)
     for out in outputs:
         where = f"output '{out.name}'"
         refs = unrolled.bind(user_id_to_internal, where, where)
@@ -164,9 +169,26 @@ def lower_workflow(
             inputs=[refs[out.ref]],
             name=out.name,
             path=out.path,
+            declared_id=out.name,
         )
 
     return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
+
+
+def _bind_declared_keys(
+    graph_ops: dict[str, OpEntry], user_id_to_internal: dict[str, str]
+) -> None:
+    """Point each declared key at the internal id of the node it names."""
+    for op_id, entry in graph_ops.items():
+        if entry.key is None:
+            continue
+        node = user_id_to_internal.get(entry.key.node)
+        if node is None:
+            raise ValueError(
+                f"op '{entry.declared_id}' key references unknown id"
+                f" '{entry.key.node}'"
+            )
+        entry.key = RecordKey(node=node, path=entry.key.path)
 
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
@@ -543,6 +565,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         rowwise_seed=seed,
         condition=entry.condition,
         system_messages=_system_messages(entry, entry.messages or []),
+        key=entry.key,
     )
     return chat
 

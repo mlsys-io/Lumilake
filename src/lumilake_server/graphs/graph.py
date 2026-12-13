@@ -4,8 +4,8 @@ from collections.abc import Iterable
 from typing import Any, Self, TypeVar, overload
 
 from lumilake_server.graphs.build import build_op
-from lumilake_server.ops import InputOp, Op, OutputOp
-from lumilake_server.ops.entries import OpEntry
+from lumilake_server.ops import InputOp, Op, OutputOp, RecordKey
+from lumilake_server.ops.entries import InputOpEntry, OpEntry
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.utils.graph import topological_sort
 
@@ -103,7 +103,11 @@ class Graph:
         for entry in _in_dependency_order(parsed.ops):
             op = build_op(entry, graph)
             op.id = entry.id
+            op.declared_id = entry.declared_id
+            op.key = entry.key
             op.set_looping(entry.max_iter is not None, entry.max_iter)
+            if op.key is not None:
+                _refuse_unread_key_node(op.key, entry, parsed.ops)
             graph[op.id] = op
         return cls(graph)
 
@@ -194,3 +198,21 @@ def _in_dependency_order(ops: dict[str, OpEntry]) -> list[OpEntry]:
         remaining = {op_id for op_id in ops if op_id not in built}
         raise ValueError(f"cycle detected in graph ops: {sorted(remaining)}") from exc
     return ordered
+
+
+def _refuse_unread_key_node(
+    key: RecordKey,
+    entry: OpEntry,
+    ops: dict[str, OpEntry],
+) -> None:
+    """Refuse a key naming an op it does not read; an unlisted input still keys."""
+    node = key.node
+    if node not in ops:
+        raise ValueError(f"op '{entry.declared_id}' key references unknown id '{node}'")
+    if isinstance(ops[node], InputOpEntry) or node in entry.inputs:
+        return
+    raise ValueError(
+        f"op '{entry.declared_id}' key reads"
+        f" '{ops[node].declared_id or ops[node].id}', which is not one of its inputs;"
+        " list it in inputs: so the key is read from the rows it feeds"
+    )

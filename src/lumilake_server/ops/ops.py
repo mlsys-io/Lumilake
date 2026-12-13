@@ -1,13 +1,39 @@
 import copy
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Any, Self
+from typing import Annotated, Any, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
 from lumilake_server.data_specs import Message
 from lumilake_server.utils.utils import unique_id
 
 SingleDtype = str | list[Message]
 type AnyOp = Op
+KeyPaths = Annotated[
+    tuple[Annotated[StrictStr, Field(min_length=1)], ...], Field(min_length=1)
+]
+
+
+class RecordKey(BaseModel):
+    """A record key an op declares: the node that carries its rows' keys, and
+    the path into it, or the several paths whose values in order name a key."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    node: StrictStr = Field(min_length=1)
+    path: StrictStr | KeyPaths = ""
+
+
+def record_key(key: Any, op_id: str) -> RecordKey:
+    """An op's declared record key; an invalid one raises naming the field."""
+    try:
+        return RecordKey.model_validate(key)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        field = ".".join(str(part) for part in ("key", *error["loc"]))
+        named = f"op '{op_id}' " if op_id else ""
+        raise ValueError(f"{named}field '{field}' {error['msg']}") from exc
 
 
 class RowShape(Enum):
@@ -21,6 +47,8 @@ class RowShape(Enum):
 class Op(ABC):
     id: str
     inputs: list[AnyOp]
+    declared_id: str | None = None
+    """The id the workflow declared for this op, surviving scope and slicing."""
 
     @property
     def row_shape(self) -> RowShape:
@@ -48,10 +76,16 @@ class Op(ABC):
         when the row count is not the input's."""
         return None
 
+    @property
+    def keys_own_records(self) -> bool:
+        """Whether the op gives each of its own records a key."""
+        return False
+
     def __init__(self, inputs: list[AnyOp] | None = None) -> None:
         self.id = unique_id()
         self.inputs = [] if inputs is None else inputs
         self._max_iter: int | None = None
+        self.key: RecordKey | None = None
 
     @property
     def looping(self) -> bool:
@@ -117,6 +151,10 @@ class Op(ABC):
         serialized["_op"] = self.__class__.__name__
         serialized["_max_iter"] = self._max_iter
         serialized["_inputs"] = [op.id for op in self.inputs]
+        if self.declared_id is not None:
+            serialized["_declared_id"] = self.declared_id
+        if self.key is not None:
+            serialized["key"] = self.key.model_dump()
         return serialized
 
     def __hash__(self) -> int:

@@ -15,9 +15,10 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
@@ -68,7 +69,27 @@ from lumilake_server.runtime.flowmesh_client import (
 from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_rows
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
+from lumilake_server.runtime.record_keys import is_child_count_key
+from lumilake_server.runtime.record_store import RecordClash, RecordEntry
+from lumilake_server.runtime.record_writer import (
+    NodeRecords,
+    RecordWriter,
+    content_addressed,
+    read_back_records,
+    reads_unversioned,
+    resolve_plans,
+)
 from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.reuse_planner import (
+    RecordDecision,
+    ReusePlan,
+    ReusePlanner,
+    partially_servable,
+    rebuilt_output,
+    records_from_entries,
+    without_hits,
+    writer_records,
+)
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     Roles,
@@ -88,10 +109,15 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
-from lumilake_server.utils.job_storage import get_job_storage
+from lumilake_server.schemas.record import DecisionState, StoreRefusal
+from lumilake_server.utils.job_storage import ArchiveError, get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
+_MAX_MODEL_LEVELS = 8
+"""How many model depths a reusing job plans and dispatches, one round each:
+the model ops that share a depth run in that round's one sub-run, so a chain
+that keeps finding a deeper level cannot loop without bound."""
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
 
 
@@ -127,6 +153,65 @@ def _rewrite_data_credentials(value: Any, credential: DataCredential) -> None:
     elif isinstance(value, list):
         for item in value:
             _rewrite_data_credentials(item, credential)
+
+
+@dataclass(frozen=True)
+class _PhaseRecords:
+    """What a structural phase hands the plan: the re-ran reads' content values,
+    and the entries each phase step holds, served or written, by node id. A
+    partly served step is left for the plan to probe."""
+
+    content: dict[str, NodeRecords] = field(default_factory=dict)
+    written: dict[str, list[RecordEntry]] = field(default_factory=dict)
+
+
+def _keyed_entries(
+    planned: RuntimeGraph, stored: Mapping[str, NodeRecords]
+) -> dict[str, list[RecordEntry]]:
+    """A phase's served steps' own records, by node id: the entries a plan
+    serves answer per record, so a step the store holds whole stays a probe.
+
+    A child count entry is not a record of its step, so it leaves the step
+    keyed by the children it does hold."""
+    return {
+        node_id: keyed
+        for node_id, node_records in stored.items()
+        if node_id in planned.nodes
+        and node_records.keyed
+        and (keyed := _own_records(node_records))
+    }
+
+
+def _own_records(node_records: NodeRecords) -> list[RecordEntry]:
+    """The entries that name a step's own records, without an expand's counts."""
+    return _own_entries(node_records.entries)
+
+
+def _own_entries(entries: Sequence[RecordEntry]) -> list[RecordEntry]:
+    """A write's entries that name its step's own records, without an expand's
+    counts, which are not a record of the step."""
+    return [entry for entry in entries if not is_child_count_key(entry.address.record)]
+
+
+def _own_written(
+    written: dict[str, list[RecordEntry]],
+) -> dict[str, list[RecordEntry]]:
+    """A fresh write's entries by node id, without an expand's counts: a count
+    entry is not a record of its step, so no reader takes it for a row."""
+    return {
+        node_id: own
+        for node_id, entries in written.items()
+        if (own := _own_entries(entries))
+    }
+
+
+def _batch_reuses_as_one(request_info: RequestInfo) -> bool:
+    """Whether every member of the batch asked for reuse under one round."""
+    if not request_info.member_reuse:
+        return request_info.reuse_records
+    return all(request_info.member_reuse.values()) and (
+        len(set(request_info.member_rounds.values())) <= 1
+    )
 
 
 def resolve_cpu(hardware: HardwareRequirements | None) -> int:
@@ -368,6 +453,363 @@ def _sanitize_flowmesh_api_error(e: APIError) -> APIError:
     )
 
 
+def _sub_run_reads(runtime_graph: RuntimeGraph) -> list[str]:
+    """The reads a sub-run holds: those whose every dependency is another read."""
+    reads: set[str] = set()
+    for node_id in runtime_graph.node_order:
+        op = runtime_graph.nodes[node_id]
+        if content_addressed(op) and all(node in reads for node in op.dependencies):
+            reads.add(node_id)
+    return [node_id for node_id in runtime_graph.node_order if node_id in reads]
+
+
+_MODEL_TASK_TYPES = frozenset({"inference", "classification", "embedding", "api"})
+"""Task types that call a model, so their keyed rows a partial run probes per
+record. A structural step above one plans first, in a phase of its own."""
+
+
+def _has_partial_candidate(runtime_graph: RuntimeGraph) -> bool:
+    """Whether any keyed model op in the graph could serve a partial run, so a phase
+    that emits its structural rows is worth dispatching. An op the store
+    answers whole is not one: it reads no rows this run computes, and neither
+    is a fetch, which reads a URL no snapshot records."""
+    plans = resolve_plans(runtime_graph, runtime_graph.topological_order())
+    return any(
+        op.task_type in _MODEL_TASK_TYPES
+        and not reads_unversioned(op)
+        and partially_servable(plans[node_id])
+        for node_id, op in runtime_graph.nodes.items()
+    )
+
+
+def _sub_run_structure(runtime_graph: RuntimeGraph) -> list[str]:
+    """The structural steps a reusing job runs before it plans its model ops:
+    every python step above a model op, up to the next model op. Their emitted
+    rows are the keys the model ops below them probe per record.
+
+    A step stays in only when every node below it runs in the same phase, so a
+    step that reaches a model op, or another step this phase leaves out, stays
+    in the main run, which dispatches it with that upstream."""
+    nodes = runtime_graph.nodes
+    phase = set(_sub_run_reads(runtime_graph))
+    kept: set[str] = set()
+    for node_id in runtime_graph.topological_order():
+        if nodes[node_id].task_type not in _MODEL_TASK_TYPES:
+            continue
+        if reads_unversioned(nodes[node_id]):
+            continue
+        stack = list(nodes[node_id].dependencies)
+        while stack:
+            dep = stack.pop()
+            if dep not in nodes or nodes[dep].task_type in _MODEL_TASK_TYPES:
+                continue
+            if nodes[dep].task_type == PYTHON_TASK_TYPE:
+                kept.add(dep)
+            stack.extend(nodes[dep].dependencies)
+    pruned = True
+    while pruned:
+        pruned = False
+        for node_id in sorted(kept):
+            if node_id in phase or _below_all_run(nodes, node_id, phase | kept):
+                continue
+            kept.discard(node_id)
+            pruned = True
+    return [node_id for node_id in runtime_graph.node_order if node_id in kept]
+
+
+def _below_all_run(
+    nodes: Mapping[str, RuntimeOp], node_id: str, phase: Collection[str]
+) -> bool:
+    """Whether every node in the graph a step reads runs in the phase."""
+    return all(dep in phase or dep not in nodes for dep in nodes[node_id].dependencies)
+
+
+def _first_level(
+    planned: RuntimeGraph,
+    outputs: Collection[str],
+    refused: Collection[str] = (),
+    content: Collection[str] = (),
+) -> list[str]:
+    """The first model level a plan still dispatches: every model op this round
+    can run, the python steps that read into them, and their own python
+    ancestry up to the next model op.
+
+    A model op joins the level once no model op below it is left to run, so
+    two chats over the same served rows run in one sub-run rather than two.
+    A model op that is a workflow output stays out, so the main run dispatches
+    it in full and keeps its chat history. So does one that reads an
+    unversioned source, which a level would dispatch without its read, and one
+    that reads a read the phase re-ran (``content``), which a level would read
+    a second time. A step that only feeds a later model op stays out, so the
+    round that plans that op runs it exactly once and no step is dispatched in
+    two levels. So does a plan's ``refused`` op, whose records a reader
+    rejects, so the main run dispatches it once with every reader it has. A
+    model op with a refused op below it stays out too, since a level would
+    dispatch that op a second time as the model op's input."""
+    nodes = planned.nodes
+    below_model: dict[str, bool] = {}
+    below_refused: dict[str, bool] = {}
+    for node_id in planned.topological_order():
+        below_model[node_id] = any(
+            below_model.get(dep, False) or nodes[dep].task_type in _MODEL_TASK_TYPES
+            for dep in nodes[node_id].dependencies
+            if dep in nodes
+        )
+        below_refused[node_id] = node_id in refused or any(
+            below_refused.get(dep, False) for dep in nodes[node_id].dependencies
+        )
+    wave = {
+        node_id
+        for node_id in planned.node_order
+        if nodes[node_id].task_type in _MODEL_TASK_TYPES
+        and node_id not in outputs
+        and node_id not in refused
+        and not reads_unversioned(nodes[node_id])
+        and not below_model[node_id]
+        and not any(dep in content for dep in nodes[node_id].dependencies)
+        and not below_refused[node_id]
+    }
+    stack = [dep for node_id in wave for dep in nodes[node_id].dependencies]
+    while stack:
+        dep = stack.pop()
+        if dep in wave or dep not in nodes:
+            continue
+        if nodes[dep].task_type in _MODEL_TASK_TYPES:
+            continue
+        wave.add(dep)
+        stack.extend(nodes[dep].dependencies)
+    return [node_id for node_id in planned.node_order if node_id in wave]
+
+
+def _feeds_only_model(runtime_graph: RuntimeGraph, node_id: str) -> bool:
+    """Whether every op ``node_id`` feeds reaches a model op through python
+    steps alone, so it belongs to the gap before the next model level rather
+    than to a reader the main run dispatches."""
+    readers = [
+        reader
+        for reader, op in runtime_graph.nodes.items()
+        if node_id in op.dependencies
+    ]
+    if not readers:
+        return False
+    stack = readers
+    seen: set[str] = set()
+    while stack:
+        reader = stack.pop()
+        if reader in seen or reader not in runtime_graph.nodes:
+            continue
+        seen.add(reader)
+        op = runtime_graph.nodes[reader]
+        if op.task_type in _MODEL_TASK_TYPES:
+            continue
+        if op.task_type != PYTHON_TASK_TYPE:
+            return False
+        stack.extend(
+            other
+            for other, other_op in runtime_graph.nodes.items()
+            if reader in other_op.dependencies
+        )
+    return True
+
+
+def _served_for_level(
+    plan: ReusePlan,
+    written: dict[str, list[RecordEntry]],
+    graph: RuntimeGraph,
+    content: Mapping[str, NodeRecords],
+) -> dict[str, NodeRecords]:
+    """The records a level's writer reads a served producer through: the store's
+    hits, the entries this run wrote, and the reads this run re-ran, each shaped
+    as the writer reads a finished node. The level graph holds a pass-through in
+    place of the producer, so the writer names the producer's records, not the
+    step's; a re-ran read keeps the value identity the storing run gave it."""
+    served: dict[str, NodeRecords] = dict(content)
+    for node_id, entries in {**plan.hits, **written}.items():
+        if node_id in graph.nodes or not entries:
+            continue
+        served[node_id] = records_from_entries(entries, plan.key_paths.get(node_id))
+    return served
+
+
+def _with_generated(
+    planned: RuntimeGraph, plan: ReusePlan, wave: Sequence[str]
+) -> list[str]:
+    """A level's nodes with the generated steps its dispatch reads: the
+    pass-throughs that carry a served producer's rows into the wave and the
+    merge step that rebuilds a wave op. A generated step another op reads stays
+    in the main run with that op."""
+    level = set(wave)
+    kept = set(level)
+    read = {
+        dep
+        for reader in level
+        for dep in planned.nodes[reader].dependencies
+        if reader in planned.nodes
+    }
+    for node_id in planned.node_order:
+        if node_id in plan.aliases:
+            if plan.aliases[node_id] in level:
+                kept.add(node_id)
+        elif node_id in plan.pass_throughs and node_id in read:
+            kept.add(node_id)
+    return [node_id for node_id in planned.node_order if node_id in kept]
+
+
+def _with_between_steps(
+    planned: RuntimeGraph, nodes: Sequence[str], plan: ReusePlan
+) -> list[str]:
+    """A level's nodes with the python steps that read its ops and feed only a
+    later model op, so the plan after them reads their stored rows. A step a
+    model op also feeds, or one the level already holds, stays out; so does one
+    a reader refuses, which the main run dispatches with that reader.
+
+    ``planned`` is the level's graph, where a partly served wave op's readers
+    name its merge step, so a step here reads a node the level already holds.
+    The steps join in topological order, each once every input it reads is in
+    the level or served, so a chain of steps between two levels lands whole and
+    a step with an input the level leaves out stays with its reader."""
+    kept = set(nodes)
+    served = plan.served_nodes()
+    for node_id in planned.topological_order():
+        if node_id in kept or planned.nodes[node_id].task_type != PYTHON_TASK_TYPE:
+            continue
+        dependencies = planned.nodes[node_id].dependencies
+        if (
+            dependencies
+            and node_id not in plan.refused
+            and all(dep in kept or dep in served for dep in dependencies)
+            and _feeds_only_model(planned, node_id)
+        ):
+            kept.add(node_id)
+    return [node_id for node_id in planned.node_order if node_id in kept]
+
+
+def _report_level_runs(
+    plan: ReusePlan, level_runs: Mapping[str, RecordDecision]
+) -> None:
+    """Put every dispatched level's miss back into the plan's decisions, so a run
+    that computed a level reports why instead of the hit its own records answer
+    on the next round."""
+    plan.decisions = [
+        level_runs.get(decision.node, decision) for decision in plan.decisions
+    ]
+
+
+def _generated_steps(plan: ReusePlan) -> dict[str, str]:
+    """Every generated step a partial run inserted, mapped to what it stands
+    for: its aliases (a merge step) and its pass-throughs (a producer)."""
+    return {**plan.aliases, **plan.pass_throughs}
+
+
+def _follow_generated_steps(request_info: RequestInfo, plan: ReusePlan) -> None:
+    """Point a batch output at the step that replaces its op. Only a partly served
+    model op is replaced, by its merge step, so the rename follows ``plan.aliases``
+    alone; an op the store answers keeps its own id, since its output is rebuilt
+    from its records."""
+    replacement = {source: merge for merge, source in plan.aliases.items()}
+    request_info.output_node_map = {
+        replacement.get(node_id, node_id): mapping
+        for node_id, mapping in request_info.output_node_map.items()
+    }
+
+
+def _assign_generated_steps(
+    schedule: Schedule,
+    runtime_graph: RuntimeGraph,
+    worker_ids: Collection[str] = (),
+    gpu_worker_ids: Collection[str] = (),
+) -> Schedule:
+    """Place every generated step a reuse plan inserted, so the schedule covers the
+    graph it dispatches.
+
+    A generated step is a python task, which a GPU worker may not advertise, so
+    it goes to a CPU worker whenever the batch has one, and the model op's
+    worker is the fallback for a batch of GPU workers alone. The batch's workers
+    are the candidates, not the ones left after served nodes are dropped: a
+    worker whose every node the store served still runs the steps."""
+    assignment = {
+        worker: list(nodes) for worker, nodes in schedule.worker_assignment.items()
+    }
+    placed = {
+        node_id: worker for worker, nodes in assignment.items() for node_id in nodes
+    }
+    batch_workers = list(worker_ids) or list(assignment)
+    cpu_workers = [worker for worker in batch_workers if worker not in gpu_worker_ids]
+    for node_id in runtime_graph.node_order:
+        if node_id in placed:
+            continue
+        if cpu_workers:
+            worker: str | None = cpu_workers[0]
+        else:
+            worker = _neighbour_worker(runtime_graph, node_id, placed, batch_workers)
+        if worker is not None:
+            assignment.setdefault(worker, []).append(node_id)
+            placed[node_id] = worker
+    return Schedule(worker_assignment=assignment)
+
+
+def _neighbour_worker(
+    runtime_graph: RuntimeGraph,
+    node_id: str,
+    placed: Mapping[str, str],
+    batch_workers: Sequence[str],
+) -> str | None:
+    """The worker of the nearest placed node a generated step reads or feeds, and the
+    batch's first worker when none is placed."""
+    neighbours = list(runtime_graph.nodes[node_id].dependencies)
+    neighbours.extend(
+        other_id
+        for other_id, op in runtime_graph.nodes.items()
+        if node_id in op.dependencies
+    )
+    return next(
+        (placed[node] for node in neighbours if node in placed),
+        batch_workers[0] if batch_workers else None,
+    )
+
+
+def _sub_schedule(schedule: Schedule, node_ids: Sequence[str]) -> Schedule:
+    """The batch schedule restricted to one sub-run's nodes."""
+    kept = set(node_ids)
+    return Schedule(
+        worker_assignment={
+            worker: [node for node in nodes if node in kept]
+            for worker, nodes in schedule.worker_assignment.items()
+        }
+    )
+
+
+def _sub_graph(runtime_graph: RuntimeGraph, node_ids: Sequence[str]) -> RuntimeGraph:
+    """A graph holding only ``node_ids``."""
+    kept = set(node_ids)
+    nodes = {
+        node_id: runtime_graph.nodes[node_id]
+        for node_id in runtime_graph.node_order
+        if node_id in kept
+    }
+    return RuntimeGraph(
+        nodes=nodes,
+        node_order=[node_id for node_id in runtime_graph.node_order if node_id in kept],
+        output_node_map={
+            node_id: runtime_graph.output_node_map[node_id]
+            for node_id in kept
+            if node_id in runtime_graph.output_node_map
+        },
+        output_paths={
+            node_id: path
+            for node_id, path in runtime_graph.output_paths.items()
+            if node_id in kept
+        },
+        dsl_to_runtime=runtime_graph.dsl_to_runtime.copy(),
+        record_keys={
+            node_id: key
+            for node_id, key in runtime_graph.record_keys.items()
+            if node_id in kept
+        },
+        op_names=runtime_graph.op_names.copy(),
+    )
+
+
 _TRANSIENT_FLOWMESH_STATUS = frozenset({502, 503, 504})
 _FLOWMESH_RETRY_DELAYS_S = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
 _DROPPED_CONNECTION_ERRORS = (
@@ -457,6 +899,10 @@ class FlowmeshRuntimeManager:
         log_level: LogLevel | None = None,
     ) -> None:
         self.logger = init_child_logger("FlowmeshSubmitter", logger, log_level)
+        self._pending: dict[str, dict[str, tuple[str, RecordEntry]]] = {}
+        """Each request's phase and level entries by digest, with the node that
+        wrote each, uncommitted until the job succeeds, so a later level of the
+        same job still serves them."""
         self._runtime_builder = RuntimeGraphBuilder(logger=self.logger)
 
         self._task_status_lock = asyncio.Lock()  # Used when modifying task status maps
@@ -487,13 +933,25 @@ class FlowmeshRuntimeManager:
             {}
         )  # (request_id, batch_id) -> {total_nodes, output_nodes, start_time, end_time}
 
-        # FM workflow id per (request_id, batch_id); drives cancel + trace forwarding.
-        self._batch_workflow_id: dict[tuple[str, str], str] = {}
+        # Every FM workflow id per (request_id, batch_id), in dispatch order;
+        # drives cancel + trace forwarding.
+        self._batch_workflow_id: dict[tuple[str, str], list[str]] = {}
         self._workflow_status_cursors: dict[str, str] = {}
         self._active_execution_loops: set[tuple[str, str]] = set()
         # (member request id, workflow id) -> owned task ids, for per-job usage.
         self._request_task_ids: dict[tuple[str, str], list[str]] = {}
         self._cancelled_requests: set[str] = set()
+        # The unversioned reads a reusing job re-ran, so its writer names them by value
+        # as a full run does.
+        self._reuse_content_reads: dict[str, dict[str, NodeRecords]] = {}
+        # A re-ran read's raw response and output path, kept for a read that is itself a
+        # declared output.
+        self._reuse_read_responses: dict[str, dict[str, tuple[Any, str | None]]] = {}
+        # The outputs such reads export, as their own run would.
+        self._reuse_read_outputs: dict[str, dict[str, list[str]]] = {}
+        # Every FlowMesh workflow one request submitted, so an abort after a
+        # sub-run fails or times out stops that sub-run's tasks too.
+        self._request_submits: dict[str, list[str]] = {}
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -804,7 +1262,10 @@ class FlowmeshRuntimeManager:
         batch_keys: Sequence[tuple[str, str]],
         workflow_ids: Mapping[tuple[str, str], str],
     ) -> bool:
-        """Refresh each batch's pending tasks, skipping one whose loop is running."""
+        """Refresh each batch's pending tasks, skipping one whose loop is running.
+
+        ``statuses_by_batch`` holds one submit's tasks, so it is read from that
+        submit's own workflow, the id its loop recorded beside the status map."""
         completed = True
         for batch_key in batch_keys:
             batch_status = statuses_by_batch[batch_key]
@@ -1228,13 +1689,14 @@ class FlowmeshRuntimeManager:
 
         # Aggregate data_profile tasks status across all batches
         if data_profile_batch_keys:
-            data_profile_completed = await self._update_batch_task_statuses(
-                self._data_profile_task_status,
-                data_profile_batch_keys,
-                self._batch_workflow_id,
-            )
             all_data_profile_tasks = self._merged_batch_status(
                 self._data_profile_task_status, data_profile_batch_keys
+            )
+            # A batch's data-profile tasks belong to no FlowMesh submit of its
+            # own, so they are done once their recorded statuses are.
+            data_profile_completed = all(
+                status in TERMINAL_STATUSES
+                for status in all_data_profile_tasks.values()
             )
             data_probing = ProgressStep(
                 completed=data_profile_completed,
@@ -1639,6 +2101,7 @@ class FlowmeshRuntimeManager:
             - prompts: dict[op_id, prompt_metadata] for history tracking
         """
         submitted: list[str] = []
+        self._request_submits[request_info.request_id] = submitted
         try:
             return await self._process_request(
                 request_info, schedule, worker_ids, submitted
@@ -1647,6 +2110,12 @@ class FlowmeshRuntimeManager:
             for workflow_id in submitted:
                 await self._abort_workflow(workflow_id)
             raise
+        finally:
+            self._request_submits.pop(request_info.request_id, None)
+            self._reuse_content_reads.pop(request_info.request_id, None)
+            self._reuse_read_responses.pop(request_info.request_id, None)
+            self._reuse_read_outputs.pop(request_info.request_id, None)
+            self._pending.pop(request_info.request_id, None)
 
     async def _process_request(
         self,
@@ -1670,6 +2139,14 @@ class FlowmeshRuntimeManager:
             f" nodes, workers: {worker_ids})"
         )
         self.logger.info(f"Submitting request {request_info.request_id} to Flowmesh.")
+
+        reuse_plan: ReusePlan | None = None
+        if request_info.reuse_records:
+            planned = await self._plan_reuse(request_info, schedule, worker_ids)
+            if planned is not None:
+                reuse_plan, schedule = planned
+            if reuse_plan is not None and not request_info.runtime_graph.nodes:
+                return await self._reused_outputs(request_info, reuse_plan)
 
         # Build task spec from the runtime graph.
         task_spec, output_node_indices, flowmesh_to_raw = await self._build_task_spec(
@@ -1732,9 +2209,9 @@ class FlowmeshRuntimeManager:
 
         # Store FM workflow id for cancel + trace forwarding.
         async with self._task_status_lock:
-            self._batch_workflow_id[
-                (request_info.request_id, request_info.batch_id)
-            ] = workflow_id
+            self._batch_workflow_id.setdefault(
+                (request_info.request_id, request_info.batch_id), []
+            ).append(workflow_id)
         if await self.is_request_cancelled(request_info.request_id):
             raise RequestCancelledError(request_info.request_id)
 
@@ -1812,6 +2289,7 @@ class FlowmeshRuntimeManager:
             poll_timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
             poll_interval = envs.LUMILAKE_POLL_INTERVAL_SECONDS
             downloaded_tasks: set[str] = set()
+            stored_responses: dict[str, Any] = {}
             output_terminal = False
             output_task_status: dict[str, str] = {}
             start_time = time.time()
@@ -1847,6 +2325,8 @@ class FlowmeshRuntimeManager:
                         self._assert_retrieval_key(
                             request_info.runtime_graph, node_id, task_result
                         )
+                        if request_info.store_records:
+                            stored_responses[tid] = task_result.model_dump(mode="json")
                         downloaded_tasks.add(tid)
 
                 # Count statuses for all nodes and output nodes
@@ -2003,11 +2483,637 @@ class FlowmeshRuntimeManager:
                 prompts[output_op_id] = output_prompts
 
         self.logger.info(f"Aggregated {len(flat_outputs)} output results.")
+        await self._flush_deferred_writes(request_info)
+        if reuse_plan is not None:
+            self._add_reused_outputs(request_info, reuse_plan, flat_outputs)
+        if request_info.store_records and (reuse_plan is not None or stored_responses):
+            await self._write_records(
+                request_info,
+                runtime_graph=request_info.runtime_graph,
+                node_task_map=node_task_map,
+                results=stored_responses,
+                served=(
+                    None
+                    if reuse_plan is None
+                    else writer_records(
+                        reuse_plan,
+                        self._reuse_content_reads.get(request_info.request_id, {}),
+                    )
+                ),
+                content_nodes=() if reuse_plan is None else set(reuse_plan.content),
+                alias=None if reuse_plan is None else _generated_steps(reuse_plan),
+                held=None if reuse_plan is None else reuse_plan.held,
+            )
         return {
             "flat_outputs": flat_outputs,
             "chat_histories": prompts,
             "task_node_map": dict(raw_task_node_map),
+            "reuse_decisions": [] if reuse_plan is None else reuse_plan.decisions,
+            "store_refusals": list(request_info.store_refusals),
         }
+
+    def _add_reused_outputs(
+        self, request_info: RequestInfo, plan: ReusePlan, flat_outputs: dict[str, Any]
+    ) -> None:
+        """Add a reusing job's outputs: the store's answers and its re-ran reads."""
+        for node_id in plan.outputs:
+            if node_id in plan.hits:
+                flat_outputs[node_id] = rebuilt_output(plan, node_id)
+        for node_id, values in self._reuse_read_outputs.get(
+            request_info.request_id, {}
+        ).items():
+            flat_outputs.setdefault(node_id, values)
+
+    async def _reused_outputs(
+        self, request_info: RequestInfo, plan: ReusePlan
+    ) -> dict[str, Any]:
+        """The batch result of a request the store answered in full."""
+        flat_outputs: dict[str, Any] = {}
+        self._add_reused_outputs(request_info, plan, flat_outputs)
+        await self._flush_deferred_writes(request_info)
+        if request_info.store_records:
+            await self._write_records(
+                request_info,
+                runtime_graph=request_info.runtime_graph,
+                node_task_map={},
+                results={},
+                served=writer_records(
+                    plan, self._reuse_content_reads.get(request_info.request_id, {})
+                ),
+                content_nodes=set(plan.content),
+                held=plan.held,
+            )
+        self.logger.info(
+            "Record reuse answered request %s from the store with no dispatch",
+            request_info.request_id,
+        )
+        return {
+            "flat_outputs": flat_outputs,
+            "chat_histories": {},
+            "task_node_map": {},
+            "reuse_decisions": plan.decisions,
+            "store_refusals": list(request_info.store_refusals),
+        }
+
+    async def _plan_reuse(
+        self, request_info: RequestInfo, schedule: Schedule, worker_ids: Sequence[str]
+    ) -> tuple[ReusePlan, Schedule] | None:
+        """Answer the batch from the store and dispatch only what it missed.
+
+        An archive or value error leaves the job its full run. When the error
+        comes after a level already dispatched, that run dispatches the level
+        again: the levels' records are the only witness to what ran, and the
+        plan has no way to serve the rest without them."""
+        if not _batch_reuses_as_one(request_info):
+            return None
+        try:
+            level_runs: dict[str, RecordDecision] = {}
+            if _sub_run_structure(
+                request_info.runtime_graph
+            ) and _has_partial_candidate(request_info.runtime_graph):
+                content_values, plan, planned_graph, level_runs = (
+                    await self._plan_levels(request_info, schedule, worker_ids)
+                )
+            else:
+                content_values = await self._run_unversioned_reads(
+                    request_info, schedule
+                )
+                plan, planned_graph = await asyncio.to_thread(
+                    ReusePlanner(storage=get_job_storage(), logger=self.logger).plan,
+                    runtime_graph=request_info.runtime_graph,
+                    round_number=request_info.round_number,
+                    job_id=request_info.request_id,
+                    content_values=content_values,
+                )
+        except (ArchiveError, ValueError) as exc:
+            self.logger.warning(
+                "Record reuse plan failed for job %s (%s); running the full job",
+                request_info.request_id,
+                exc,
+            )
+            return None
+        _report_level_runs(plan, level_runs)
+        request_info.runtime_graph = planned_graph
+        _follow_generated_steps(request_info, plan)
+        self._reuse_content_reads[request_info.request_id] = content_values
+        self._reuse_read_outputs[request_info.request_id] = (
+            await self._aggregate_read_outputs(request_info)
+        )
+        served = plan.served_nodes()
+        assignment = {
+            worker: kept
+            for worker, nodes in schedule.worker_assignment.items()
+            if (kept := [node for node in nodes if node not in served])
+        }
+        schedule = _assign_generated_steps(
+            Schedule(worker_assignment=assignment),
+            request_info.runtime_graph,
+            worker_ids,
+            request_info.gpu_worker_ids,
+        )
+        return plan, schedule
+
+    def _remember_pending(
+        self, request_info: RequestInfo, written: Mapping[str, list[RecordEntry]]
+    ) -> None:
+        """Keep a phase's or level's uncommitted entries for this job's later plans."""
+        if not request_info.store_records:
+            return
+        pending = self._pending.setdefault(request_info.request_id, {})
+        for node_id, entries in written.items():
+            for entry in entries:
+                pending[entry.digest] = (node_id, entry)
+
+    async def _flush_deferred_writes(self, request_info: RequestInfo) -> None:
+        """Save, address and index the records the phase and levels wrote, once
+        the job succeeded; a failed job drops them, so no plan can find them.
+
+        The flush runs the writer's own commit path over the entries it kept, so a
+        value another job stored under the same digest is forked, each address
+        points at its newest entry, and each member's index holds only the nodes
+        that member owns and asked to store."""
+        pending = self._pending.pop(request_info.request_id, None) or {}
+        if not request_info.store_records or not pending:
+            return
+        writer = RecordWriter(
+            storage=get_job_storage(), enabled=True, logger=self.logger
+        )
+        request_info.store_forks |= await writer.commit(
+            list(pending.values()),
+            member_job_ids=sorted(request_info.member_request_ids)
+            or [request_info.request_id],
+            member_store=request_info.member_store,
+            member_rounds=request_info.member_rounds,
+            node_owners=request_info.task_owner_members,
+        )
+
+    def _pending_entries(self, request_id: str) -> dict[str, RecordEntry]:
+        """The request's uncommitted entries by digest, for a later plan to serve."""
+        return {
+            digest: entry
+            for digest, (_, entry) in self._pending.get(request_id, {}).items()
+        }
+
+    async def _plan_levels(
+        self, request_info: RequestInfo, schedule: Schedule, worker_ids: Sequence[str]
+    ) -> tuple[
+        dict[str, NodeRecords], ReusePlan, RuntimeGraph, dict[str, RecordDecision]
+    ]:
+        """Run the structural phase, then plan and dispatch one model level at a
+        time, so every level's expands and joins have this run's stored rows
+        before the next level plans.
+
+        The phase writes the structural steps above the first model op. Each
+        round then plans over the whole graph on what is stored and dispatches
+        the first model level with its own python ancestry, so the round after
+        probes the level below on those records and its keyed model ops decide
+        per record. ``level_runs`` holds each dispatched op's miss, so the
+        report keeps the reason it ran rather than the hit its own records then
+        answer."""
+        source = request_info.runtime_graph
+        phase = await self._run_structure(request_info, schedule)
+        content_values, written = phase.content, phase.written
+        level_runs: dict[str, RecordDecision] = {}
+        ran: set[str] = set()
+        """The model ops a level already dispatched, so the loop never picks one
+        again; a step stays out of it, so a later level keeps the step it reads."""
+        plan = ReusePlan(outputs=source.output_node_map.copy())
+        planned = source
+
+        async def replan(
+            content: dict[str, NodeRecords], held: dict[str, list[RecordEntry]]
+        ) -> tuple[ReusePlan, RuntimeGraph]:
+            return await asyncio.to_thread(
+                ReusePlanner(
+                    storage=get_job_storage(),
+                    logger=self.logger,
+                    pending=self._pending_entries(request_info.request_id),
+                ).plan,
+                runtime_graph=source,
+                round_number=request_info.round_number,
+                job_id=request_info.request_id,
+                content_values=content,
+                written=held,
+            )
+
+        for _ in range(_MAX_MODEL_LEVELS):
+            plan, planned = await replan(content_values, written)
+            wave = [
+                node_id
+                for node_id in _first_level(
+                    planned, source.output_node_map, plan.refused, content_values
+                )
+                if node_id not in ran
+            ]
+            if not wave:
+                break
+            ran.update(
+                node_id
+                for node_id in wave
+                if planned.nodes[node_id].task_type in _MODEL_TASK_TYPES
+            )
+            for decision in plan.decisions:
+                if decision.node in wave:
+                    level_runs[decision.node] = decision.model_copy(
+                        update={"decision": DecisionState.MISS}
+                    )
+            written, content_values = await self._run_level(
+                request_info,
+                schedule,
+                source,
+                plan,
+                wave,
+                worker_ids,
+                written,
+                content_values,
+            )
+        else:
+            # The cap ended the loop after a dispatch, so plan once more and hand
+            # the main run what is left rather than the graph before that level.
+            plan, planned = await replan(content_values, written)
+        return content_values, plan, planned, level_runs
+
+    async def _run_level(
+        self,
+        request_info: RequestInfo,
+        schedule: Schedule,
+        source: RuntimeGraph,
+        plan: ReusePlan,
+        wave: Sequence[str],
+        worker_ids: Sequence[str],
+        written: dict[str, list[RecordEntry]],
+        content: dict[str, NodeRecords],
+    ) -> tuple[dict[str, list[RecordEntry]], dict[str, NodeRecords]]:
+        """Dispatch one model level and store its records; return the entries this
+        run now holds, with the content-addressed reads among them.
+
+        The level's sub-run comes from the plan's own graph, so a partly served
+        op dispatches with the merge step and the pass-throughs that carry its
+        rows, and the writer stores the op's records under the op itself. The
+        level also carries the python steps that read its ops and feed only a
+        later model op, so the plan after them probes the next level on their
+        stored rows: a join or expand between two levels is not partly
+        servable, and a plan before this sub-run would miss the next level."""
+        graph = without_hits(source, plan)
+        nodes = _with_generated(graph, plan, wave)
+        nodes = _with_between_steps(graph, nodes, plan)
+        graph = _sub_graph(graph, nodes)
+        level_schedule = _assign_generated_steps(
+            _sub_schedule(schedule, graph.node_order),
+            graph,
+            worker_ids,
+            request_info.gpu_worker_ids,
+        )
+        results, typed, node_task_map = await self._submit_sub_run(
+            request_info, level_schedule, graph.node_order, "model level", graph
+        )
+        self._record_reads(request_info, graph, typed, node_task_map)
+        wrote = await self._write_records(
+            request_info,
+            runtime_graph=graph,
+            node_task_map=node_task_map,
+            results=results,
+            alias=_generated_steps(plan),
+            content_nodes=set(plan.content),
+            served=_served_for_level(plan, written, graph, content),
+            held=plan.held,
+            indexed=False,
+            deferred=True,
+        )
+        self._remember_pending(request_info, _own_written(wrote))
+        self.logger.info(
+            "Record reuse ran %d node(s) of job %s before planning: %s",
+            len(wave),
+            request_info.request_id,
+            ", ".join(wave),
+        )
+        records = read_back_records(graph, node_task_map, results)
+        held = {
+            node_id: rec
+            for node_id, rec in records.items()
+            if node_id in node_task_map and content_addressed(graph.nodes[node_id])
+        }
+        return {**written, **wrote}, {**content, **held}
+
+    async def _run_unversioned_reads(
+        self, request_info: RequestInfo, schedule: Schedule
+    ) -> dict[str, NodeRecords]:
+        """Re-run the batch's unversioned reads as their own sub-run."""
+        reads = _sub_run_reads(request_info.runtime_graph)
+        if not reads:
+            return {}
+        read_graph = _sub_graph(request_info.runtime_graph, reads)
+        results, typed, node_task_map = await self._submit_sub_run(
+            request_info, schedule, reads, "unversioned read"
+        )
+        self._record_reads(request_info, read_graph, typed, node_task_map)
+        self.logger.info(
+            "Record reuse re-ran %d unversioned read(s) of job %s: %s",
+            len(reads),
+            request_info.request_id,
+            ", ".join(reads),
+        )
+        return read_back_records(read_graph, node_task_map, results)
+
+    def _record_reads(
+        self,
+        request_info: RequestInfo,
+        read_graph: RuntimeGraph,
+        results: Mapping[str, Any],
+        node_task_map: Mapping[str, str],
+    ) -> None:
+        """Check each re-ran read's key and keep the responses its outputs need.
+
+        A phase's reads and a later level's add to the same map, so a level
+        never drops a read the phase re-ran, and only a content-addressed read
+        is kept: a level's own output nodes are not reads."""
+        for node_id, task_id in node_task_map.items():
+            self._assert_retrieval_key(read_graph, node_id, results[task_id])
+        responses = self._reuse_read_responses.setdefault(request_info.request_id, {})
+        responses.update(
+            {
+                node_id: (
+                    results[task_id].model_dump(mode="json"),
+                    read_graph.output_paths.get(node_id),
+                )
+                for node_id, task_id in node_task_map.items()
+                if node_id in read_graph.output_node_map
+                and content_addressed(read_graph.nodes[node_id])
+            }
+        )
+
+    async def _submit_sub_run(
+        self,
+        request_info: RequestInfo,
+        schedule: Schedule,
+        node_ids: Sequence[str],
+        label: str,
+        graph: RuntimeGraph | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
+        """Submit one phase's nodes as a sub-run and wait for it, returning its
+        results as plain data, as typed results, and its node-to-task map;
+        ``label`` names the phase in a failure, and ``graph`` holds the phase's
+        nodes when that is not the request's own graph."""
+        if await self.is_request_cancelled(request_info.request_id):
+            raise RequestCancelledError(request_info.request_id)
+        source = request_info.runtime_graph if graph is None else graph
+        sub_graph = _sub_graph(source, node_ids)
+        task_spec, _, _ = await self._build_task_spec(
+            request_info, sub_graph, schedule=_sub_schedule(schedule, node_ids)
+        )
+        self._resolve_api_credentials(request_info.member_request_ids, task_spec)
+        task_spec["metadata"]["annotations"]["custom"] = {
+            "lumilake_submit_id": uuid.uuid4().hex
+        }
+        task_yaml, _ = await asyncio.to_thread(_dump_task_spec_yaml, task_spec)
+        workflow_id, task_ids = await self._submit_workflow(task_yaml, uuid.uuid4().hex)
+        self._request_submits.setdefault(request_info.request_id, []).append(
+            workflow_id
+        )
+        async with self._task_status_lock:
+            self._batch_workflow_id.setdefault(
+                (request_info.request_id, request_info.batch_id), []
+            ).append(workflow_id)
+        node_names = [
+            node.get("name")
+            for node in task_spec["spec"]["graph"].get("nodes", [])
+            if node.get("name")
+        ]
+        _, node_task_map = await self._resolve_task_node_maps(
+            workflow_id, task_ids, node_names
+        )
+        status = {task_id: "PENDING" for task_id in task_ids}
+        try:
+            await self._await_tasks(status, workflow_id, request_info.request_id, label)
+        finally:
+            self._workflow_status_cursors.pop(workflow_id, None)
+        results: dict[str, Any] = {}
+        typed: dict[str, Any] = {}
+        for task_id in task_ids:
+            node_id = next(
+                (node for node, mapped in node_task_map.items() if mapped == task_id),
+                None,
+            )
+            if node_id is None:
+                raise RuntimeError(f"{label} task {task_id} names no node")
+            if status[task_id] == "FAILED":
+                reason = self._task_failure_reason(task_id, node_task_map)
+                raise RuntimeError(f"{label} {node_id} failed{reason}")
+            typed[task_id] = await self._read_task_result(task_id)
+            results[task_id] = typed[task_id].model_dump(mode="json")
+        return results, typed, node_task_map
+
+    async def _stored_steps(
+        self,
+        request_info: RequestInfo,
+        node_ids: Collection[str],
+        content: Mapping[str, NodeRecords],
+    ) -> tuple[dict[str, NodeRecords], RuntimeGraph, ReusePlan]:
+        """The steps among ``node_ids`` a plan over the whole graph answers from the
+        store, so a phase dispatches only the ones this run owes, the
+        graph a partial run dispatches, so a kept step reads a stored producer's
+        values, and the plan itself, so the phase runs the reads a missed step
+        still needs and writes its rows by the records that plan serves.
+
+        The whole graph is planned, because a step's input identity names the
+        inputs it reads, which a trimmed graph would not carry, and with the
+        re-ran reads' ``content``, so a step keyed off a read is answered or
+        keyed as the plain plan keys it. That pass reads the store's index and
+        entries once, which costs little next to the FlowMesh round trip the
+        phase makes next."""
+        if not node_ids:
+            return {}, request_info.runtime_graph, ReusePlan()
+        plan, planned_graph = await asyncio.to_thread(
+            ReusePlanner(
+                storage=get_job_storage(),
+                logger=self.logger,
+                pending=self._pending_entries(request_info.request_id),
+            ).plan,
+            runtime_graph=request_info.runtime_graph,
+            round_number=request_info.round_number,
+            job_id=request_info.request_id,
+            content_values=content,
+        )
+        stored = {
+            node_id: records
+            for node_id, records in writer_records(plan, content).items()
+            if node_id in plan.hits and node_id in node_ids
+        }
+        return stored, planned_graph, plan
+
+    async def _run_structure(
+        self, request_info: RequestInfo, schedule: Schedule
+    ) -> _PhaseRecords:
+        """Run and store the structural steps above this batch's model ops, so the
+        plan that follows probes each model op on the rows they emit.
+
+        The unversioned reads run first as their own sub-run, and the steps are
+        planned with the content those reads returned, so the plan answers every
+        step the store holds and keys the rest the way the plain plan does. Only
+        the steps it misses then dispatch. Returns the read records the plan
+        needs as its content values, and the entries each phase step holds, served
+        or written, so a reader keys by the writer's own addresses instead of
+        probing them again. A partly served step is left for the plan to probe."""
+        content = await self._run_unversioned_reads(request_info, schedule)
+        if not request_info.store_records:
+            return _PhaseRecords(content)
+        structure = _sub_run_structure(request_info.runtime_graph)
+        stored, planned, plan = await self._stored_steps(
+            request_info, structure, content
+        )
+        phase = [node_id for node_id in structure if node_id not in stored]
+        if not phase:
+            # Every structural step the store already answers: no task is worth it.
+            return _PhaseRecords(content, _keyed_entries(planned, stored))
+        reads = {
+            dep
+            for node_id in phase
+            for dep in planned.nodes[node_id].dependencies
+            if dep in content and dep not in plan.content_served
+        }
+        run = [node_id for node_id in planned.node_order if node_id in {*phase, *reads}]
+        graph = _sub_graph(planned, run)
+        results, typed, node_task_map = await self._submit_sub_run(
+            request_info, schedule, run, "structural step", planned
+        )
+        self._record_reads(request_info, graph, typed, node_task_map)
+        written = await self._write_records(
+            request_info,
+            runtime_graph=graph,
+            node_task_map=node_task_map,
+            results=results,
+            served=writer_records(plan, content),
+            content_nodes=set(content),
+            held=plan.held,
+            indexed=False,
+            deferred=True,
+        )
+        self._remember_pending(request_info, _own_written(written))
+        self.logger.info(
+            "Record reuse ran %d step(s) of job %s before planning: %s",
+            len(phase),
+            request_info.request_id,
+            ", ".join(phase),
+        )
+        computed = {
+            node_id: entries
+            for node_id, entries in written.items()
+            if node_id not in plan.partial
+        }
+        return _PhaseRecords(content, {**_keyed_entries(planned, stored), **computed})
+
+    async def _aggregate_read_outputs(
+        self, request_info: RequestInfo
+    ) -> dict[str, list[str]]:
+        """Export the re-ran reads that are declared outputs."""
+        exported: dict[str, list[str]] = {}
+        responses = self._reuse_read_responses.get(request_info.request_id, {})
+        for node_id, (response, path) in responses.items():
+            if not isinstance(response, dict):
+                raise RuntimeError(f"unversioned read {node_id} returned no response")
+            exported[node_id] = await self._aggregate_output_node(
+                output_op_id=node_id,
+                output_task_id="",
+                request_id=request_info.request_id,
+                items=self._resolve_output_items(
+                    DataRetrievalResult.model_validate(response), node_id
+                ),
+                output_path=path,
+                list_lambda=False,
+                list_lambda_cardinality=False,
+            )
+        return exported
+
+    async def _read_task_result(self, task_id: str) -> AnyExecutorResult:
+        """One finished task's typed response."""
+        return await _retry_transient_read(
+            partial(self.fm.results.retrieve, task_id), f"task {task_id}"
+        )
+
+    async def _await_tasks(
+        self, status: dict[str, str], workflow_id: str, request_id: str, label: str
+    ) -> None:
+        """Poll one sub-run's tasks until every one is terminal; ``label`` names
+        the sub-run in a timeout."""
+        poll_interval = envs.LUMILAKE_POLL_INTERVAL_SECONDS
+        timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
+        start = time.time()
+        while (elapsed := time.time() - start) < timeout:
+            if await self.is_request_cancelled(request_id):
+                raise RequestCancelledError(request_id)
+            if await self.update_task_status(status, workflow_id):
+                return
+            await asyncio.sleep(poll_interval)
+        raise RuntimeError(f"{label} timed out after {elapsed:.0f}s")
+
+    async def _write_records(
+        self,
+        request_info: RequestInfo,
+        *,
+        runtime_graph: RuntimeGraph,
+        node_task_map: Mapping[str, str],
+        results: Mapping[str, Any],
+        served: Mapping[str, NodeRecords] | None = None,
+        content_nodes: Collection[str] = (),
+        alias: Mapping[str, str] | None = None,
+        held: Mapping[str, RecordEntry] | None = None,
+        indexed: bool = True,
+        deferred: bool = False,
+    ) -> dict[str, list[RecordEntry]]:
+        """Write this batch's records once; a write error never fails the job.
+        Returns the entries written for each producing node, by node id, with an
+        expand's child counts left out: they are not a record of its step."""
+        writer = RecordWriter(
+            storage=get_job_storage(),
+            enabled=request_info.store_records,
+            logger=self.logger,
+        )
+        if deferred:
+            writer.defer()
+        job_ids = sorted(request_info.member_request_ids) or [request_info.request_id]
+        try:
+            written = await writer.write(
+                job_id=job_ids[0],
+                member_job_ids=job_ids,
+                round_number=request_info.round_number,
+                runtime_graph=runtime_graph,
+                node_task_map=node_task_map,
+                results=results,
+                member_store=request_info.member_store,
+                member_rounds=request_info.member_rounds,
+                node_owners=request_info.task_owner_members,
+                served=served,
+                content_nodes=content_nodes,
+                alias=alias,
+                held=held,
+                forked=request_info.store_forks,
+                indexed=indexed,
+                deferred=deferred,
+            )
+        except RecordClash as exc:
+            self.logger.warning(
+                "Record store write refused for job %s (%s); its results are"
+                " unaffected and its records are not stored",
+                job_ids[0],
+                exc.reason,
+            )
+            request_info.store_refusals.append(
+                StoreRefusal(
+                    op=exc.op,
+                    record=exc.record,
+                    round=exc.round_number,
+                    reason=exc.reason,
+                )
+            )
+            return {}
+        except (ArchiveError, ValueError) as exc:
+            self.logger.warning(
+                "Record store write failed for job %s (%s); job results are unaffected",
+                job_ids[0],
+                exc,
+            )
+            return {}
+        return _own_written(written)
 
     async def _build_task_spec(
         self,
@@ -3438,8 +4544,9 @@ class FlowmeshRuntimeManager:
             self._cancelled_requests.add(request_id)
             workflow_ids = [
                 wf
-                for (rid, _), wf in self._batch_workflow_id.items()
+                for (rid, _), workflows in self._batch_workflow_id.items()
                 if rid == request_id
+                for wf in workflows
             ]
         if not workflow_ids:
             self.logger.info(

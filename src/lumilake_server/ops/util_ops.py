@@ -346,6 +346,10 @@ class LambdaOp(Op):
         """List and aligned Lambdas receive whole columns and return a list."""
         return self.spec.mode in (PythonMode.LIST, PythonMode.ALIGNED)
 
+    @property
+    def keys_own_records(self) -> bool:
+        return self.spec.mode in (PythonMode.EXPAND, PythonMode.REDUCE)
+
     def _serialize(self) -> dict[str, Any]:
         data = self.spec.model_dump(by_alias=True, exclude_none=True)
         data["_inputs"] = [inp.id for inp in self.inputs]

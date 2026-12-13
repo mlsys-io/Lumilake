@@ -95,15 +95,19 @@ def _parse_n8n_workflow(
         model_specs=model_specs,
     )
 
-    def add_ops(new_ops: list[OpEntry]) -> None:
+    def add_ops(
+        new_ops: list[OpEntry], primary_id: str | None = None, name: str | None = None
+    ) -> None:
         for entry in new_ops:
+            if primary_id is not None and entry.id == primary_id:
+                entry.declared_id = name
             ops.setdefault(entry.id, entry)
 
     # Inputs first
     for node_name, node in node_map.items():
         if isinstance(node, N8nChatTriggerNode):
             entries, op_id = make_ops(node, ctx, node_name)
-            add_ops(entries)
+            add_ops(entries, op_id, node_name)
             op_ids[node_name] = op_id
 
     pending = {
@@ -122,7 +126,7 @@ def _parse_n8n_workflow(
                 continue
 
             entries, op_id = make_ops(node, ctx, node_name)
-            add_ops(entries)
+            add_ops(entries, op_id, node_name)
             op_ids[node_name] = op_id
             pending.remove(node_name)
             progress = True
@@ -152,7 +156,8 @@ def _parse_n8n_workflow(
                 f"'{owner}' and '{node_name}'"
             )
         output_owners[output_name] = node_name
-        add_ops([make_output_op(scope, output_name, upstream)])
+        output_op = make_output_op(scope, output_name, upstream)
+        add_ops([output_op], output_op.id, output_name)
 
     return ParsedGraph(ops=ops, inputs=inputs)
 
@@ -163,6 +168,7 @@ def make_output_op(scope: str, name: str, upstream_id: str) -> OutputOpEntry:
         op=OpType.OUTPUT,
         inputs=[upstream_id],
         name=name,
+        declared_id=name,
     )
 
 

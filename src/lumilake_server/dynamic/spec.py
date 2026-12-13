@@ -24,6 +24,7 @@ from pydantic import (
 
 from lumilake_server.common import ApiConfig
 from lumilake_server.dynamic.template import DriverTemplate
+from lumilake_server.schemas.record import RecordFlags
 
 
 class DriverSettings(BaseModel):
@@ -82,7 +83,7 @@ class DynamicType(StrEnum):
     DYNAMIC = "dynamic"
 
 
-class DynamicSpec(BaseModel):
+class DynamicSpec(RecordFlags):
     """Top-level dynamic workflow spec."""
 
     model_config = ConfigDict(extra="forbid")

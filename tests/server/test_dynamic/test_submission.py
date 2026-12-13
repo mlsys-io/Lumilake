@@ -27,14 +27,17 @@ from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.ops import OutputOp
 from lumilake_server.ops.entries import (
     FormatOpEntry,
+    LambdaOpEntry,
     MessageOpEntry,
     OpEntry,
     RetrievalOpEntry,
 )
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.records import JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
+from lumilake_server.runtime.reuse_planner import OpDecision
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
@@ -252,6 +255,9 @@ class _FakeRuntimeServer:
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
         return list(self._traces.get(job_id, []))
+
+    def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
+        return []
 
     def optimization_seconds_for_request(self, job_id: str) -> float:
         return 0.0
@@ -1828,3 +1834,126 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
     assert isinstance(retrieval_round, RetrievalOpEntry)
     assert retrieval_round.data_spec.params[0].node is not None
     assert retrieval_round.data_spec.params[0].node.startswith("data_round_1_syms_")
+
+
+@pytest.mark.anyio
+async def test_dynamic_spec_store_flag_reaches_the_job(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """A dynamic spec that asks for the store carries the flag to the job, so
+    its rounds write records, and each template round names the zero-based
+    chain round while its own graph keeps counting from one."""
+    body = _submit_body(
+        _TEMPLATE_DYNAMIC_YAML.replace("type: dynamic", "type: dynamic\nstore: true")
+    )
+    body["data"][0]["inputs"] = _MULTI_SYMBOL_BODY_INPUTS.copy()
+    fake_server = job_routes._fake_runtime_server
+    replies = [[{"case_id": 1}, {"case_id": 2}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    await _run_background(app)
+    assert job_routes.jobs[resp.json()["data"]["job_id"]].store is True
+    assert [config.chain_round for config in fake_server.configs] == [0, 1]
+    assert {
+        meta.public_graph_name
+        for sl in fake_server.workflow_slices_calls
+        for meta in sl.values()
+    } == {"round_1", "round_2"}
+
+
+@pytest.mark.anyio
+async def test_reuse_flag_requires_store_and_reaches_the_job(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """`reuse: true` rides the dynamic spec to the job and its round children;
+    reusing without storing is refused."""
+    headers = {"Authorization": "Bearer token", "Workflow-Format": "yaml"}
+    inputs = _MULTI_SYMBOL_BODY_INPUTS.copy()
+
+    def _body(flags: str) -> dict[str, Any]:
+        body = _submit_body(
+            _TEMPLATE_DYNAMIC_YAML.replace("type: dynamic", f"type: dynamic\n{flags}")
+        )
+        body["data"][0]["inputs"] = inputs
+        return body
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/jobs", json=_body("store: true\nreuse: true"), headers=headers
+        )
+        refused = await client.post("/jobs", json=_body("reuse: true"), headers=headers)
+    assert resp.status_code == 200, resp.text
+    await _run_background(app)
+    record = job_routes.jobs[resp.json()["data"]["job_id"]]
+    assert (record.store, record.reuse) == (True, True)
+    assert all(job_routes.jobs[child].reuse for child in record.child_job_ids)
+    assert refused.status_code == 422 and "reuse" in refused.text
+
+
+@pytest.mark.anyio
+async def test_a_dynamic_submission_refuses_a_named_round(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """A dynamic run names its own rounds, so a submission with ``round`` is refused."""
+    body = _submit_body(_VALID_DYNAMIC_YAML)
+    body["round"] = 2
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 422
+    assert "round" in resp.text
+
+
+_SEEDED_STATIC = """name: keyed
+seed: 7
+inputs: {Symbols: []}
+ops:
+  - {id: Rows, op: DataOp, inputs: [], data: ['{"case_id": "c1"}']}
+  - {id: Answer, op: LLMChatOp, inputs: [Rows], config: {model: m},
+     messages: [{role: user, content: hi}], rowwise_template: "{v}",
+     rowwise_columns: [{label: v, node: Rows}],
+     rowwise_seed: {key: {node: Rows, path: items.output.case_id}}}
+outputs: [{name: out, ref: Answer}]"""
+
+
+@pytest.mark.anyio
+async def test_static_round_reaches_address_and_seed(
+    app: FastAPI, job_routes: Any
+) -> None:
+    """No round stores at 0 and draws none; round r stores and draws at r + 1."""
+    server = job_routes._fake_runtime_server
+    for extra, address, drawn in (({}, 0, None), ({"round": 3}, 4, 4)):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                "/jobs",
+                json={**_submit_body(_SEEDED_STATIC), **extra},
+                headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+            )
+        await _run_background(app)
+        assert resp.status_code == 200
+        ops = next(iter(server.parse_query_calls[-1].values())).ops
+        seed = next(
+            e
+            for e in ops.values()
+            if isinstance(e, LambdaOpEntry) and e.fn_name == keyed_seed.SEED_FN_NAME
+        )
+        assert server.configs[-1].semantic_round == address
+        literal = seed.code.split("_ROUND")[1].split("=")[1].split()[0]
+        assert (None if literal == "None" else int(literal)) == drawn

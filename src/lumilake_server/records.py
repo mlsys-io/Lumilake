@@ -10,6 +10,7 @@ from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import IOLocation
 from lumilake_server.schemas.progress import JobProgress
+from lumilake_server.schemas.record import OpDecision, StoreRefusal
 
 
 class JobStatus(StrEnum):
@@ -104,6 +105,15 @@ class JobRecord(BaseModel):
     parent_job_id: str | None = None
     child_job_ids: list[str] = Field(default_factory=list)
     lumid_job_id: str | None = None
+    store: bool = False
+    reuse: bool = False
+    round: int | None = None
+    """The zero-based round this job names for its records, or ``None``."""
+    reuse_decisions: list[OpDecision] = Field(default_factory=list)
+    """The reuse plan's per-op decisions, empty when the job did not reuse."""
+    store_refusals: list[StoreRefusal] = Field(default_factory=list)
+    """Each record write the job refused, so its results stand and its lineage
+    holds nothing for it."""
 
 
 def record_from_payload(loaded: dict[str, Any]) -> JobRecord:

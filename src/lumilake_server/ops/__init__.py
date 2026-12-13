@@ -49,9 +49,12 @@ from lumilake_server.ops.llm_ops import (
     llm_vision,
 )
 from lumilake_server.ops.ops import (
+    KeyPaths,
     Op,
+    RecordKey,
     RowShape,
     SingleDtype,
+    record_key,
 )
 from lumilake_server.ops.parse_ops import ParseOp, parse_op
 from lumilake_server.ops.util_ops import (
@@ -82,6 +85,7 @@ __all__ = [
     "InputOp",
     "InputSpec",
     "JoinOp",
+    "KeyPaths",
     "LLMChatOp",
     "LLMChatSpec",
     "LLMCompletionOp",
@@ -101,6 +105,7 @@ __all__ = [
     "OutputSpec",
     "ParseOp",
     "PythonMode",
+    "RecordKey",
     "RowShape",
     "RowwiseChatOp",
     "RowwiseMessages",
@@ -119,5 +124,6 @@ __all__ = [
     "llm_vision",
     "message_data",
     "parse_op",
+    "record_key",
     "serialize_fn",
 ]

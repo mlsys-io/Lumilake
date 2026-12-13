@@ -4,10 +4,10 @@ from typing import Any
 from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
-    SEED_ROLE,
     ColumnPlanEntry,
     NodeRead,
     PlanKind,
+    PlanRole,
     PythonData,
 )
 from lumilake_server.ops import (
@@ -144,7 +144,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         for index, entry in enumerate(plan):
             if entry.node != seed_node:
                 continue
-            update: dict[str, Any] = {"role": SEED_ROLE}
+            update: dict[str, Any] = {"role": PlanRole.SEED}
             if relative and paths.DotPath(path) != paths.WHOLE_OUTPUT:
                 update["path"] = relative
             seeded = entry.model_copy(update=update)

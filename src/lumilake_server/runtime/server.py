@@ -75,6 +75,7 @@ from lumilake_server.runtime.request import (
     RequestInfo,
     WorkflowSliceMeta,
 )
+from lumilake_server.runtime.reuse_planner import RecordDecision
 from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
     RuntimeGraphBuilder,
@@ -114,6 +115,7 @@ from lumilake_server.schemas.progress import (
     ProgressStep,
     RuntimeStatus,
 )
+from lumilake_server.schemas.record import DecisionState, OpDecision, StoreRefusal
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.lumid_data_client import data_token_var
 from lumilake_server.utils.utils import (
@@ -180,6 +182,11 @@ class RequestState:
     workflow_lengths: dict[str, int] = field(default_factory=dict)
     error_info: list[dict[str, Any]] | None = None
     task_node_map: dict[str, dict[str, str]] = field(default_factory=dict)
+    reuse_decisions: list[RecordDecision] = field(default_factory=list)
+    """The reuse plan's per-op decisions across the request's batches; empty
+    when no batch was planned from the store."""
+    store_refusals: list[StoreRefusal] = field(default_factory=list)
+    """Each record write the request refused, so the job reports it."""
     plan_cache: dict[str, PlanCacheEntry] = field(default_factory=dict)
     pending_runtime_nodes_raw: int = 0
     processing_runtime_nodes_raw: int = 0
@@ -692,7 +699,8 @@ class LumilakeServer:
         A lumilake request fans out into one or more execution batches —
         each ``execution_request_id`` keys an entry in the runtime manager's
         ``_batch_workflow_id`` map. Resolve through the request → execution
-        index first, then collect the FM workflow ids from each execution.
+        index first, then collect the FM workflow ids from each execution, in
+        the order the batch submitted them.
 
         Called from the FastAPI event loop; ``runtime_manager._batch_workflow_id``
         is mutated on the runtime's ``_AsyncRunner`` thread, so snapshot via
@@ -703,7 +711,12 @@ class LumilakeServer:
         ) | self._request_execution_history_ids.get(request_id, set())
         batch_snapshot = self.runtime_manager._batch_workflow_id.copy()
         return list(
-            {wf for (rid, _), wf in batch_snapshot.items() if rid in execution_ids}
+            dict.fromkeys(
+                wf
+                for (rid, _), workflows in batch_snapshot.items()
+                if rid in execution_ids
+                for wf in workflows
+            )
         )
 
     def task_ids_for_request(self, request_id: str) -> dict[str, list[str]]:
@@ -737,6 +750,39 @@ class LumilakeServer:
         self.runtime_manager.release_request_task_ids(request_id)
         self.runtime_manager.clear_dispatch_token(request_id)
 
+    def reuse_decisions_for_request(self, request_id: str) -> list[OpDecision]:
+        """The reuse plan's per-op decisions for a request, one per op even when
+        its slices ran as separate planned batches: the same decision across
+        slices differs only in the records it covers."""
+        state = self._requests.get(request_id)
+        if state is None:
+            return []
+        merged: dict[str, OpDecision] = {}
+        for decision in state.reuse_decisions:
+            counted = merged.setdefault(
+                decision.op,
+                OpDecision(
+                    op=decision.op,
+                    decision=decision.decision,
+                    reason=decision.reason,
+                    records=0,
+                ),
+            )
+            counted.records += decision.records
+            counted.outcomes.extend(decision.outcomes)
+            if counted.decision is DecisionState.HIT and (
+                decision.decision is DecisionState.MISS
+            ):
+                # One op that missed anywhere reports the miss, with its cause.
+                counted.decision = decision.decision
+                counted.reason = decision.reason
+        return list(merged.values())
+
+    def store_refusals_for_request(self, request_id: str) -> list[StoreRefusal]:
+        """Each record write this request refused, in the order they happened."""
+        state = self._requests.get(request_id)
+        return [] if state is None else list(state.store_refusals)
+
     def optimization_seconds_for_request(self, request_id: str) -> float | None:
         state = self._requests.get(request_id)
         if state is None:
@@ -765,10 +811,16 @@ class LumilakeServer:
         known = self.runtime_manager._batch_workflow_id.copy()
         rows: list[WorkflowDispatch] = []
         for row in state.workflow_dispatches:
-            if row.flowmesh_workflow_id is None:
-                workflow_id = known.get((row.execution_request_id, row.batch_id))
-                if workflow_id is not None:
-                    row = row.model_copy(update={"flowmesh_workflow_id": workflow_id})
+            if not row.flowmesh_workflow_ids:
+                workflow_ids = known.get((row.execution_request_id, row.batch_id))
+                if workflow_ids:
+                    ids = list(workflow_ids)
+                    row = row.model_copy(
+                        update={
+                            "flowmesh_workflow_ids": ids,
+                            "flowmesh_workflow_id": ids[0],
+                        }
+                    )
             rows.append(row)
         return rows
 
@@ -2494,17 +2546,20 @@ class LumilakeServer:
         execution_request_id: str,
         member_request_ids: set[str],
     ) -> None:
-        """Fill ``flowmesh_workflow_id`` on the batch's dispatch rows.
+        """Fill ``flowmesh_workflow_ids`` on the batch's dispatch rows.
 
-        The FlowMesh workflow id is only known after submit, so it is patched
-        onto the existing rows (never a second row). The runtime manager keys
-        its map by ``(execution_request_id, batch_id)``. The map is mutated on
-        the runtime's runner thread, so snapshot via ``.copy()`` before use.
+        The FlowMesh workflow ids are only known after submit, so they are
+        patched onto the existing rows (never a second row). A reusing job's
+        batch submits more than one workflow (its structural phase, each model
+        level it dispatched, then the planned run for what is left), so the row
+        lists them in dispatch order. The runtime manager keys its map by
+        ``(execution_request_id, batch_id)``. The list is mutated on the
+        runtime's runner thread, so snapshot it via ``.copy()``.
         """
-        workflow_id = self.runtime_manager._batch_workflow_id.copy().get(
+        workflow_ids = self.runtime_manager._batch_workflow_id.copy().get(
             (execution_request_id, batch_id)
         )
-        if workflow_id is None:
+        if not workflow_ids:
             return
         for request_id in member_request_ids:
             state = self._requests.get(request_id)
@@ -2515,7 +2570,8 @@ class LumilakeServer:
                     row.execution_request_id == execution_request_id
                     and row.batch_id == batch_id
                 ):
-                    row.flowmesh_workflow_id = workflow_id
+                    row.flowmesh_workflow_ids = workflow_ids.copy()
+                    row.flowmesh_workflow_id = workflow_ids[0]
 
     def _record_optimizer_time(
         self,
@@ -3001,6 +3057,7 @@ class LumilakeServer:
             runtime_graphs_by_name[group_key] = self._runtime_builder.build(
                 merged_compiled,
                 node_prefix=group_key,
+                store_records=any(item.config.store for item in workflows),
             )
             if not envs.LUMILAKE_DISABLE_DATA_PROFILE:
                 data_profile_graphs_by_name[group_key] = self._runtime_builder.build(
@@ -3097,11 +3154,28 @@ class LumilakeServer:
             gpu_worker_ids={
                 worker for worker in selected_workers if worker_profiles[worker].has_gpu
             },
+            store_records=any(item.config.store for item in batch.workflows),
+            member_store={
+                item.request_id: item.config.store for item in batch.workflows
+            },
+            member_rounds={
+                item.request_id: item.config.semantic_round for item in batch.workflows
+            },
+            round_number=batch.config.semantic_round,
+            reuse_records=any(item.config.reuse for item in batch.workflows),
+            member_reuse={
+                item.request_id: item.config.reuse for item in batch.workflows
+            },
         )
         batch_request_info.batch_id = batch_id
         batch_request_info.runtime_graph = merged_graph
         batch_request_info.data_profile_graph = merged_data_profile_graph
         batch_request_info.output_node_map = output_mapping
+        # A reuse plan may drop a whole-list output node, or a node whose own rows
+        # set the run's count, so the demux keeps both sets the merged graph
+        # declares before the plan removes them.
+        planned_list_lambda_nodes = merged_graph.list_lambda_cardinality_nodes()
+        planned_own_row_count_nodes = merged_graph.own_row_count_nodes()
 
         schedule: Schedule | None = None
         cache_key = self._build_plan_cache_key(selected_workers, grouped_workflows)
@@ -3278,6 +3352,9 @@ class LumilakeServer:
             raise
         except Exception as exc:
             raise RuntimeExecutionError(exc) from exc
+        # The reuse plan may replace an output's op with a generated step, so the
+        # demux reads the mapping the runtime settled on rather than the planned one.
+        output_mapping = batch_request_info.output_node_map
         flat_outputs = connector_result["flat_outputs"]
         chat_histories = connector_result["chat_histories"]
         task_node_map = connector_result.get("task_node_map")
@@ -3286,6 +3363,26 @@ class LumilakeServer:
                 state = self._requests.get(request_id)
                 if state is not None:
                     state.task_node_map[batch_id] = dict(task_node_map)
+        store_refusals = connector_result.get("store_refusals") or []
+        if store_refusals:
+            for request_id in member_request_ids:
+                state = self._requests.get(request_id)
+                if state is not None:
+                    for refusal in store_refusals:
+                        if refusal not in state.store_refusals:
+                            state.store_refusals.append(refusal)
+        reuse_decisions = connector_result.get("reuse_decisions") or []
+        if reuse_decisions:
+            owner_members = batch_request_info.task_owner_members
+            for request_id in member_request_ids:
+                state = self._requests.get(request_id)
+                if state is not None:
+                    owned = [
+                        decision
+                        for decision in reuse_decisions
+                        if request_id in owner_members.get(decision.node, ())
+                    ]
+                    state.reuse_decisions.extend(owned)
         self.logger.debug(
             "Batch %s completed: %d outputs (cache_hit=%s)",
             batch_id,
@@ -3316,12 +3413,14 @@ class LumilakeServer:
             return None
 
         runtime_graph = batch_request_info.runtime_graph
-        list_lambda_dependent_nodes = runtime_graph.list_lambda_cardinality_nodes()
-        own_row_count_nodes = runtime_graph.own_row_count_nodes()
+        planned_list_lambda_nodes |= runtime_graph.list_lambda_cardinality_nodes()
+        own_row_count_nodes = planned_own_row_count_nodes | (
+            runtime_graph.own_row_count_nodes()
+        )
         list_lambda_outputs = {
             (group_key, output_name)
             for node_id, (group_key, output_name) in output_mapping.items()
-            if node_id in list_lambda_dependent_nodes
+            if node_id in planned_list_lambda_nodes
         }
         own_row_count_outputs = {
             (group_key, output_name)
@@ -3797,8 +3896,11 @@ class LumilakeServer:
             raise ValueError("No graphs provided for preview")
 
         resolved_request_id = request_id or f"preview-{unique_id()}"
+        stores_records = config is not None and config.store
         runtime_graphs_by_name = {
-            name: self._runtime_builder.build(graph, node_prefix=name)
+            name: self._runtime_builder.build(
+                graph, node_prefix=name, store_records=stores_records
+            )
             for name, graph in graphs.items()
         }
         data_profile_graphs_by_name = (
@@ -3963,6 +4065,7 @@ class LumilakeServer:
     ) -> LumilakeResponse:
         if request_id is None:
             request_id = unique_id()
+        stores_records = config is not None and config.store
         resolved_workflow_slices: dict[str, WorkflowSliceMeta] = {}
         for graph_name, compiled_graph in graphs.items():
             slice_meta = (
@@ -4000,7 +4103,9 @@ class LumilakeServer:
             resolved_workflow_slices[graph_name] = slice_meta
 
         runtime_graphs = {
-            name: self._runtime_builder.build(graph, node_prefix=name)
+            name: self._runtime_builder.build(
+                graph, node_prefix=name, store_records=stores_records
+            )
             for name, graph in graphs.items()
         }
         data_profile_graphs = (

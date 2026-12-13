@@ -6,6 +6,7 @@ from typing import Any
 from .preamble import (
     ExpandOnEmpty,
     _column,
+    _raw_seed,
     _rows,
     carried_marker,
     decode,
@@ -21,6 +22,7 @@ _FN_NAME = "__FN_NAME__"
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
 _SEED_ROLE = "__SEED_ROLE__"
+_SERVED_ROLE = "__SERVED_ROLE__"
 
 _ON_EMPTY = "__ON_EMPTY__"
 
@@ -30,7 +32,9 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         (entry for entry in _PLAN if entry.get("role") == _SEED_ROLE), None
     )
     fn = materialize(_USER_CODE, _FN_NAME, seeded=seed_entry is not None)
-    data = [entry for entry in _PLAN if entry.get("role") != _SEED_ROLE]
+    data = [
+        entry for entry in _PLAN if entry.get("role") not in (_SEED_ROLE, _SERVED_ROLE)
+    ]
     columns = [_column(entry, inputs, decode) for entry in data]
     rows = _rows(columns, data, _NODE)
     seeds = None
@@ -40,7 +44,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         seed_markers = [failure_of(cell) for cell in cells]
         # A marked seed cell marks its row and is never read as a draw.
         seeds = [
-            None if marker is not None else json.loads(cell)
+            None if marker is not None else _raw_seed(cell, _NODE, i)
             for i, (cell, marker) in enumerate(zip(cells, seed_markers))
         ]
         if len(seeds) != len(rows):
@@ -48,8 +52,16 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 f"{_NODE}: seed column has {len(seeds)} rows; expected one per row, so"
                 f" {len(rows)}"
             )
+    parents = _served_parents(inputs)
+    missing = None
+    if parents is not None:
+        missing = {slot["parent"] for slot in parents if slot.get("children") is None}
     items = []
     for index, row in enumerate(rows):
+        if missing is not None and index not in missing:
+            # A parent the store answered re-emits its own children below, under its
+            # live position, so this run neither runs nor loses them.
+            continue
         marked = carried_marker(row)
         if marked is None and seed_markers is not None:
             marked = seed_markers[index]
@@ -76,4 +88,26 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         for child, value in enumerate(values):
             reject_reserved_key(value, _NODE)
             items.append({"output": value, "parent": index, "child": child})
+    if parents is not None:
+        # A served parent's children keep their own order under its live position.
+        for slot in parents:
+            for child, output in enumerate(slot.get("children") or []):
+                items.append(
+                    {
+                        "output": output,
+                        "parent": slot["parent"],
+                        "child": child,
+                        "served": True,
+                    }
+                )
+        items.sort(key=lambda item: item["parent"])
     return {"items": items}
+
+
+def _served_parents(inputs: dict[str, str]) -> list[dict[str, Any]] | None:
+    # A partial run's live parent slots in order: each one's live position and its
+    # stored children in child order, or None for a parent this run re-expands.
+    entry = next((e for e in _PLAN if e.get("role") == _SERVED_ROLE), None)
+    if entry is None:
+        return None
+    return _column(entry, inputs, lambda v: v)

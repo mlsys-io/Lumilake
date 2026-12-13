@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping
 from enum import Enum, StrEnum
-from typing import Annotated, Any, ClassVar, Final, Literal, Self
+from typing import Annotated, Any, ClassVar, Self
 
 from pydantic import (
     BaseModel,
@@ -34,10 +34,6 @@ from lumilake_server.runtime.lambda_task_helpers import (
 from lumilake_server.utils.utils import parse_memory_to_bytes
 
 PARSE_FLAGS = "ism"
-
-SeedRole = Literal["seed"]
-SEED_ROLE: Final[SeedRole] = "seed"
-"""A plan entry's role when a seeded step reads its per-row seed from it."""
 
 _KEY_PART = re.compile(r"^\w+$")
 """One part of a join key: the worker reads each part as a dict field name."""
@@ -73,6 +69,8 @@ class PythonMode(StrEnum):
     REDUCE = "reduce"
     JOIN = "join"
     PARSE = "parse"
+    MERGE = "merge"
+    PASS_THROUGH = "pass_through"
 
 
 class DataType(StrEnum):
@@ -431,17 +429,22 @@ class GraphTemplateData(DataSpecModel):
     image_embedding: NodeRead | None = None
 
 
+class PlanRole(StrEnum):
+    """What one column-plan entry is for: a seed cell, or a value the store served."""
+
+    SEED = "seed"
+    SERVED = "served"
+
+
 class ColumnPlanEntry(DataSpecModel):
     """One python plan entry: an upstream stage read or literal values."""
 
     kind: PlanKind
     node: str | None = None
     path: str | None = None
-    role: SeedRole | None = None
-    """Set only on the entry a seeded step reads its per-row seed from."""
     flatten: bool | None = None
     """Set only when the entry's grouped column is expanded; never ``False``."""
-
+    role: PlanRole | None = None
     values: list[Any] | None = None
     label: str | None = None
     grouped: bool | None = None
@@ -593,7 +596,7 @@ class RetrievalParam(Column):
 
 
 class RetrievalKey(DataSpecModel):
-    """The column whose value is each emitted row's record key."""
+    """A retrieval's declared record key: the column each emitted row is keyed by."""
 
     column: StrictStr
 

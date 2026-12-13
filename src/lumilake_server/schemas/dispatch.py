@@ -37,5 +37,14 @@ class WorkflowDispatch(BaseModel):
     workers: list[str] = Field(description="Worker ids claimed for the batch.")
     flowmesh_workflow_id: str | None = Field(
         default=None,
-        description="FlowMesh workflow id the batch was submitted as, once known.",
+        description="First FlowMesh workflow id the batch was submitted as.",
+    )
+    flowmesh_workflow_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "FlowMesh workflow ids the batch was submitted as, in dispatch order, "
+            "once known. A reusing job's batch submits several: its structural "
+            "phase, each model level it dispatched, then the planned run for what "
+            "is left."
+        ),
     )

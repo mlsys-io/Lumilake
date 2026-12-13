@@ -82,6 +82,7 @@ def parse_workflow(
     graph_name: str,
     idx: int,
     parser_scope: str | None,
+    round_number: int | None = None,
 ) -> dict[str, ParsedGraph]:
     """The graphs one submitted body names, in its declared format."""
     if workflow_format == "n8n":
@@ -106,7 +107,7 @@ def parse_workflow(
         document["name"] = graph_name
         document["inputs"] = batch_inputs
         try:
-            return parse_yaml_payload(document)
+            return parse_yaml_payload(document, round_number=round_number)
         except ValueError as exc:
             raise WorkflowFormatError(str(exc)) from exc
     if not isinstance(workflow_payload, dict):

@@ -5,6 +5,7 @@ from typing import Any
 
 from .preamble import (
     _column,
+    _raw_seed,
     decode,
     failure_of,
     materialize,
@@ -17,6 +18,8 @@ _FN_NAME = "__FN_NAME__"
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
 _SEED_ROLE = "__SEED_ROLE__"
+_SERVED_ROLE = "__SERVED_ROLE__"
+_MISSED = "__MISSED__"
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
@@ -24,7 +27,9 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         (entry for entry in _PLAN if entry.get("role") == _SEED_ROLE), None
     )
     fn = materialize(_USER_CODE, _FN_NAME, seeded=seed_entry is not None)
-    data = [entry for entry in _PLAN if entry.get("role") != _SEED_ROLE]
+    data = [
+        entry for entry in _PLAN if entry.get("role") not in (_SEED_ROLE, _SERVED_ROLE)
+    ]
     columns = [_column(entry, inputs, decode) for entry in data]
     n = max((len(c) for c in columns), default=1)
     for entry, col in zip(data, columns):
@@ -41,7 +46,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         seed_markers = [failure_of(cell) for cell in cells]
         # A marked seed cell marks its row and is never read as a draw.
         seeds = [
-            None if marker is not None else json.loads(cell)
+            None if marker is not None else _raw_seed(cell, _NODE, i)
             for i, (cell, marker) in enumerate(zip(cells, seed_markers))
         ]
         if len(seeds) != n:
@@ -49,18 +54,52 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 f"{_NODE}: seed column has {len(seeds)} rows; expected one per row, so"
                 f" {n}"
             )
-    items = []
+    served = _served_slots(inputs)
+    if served is None:
+        computed = _compute_rows(rows, seed_markers, seeds, fn)
+        return {"items": [{"output": out, "value": val} for out, val in computed]}
+    # A partial run reads its every live row at its own position and computes only the
+    # slots the store did not answer, so each row keeps its own live key.
+    if len(served) != len(rows):
+        raise ValueError(f"{_NODE}: {len(served)} slot(s) for {len(rows)} live row(s)")
+    items: list[dict[str, Any]] = []
+    for (key, slot), row in zip(served, rows):
+        if slot == _MISSED:
+            out, val = _compute_rows([row], seed_markers, seeds, fn, len(items))[0]
+        else:
+            out, val = text(slot), slot
+        items.append({"output": out, "value": val, "key": key})
+    return {"items": items}
+
+
+def _compute_rows(
+    rows: list[Any],
+    seed_markers: list[Any] | None,
+    seeds: list[Any] | None,
+    fn: Any,
+    offset: int = 0,
+) -> list[tuple[Any, Any]]:
+    computed = []
     for i, row in enumerate(rows):
         marked = next(
             (value for value in map(failure_of, row) if value is not None), None
         )
         if marked is None and seed_markers is not None:
-            marked = seed_markers[i]
+            marked = seed_markers[offset + i]
         if marked is not None:
             # A marked row keeps its position and passes the marker on.
-            items.append({"output": marked, "value": marked})
+            computed.append((marked, marked))
             continue
-        value = fn(row) if seeds is None else fn(row, seeds[i])
+        value = fn(row) if seeds is None else fn(row, seeds[offset + i])
         reject_reserved_key(value, _NODE)
-        items.append({"output": text(value), "value": value})
-    return {"items": items}
+        computed.append((text(value), value))
+    return computed
+
+
+def _served_slots(inputs: dict[str, str]) -> list[Any] | None:
+    # A partial reuse run's slot list: a served value per live position, the marker
+    # where this run computes the row, and None for a run that serves no slot.
+    entry = next((e for e in _PLAN if e.get("role") == _SERVED_ROLE), None)
+    if entry is None:
+        return None
+    return _column(entry, inputs, lambda v: v)

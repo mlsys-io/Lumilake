@@ -43,7 +43,9 @@ _NATIVE = ConfigDict(
     validate_by_name=False,
     validate_by_alias=True,
     alias_generator=lambda name: (
-        f"_{name}" if name in {"id", "op", "inputs", "max_iter"} else name
+        f"_{name}"
+        if name in {"id", "op", "inputs", "max_iter", "declared_id"}
+        else name
     ),
 )
 """A native op payload is exactly its serialized keys, underscored."""

@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, Self
+from typing import Any, NoReturn, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
 
@@ -144,6 +144,10 @@ from lumilake_server.runtime.protocol import (
     RequestCancelledError,
 )
 from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
+from lumilake_server.runtime.record_lineage import (
+    JobLineageResponse,
+    build_lineage_payload,
+)
 from lumilake_server.runtime.request import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
@@ -160,6 +164,7 @@ from lumilake_server.schemas.progress import (
     ProgressDetails,
     ProgressStep,
 )
+from lumilake_server.schemas.record import OpDecision, RecordFlags, StoreRefusal
 from lumilake_server.schemas.requires_gpu import JobRequiresGpuPayload
 from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.data_profile_offload import (
@@ -473,6 +478,7 @@ def _dispatch_workflow_to_graph_specs(
     graph_specs: dict[str, ParsedGraph],
     idx: int,
     parser_scope: str | None = None,
+    round_number: int | None = None,
 ) -> None:
     """Parse one workflow slice into ``graph_specs``, refusing a router's marker key."""
     if isinstance(workflow_payload, ParsedGraph) and workflow_format == "native":
@@ -509,6 +515,7 @@ def _dispatch_workflow_to_graph_specs(
             graph_name,
             idx,
             parser_scope,
+            round_number,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -522,6 +529,34 @@ def _dispatch_workflow_to_graph_specs(
             detail=f"duplicate graph names after parsing: {sorted(overlap)}",
         )
     graph_specs.update(parsed_graphs)
+
+
+def _refuse_dynamic_round(name: str | None, idx: int) -> NoReturn:
+    """Refuse ``round`` on a dynamic submission, whose chain round names its records."""
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=(
+            f"dynamic workflow '{name or idx}' sets round; a dynamic"
+            " run names its records by its chain round"
+        ),
+    )
+
+
+def _workflow_flags(workflow_payload: Any, graph_name: str) -> RecordFlags:
+    """The record-store flags a workflow sets at its top level, off unless set.
+
+    The flags sit at the top level of a YAML document or beside ``graph`` in a
+    native payload. Only a mapping carries flags; the parser reports any other
+    payload."""
+    if not isinstance(workflow_payload, dict):
+        return RecordFlags()
+    try:
+        return RecordFlags.model_validate(workflow_payload)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"workflow '{graph_name}': {_format_validation_errors(exc)}",
+        ) from exc
 
 
 def _native_payload_ops(
@@ -553,6 +588,21 @@ class JobStatusPayload(JobListItem):
         default_factory=list,
         description=(
             "Raw per-workflow scheduler dispatch rows, one per actual dispatch."
+        ),
+    )
+    reuse_decisions: list[OpDecision] = Field(
+        default_factory=list,
+        description=(
+            "One hit-or-miss decision per op when the job asked to reuse the record"
+            " store, each with the first reason a miss ran and one row per record"
+            " naming that record's own decision; empty otherwise."
+        ),
+    )
+    store_refusals: list[StoreRefusal] = Field(
+        default_factory=list,
+        description=(
+            "Each record write the job refused, naming the op, key and round: the"
+            " job's results stand, and its records and lineage hold nothing for it."
         ),
     )
 
@@ -596,7 +646,7 @@ def _format_validation_errors(exc: ValidationError) -> str:
     parts: list[str] = []
     for err in exc.errors():
         loc = ".".join(str(part) for part in err["loc"])
-        parts.append(f"{loc}: {err['msg']}")
+        parts.append(f"{loc}: {err['msg']}" if loc else err["msg"])
     return "; ".join(parts)
 
 
@@ -810,6 +860,21 @@ class JobWorkflowRequest[ItemT](BaseModel):
     lumid_job: LumidJobBinding | None = Field(
         default=None,
         description="Run this submission as a lum.id/data job (see LumidJobBinding).",
+    )
+    round: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Zero-based round this job names for its stored records. Omitted,"
+            " the job stores at round 0 and a keyed row draws with no round. Set,"
+            " the records are stored at `round + 1` and, for a YAML workflow, a"
+            " keyed row draws at `round + 1`, which is where a template-driven"
+            " dynamic round of that index stores and seeds; an API- or"
+            " proposer-driven dynamic round stores one round above its seed, so"
+            " `round` matches such a round's seed or its address, not both. A"
+            " native or n8n payload moves its records but not its seeds. A"
+            " dynamic workflow refuses it."
+        ),
     )
 
 
@@ -1680,14 +1745,20 @@ async def _submit_dynamic_child(
     job_timeout: float = 600.0,
     one_slice: bool = False,
     job_seed: int = 0,
+    store_records: bool = False,
+    reuse_records: bool = False,
+    semantic_round: int | None = None,
 ) -> str | None:
     """Create and dispatch one dynamic round as a child job, returning its id.
 
-    The caller must check the child record's status after this returns,
-    because ``_run_job`` swallows failures.
+    The caller must check the child record's status after this returns, because
+    ``_run_job`` swallows failures. ``semantic_round`` is the chain round a stored
+    record's round comes from, defaulting to ``round_index``.
     """
     child_job_id = f"req-{unique_id()}"
     graph_name = f"round_{round_index}"
+    if semantic_round is None:
+        semantic_round = round_index
     inputs = {INPUT_NODE_ID: list(symbols)}
     inputs.update(forwarded_inputs)
     # Slice the round exactly as a static submission with ``input_batch_size:
@@ -1761,6 +1832,8 @@ async def _submit_dynamic_child(
         user_id=principal.external_id,
         progress=JobProgress(),
         parent_job_id=parent_job_id,
+        store=store_records,
+        reuse=reuse_records,
     )
     async with jobs_lock:
         parent_record = jobs.get(parent_job_id)
@@ -1800,7 +1873,9 @@ async def _submit_dynamic_child(
             parsed_graphs=child_graphs,
             suppress_hooks=True,
             chain_id=parent_job_id,
-            chain_round=round_index,
+            chain_round=semantic_round,
+            store=store_records,
+            reuse=reuse_records,
         )
     )
     try:
@@ -2147,6 +2222,8 @@ async def _run_dynamic_job(
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
                     job_seed=spec.seed,
+                    store_records=record.store,
+                    reuse_records=record.reuse,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2465,11 +2542,14 @@ async def _run_template_job(
                     runtime_token=runtime_token,
                     trace_id=trace_id,
                     round_index=round_index,
+                    semantic_round=round_index - 1,
                     optimizer_type=optimizer_type,
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
                     one_slice=True,
                     job_seed=spec.seed,
+                    store_records=record.store,
+                    reuse_records=record.reuse,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2676,6 +2756,9 @@ async def _run_job(
     suppress_hooks: bool = False,
     chain_id: str | None = None,
     chain_round: int = 0,
+    record_round: int | None = None,
+    store: bool = False,
+    reuse: bool = False,
 ) -> None:
     set_trace_id(trace_id)
     server = LumilakeServer.get_started_instance()
@@ -2739,6 +2822,9 @@ async def _run_job(
                 hardware_requirements=hardware_requirements,
                 chain_id=chain_id,
                 chain_round=chain_round,
+                record_round=record_round,
+                store=store,
+                reuse=reuse,
             ),
             workflow_slices=workflow_slices,
         )
@@ -2754,6 +2840,7 @@ async def _run_job(
         )
         artifact_uris = _collect_artifact_uris(stored_payload)
         validated_result = LumilakeResponse.model_validate(stored_payload)
+        reuse_decisions = server.reuse_decisions_for_request(job_id)
         try:
             optimization_seconds = server.optimization_seconds_for_request(job_id)
         except Exception:
@@ -2779,6 +2866,8 @@ async def _run_job(
             else:
                 record.result = validated_result
                 record.trace_ids = list(trace_ids)
+                record.reuse_decisions = reuse_decisions
+                record.store_refusals = server.store_refusals_for_request(job_id)
                 if optimization_seconds is not None:
                     record.optimization_seconds = optimization_seconds
                 if selection_seconds is not None:
@@ -3087,6 +3176,8 @@ async def preview_job(
                 detail="dynamic workflow requires exactly one entry per submission",
             )
         if is_dynamic:
+            if preview_request.round is not None:
+                _refuse_dynamic_round(entry.name, idx)
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
             if dynamic_spec.driver.api is not None:
                 raise HTTPException(
@@ -3166,6 +3257,9 @@ async def preview_job(
             graph_name=graph_name,
             graph_specs=graph_specs,
             idx=idx,
+            round_number=(
+                None if preview_request.round is None else preview_request.round + 1
+            ),
         )
         slice_length, _ = _input_shape(first_batch)
         workflow_slices[graph_name] = WorkflowSliceMeta(
@@ -3569,6 +3663,9 @@ async def submit_job(
     output_locations: dict[str, IOLocation] = {}
     seen_public_names: set[str] = set()
     dynamic_spec: DynamicSpec | None = None
+    store_records = False
+    reuse_records = False
+    seed_round = None if submit_request.round is None else submit_request.round + 1
     for idx, entry in enumerate(entries):
         dynamic_output_location: dict[str, Any] | None = None
         try:
@@ -3586,7 +3683,11 @@ async def submit_job(
                 detail="dynamic workflow requires exactly one entry per submission",
             )
         if is_dynamic:
+            if submit_request.round is not None:
+                _refuse_dynamic_round(entry.name, idx)
             dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
+            store_records = store_records or dynamic_spec.store
+            reuse_records = reuse_records or dynamic_spec.reuse
             workflow_payload, dynamic_output_location = _render_dynamic_round0(
                 dynamic_spec
             )
@@ -3598,6 +3699,9 @@ async def submit_job(
                 detail=f"duplicate workflow name: {name}",
             )
         seen_public_names.add(name)
+        flags = _workflow_flags(workflow_payload, name)
+        store_records = store_records or flags.store
+        reuse_records = reuse_records or flags.reuse
         inputs: dict[str, list[str]] = {}
         output_location = _effective_dynamic_output_location(
             dynamic_output_location, entry.output_location
@@ -3681,6 +3785,7 @@ async def submit_job(
                     graph_specs=graph_specs,
                     idx=idx,
                     parser_scope=name,
+                    round_number=seed_round,
                 )
                 slice_start += slice_length
 
@@ -3741,6 +3846,9 @@ async def submit_job(
             if submit_request.lumid_job is not None
             else None
         ),
+        store=store_records,
+        reuse=reuse_records,
+        round=submit_request.round,
     )
 
     async with jobs_lock:
@@ -3790,6 +3898,9 @@ async def submit_job(
                 optimizer,
                 hardware,
                 graphs,
+                store=record.store,
+                reuse=record.reuse,
+                record_round=record.round,
             )
         )
     request.app.state.background_tasks.add(task)
@@ -4144,6 +4255,59 @@ async def get_job_result(
             "result": result_model,
         },
     }
+
+
+@router.get(
+    "/jobs/{job_id}/lineage",
+    summary="Get a record's lineage",
+    description=(
+        "Walk the stored records at the requested op and round back through the"
+        " records they were computed from. A record is followed by the records it"
+        " read, and a record several of them read is listed once. Each entry names"
+        " the job, round, task and worker that produced it."
+    ),
+    response_description="Record lineage payload.",
+    status_code=status.HTTP_200_OK,
+    response_model=JobLineageResponse,
+    openapi_extra={
+        "responses": {
+            "404": {"description": "Job not found, or the record was not stored."},
+        },
+    },
+)
+async def get_job_lineage(
+    job_id: str,
+    request: Request,
+    op: str = Query(description="Logical op id the record belongs to."),
+    record: str | None = Query(
+        default=None, description="Record key; omit for an op stored whole."
+    ),
+    round_number: int | None = Query(
+        default=None,
+        alias="round",
+        description="Semantic round; defaults to the newest round stored.",
+    ),
+    principal: PrincipalContext = Depends(authenticate_request),
+) -> dict[str, Any]:
+    await _load_authorized_job_record(
+        job_id,
+        principal,
+        ResourceAction.READ,
+        request.app.state.logger,
+    )
+    payload = build_lineage_payload(
+        _job_storage,
+        job_id=job_id,
+        op=op,
+        record=record,
+        round_number=round_number,
+    )
+    if payload is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="record not found in the store; submit the job with 'store: true'",
+        )
+    return {"ok": True, "data": payload}
 
 
 @router.get(

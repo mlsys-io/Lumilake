@@ -60,6 +60,9 @@ def _build_job(
     hardware_requirements: HardwareRequirements | None = None,
     requires_gpu: dict[str, bool] | None = None,
     data_credential_digest: str | None = None,
+    store: bool = False,
+    reuse: bool = False,
+    record_round: int | None = None,
 ) -> Job:
     runtime_graph = build_dummy_runtime_graph(graph_name)
     owner = request_id if user_id is None else user_id
@@ -76,6 +79,9 @@ def _build_job(
             principal_id=principal_id,
             optimizer_type=optimizer_type,
             hardware_requirements=hardware_requirements,
+            store=store,
+            reuse=reuse,
+            record_round=record_round,
         ),
         dispatch_token=dispatch_token,
         api_credential_digest=api_credential_digest,
@@ -187,6 +193,52 @@ async def test_select_batch_partitions_by_principal_id() -> None:
         first.workflows[0].config.principal_id
         != second.workflows[0].config.principal_id
     )
+
+
+@pytest.mark.asyncio
+async def test_reuse_jobs_at_different_rounds_take_different_batches() -> None:
+    """Two reusing jobs at different rounds land in separate batches."""
+    manager = PriorityJobManager(
+        optimizer=MagicMock(spec=BaseOptimizer),
+        quantums=_priority_quantums(8),
+    )
+
+    await manager.enqueue(
+        _build_job("req-a", "graph-a", store=True, reuse=True, record_round=0)
+    )
+    await manager.enqueue(
+        _build_job("req-b", "graph-b", store=True, reuse=True, record_round=1)
+    )
+
+    first = await manager.select_batch(2)
+    second = await manager.select_batch(2)
+    assert first is not None and second is not None
+    assert {item.workflow_id for item in first.workflows}.isdisjoint(
+        {item.workflow_id for item in second.workflows}
+    )
+    assert len(first.workflows) == 1 and len(second.workflows) == 1
+
+
+@pytest.mark.asyncio
+async def test_reseed_orders_partitions_that_differ_only_in_hardware() -> None:
+    """The round-robin reseed sorts present partitions; a partition that sets
+    hardware must sort beside one that sets none, not raise on ``None``."""
+    manager = PriorityJobManager(
+        optimizer=MagicMock(spec=BaseOptimizer),
+        quantums=_priority_quantums(8),
+    )
+    await manager.enqueue(
+        _build_job(
+            "req-a", "graph-a", hardware_requirements=HardwareRequirements(cpu=4)
+        )
+    )
+    await manager.enqueue(_build_job("req-b", "graph-b"))
+    # Empty the deque so the next pick misses and the reseed sorts the two.
+    manager._rr_partition_order.clear()
+    manager._rr_partition_members.clear()
+
+    batch = await manager.select_batch(2)
+    assert batch is not None
 
 
 @pytest.mark.asyncio
@@ -1470,10 +1522,8 @@ async def test_capacity_aware_off_restores_shared_partition() -> None:
 
 
 @pytest.mark.asyncio
-async def test_capacity_aware_lever_changes_partition_key_shape() -> None:
-    """The partition key shape itself differs between the two modes: with the
-    lever on it carries ``requires_gpu`` as a sixth element, with it off the key
-    has five elements."""
+async def test_capacity_aware_lever_sets_requires_gpu() -> None:
+    """With the lever on the key carries the GPU class; with it off it is None."""
     on_manager = PriorityJobManager(
         optimizer=MagicMock(spec=BaseOptimizer),
         quantums=_priority_quantums(8),
@@ -1503,12 +1553,9 @@ async def test_capacity_aware_lever_changes_partition_key_shape() -> None:
     on_key = on_manager._partition_of(on_item)
     off_key = off_manager._partition_of(off_item)
 
-    # The on-mode key carries requires_gpu (7 elements); the off-mode key does not (6
-    # elements), so the two keys differ in shape.
-    assert len(on_key) == 7
-    assert len(off_key) == 6
-    assert on_key[:6] == off_key[:6]
-    assert on_key != off_key
+    assert on_key.requires_gpu is not None
+    assert off_key.requires_gpu is None
+    assert on_key._replace(requires_gpu=None) == off_key
 
 
 # Fixed scenario: one partition, six candidates across three users with

@@ -16,6 +16,8 @@ from lumilake_server.ops.ops import Op
 
 MAX_RETRIES = 10
 MAX_CONCURRENCY = 8
+FETCH_MODEL = "http-fetch"
+"""The model an ``HttpFetchOp`` lowers to, so its URL read stays unversioned."""
 
 
 class HttpFetchConfig(BaseModel):
