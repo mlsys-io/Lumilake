@@ -3179,7 +3179,8 @@ class LumilakeServer:
                     cancellation_callback=_is_data_profile_cancelled,
                     logger=self.logger,
                 )
-            profile_uri = self._save_runtime_artifact(
+            profile_uri = await asyncio.to_thread(
+                self._save_runtime_artifact,
                 batch_request_info,
                 "flowmesh_data_profile_result.yaml",
                 yaml.dump(
@@ -3504,25 +3505,42 @@ class LumilakeServer:
         workflow_request_map = {
             workflow.workflow_id: workflow.request_id for workflow in batch.workflows
         }
-        artifact_cache: dict[tuple[str, str], str] = {}
-        for workflow_id, output_payload in list(remapped_outputs.items()):
-            request_id = workflow_request_map[workflow_id]
-            remapped_outputs[workflow_id] = self._relocate_artifacts_for_request(
-                output_payload,
-                source_request_id=execution_request_id,
-                target_request_id=request_id,
-                cache=artifact_cache,
-            )
-        for workflow_id, history_payload in list(remapped_histories.items()):
-            request_id = workflow_request_map[workflow_id]
-            remapped_histories[workflow_id] = self._relocate_artifacts_for_request(
-                history_payload,
-                source_request_id=execution_request_id,
-                target_request_id=request_id,
-                cache=artifact_cache,
-            )
+        # The archive reads and writes behind relocation are blob calls, which
+        # wait out an unavailability of several minutes, so they run off the
+        # event loop rather than stalling every other request.
+        remapped_outputs = await asyncio.to_thread(
+            self._relocate_artifacts_by_workflow,
+            remapped_outputs,
+            workflow_request_map=workflow_request_map,
+            source_request_id=execution_request_id,
+        )
+        remapped_histories = await asyncio.to_thread(
+            self._relocate_artifacts_by_workflow,
+            remapped_histories,
+            workflow_request_map=workflow_request_map,
+            source_request_id=execution_request_id,
+        )
 
         return remapped_outputs, remapped_histories
+
+    def _relocate_artifacts_by_workflow(
+        self,
+        payloads: dict[str, Any],
+        *,
+        workflow_request_map: dict[str, str],
+        source_request_id: str,
+    ) -> dict[str, Any]:
+        """Relocate each workflow's payload to that workflow's request id."""
+        cache: dict[tuple[str, str], str] = {}
+        relocated: dict[str, Any] = {}
+        for workflow_id, payload in payloads.items():
+            relocated[workflow_id] = self._relocate_artifacts_for_request(
+                payload,
+                source_request_id=source_request_id,
+                target_request_id=workflow_request_map[workflow_id],
+                cache=cache,
+            )
+        return relocated
 
     @staticmethod
     def _optimizer_progress_interval_s() -> float:

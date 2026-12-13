@@ -1,6 +1,9 @@
+import asyncio
 import dataclasses
 import json
 import queue
+import threading
+import time
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any, cast
@@ -559,7 +562,21 @@ async def test_process_batch_uses_parent_workflow_grouping_and_relocates_artifac
         server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
     )
 
+    # Relocation reads and writes archive blobs, which can wait minutes out
+    # on a 503, so it must not run on the event loop.
+    relocate_threads: list[threading.Thread] = []
+    real_relocate = server._relocate_artifacts_for_request
+
+    def _recording_relocate(*args: Any, **kwargs: Any) -> Any:
+        relocate_threads.append(threading.current_thread())
+        return real_relocate(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_relocate_artifacts_for_request", _recording_relocate)
+
     await server._run_batch(["worker-1"], batch)
+
+    assert relocate_threads
+    assert all(thread is not threading.main_thread() for thread in relocate_threads)
 
     assert any(prefix.startswith("request::req-a::shared::") for prefix in prefixes)
     assert any(prefix.startswith("request::req-b::shared::") for prefix in prefixes)
@@ -677,7 +694,35 @@ async def test_process_batch_uses_server_data_profile_collection(
         _fake_collect_data_profile,
     )
 
+    # A blocking blob save must not run on the event loop: a 503 retried for
+    # minutes there would stall every other request. Capture the thread and
+    # prove the loop keeps turning during the save.
+    save_threads: list[threading.Thread] = []
+    real_save = server._save_runtime_artifact
+
+    def _recording_save(*args: Any, **kwargs: Any) -> str:
+        save_threads.append(threading.current_thread())
+        time.sleep(0.2)
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_save_runtime_artifact", _recording_save)
+
+    ticks = 0
+
+    async def _tick_while_saving() -> None:
+        nonlocal ticks
+        while not save_threads:
+            await asyncio.sleep(0.01)
+        for _ in range(5):
+            await asyncio.sleep(0.02)
+            ticks += 1
+
+    ticker = asyncio.create_task(_tick_while_saving())
     await server._run_batch(["worker-1"], batch)
+    await ticker
+
+    assert save_threads and save_threads[0] is not threading.main_thread()
+    assert ticks == 5
 
     assert observed_optimizer_profile == expected_profile
     assert len(observed_sources) == 1

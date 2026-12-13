@@ -1340,8 +1340,12 @@ class FlowmeshRuntimeManager:
                     content_type = (
                         mimetypes.guess_type(filename)[0] or "application/octet-stream"
                     )
-                    uri_by_path[path] = job_storage.save_artifact(
-                        request_id, filename, data, content_type
+                    uri_by_path[path] = await asyncio.to_thread(
+                        job_storage.save_artifact,
+                        request_id,
+                        filename,
+                        data,
+                        content_type,
                     )
                 except Exception as e:
                     sanitized = (
