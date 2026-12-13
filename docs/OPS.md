@@ -81,6 +81,7 @@ A `sql` retrieval can name the column that identifies each of its rows with `key
     template: SELECT case_id, text FROM cases ORDER BY case_id
     key: {column: case_id}
 ```
+A retrieval with a parameter bound to an upstream node renders its template once per upstream row. When every such parameter reads no rows, FlowMesh skips the retrieval and the step emits no records, under `rows: table` too. A retrieval whose parameters are literal values or workflow inputs always runs.
 
 ### FormatOp
 
