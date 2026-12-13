@@ -13,12 +13,7 @@ from typing import Any
 
 import pytest
 import yaml
-from flowmesh.models.result import (
-    APIResult,
-    DataRetrievalResult,
-    InferenceResult,
-    PythonResult,
-)
+from flowmesh.models.result import APIResult, InferenceResult, PythonResult
 from flowmesh.models.tasks import TaskStatusPage
 
 from lumilake import envs
@@ -26,11 +21,9 @@ from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.base import Schedule
-from lumilake_server.runtime.record_store import RecordEntry
 from lumilake_server.runtime.record_writer import (
     RecordWriter,
     lineage,
-    read_entry,
     read_index,
 )
 from lumilake_server.runtime.request import RequestInfo
@@ -140,12 +133,6 @@ async def w_write(
     return storage, sum(len(entries) for entries in written.values())
 
 
-def w_entries(storage: InMemoryJobStorage, job_id: str = "req-1") -> list[RecordEntry]:
-    index = read_index(storage, job_id)
-    assert index is not None
-    return [e for e in (read_entry(storage, i.digest) for i in index.entries) if e]
-
-
 def w_declared_name(graph: Any, name: str) -> str:
     return graph.op_names[w_node_id(graph, name)]
 
@@ -222,10 +209,6 @@ c_AFTER = {
 
 c_ROWS = [{"id": "a", "t": "x"}, {"id": "b", "t": "y"}]
 
-c_RETRIEVED = [
-    {"table": {"df": json.dumps({n: {"0": v} for n, v in r.items()})}} for r in c_ROWS
-]
-
 c_AMENDED = [c_ROWS[0], {"id": "b", "t": "z"}]
 
 
@@ -240,11 +223,9 @@ class c_Worker:
         self.responses: dict[str, Any] = {}
         self.typed: dict[str, Any] = {}
         self.specs: list[dict[str, Any]] = []
-        self.fail_first = False
         self.fail_after: int | None = None
         """Fail the first task of the sub-run whose index reaches this count."""
         self.submissions_failed = False
-        self.retrieved: list[Any] = c_RETRIEVED
         self.cancelled: list[str] = []
         self.manager: Any = None
         """The manager the last run used, so a test reads its per-request maps."""
@@ -264,9 +245,7 @@ class c_Worker:
         done: dict[str, list[Any]] = {}
         for node in nodes:
             op = graph.nodes[node]
-            if op.task_type == "data_retrieval":
-                response = {"items": self.retrieved}
-            elif op.task_type == "python":
+            if op.task_type == "python":
                 response = c_step(op, done)
             else:
                 response = c_answer(op, done)
@@ -284,6 +263,7 @@ def c_python_result(response: dict[str, Any]) -> PythonResult:
 def c_api_result(response: dict[str, Any]) -> APIResult:
     """A hosted chat's typed result: one group item whose ``rows`` carry the same
     per-row texts the task wrote, each in its own ``json`` choice."""
+    rows = [row for item in response["items"] for row in item["rows"]]
     return APIResult.model_validate(
         {
             "executor": "api",
@@ -292,20 +272,19 @@ def c_api_result(response: dict[str, Any]) -> APIResult:
             "status_code": 200,
             "items": [
                 {
-                    "index": item.get("index", at),
+                    "index": 0,
                     "rows": [
                         {
-                            "index": row_at,
+                            "index": at,
                             "url": "http://model",
                             "status_code": 200,
                             "json": {
                                 "choices": [{"message": {"content": row["text"]}}]
                             },
                         }
-                        for row_at, row in enumerate(item.get("rows", []))
+                        for at, row in enumerate(rows)
                     ],
                 }
-                for at, item in enumerate(response["items"])
             ],
         }
     )
@@ -330,8 +309,6 @@ def c_as_result(op: Any, response: dict[str, Any]) -> Any:
         return c_python_result(response)
     if op.task_type == "api":
         return c_api_result(response)
-    if op.task_type == "data_retrieval":
-        return DataRetrievalResult.model_validate(response)
     return c_inference_result("m", response["items"])
 
 
@@ -406,7 +383,7 @@ def c_run(
 
     async def _done(_self: Any, status: dict[str, str], _id: str) -> bool:
         status.update(dict.fromkeys(status, "DONE"))
-        if c_worker.fail_first or c_worker.submissions_failed:
+        if c_worker.submissions_failed:
             status[next(iter(status))] = "FAILED"
         return True
 

@@ -20,6 +20,19 @@ from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.records import JobRecord, JobStatus, record_from_payload
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
+from lumilake_server.runtime.record_store import (
+    EffectVersions,
+    RecordAddress,
+    RecordEntry,
+    RecordIndex,
+    RecordIndexEntry,
+    RecordRealization,
+    RecordSource,
+    digest_of,
+    entry_digest,
+    entry_object_name,
+    index_object_name,
+)
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.schemas.progress import ProgressStep, RuntimeStatus
@@ -372,6 +385,82 @@ async def test_get_job_returns_workflow_dispatches(
     assert row["flowmesh_workflow_ids"] == ["fm-1"]
     assert row["enqueued_at"] == 100.0
     assert row["dispatched_at"] == 101.0
+
+
+@pytest.mark.anyio
+async def test_lineage_reads_a_stored_chain(app: FastAPI, job_routes: Any) -> None:
+    """A record's chain comes back level by level from the archive alone, each entry
+    naming the job, task and round that produced it; an unknown record is 404."""
+    job_id = "job-lineage"
+    _seed_job(job_routes, job_id, [])
+    storage = job_routes._job_storage
+
+    def entry(op: str, *, task_id: str, round_number: int, producer: Any) -> Any:
+        address = RecordAddress(op=op, record="a", round=round_number)
+        inputs = [] if producer is None else [producer.digest]
+        values = [] if producer is None else [producer.value_digest or ""]
+        value = {"id": "a", "text": "ONE"} if producer is None else {}
+        return RecordEntry(
+            digest=entry_digest(
+                spec_digest=digest_of({"op": op}),
+                address=address,
+                input_digests=inputs,
+                input_values=values,
+                realization=RecordRealization(),
+                versions=EffectVersions(),
+            ),
+            address=address,
+            spec_digest=digest_of({"op": op}),
+            value=value,
+            value_digest=digest_of(value),
+            input_digests=inputs,
+            input_values=values,
+            source=RecordSource(
+                job=job_id, round=round_number, task_id=task_id, member_jobs=[job_id]
+            ),
+            written_at=0.0,
+        )
+
+    upstream = entry("Mark", task_id="task-mark", round_number=0, producer=None)
+    consumer = entry("Join", task_id="task-join", round_number=2, producer=upstream)
+    for item in (upstream, consumer):
+        storage.save_blob(
+            entry_object_name(item.digest), item.body(), "application/json"
+        )
+    storage.save_blob(
+        index_object_name(job_id),
+        RecordIndex(
+            job=job_id,
+            entries=[
+                RecordIndexEntry(
+                    op=item.address.op,
+                    record=item.address.record,
+                    round=item.address.round,
+                    digest=item.digest,
+                )
+                for item in (upstream, consumer)
+            ],
+        ).body(),
+        "application/json",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer token"},
+    ) as client:
+        found = await client.get(
+            f"/jobs/{job_id}/lineage", params={"op": "Join", "record": "a"}
+        )
+        missing = await client.get(
+            f"/jobs/{job_id}/lineage", params={"op": "Join", "record": "zzz"}
+        )
+    entries = found.json()["data"]["entries"]
+    assert [(item["op"], item["round"]) for item in entries] == [
+        ("Join", 2),
+        ("Mark", 0),
+    ]
+    assert entries[0]["task_id"] == "task-join"
+    assert missing.status_code == 404
 
 
 @pytest.mark.anyio
