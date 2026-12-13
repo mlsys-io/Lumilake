@@ -60,6 +60,9 @@ class _FakeRuntimeServer:
     def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
         return []
 
+    def store_refusals_for_request(self, request_id: str) -> list[Any]:
+        return []
+
     def optimization_seconds_for_request(self, job_id: str) -> float:
         return 0.0
 

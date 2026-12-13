@@ -85,6 +85,9 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
         def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
             return []
 
+        def store_refusals_for_request(self, *_a: Any) -> list[Any]:
+            return []
+
         def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
             return []
 
@@ -202,6 +205,9 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
         def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
             return []
 
+        def store_refusals_for_request(self, *_a: Any) -> list[Any]:
+            return []
+
         def optimization_seconds_for_request(self, *_a: Any) -> float:
             return 0.0
 
@@ -309,6 +315,9 @@ async def test_run_job_keeps_workflow_dispatches(
             return []
 
         def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
+            return []
+
+        def store_refusals_for_request(self, *_a: Any) -> list[Any]:
             return []
 
         def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
