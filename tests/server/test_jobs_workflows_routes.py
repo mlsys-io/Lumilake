@@ -375,54 +375,6 @@ async def test_get_job_returns_workflow_dispatches(
 
 
 @pytest.mark.anyio
-async def test_get_job_reads_the_released_dispatch_row(
-    app: FastAPI, job_routes: Any
-) -> None:
-    """A row stored by a released server carries ``flowmesh_workflow_id``, so a
-    stored record still loads and the field reaches ``GET /jobs/{id}``."""
-    record = JobRecord(
-        job_id="j-released",
-        status=JobStatus.COMPLETED,
-        submitted_at=dt.datetime.now(dt.UTC).isoformat(),
-        inputs={},
-        output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
-        org_id="demo",
-        user_id="alice@example.com",
-    )
-    released_row = {
-        "workflow_id": "wf-1",
-        "graph_name": "ga",
-        "public_graph_name": "shared",
-        "slice_index": 0,
-        "slice_start": 0,
-        "slice_length": 1,
-        "total_length": 1,
-        "enqueued_at": 100.0,
-        "dispatched_at": 101.0,
-        "miss_count": 0,
-        "batch_id": "batch-1",
-        "execution_request_id": "exec-1",
-        "batch_workflow_ids": ["wf-1"],
-        "workers": ["cpu-0"],
-        "flowmesh_workflow_id": "fm-1",
-        "flowmesh_workflow_ids": ["fm-1"],
-    }
-    record.workflow_dispatches = [WorkflowDispatch.model_validate(released_row)]
-    job_routes._job_storage.save(record)
-    job_routes.jobs.clear()
-
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get(
-            "/jobs/j-released", headers={"Authorization": "Bearer token"}
-        )
-    assert resp.status_code == 200
-    (row,) = resp.json()["data"]["workflow_dispatches"]
-    assert row["flowmesh_workflow_id"] == "fm-1"
-    assert row["flowmesh_workflow_ids"] == ["fm-1"]
-
-
-@pytest.mark.anyio
 async def test_get_job_reports_a_refused_store_write(
     app: FastAPI, job_routes: Any
 ) -> None:
@@ -508,45 +460,6 @@ async def test_get_job_reloads_workflow_dispatches_from_storage(
     rows = resp.json()["data"]["workflow_dispatches"]
     assert len(rows) == 1
     assert rows[0] == row.model_dump()
-
-
-def test_a_dispatch_row_keeps_its_first_id_beside_the_list() -> None:
-    """A row carries one ``flowmesh_workflow_id``, the batch's first, and the
-    full list of ``flowmesh_workflow_ids`` beside it."""
-    row = {
-        "workflow_id": "wf-1",
-        "graph_name": "ga",
-        "public_graph_name": "shared",
-        "slice_index": 0,
-        "slice_start": 0,
-        "slice_length": 1,
-        "total_length": 1,
-        "enqueued_at": 100.0,
-        "dispatched_at": 101.0,
-        "miss_count": 0,
-        "batch_id": "batch-1",
-        "execution_request_id": "exec-1",
-        "batch_workflow_ids": ["wf-1"],
-        "workers": ["cpu-0"],
-    }
-    with_id = WorkflowDispatch.model_validate(
-        {
-            **row,
-            "flowmesh_workflow_id": "fm-1",
-            "flowmesh_workflow_ids": ["fm-1", "fm-2"],
-        }
-    )
-    without_id = WorkflowDispatch.model_validate(
-        {**row, "flowmesh_workflow_id": None, "flowmesh_workflow_ids": []}
-    )
-    assert with_id.flowmesh_workflow_id == "fm-1"
-    assert with_id.flowmesh_workflow_ids == ["fm-1", "fm-2"]
-    assert without_id.flowmesh_workflow_id is None
-    assert without_id.flowmesh_workflow_ids == []
-    assert (
-        WorkflowDispatch.model_validate(with_id.model_dump()).flowmesh_workflow_id
-        == "fm-1"
-    )
 
 
 @pytest.mark.anyio

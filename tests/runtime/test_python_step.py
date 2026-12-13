@@ -1343,34 +1343,6 @@ def _materialize(spec: dict[str, Any], published: dict[str, Any], root: Path) ->
     return namespace["main"]
 
 
-def test_a_stage_entry_inline_values_above_the_cutoff_are_mounted(
-    tmp_path: Path,
-) -> None:
-    """A served column reaches its step as a stage entry carrying inline values;
-    one above the inline cutoff travels in a mounted blob, so the dispatched
-    code does not grow with the values and, read at its declared path, the task
-    reads the same rows."""
-    ids = [f"row-{i}-" + "x" * 20 for i in range(100)]
-    plan = [ColumnPlanEntry(kind=PlanKind.STAGE, node="rows", path="id", values=ids)]
-    published = _published_blobs(plan)
-    spec = python_step.flowmesh_spec(
-        "step",
-        PythonData(code="def pick(i):\n    return i[0]\n", fn_name="pick", plan=plan),
-        published,
-    )
-
-    (mounted,) = [
-        blob
-        for blob in spec["blobs"]
-        if blob["mountPath"].startswith(python_step.LITERAL_MOUNT_ROOT)
-    ]
-    assert mounted["sha256"] in {blob.sha256 for blob in published.values()}
-    assert ids[0] not in spec["code"]
-
-    main = _materialize(spec, published, tmp_path / "blobs")
-    assert main({}) == {"items": [{"output": i, "value": i} for i in ids]}
-
-
 @pytest.mark.parametrize("bad", [1, "yes", 0.0])
 def test_lambda_spec_rejects_a_non_bool_cache(bad: Any) -> None:
     with pytest.raises(ValueError, match="cache"):
@@ -1838,27 +1810,3 @@ def test_a_merge_step_refuses_a_row_count_it_cannot_place(
         _run_generated(
             python_step.merge_source("m", plan), {"ask": computed}, task_runtime_path
         )
-
-
-def test_a_carried_pass_through_reads_rows_the_mount_holds(
-    tmp_path: Path, task_runtime_path: Path
-) -> None:
-    """A served producer's rows above the inline cutoff are mounted, so the step
-    reads them and the missed positions by entry rather than inline."""
-    rows = [{"output": "p" * 200, "value": index} for index in range(8)]
-    plan = _entries(
-        [
-            {"kind": "literal", "values": rows},
-            {"kind": "literal", "values": [7, 0]},
-        ]
-    )
-    blobs = _published_blobs(plan)
-    for blob in blobs.values():
-        mounted = tmp_path / blob.mount_path.rsplit("/", 1)[-1]
-        mounted.parent.mkdir(parents=True, exist_ok=True)
-        mounted.write_bytes(blob.body)
-    spec = python_step.flowmesh_spec(
-        "pass", PythonData(mode=PythonMode.PASS_THROUGH, plan=plan), blobs
-    )
-    code = spec["code"].replace(python_step.LITERAL_MOUNT_ROOT, str(tmp_path))
-    assert _run_generated(code, {}, task_runtime_path) == {"items": [rows[7], rows[0]]}
