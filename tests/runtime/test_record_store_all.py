@@ -503,13 +503,14 @@ def r_mount_root() -> Path:
 
 
 @pytest.mark.asyncio
-async def test_an_unchanged_keyed_rerun_serves_every_record(
+async def test_an_unchanged_rerun_serves_every_record(
     c_run: Callable[..., Awaitable[dict[str, Any]]],
     c_worker: c_Worker,
     job_storage: InMemoryJobStorage,
 ) -> None:
     """A keyed workflow run again unchanged answers every op from the store on every
-    record, and dispatches nothing."""
+    record and dispatches nothing; an unkeyed whole-op step is one record served
+    whole."""
     ops: list[dict[str, Any]] = [c_TAG, c_CHAT, c_AFTER]
     await c_run(c_workflow(ops, c_ROWS, "After"), "req-1")
     before = len(c_worker.submissions)
@@ -521,6 +522,18 @@ async def test_an_unchanged_keyed_rerun_serves_every_record(
     }
     assert c_worker.submissions[before:] == []
     assert read_index(job_storage, "req-2") is not None
+
+    workflow = w_named(
+        "whole",
+        [w_op("Keep", inputs=["Rows"], fn_name="keep", mode="list", code=w_CODE_LIST)],
+        {"Rows": list(w_ROWS)},
+        [{"name": "kept", "ref": "Keep"}],
+    )
+    await c_run(w_runtime_graph(workflow), "req-3")
+    assert [record for _op, record in c_keys(job_storage, "req-3")] == [None]
+    plan, sent = r_planned(job_storage, w_runtime_graph(workflow))
+    assert r_decisions(plan)["Keep"] == ("hit", None)
+    assert sent.nodes == {}
 
 
 @pytest.mark.asyncio
@@ -558,45 +571,6 @@ async def test_one_changed_row_recomputes_only_that_row(
     )
 
 
-@pytest.mark.asyncio
-async def test_a_whole_op_record_is_served_whole(
-    c_run: Callable[..., Awaitable[dict[str, Any]]],
-    job_storage: InMemoryJobStorage,
-) -> None:
-    """A list-mode step over an unkeyed input is one record, holding every row, and a
-    rerun serves it whole."""
-    workflow = w_named(
-        "whole",
-        [w_op("Keep", inputs=["Rows"], fn_name="keep", mode="list", code=w_CODE_LIST)],
-        {"Rows": list(w_ROWS)},
-        [{"name": "kept", "ref": "Keep"}],
-    )
-    await c_run(w_runtime_graph(workflow), "req-1")
-    assert [record for _op, record in c_keys(job_storage, "req-1")] == [None]
-    plan, sent = r_planned(job_storage, w_runtime_graph(workflow))
-    assert r_decisions(plan)["Keep"] == ("hit", None)
-    assert sent.nodes == {}
-
-
-@pytest.mark.asyncio
-async def test_a_key_clash_is_refused_and_nothing_is_stored(
-    c_run: Callable[..., Awaitable[dict[str, Any]]],
-    job_storage: InMemoryJobStorage,
-) -> None:
-    """Two different records under one key at one round refuse the job's whole
-    publication, phase records included, and the job reports the refusal with its
-    results intact."""
-    clash = {**c_TAG, "code": "def tag(c):\n    return {'id': 'k1', 't': c[0]['t']}\n"}
-    outputs = await c_run(
-        c_workflow([clash, c_CHAT, c_AFTER], c_ROWS, "After"), "req-1"
-    )
-    assert outputs["flat_outputs"]
-    assert {(r.op, r.record, r.round) for r in outputs["store_refusals"]} == {
-        ("Tag", "k1", 0)
-    }
-    assert read_index(job_storage, "req-1") is None
-
-
 class c_RefusingArchive(InMemoryJobStorage):
     """An archive whose record writes fail, so a store publication fails after the
     computation succeeded."""
@@ -608,14 +582,24 @@ class c_RefusingArchive(InMemoryJobStorage):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_job_publishes_nothing_and_keeps_its_result(
+async def test_a_job_publishes_once_at_its_success_boundary(
     c_run: Callable[..., Awaitable[dict[str, Any]]],
     c_worker: c_Worker,
     job_storage: InMemoryJobStorage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A job whose later batch fails stores nothing, so no fresh plan serves from
-    it, and an archive failure at publication still leaves the job's own result."""
+    """A job publishes once, at its success boundary: a key clash in its main run
+    or a failed later batch stores nothing of the job, while an archive failure at
+    publication still leaves the job's own result."""
+    clash = {**c_TAG, "code": "def tag(c):\n    return {'id': 'k1', 't': c[0]['t']}\n"}
+    refused = await c_run(
+        c_workflow([clash, c_CHAT, c_AFTER], c_ROWS, "After"), "req-clash"
+    )
+    assert refused["flat_outputs"]
+    assert {(r.op, r.record, r.round) for r in refused["store_refusals"]} == {
+        ("Tag", "k1", 0)
+    }
+    assert read_index(job_storage, "req-clash") is None
     graph = c_workflow([c_TAG, c_CHAT, c_AFTER], c_ROWS, "After")
     before = len(c_worker.submissions)
     c_worker.fail_after = before + 2
