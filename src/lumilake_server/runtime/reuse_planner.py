@@ -49,7 +49,6 @@ from lumilake_server.runtime.record_store import (
     key_text,
 )
 from lumilake_server.runtime.record_writer import (
-    MembershipOrder,
     NodeRecords,
     RecordInput,
     RecordPlan,
@@ -72,6 +71,7 @@ from lumilake_server.runtime.record_writer import (
     read_entry,
     reads_unversioned,
     realization,
+    record_key_at,
     resolve_plans,
     served_declared_keys,
     split_inputs,
@@ -701,7 +701,7 @@ class ReusePlanner:
             values=records.values.copy(),
             keys=(
                 [
-                    _key_at(records.keys, position)
+                    record_key_at(records.keys, position)
                     for position in range(len(records.values))
                 ]
                 if records.keyed
@@ -873,7 +873,10 @@ class ReusePlanner:
         entries: dict[str, RecordEntry] = {}
         versions = effect_versions(plan.op)
         for group_key, members in groups:
-            input_digests, input_values, membership = _group_inputs(inputs, members)
+            keyed, whole = split_inputs([item.named for item in inputs])
+            input_digests, input_values, membership = group_inputs(
+                keyed, whole, members
+            )
             entry = self._probe(
                 plan,
                 group_key,
@@ -1484,14 +1487,8 @@ def _as_is(value: Any) -> Any:
     return value
 
 
-def _key_at(keys: Sequence[str | None] | None, position: int) -> str | None:
-    """The key of the record at ``position``, or ``None`` when it has none."""
-    if keys is None or position >= len(keys):
-        return None
-    return keys[position]
-
-
 _UNSET = object()
+"""A path no row resolves, so a group or a read cannot be keyed before it runs."""
 
 
 def _value_at_path(value: Any, path: Any, decode: bool = True) -> Any:
@@ -1985,31 +1982,6 @@ def _group_members(
     return list(groups.items())
 
 
-def _group_inputs(
-    inputs: Sequence[_Input], members: Sequence[int]
-) -> tuple[list[str], list[str], list[InputMembership]]:
-    """What one reduce group read, named in the order the writer names it: each keyed
-    input's record at each member, then every whole input once."""
-    keyed, whole = split_inputs([item.named for item in inputs])
-    digests: list[str] = []
-    values: list[str] = []
-    read = MembershipOrder()
-    for member in members:
-        read_digests, read_values, member_membership = position_inputs(
-            keyed, member, keyed=True
-        )
-        digests.extend(read_digests)
-        values.extend(read_values)
-        read.extend(member_membership)
-    whole_digests, whole_values, whole_membership = position_inputs(
-        whole, 0, keyed=False
-    )
-    digests.extend(whole_digests)
-    values.extend(whole_values)
-    read.extend(whole_membership)
-    return digests, values, read.groups()
-
-
 def _content_input(
     records: ContentRecords, node: str, declared: str | None = None
 ) -> _Input:
@@ -2080,7 +2052,9 @@ def _join_record_keys(
     if first is None or rows is None:
         return None
     keys = [
-        join_row_key(None, row, join_row_paths(plan), _key_at(first.keys, position))
+        join_row_key(
+            None, row, join_row_paths(plan), record_key_at(first.keys, position)
+        )
         for position, row in enumerate(rows)
     ]
     return None if any(key is None for key in keys) else keys
