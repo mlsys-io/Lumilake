@@ -42,12 +42,10 @@ from lumilake_server.runtime.record_store import (
     RecordEntry,
     RecordRealization,
     RecordSource,
-    RecordStatus,
     data_spec_dict,
     digest_of,
     effect_versions,
     entry_digest,
-    is_marker,
     key_text,
 )
 from lumilake_server.runtime.record_writer import (
@@ -2457,8 +2455,6 @@ def _entry_miss_reason(entry: RecordEntry | None) -> str | None:
     """Why a stored entry cannot answer, or ``None`` when it can."""
     if entry is None:
         return "no entry"
-    if entry.status is not RecordStatus.OK or is_marker(entry.value):
-        return "failed entry"
     if digest_of(entry.value) != entry.value_digest:
         return "value not servable"
     return None

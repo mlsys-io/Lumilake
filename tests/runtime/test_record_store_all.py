@@ -532,6 +532,32 @@ async def test_a_job_publishes_once_at_its_success_boundary(
 
 
 @pytest.mark.asyncio
+async def test_a_job_with_a_failed_record_publishes_nothing(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A row that fails becomes a marker, and a job holding one publishes no
+    records: its failure is already in its own result."""
+    failing = {
+        "id": "Parse",
+        "op": "ParseOp",
+        "inputs": ["Tag"],
+        "format": "json",
+        "on_fail": "marker",
+    }
+    outputs = await c_run(
+        c_workflow(
+            [{**c_TAG, "code": "def tag(c):\n    return 'no json'\n"}, failing],
+            c_ROWS,
+            "Parse",
+        ),
+        "req-1",
+    )
+    assert outputs["flat_outputs"]
+    assert read_index(job_storage, "req-1") is None
+
+
+@pytest.mark.asyncio
 async def test_reuse_without_store_is_refused(
     job_storage: InMemoryJobStorage,
 ) -> None:

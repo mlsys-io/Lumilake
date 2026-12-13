@@ -307,6 +307,9 @@ class Publication:
         self._entries: dict[str, RecordEntry] = {}
         self._targets: dict[str, list[tuple[str, int]]] = {}
         self._served: dict[str, list[tuple[RecordEntry, int]]] = {}
+        self.failed = False
+        """Whether the job produced a failed record's marker: such a job publishes
+        nothing, since a failure is already in its own result."""
 
     @property
     def entries(self) -> list[RecordEntry]:
@@ -318,8 +321,14 @@ class Publication:
         entry: RecordEntry,
         targets: Sequence[tuple[str, int]],
         held: Mapping[str, RecordEntry],
+        *,
+        failed: bool = False,
     ) -> None:
-        """Draft one record: a value the plan already holds there stands instead."""
+        """Draft one record: a value the plan already holds there stands instead,
+        and a failed record's marker refuses the whole publication."""
+        if failed:
+            self.failed = True
+            return
         kept = held.get(entry.digest)
         if kept is not None and kept.value_digest == entry.value_digest:
             return
@@ -504,7 +513,12 @@ class RecordWriter:
                     )
         publication = Publication()
         for entry, targets in drafted:
-            publication.add(entry, targets, held_entries)
+            publication.add(
+                entry,
+                targets,
+                held_entries,
+                failed=entry.status is RecordStatus.FAILED,
+            )
         publication.index_served(
             served or {},
             member_job_ids=member_job_ids,
@@ -524,6 +538,8 @@ class RecordWriter:
         there refuses this job's publication, so no stored record is overwritten
         and no job reads a value it did not compute. Only then are the entries,
         their addresses and the members' index rows saved."""
+        if publication.failed:
+            return []
         saved: list[RecordEntry] = []
         conflicts: list[RecordConflict] = []
         for entry in publication.entries:

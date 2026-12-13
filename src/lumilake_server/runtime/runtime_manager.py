@@ -2638,9 +2638,9 @@ class FlowmeshRuntimeManager:
         """Publish one job's drafted records at its success boundary, once every
         batch has finished, and return the publication's conflicts."""
         publication = self._publications.pop(job_id, None)
-        if publication is None or not (
-            publication.entries or publication.has_index_rows
-        ):
+        if publication is None or publication.failed:
+            return []
+        if not (publication.entries or publication.has_index_rows):
             return []
         writer = RecordWriter(
             storage=get_job_storage(), enabled=True, logger=self.logger
