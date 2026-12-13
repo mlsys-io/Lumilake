@@ -81,6 +81,7 @@ A `sql` retrieval can name the column that identifies each of its rows with `key
     template: SELECT case_id, text FROM cases ORDER BY case_id
     key: {column: case_id}
 ```
+A retrieval with a parameter bound to an upstream node renders its template once per upstream row. When every such parameter reads no rows, FlowMesh skips the retrieval and the step emits no records, under `rows: table` too. A retrieval whose parameters are literal values or workflow inputs always runs.
 
 ### FormatOp
 
@@ -229,7 +230,7 @@ This guarantee holds per FlowMesh workflow request, not per job. A job's input r
 
 A local `LLMChatOp` with a `rowwise_template` runs one generation per input row. When it is the workflow output, its per-row results are returned as one output value per input row.
 
-An optional `rowwise_seed` binds a per-row sampling seed. It takes the same `{node, path}` shape as a rowwise column and must resolve to one integer (or null) per row, so each row's generation carries its own seed. A null entry keeps the op's own `seed` for that row. `rowwise_seed` requires `rowwise_template`, is rejected with `num_beams > 1` and in API mode, and its producer must emit one integer per row: a `LambdaOp`, a local per-row `LLMChatOp` with `structural_outputs` that holds an integer field, or a literal input. A retrieval, an API LLM, or any op that groups rows emits one list per group instead, a completion op emits text, and a chat op without `structural_outputs` emits text, so all of them are refused at build time. The seed's producer must be listed in the op's `inputs:`; a literal input's values are inlined as the seed list and take no `path`.
+An optional `rowwise_seed` gives each row its own sampling seed, in local and API mode; in API mode each row's seed is sent with that row's request. Point it at a column with `{node, path}`, as for a rowwise column; the column must hold one integer, or null, per row, and a null keeps the op's own `seed` for that row. `rowwise_seed` needs `rowwise_template` and cannot be combined with `num_beams > 1`. The seed column can come from a `LambdaOp`, a local rowwise `LLMChatOp` whose `structural_outputs` has an integer field, or a literal input; a workflow that takes it from any other op is rejected at submission. List the seed's producer in the op's `inputs:`; a literal input needs no `path`.
 
 ```yaml
 - id: Answer
