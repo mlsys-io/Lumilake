@@ -2670,6 +2670,21 @@ class FlowmeshRuntimeManager:
         """Drop a request's unpublished records, so a later job never reuses them."""
         self._publications.pop(request_id, None)
 
+    def refuse_publication(self, request_info: RequestInfo) -> None:
+        """Mark this job's publication failed, so no later batch of the same job
+        republishes what an earlier batch refused or could not write.
+
+        The publication stays until the job's success boundary drops it; a later
+        draft must not start a fresh one that would publish the rest. A refusal
+        before the job drafted anything starts a failed one to stand in."""
+        if not request_info.store_records:
+            return
+        for member in sorted(request_info.member_request_ids) or [
+            request_info.request_id
+        ]:
+            publication = self._publications.setdefault(member, Publication())
+            publication.failed = True
+
     async def _plan_levels(
         self, request_info: RequestInfo, schedule: Schedule, worker_ids: Sequence[str]
     ) -> tuple[
@@ -3111,8 +3126,7 @@ class FlowmeshRuntimeManager:
                     reason=exc.reason,
                 )
             )
-            for member in job_ids:
-                self.drop_publication(member)
+            self.refuse_publication(request_info)
             return {}
         except (ArchiveError, ValueError) as exc:
             self.logger.warning(
@@ -3120,8 +3134,7 @@ class FlowmeshRuntimeManager:
                 job_ids[0],
                 exc,
             )
-            for member in job_ids:
-                self.drop_publication(member)
+            self.refuse_publication(request_info)
             return {}
         self._draft(request_info, publication)
         return _own_written(written)

@@ -335,6 +335,9 @@ def c_run(
         workers: dict[str, list[str]] | None = None,
         gpu_workers: set[str] | None = None,
         reuse: bool = True,
+        batch: str = "batch-1",
+        publish: bool = True,
+        manager: FlowmeshRuntimeManager | None = None,
     ) -> dict[str, Any]:
         info = RequestInfo(
             request_id=f"exec-{request_id}",
@@ -348,21 +351,22 @@ def c_run(
             gpu_worker_ids=set() if gpu_workers is None else gpu_workers,
         )
         info.runtime_graph = graph
-        info.batch_id = "batch-1"
+        info.batch_id = batch
         info.output_node_map = {
             node: ("g", name) for node, name in graph.output_node_map.items()
         }
         schedule = Schedule(
             worker_assignment={"w": list(graph.nodes)} if workers is None else workers
         )
-        c_worker.manager = FlowmeshRuntimeManager()
+        c_worker.manager = FlowmeshRuntimeManager() if manager is None else manager
         result = await c_worker.manager.process_request(
             info, schedule, list(schedule.worker_assignment)
         )
-        result["store_refusals"] = [
-            *result["store_refusals"],
-            *await c_worker.manager.publish_records(request_id),
-        ]
+        if publish:
+            result["store_refusals"] = [
+                *result["store_refusals"],
+                *await c_worker.manager.publish_records(request_id),
+            ]
         result["output_node_map"] = dict(info.output_node_map)
         return result
 
@@ -679,6 +683,34 @@ async def test_two_concurrent_publishes_of_one_digest_save_once(
     assert sorted(len(found) for found in results) == [0, 1]
     stored = read_entry(job_storage, first.digest)
     assert stored is not None and stored.value in {"A", "B"}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_batch_keeps_the_jobs_publication_failed(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A batch whose write is refused marks the job's publication failed: a later
+    batch of the same job drafts into it and publishes nothing, so a refused key
+    never half fills the store."""
+    clash = {**c_TAG, "code": "def tag(c):\n    return {'id': 'k1', 't': c[0]['t']}\n"}
+    manager = FlowmeshRuntimeManager()
+    first = await c_run(
+        c_workflow([clash, c_CHAT], c_ROWS, "Ask"),
+        "req-1",
+        batch="batch-1",
+        publish=False,
+        manager=manager,
+    )
+    assert {(r.op, r.record) for r in first["store_refusals"]} == {("Tag", "k1")}
+    second = await c_run(
+        c_workflow([c_TAG, c_CHAT], c_ROWS, "Ask"),
+        "req-1",
+        batch="batch-2",
+        manager=manager,
+    )
+    assert second["flat_outputs"]
+    assert read_index(job_storage, "req-1") is None
 
 
 @pytest.mark.asyncio
