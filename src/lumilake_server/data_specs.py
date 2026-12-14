@@ -570,6 +570,13 @@ class PythonData(DataSpecModel):
     parse: ParseSpec | None = None
     template: str | None = None
     timeout_s: int | float = 600
+    timeout_omitted: bool = Field(
+        default=False,
+        exclude_if=lambda flag: not flag,
+    )
+    """True when the user wrote no timeout, so the lowering default applies.
+    An explicit 600 s gives the same ``timeout_s`` as an omitted one, so a
+    fusion decision reads this flag, not equality to the default."""
     memory_mb: int | None = None
     image: str | None = None
     gpu: GpuRequest | None = None

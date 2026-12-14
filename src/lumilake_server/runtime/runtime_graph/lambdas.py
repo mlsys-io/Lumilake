@@ -200,6 +200,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 if op.spec.timeout_s is None
                 else op.spec.timeout_s
             ),
+            timeout_omitted=op.spec.timeout_s is None,
             mode=(
                 PythonMode(op.spec.mode) if op.spec.mode is not PythonMode.ROW else None
             ),
@@ -306,6 +307,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 if op.spec.timeout_s is None
                 else op.spec.timeout_s
             ),
+            timeout_omitted=op.spec.timeout_s is None,
             memory_mb=op.spec.memory_mb,
             image=op.spec.image,
             gpu=op.spec.gpu,
@@ -390,6 +392,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 parse=op.spec,
                 plan=plan,
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
+                timeout_omitted=True,
                 row_count=row_count,
             ),
             model_spec={},
