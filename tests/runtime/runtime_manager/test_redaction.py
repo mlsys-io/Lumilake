@@ -94,14 +94,6 @@ def test_sanitize_flowmesh_api_error_truncates_long_body() -> None:
     assert sanitized.body.endswith("...[truncated]")
 
 
-async def _archive_one(
-    manager: FlowmeshRuntimeManager, request_info: RequestInfo
-) -> None:
-    """Retrieve and archive one task's response, as the poll does."""
-    result = await manager._retrieve_task_result(request_info.request_id, "task-1")
-    await manager._save_task_response(request_info, "task-1", "node-a", result)
-
-
 @pytest.mark.asyncio
 async def test_fetch_workflow_task_statuses_sanitizes_api_error_before_reraising(
     flowmesh_manager: FlowmeshRuntimeManager,
@@ -199,7 +191,7 @@ async def test_response_archive_sanitizes_api_error_before_reraising(
     request_info.batch_id = "batch-1"
 
     with pytest.raises(APIError) as excinfo:
-        await _archive_one(flowmesh_manager, request_info)
+        await flowmesh_manager._retrieve_task_result(request_info.request_id, "task-1")
 
     assert "sk-live-secret" not in str(excinfo.value)
     assert "sk-live-secret" not in str(excinfo.value.body)
@@ -355,7 +347,10 @@ async def test_response_archive_redacts_credential_under_unexpected_key(
     )
     request_info.batch_id = "batch-1"
 
-    await _archive_one(flowmesh_manager, request_info)
+    await flowmesh_manager._archive_task_response_in_background(
+        request_info, "task-1", "node-a", leaking_payload
+    )
+    await flowmesh_manager.drain_archive_tasks()
 
     assert "sk-live-leaked-secret" not in str(saved["data"])
 
@@ -431,7 +426,10 @@ async def test_response_archive_keeps_grouped_api_rows(
     )
     request_info.batch_id = "batch-1"
 
-    await _archive_one(flowmesh_manager, request_info)
+    await flowmesh_manager._archive_task_response_in_background(
+        request_info, "task-1", "node-a", validated
+    )
+    await flowmesh_manager.drain_archive_tasks()
 
     assert saved["data"]["items"][0]["rows"][1]["text"] == '{"kind": "second"}'
 
