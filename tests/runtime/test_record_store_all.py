@@ -709,9 +709,11 @@ async def test_two_concurrent_publishes_of_one_digest_save_once(
         writer.publish(publication("A", "req-a"), job_id="req-a"),
         writer.publish(publication("B", "req-b"), job_id="req-b"),
     )
-    assert sorted(len(found) for found in results) == [0, 1]
     stored = read_entry(job_storage, publication("A", "req-a").entries[0].digest)
-    assert stored is not None and stored.value in {"A", "B"}
+    assert stored is not None
+    (publisher,) = [value for value, found in zip("AB", results) if found == []]
+    assert sorted(len(found) for found in results) == [0, 1]
+    assert stored.value == publisher
 
 
 @pytest.mark.asyncio
