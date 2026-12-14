@@ -348,7 +348,7 @@ async def test_response_archive_redacts_credential_under_unexpected_key(
     request_info.batch_id = "batch-1"
 
     await flowmesh_manager._archive_task_response_in_background(
-        request_info, "task-1", "node-a", leaking_payload
+        request_info, "task-1", "node-a"
     )
     await flowmesh_manager.drain_archive_tasks()
 
@@ -427,7 +427,7 @@ async def test_response_archive_keeps_grouped_api_rows(
     request_info.batch_id = "batch-1"
 
     await flowmesh_manager._archive_task_response_in_background(
-        request_info, "task-1", "node-a", validated
+        request_info, "task-1", "node-a"
     )
     await flowmesh_manager.drain_archive_tasks()
 
