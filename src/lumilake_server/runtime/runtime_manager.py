@@ -2634,6 +2634,16 @@ class FlowmeshRuntimeManager:
             return {}
         return {entry.digest: entry for entry in publication.entries}
 
+    def _job_pending(self, request_info: RequestInfo) -> dict[str, RecordEntry]:
+        """Every member job's drafted entries, since one batch's own id is the
+        synthetic ``exec-`` one and its records are filed under the owning jobs."""
+        pending: dict[str, RecordEntry] = {}
+        for member in sorted(request_info.member_request_ids) or [
+            request_info.request_id
+        ]:
+            pending |= self.pending_entries(member)
+        return pending
+
     async def publish_records(self, job_id: str) -> list[RecordConflict]:
         """Publish one job's drafted records at its success boundary, once every
         batch has finished, and return the publication's conflicts."""
@@ -2693,7 +2703,7 @@ class FlowmeshRuntimeManager:
                 ReusePlanner(
                     storage=get_job_storage(),
                     logger=self.logger,
-                    pending=self.pending_entries(request_info.request_id),
+                    pending=self._job_pending(request_info),
                 ).plan,
                 runtime_graph=source,
                 round_number=request_info.round_number,
@@ -2932,7 +2942,7 @@ class FlowmeshRuntimeManager:
             ReusePlanner(
                 storage=get_job_storage(),
                 logger=self.logger,
-                pending=self.pending_entries(request_info.request_id),
+                pending=self._job_pending(request_info),
             ).plan,
             runtime_graph=request_info.runtime_graph,
             round_number=request_info.round_number,

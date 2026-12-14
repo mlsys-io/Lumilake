@@ -126,6 +126,26 @@ c_AFTER = {
     "code": "def after(c):\n    return str(c[0]) + '!'\n",
 }
 
+c_CHAT2 = {
+    "id": "Again",
+    "op": "LLMChatOp",
+    "inputs": ["Ask"],
+    "config": {"model": "m", "temperature": 0},
+    "messages": [{"role": "user", "content": "x"}],
+    "rowwise_template": "{v}",
+    "rowwise_columns": [{"label": "v", "node": "Ask", "path": "items.output"}],
+    "key": {"node": "Ask", "path": "id"},
+}
+
+c_AFTER2 = {
+    "id": "Then",
+    "op": "LambdaOp",
+    "inputs": ["Again"],
+    "mode": "row",
+    "fn_name": "then",
+    "code": "def then(c):\n    return str(c[0]) + '?'\n",
+}
+
 c_ROWS = [{"id": "a", "t": "x"}, {"id": "b", "t": "y"}]
 
 c_AMENDED = [c_ROWS[0], {"id": "b", "t": "z"}]
@@ -302,12 +322,14 @@ def c_run(
         reuse: bool = True,
     ) -> dict[str, Any]:
         info = RequestInfo(
-            request_id=request_id,
+            request_id=f"exec-{request_id}",
             runtime_graphs={"g": graph},
             data_profile_graphs={},
+            member_request_ids={request_id},
             store_records=True,
             reuse_records=reuse,
             member_reuse={request_id: reuse},
+            member_rounds={request_id: 0},
             gpu_worker_ids=set() if gpu_workers is None else gpu_workers,
         )
         info.runtime_graph = graph
@@ -479,6 +501,36 @@ async def test_one_changed_row_recomputes_only_that_row(
     assert not [
         node for run in c_worker.submissions[before:] for node in run if node == split
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_second_model_level_plans_from_the_first_levels_drafted_rows(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+) -> None:
+    """Two model levels on one changed row: the second level plans from the rows the
+    first drafted, so its own chat answers the unchanged row and recomputes one."""
+    rows: list[dict[str, Any]] = [{"id": "c", "t": "p"}, {"id": "d", "t": "q"}]
+    amended = [rows[0], {"id": "d", "t": "r"}]
+    chain: list[dict[str, Any]] = [c_TAG, c_CHAT, c_AFTER, c_CHAT2, c_AFTER2]
+
+    async def once(changed: list[dict[str, Any]], job: str):
+        return await c_run(c_workflow(chain, changed, "Then"), job)
+
+    await once(rows, "req-l1")
+    second = await once(amended, "req-l2")
+    assert c_reasons(second) == {
+        "Tag": ("hit", None),
+        "Ask": ("miss", "partial records"),
+        "After": ("miss", "partial records"),
+        "Again": ("miss", "partial records"),
+        "Then": ("miss", "partial records"),
+    }
+    (again,) = [d for d in second["reuse_decisions"] if d.op == "Again"]
+    assert (again.decision, again.reason, again.records) == (
+        "miss",
+        "partial records",
+        1,
+    )
 
 
 class c_RefusingArchive(InMemoryJobStorage):
