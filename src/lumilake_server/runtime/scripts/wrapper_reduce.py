@@ -25,12 +25,11 @@ _PLAN = json.loads("__PLAN__")
 _BY = "__BY__"
 _BY_PATH = _BY.split(".")
 _ON_FAIL = "__ON_FAIL__"
-_SERVED_ROLE = "__SERVED_ROLE__"
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     fn = materialize(_USER_CODE, _FN_NAME)
-    data = [entry for entry in _PLAN if entry.get("role") != _SERVED_ROLE]
+    data = list(_PLAN)
     columns = [_column(entry, inputs, decode) for entry in data]
     decoded_rows = _rows(columns, data, _NODE)
     entries: list[tuple[str | None, Any, list[int], dict[str, Any] | None]] = []
@@ -58,11 +57,8 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             by_key[group] = len(entries)
             entries.append((group, value, [], None))
         entries[by_key[group]][2].append(i)
-    slots = _served_groups(inputs)
     items = []
     for key, by_value, members, own in entries:
-        if _served_group(slots, by_value) is not None:
-            continue
         if own is not None:
             # The group is the one row without a key, and it emits its marker, which
             # names the op that failed rather than this one.
@@ -94,26 +90,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         value = fn(rows)
         reject_reserved_key(value, _NODE)
         items.append({"output": value, "key": key, "members": members})
-    if slots is None:
-        return {"items": items}
-    # A partial run emits every live group in group order: a served one holds the
-    # store's own output, a missed one the item this run computed for it.
-    computed = iter(items)
-    merged = []
-    for slot in slots:
-        if slot.get("served") is not None:
-            merged.append(_served_item(slot))
-            continue
-        item = next(computed, None)
-        if item is None:
-            raise ValueError(f"{_NODE}: no computed group for {slot['key']!r}")
-        merged.append(item)
-    rest = list(computed)
-    if rest:
-        raise ValueError(
-            f"{_NODE}: {len(items)} computed group(s) over {len(slots)} live group(s)"
-        )
-    return {"items": merged}
+    return {"items": items}
 
 
 def _group_text(value: Any) -> str:
@@ -126,37 +103,3 @@ def _group_text(value: Any) -> str:
         except ValueError:
             return value
     return _canonical_json(value)
-
-
-def _served_groups(inputs: dict[str, str]) -> list[dict[str, Any]] | None:
-    # A partial run's live groups in order: each one's key and live members, and the
-    # store's own output for a group it answered.
-    entry = next((e for e in _PLAN if e.get("role") == _SERVED_ROLE), None)
-    if entry is None:
-        return None
-    return _column(entry, inputs, lambda v: v)
-
-
-def _served_group(
-    slots: list[dict[str, Any]] | None, by_value: Any
-) -> dict[str, Any] | None:
-    if slots is None:
-        return None
-    record = _group_text(by_value)
-    return next(
-        (
-            slot
-            for slot in slots
-            if slot["key"] == record and slot.get("served") is not None
-        ),
-        None,
-    )
-
-
-def _served_item(slot: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "output": slot["served"],
-        "key": slot["key"],
-        "members": slot["members"],
-        "served": True,
-    }

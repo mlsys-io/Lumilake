@@ -178,32 +178,6 @@ class ContentRecords(BaseModel):
         return len(self.items) == len(self.values)
 
 
-class GroupSlot(BaseModel):
-    """One live group of a partially served reduce: its key, its live member positions,
-    and the output the store holds for it, or ``None`` to compute."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    key: str
-    members: list[int] = Field(default_factory=list)
-    served: Any = None
-    reason: str | None = None
-    """Why the store answers no output for the group, when it does not."""
-
-
-class ParentSlot(BaseModel):
-    """One live parent of a partially served expand: its live position, the store's
-    count entry for it, and the children the store holds for it, or ``None`` to re-
-    expand."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    parent: int
-    children: list[Any] | None = None
-    count: RecordEntry | None = Field(default=None, exclude=True)
-    """The count entry the run indexes for this parent; the step never reads it."""
-
-
 class PartialRecords(BaseModel):
     """A partially served op: every live record slot, the ones the store answered, and
     the positions the dispatched op must compute."""
@@ -216,11 +190,6 @@ class PartialRecords(BaseModel):
     """Each slot's stored value, or the missed marker for one it must compute."""
     missed: list[int] = Field(default_factory=list)
     """The live positions the dispatched op computes, for the plan's record count."""
-    groups: list[GroupSlot] | None = None
-    """A reduce's live groups in group order; ``None`` for an op of records."""
-    children: list[ParentSlot] | None = None
-    """An expand's live parents in parent order, each with the children the
-    store holds for it, or ``None`` for a parent this run re-expands."""
     stored: list[RecordEntry] = Field(default_factory=list)
     """The entries the store answered for this op, so the run indexes them."""
 
@@ -391,36 +360,21 @@ class ReusePlanner:
                 plan, decision, inputs, stored, round_number=round_number
             )
             if expanded is not None:
-                children, missed_parents, counts = expanded
+                children, missed_parents = expanded
+                answered_children = [entry for group in children for entry in group]
                 if missed_parents:
-                    missed = set(missed_parents)
-                    decision.partial[node_id] = PartialRecords(
-                        children=[
-                            ParentSlot(
-                                parent=position,
-                                children=(
-                                    None
-                                    if position in missed
-                                    else [entry.value for entry in children[position]]
-                                ),
-                                count=counts.get(position),
-                            )
-                            for position in range(len(children))
-                        ],
-                        stored=[entry for group in children for entry in group],
-                    )
+                    # A partly answered expand re-expands every live parent.
                     decision.decisions.append(
                         RecordDecision(
                             op=plan.op_name,
                             node=node_id,
                             decision=DecisionState.MISS,
-                            reason="partial children",
+                            reason="partial children rerun whole",
                             records=len(missed_parents),
                         )
                     )
-                    missing[node_id] = "partial children"
+                    missing[node_id] = "partial children rerun whole"
                     continue
-                answered_children = [entry for group in children for entry in group]
                 decision.decisions.append(
                     RecordDecision(
                         op=plan.op_name,
@@ -450,9 +404,8 @@ class ReusePlanner:
                 round_number=round_number,
             )
             if grouped is not None:
-                group_reason, slots, answered = grouped
-                hit_groups = [slot.key for slot in slots if slot.served is not None]
-                missed_groups = [slot.key for slot in slots if slot.served is None]
+                group_reason, answered, live_count = grouped
+                hit_groups = list(answered.items())
                 if group_reason != "partial group records":
                     decision.decisions.append(
                         RecordDecision(
@@ -464,23 +417,20 @@ class ReusePlanner:
                     )
                     missing[node_id] = group_reason
                     continue
-                if missed_groups:
-                    decision.partial[node_id] = PartialRecords(
-                        groups=slots,
-                        stored=[answered[key] for key in hit_groups],
-                    )
+                if len(hit_groups) != live_count:
+                    # A partly answered reduce re-groups every live group.
                     decision.decisions.append(
                         RecordDecision(
                             op=plan.op_name,
                             node=node_id,
                             decision=DecisionState.MISS,
                             reason=group_reason,
-                            records=len(missed_groups),
+                            records=len(hit_groups),
                         )
                     )
                     missing[node_id] = group_reason
                     continue
-                answered_hit = [answered[key] for key in hit_groups]
+                answered_hit = [entry for _, entry in hit_groups]
                 decision.decisions.append(
                     RecordDecision(
                         op=plan.op_name,
@@ -518,7 +468,7 @@ class ReusePlanner:
             )
             reason, hit = outcome.reason, outcome.entries
             if outcome.partial is not None:
-                merge_step = _merge_step(plan.op.task_type, outcome.partial)
+                merge_step = _merge_step(plan.op.task_type)
                 carries = not merge_step or node_id not in runtime_graph.output_node_map
                 unserved = (
                     _unserved_reader_reason(
@@ -691,22 +641,19 @@ class ReusePlanner:
         inputs: Sequence[_Input],
         *,
         round_number: int,
-    ) -> tuple[list[list[RecordEntry]], list[int], dict[int, RecordEntry]]:
-        """Each live parent's stored children, in child order, the parent positions the
-        store does not answer, and each answered parent's count entry."""
+    ) -> tuple[list[list[RecordEntry]], list[int]]:
+        """Each live parent's stored children, in child order, and the parent positions
+        the store does not answer completely."""
         named = [item.named for item in inputs]
         served: list[list[RecordEntry]] = [[] for _ in parent_keys]
         missed: list[int] = []
-        counts: dict[int, RecordEntry] = {}
         for position, parent_key in enumerate(parent_keys):
-            read_digests, read_values, read_membership = position_inputs(
-                named, position, keyed=True
-            )
+            read = position_inputs(named, position, keyed=True)
             count = self._probe(
                 plan,
                 child_count_key(parent_key),
                 round_number,
-                (read_digests, read_values, read_membership),
+                read,
                 RecordRealization(),
                 effect_versions(plan.op),
             )
@@ -721,7 +668,7 @@ class ReusePlanner:
                         plan,
                         child_key(parent_key, index),
                         round_number,
-                        (read_digests, read_values, read_membership),
+                        read,
                         RecordRealization(),
                         effect_versions(plan.op),
                     )
@@ -732,8 +679,7 @@ class ReusePlanner:
                 missed.append(position)
                 continue
             served[position] = children
-            counts[position] = count
-        return served, missed, counts
+        return served, missed
 
     def _expand_outcome(
         self,
@@ -743,10 +689,9 @@ class ReusePlanner:
         stored: Mapping[str, Sequence[RecordEntry]],
         *,
         round_number: int,
-    ) -> tuple[list[list[RecordEntry]], list[int], dict[int, RecordEntry]] | None:
-        """An expand's ``(served children per parent, missed parents, answered counts by
-        parent)``, or ``None`` when it is not an expand or its parent runs in this
-        batch."""
+    ) -> tuple[list[list[RecordEntry]], list[int]] | None:
+        """An expand's ``(served children per parent, missed parents)``, or ``None``
+        when it is not an expand or its parent runs in this batch."""
         spec = plan.op.data_spec
         if not isinstance(spec, PythonData) or spec.mode is not PythonMode.EXPAND:
             return None
@@ -766,40 +711,24 @@ class ReusePlanner:
         rows: Sequence[Any] | None,
         *,
         round_number: int,
-    ) -> tuple[str, list[GroupSlot], dict[str, RecordEntry]] | None:
-        """A reduce's ``(reason, live groups, answered entries)`` or ``None`` when it is
-        not a reduce; all groups hitting serves the op, the rest dispatch it."""
+    ) -> tuple[str, dict[str, RecordEntry], int] | None:
+        """A reduce's ``(reason, answered entries, live group count)`` or ``None`` when
+        it is not a reduce; every group answering serves the op, the rest dispatches
+        it whole."""
         spec = plan.op.data_spec
         if not isinstance(spec, PythonData) or spec.mode is not PythonMode.REDUCE:
             return None
         if rows is None:
             # The input runs in this batch, so its rows and groups are not known
             # until it finishes.
-            return "input dispatched", [], {}
-        decided = self._decide_groups(plan, inputs, rows, round_number=round_number)
-        if isinstance(decided, str):
-            return decided, [], {}
-        slots, answered = decided
-        return "partial group records", slots, answered
-
-    def _decide_groups(
-        self,
-        plan: RecordPlan,
-        inputs: Sequence[_Input],
-        rows: Sequence[Any] | None,
-        *,
-        round_number: int,
-    ) -> tuple[list[GroupSlot], dict[str, RecordEntry]] | str:
-        """A reduce's live groups in group order, each holding the output the store
-        answers it with, and the entries that answered, by group key."""
+            return "input dispatched", {}, 0
         groups = _group_members(plan, rows)
         if groups is None:
-            return "unkeyed row"
-        slots: list[GroupSlot] = []
-        entries: dict[str, RecordEntry] = {}
+            return "unkeyed row", {}, 0
         versions = effect_versions(plan.op)
+        keyed, whole = split_inputs([item.named for item in inputs])
+        answered: dict[str, RecordEntry] = {}
         for group_key, members in groups:
-            keyed, whole = split_inputs([item.named for item in inputs])
             input_digests, input_values, membership = group_inputs(
                 keyed, whole, members
             )
@@ -811,19 +740,9 @@ class ReusePlanner:
                 RecordRealization(),
                 versions,
             )
-            answered = _entry_miss_reason(entry) is None
-            if answered and entry is not None:
-                entries[group_key] = entry
-            reason = None if answered else _entry_miss_reason(entry)
-            slots.append(
-                GroupSlot(
-                    key=group_key,
-                    members=members,
-                    served=entry.value if answered and entry is not None else None,
-                    reason=reason,
-                )
-            )
-        return slots, entries
+            if entry is not None and _entry_miss_reason(entry) is None:
+                answered[group_key] = entry
+        return "partial group records", answered, len(groups)
 
     def _decide(
         self,
@@ -1008,26 +927,14 @@ def records_from_entries(
 
 def served_records(plan: ReusePlan) -> dict[str, NodeRecords]:
     """The records every hit serves, shaped as the writer reads a finished node, plus
-    the groups a partial reduce and the children and child counts a partial expand
-    already holds, so the run indexes them."""
-    served: dict[str, NodeRecords] = {}
-    for node_id, entries in plan.hits.items():
-        served[node_id] = records_from_entries(entries, plan.key_paths.get(node_id))
+    the records a partially served op already holds, so the run indexes them."""
+    served: dict[str, NodeRecords] = {
+        node_id: records_from_entries(entries, plan.key_paths.get(node_id))
+        for node_id, entries in plan.hits.items()
+    }
     for node_id, partial in plan.partial.items():
-        entries = partial.stored.copy()
-        if partial.children is not None:
-            entries = [
-                slot.count for slot in partial.children if slot.count is not None
-            ] + entries
-        if not entries:
-            continue
-        records = NodeRecords(
-            keyed=True,
-            values=[entry.value for entry in entries],
-            keys=[entry.address.record for entry in entries],
-            entries=entries,
-        )
-        served[node_id] = records
+        if partial.stored:
+            served[node_id] = records_from_entries(partial.stored, None)
     return served
 
 
@@ -1077,13 +984,10 @@ def output_runs(shape: OutputShape, entries: Sequence[RecordEntry]) -> bool:
     )
 
 
-def _merge_step(task_type: str, partial: PartialRecords) -> bool:
-    """Whether a merge step rebuilds a partially served op."""
-    return (
-        partial.groups is None
-        and partial.children is None
-        and task_type != PYTHON_TASK_TYPE
-    )
+def _merge_step(task_type: str) -> bool:
+    """Whether a merge step rebuilds a partially served op: a model op's rows are
+    placed back in live order by a generated step, a python step is not."""
+    return task_type != PYTHON_TASK_TYPE
 
 
 def _rewritten(
@@ -1154,16 +1058,7 @@ def _rewritten_slots(
 
 
 def _partial_slots(partial: PartialRecords) -> ColumnPlanEntry:
-    """The served slot entry for a partial op: one per group or child, else one record
-    per live position."""
-    if partial.groups is not None:
-        return _served_entry(
-            [slot.model_dump(exclude_none=True) for slot in partial.groups]
-        )
-    if partial.children is not None:
-        return _served_entry(
-            [slot.model_dump(exclude_none=True) for slot in partial.children]
-        )
+    """The served slot entry for a partial op: one record per live position."""
     return _served_entry(
         [[key, value] for key, value in zip(partial.keys, partial.served)]
     )
@@ -1487,7 +1382,7 @@ def _plumbing_nodes(
     after: dict[str, list[str]] = {}
     for node_id, partial in plan.partial.items():
         op = nodes.get(node_id)
-        if op is None or not _merge_step(op.task_type, partial):
+        if op is None or not _merge_step(op.task_type):
             continue
         rewired = op
         for source in [node for node in op.dependencies if node in plan.hits]:

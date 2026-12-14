@@ -288,7 +288,7 @@ def wrapper_source(
         "__FN_NAME__": fn_name,
         "__PLAN__": plan_json(plan),
     }
-    if program_name in ("wrapper_row", "wrapper_expand", "wrapper_reduce"):
+    if program_name == "wrapper_row":
         slots["__SERVED_ROLE__"] = PlanRole.SERVED.value
     if program_name == "wrapper_row":
         slots["__MISSED__"] = MISSED

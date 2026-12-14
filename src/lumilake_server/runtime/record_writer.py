@@ -691,9 +691,6 @@ class RecordWriter:
         still has a record the next run can serve."""
         entries: list[Draft] = []
         for item in items:
-            if item.get("served"):
-                # The store answered this parent's child; the plan indexes its entry.
-                continue
             parent_index = _index_field(item, "parent")
             parent_key = (
                 None
@@ -756,17 +753,13 @@ class RecordWriter:
         if parent is None or not parent.lines_up:
             return []
         counts: dict[int, int] = {}
-        served: set[int] = set()
         for item in items:
             parent_index = _index_field(item, "parent")
-            if item.get("served"):
-                served.add(parent_index)
-                continue
             counts[parent_index] = counts.get(parent_index, 0) + 1
         entries: list[Draft] = []
         for parent_index in range(len(parent.keys or [])):
             parent_key = record_key_at(parent.keys or [], parent_index)
-            if parent_key is None or parent_index in served:
+            if parent_key is None:
                 continue
             count = counts.get(parent_index, 0)
             input_digests, input_values, read = position_inputs(
@@ -812,9 +805,6 @@ class RecordWriter:
         keyed, whole = split_inputs(inputs)
         entries: list[Draft] = []
         for item in items:
-            if item.get("served"):
-                # The store answered this group; the plan indexes its own entry.
-                continue
             record = _group_key(item, groups)
             if record is None:
                 continue
