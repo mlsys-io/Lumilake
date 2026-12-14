@@ -7,7 +7,7 @@ import logging
 import posixpath
 import shutil
 import tempfile
-import time
+import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +21,7 @@ from flowmesh.models.tasks import TaskStatusPage
 from lumilake import envs
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.runtime import python_step
+from lumilake_server.runtime import python_step, record_writer
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.record_store import (
     EffectVersions,
@@ -716,11 +716,19 @@ async def test_two_concurrent_publishes_of_one_digest_save_once(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_save_lands_before_the_lock_frees() -> None:
-    """One save in a publication raises while a sibling save is still landing: the
-    publish keeps the lock until both finish, so a later job computing another value
-    at the sibling's digest is refused and the stored value is the sibling's."""
+async def test_a_failed_save_lands_before_the_lock_frees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One save raises while a sibling save is held mid-write: the publish keeps the
+    lock until the sibling lands, so a job computing another value at its digest is
+    refused, and the stored value is the sibling's. The gate holds the sibling's
+    write, so the check never depends on timing."""
+    # The module lock binds to the first loop that waits on it, and each test gets a
+    # fresh loop, so this test takes one bound to its own.
+    monkeypatch.setattr(record_writer, "_PUBLISH_LOCK", asyncio.Lock())
     address = RecordAddress(op="Ask", record="a")
+    opened = threading.Event()
+    blocked = threading.Event()
 
     def entry(digest: str, value: str, job: str) -> RecordEntry:
         return RecordEntry(
@@ -738,19 +746,33 @@ async def test_a_failed_save_lands_before_the_lock_frees() -> None:
             if key.endswith("boom.json"):
                 raise ArchiveError("archive unavailable")
             if key.endswith("slow.json"):
-                time.sleep(0.2)
+                blocked.set()
+                assert opened.wait(5), "gate never opened"
             return super().save_blob(key, data, content_type)
+
+    async def _wait(event: threading.Event) -> None:
+        for _ in range(500):
+            if event.is_set():
+                return
+            await asyncio.sleep(0.01)
+        raise TimeoutError("event never set")
 
     archive = _Archive()
     writer = RecordWriter(storage=archive, enabled=True, logger=w_LOG)
     both = Publication()
     both.add(entry("slow", "A", "req-1"), [("req-1", 0)], {})
     both.add(entry("boom", "X", "req-1"), [("req-1", 0)], {})
-    with pytest.raises(ArchiveError):
-        await writer.publish(both, job_id="req-1")
+    first = asyncio.create_task(writer.publish(both, job_id="req-1"))
+    await _wait(blocked)
     later = Publication()
     later.add(entry("slow", "B", "req-2"), [("req-2", 0)], {})
-    assert [c.record for c in await writer.publish(later, job_id="req-2")] == ["a"]
+    second = asyncio.create_task(writer.publish(later, job_id="req-2"))
+    await asyncio.wait({second}, timeout=0.2)
+    assert not second.done()
+    opened.set()
+    with pytest.raises(ArchiveError):
+        await asyncio.wait_for(first, 5)
+    assert [c.record for c in await asyncio.wait_for(second, 5)] == ["a"]
     stored = read_entry(archive, "slow")
     assert stored is not None and stored.value == "A"
 
