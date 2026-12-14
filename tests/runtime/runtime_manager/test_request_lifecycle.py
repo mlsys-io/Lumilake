@@ -787,16 +787,15 @@ def _build_rowwise_lambda_output_request() -> tuple[RequestInfo, str, str]:
 async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
     monkeypatch: pytest.MonkeyPatch, fail_upload: bool
 ) -> None:
-    """A row-mode LambdaOp feeding a row-wise LLM yields one value per input
-    row from a single grouped item, emits no history for it, and archives both
-    results after the request returns: the output to the fore, a failed output
-    upload logged, and the hidden retrieve made late, leaving no cache entry."""
+    """One grouped item flattens to one value per row, emits no history, and
+    the hidden task's result is fetched only by the background archive: the
+    gated output upload takes the sole slot first."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
     request_info, lambda_row_id, llm_row_id = _build_rowwise_lambda_output_request()
     fetches: list[str] = []
 
-    class _FakeWorkflows:
+    class _W:
         async def submit(self, task_yaml: str) -> Any:
             return SimpleNamespace(
                 tasks=[
@@ -806,50 +805,49 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
                 workflow_id="wf-1",
             )
 
-    class _FakeResults:
-        async def retrieve(self, task_id: str) -> Any:
-            fetches.append(task_id)
-            if task_id == "task-lambda":
-                return python_result(
-                    {"items": [{"output": u} for u in ("HELLO", "WORLD", "FOO")]}
-                )
-            return InferenceResult.model_validate(
-                {
-                    "items": [
-                        {
-                            "index": 0,
-                            "output": ["reply-0", "reply-1", "reply-2"],
-                            "prompt": "Result: HELLO",
-                            "finish_reason": ["stop"] * 3,
-                            "metadata": {
-                                "prompt": [{"role": "user", "content": "Result: HELLO"}]
-                            },
-                        }
-                    ]
-                }
+    async def _retrieve(task_id: str) -> Any:
+        fetches.append(task_id)
+        if task_id == "task-lambda":
+            return python_result(
+                {"items": [{"output": u} for u in ("HELLO", "WORLD", "FOO")]}
             )
+        return InferenceResult.model_validate(
+            {
+                "items": [
+                    {
+                        "index": 0,
+                        "output": ["reply-0", "reply-1", "reply-2"],
+                        "prompt": "Result: HELLO",
+                        "finish_reason": ["stop"] * 3,
+                        "metadata": {
+                            "prompt": [{"role": "user", "content": "Result: HELLO"}]
+                        },
+                    }
+                ]
+            }
+        )
 
     monkeypatch.setattr(
         FlowmeshRuntimeManager,
         "fm",
         property(
             lambda self: SimpleNamespace(
-                workflows=_FakeWorkflows(), results=_FakeResults()
+                workflows=_W(), results=SimpleNamespace(retrieve=_retrieve)
             )
         ),
     )
 
     manager._archive_semaphore = asyncio.Semaphore(1)
     gate = asyncio.Event()
-    original = FlowmeshRuntimeManager._save_task_response
     saved: list[str] = []
+    original = FlowmeshRuntimeManager._save_task_response
 
     async def _gated(self: Any, info: Any, tid: str, node: str, r: Any) -> None:
         if tid == "task-llm":
             await gate.wait()
             if fail_upload:
                 raise RuntimeError("archive store unavailable")
-            saved.append("task-llm")
+            saved.append(tid)
         await original(self, info, tid, node, r)
 
     monkeypatch.setattr(FlowmeshRuntimeManager, "_save_task_response", _gated)
@@ -858,21 +856,21 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
         manager.logger, "error", lambda m, *a, **k: errors.append(m % a)
     )
     node_by_task = {"task-lambda": lambda_row_id, "task-llm": llm_row_id}
-    # One lookup page, then idle polls to the cap, one change, a terminal page.
     monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.5)
+
+    def page(status: str) -> TaskStatusPage:
+        return TaskStatusPage(
+            rows=[
+                {"task_id": t, "graph_node_name": n, "status": status}
+                for t, n in node_by_task.items()
+            ],
+            next_cursor="0",
+        )
+
     serve(
         monkeypatch,
         {},
-        pages=[
-            TaskStatusPage(
-                rows=[
-                    {"task_id": t, "graph_node_name": n, "status": st}
-                    for t, n in node_by_task.items()
-                ],
-                next_cursor="0",
-            )
-            for st in ("PENDING",) * 4 + ("DISPATCHED", "DONE")
-        ],
+        pages=[page("PENDING")] * 4 + [page("DISPATCHED"), page("DONE")],
     )
     sleeps: list[float] = []
     real_sleep = asyncio.sleep
@@ -896,12 +894,9 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
         assert fetches.count("task-llm") == 1
         assert "task-lambda" not in fetches
         assert sleeps[:4] == pytest.approx([0.4, 0.5, 0.5, 0.2])
-
-        gate.set()
-        await asyncio.wait_for(manager.drain_archive_tasks(), 5.0)
     finally:
         gate.set()
-
+    await asyncio.wait_for(manager.drain_archive_tasks(), 5.0)
     assert fetches.count("task-lambda") == 1
     assert any("Failed to archive" in e for e in errors) is fail_upload
     assert ("task-llm" in saved) is not fail_upload
