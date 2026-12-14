@@ -7,6 +7,7 @@ import logging
 import posixpath
 import shutil
 import tempfile
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -712,6 +713,46 @@ async def test_two_concurrent_publishes_of_one_digest_save_once(
     (publisher,) = [value for value, found in zip("AB", results) if found == []]
     stored = read_entry(job_storage, publication("A", "req-a").entries[0].digest)
     assert stored is not None and stored.value == publisher
+
+
+@pytest.mark.asyncio
+async def test_a_failed_save_lands_before_the_lock_frees() -> None:
+    """One save in a publication raises while a sibling save is still landing: the
+    publish keeps the lock until both finish, so a later job computing another value
+    at the sibling's digest is refused and the stored value is the sibling's."""
+    address = RecordAddress(op="Ask", record="a")
+
+    def entry(digest: str, value: str, job: str) -> RecordEntry:
+        return RecordEntry(
+            digest=digest,
+            address=address,
+            spec_digest="s",
+            value=value,
+            value_digest=digest_of(value),
+            source=RecordSource(job=job, task_id=f"task-{job}"),
+            written_at=0.0,
+        )
+
+    class _Archive(InMemoryJobStorage):
+        def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+            if key.endswith("boom.json"):
+                raise ArchiveError("archive unavailable")
+            if key.endswith("slow.json"):
+                time.sleep(0.2)
+            return super().save_blob(key, data, content_type)
+
+    archive = _Archive()
+    writer = RecordWriter(storage=archive, enabled=True, logger=w_LOG)
+    both = Publication()
+    both.add(entry("slow", "A", "req-1"), [("req-1", 0)], {})
+    both.add(entry("boom", "X", "req-1"), [("req-1", 0)], {})
+    with pytest.raises(ArchiveError):
+        await writer.publish(both, job_id="req-1")
+    later = Publication()
+    later.add(entry("slow", "B", "req-2"), [("req-2", 0)], {})
+    assert [c.record for c in await writer.publish(later, job_id="req-2")] == ["a"]
+    stored = read_entry(archive, "slow")
+    assert stored is not None and stored.value == "A"
 
 
 @pytest.mark.asyncio
