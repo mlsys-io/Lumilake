@@ -359,6 +359,7 @@ class Publication:
             self._targets.setdefault(digest, stored._targets[digest])
         for member, rows in stored._served.items():
             self._served.setdefault(member, []).extend(rows)
+        self.failed |= stored.failed
 
     @property
     def has_index_rows(self) -> bool:

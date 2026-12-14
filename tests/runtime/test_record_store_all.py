@@ -606,25 +606,35 @@ async def test_a_job_with_a_failed_record_publishes_nothing(
     c_run: Callable[..., Awaitable[dict[str, Any]]],
     job_storage: InMemoryJobStorage,
 ) -> None:
-    """A row that fails becomes a marker, and a job holding one publishes no
+    """A failed record's marker published from a later sub-run refuses the whole job's
     records: its failure is already in its own result."""
-    failing = {
+    failing: dict[str, Any] = {
         "id": "Parse",
         "op": "ParseOp",
         "inputs": ["Tag"],
         "format": "json",
         "on_fail": "marker",
     }
+    clean: list[dict[str, Any]] = [c_TAG, c_CHAT]
+    await c_run(c_workflow(clean, c_ROWS, "Ask"), "req-1")
+    assert read_index(job_storage, "req-1") is not None
+
+    plain: dict[str, Any] = {
+        **c_TAG,
+        "code": "def tag(c):\n    return 'no json'\n",
+    }
+    flaky: list[dict[str, Any]] = [plain, c_CHAT, failing]
     outputs = await c_run(
         c_workflow(
-            [{**c_TAG, "code": "def tag(c):\n    return 'no json'\n"}, failing],
-            c_ROWS,
-            "Parse",
+            flaky,
+            c_AMENDED,
+            "Ask",
+            extra=[{"name": "parsed", "ref": "Parse"}],
         ),
-        "req-1",
+        "req-2",
     )
     assert outputs["flat_outputs"]
-    assert read_index(job_storage, "req-1") is None
+    assert read_index(job_storage, "req-2") is None
 
 
 @pytest.mark.asyncio
