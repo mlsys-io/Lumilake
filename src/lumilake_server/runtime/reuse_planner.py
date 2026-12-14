@@ -2116,7 +2116,7 @@ def _seeded_records(
                 keyed=False,
                 values=values,
                 keys=None,
-                items=[_seed_item(v, wrapping) for v in values],
+                items=[_served_item(v, wrapping) for v in values],
             )
         }
     return {
@@ -2125,16 +2125,9 @@ def _seeded_records(
             values=[entry.value for entry in entries],
             keys=[entry.address.record for entry in entries],
             paths=key_paths.get(node),
-            items=[_seed_item(entry.value, wrapping) for entry in entries],
+            items=[_served_item(entry.value, wrapping) for entry in entries],
         )
     }
-
-
-def _seed_item(value: Any, wrapping: ItemWrapping | None) -> Any:
-    """One seed value shaped as the seed node's own item."""
-    if wrapping is ItemWrapping.TEXT:
-        return {"output": _output_text(value), "value": value}
-    return {"output": value} if wrapping is ItemWrapping.OUTPUT else value
 
 
 def _planned_realization(
