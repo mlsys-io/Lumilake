@@ -858,8 +858,30 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
         manager.logger, "error", lambda m, *a, **k: errors.append(m % a)
     )
     node_by_task = {"task-lambda": lambda_row_id, "task-llm": llm_row_id}
-    serve(monkeypatch, dict.fromkeys(node_by_task, "DONE"), node_by_task)
+    # One lookup page, then idle polls to the cap, one change, a terminal page.
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.5)
+    serve(
+        monkeypatch,
+        {},
+        pages=[
+            TaskStatusPage(
+                rows=[
+                    {"task_id": t, "graph_node_name": n, "status": st}
+                    for t, n in node_by_task.items()
+                ],
+                next_cursor="0",
+            )
+            for st in ("PENDING",) * 4 + ("DISPATCHED", "DONE")
+        ],
+    )
+    sleeps: list[float] = []
+    real_sleep = asyncio.sleep
 
+    async def _record(delay: float) -> None:
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", _record)
     try:
         result = await asyncio.wait_for(
             manager.process_request(
@@ -873,6 +895,7 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
         assert result["chat_histories"] == {}
         assert fetches.count("task-llm") == 1
         assert "task-lambda" not in fetches
+        assert sleeps[:4] == pytest.approx([0.4, 0.5, 0.5, 0.2])
 
         gate.set()
         await asyncio.wait_for(manager.drain_archive_tasks(), 5.0)
@@ -883,77 +906,6 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
     assert any("Failed to archive" in e for e in errors) is fail_upload
     assert ("task-llm" in saved) is not fail_upload
     assert request_info.request_id not in manager._task_results
-
-
-@pytest.mark.asyncio
-async def test_poll_wait_doubles_to_the_cap_and_resets_on_a_change(
-    flowmesh_manager: FlowmeshRuntimeManager, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The wait after each poll doubles while nothing changes, stops at the
-    configured interval, and resets to the short wait on a change."""
-    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.5)
-    set_runtime_token(monkeypatch)
-    request_info, lambda_id, row_id = _build_rowwise_lambda_output_request()
-
-    class _W:
-        async def submit(self, task_yaml: str) -> Any:
-            return SimpleNamespace(
-                tasks=[SimpleNamespace(task_id=t) for t in ("task-lambda", "task-llm")],
-                workflow_id="wf-1",
-            )
-
-        async def cancel(self, workflow_id: str) -> None:
-            return None
-
-    class _R:
-        async def retrieve(self, task_id: str) -> Any:
-            if task_id == "task-lambda":
-                return python_result({"items": [{"output": "H"}] * 3})
-            return InferenceResult.model_validate(
-                {
-                    "items": [
-                        {
-                            "index": 0,
-                            "output": ["a", "b", "c"],
-                            "prompt": "p",
-                            "finish_reason": ["stop"] * 3,
-                        }
-                    ]
-                }
-            )
-
-    monkeypatch.setattr(
-        FlowmeshRuntimeManager,
-        "fm",
-        property(lambda self: SimpleNamespace(workflows=_W(), results=_R())),
-    )
-
-    # One lookup page, then idle polls to the cap, one change, a terminal page.
-    pages = [
-        TaskStatusPage(
-            rows=[
-                {"task_id": t, "graph_node_name": n, "status": st}
-                for t, n in (("task-lambda", lambda_id), ("task-llm", row_id))
-            ],
-            next_cursor="0",
-        )
-        for st in ("PENDING",) * 4 + ("DISPATCHED", "DONE")
-    ]
-    serve(monkeypatch, {}, pages=pages)
-    sleeps: list[float] = []
-    real_sleep = asyncio.sleep
-
-    async def _record(delay: float) -> None:
-        sleeps.append(delay)
-        await real_sleep(0)
-
-    monkeypatch.setattr(asyncio, "sleep", _record)
-    await flowmesh_manager.process_request(
-        request_info,
-        Schedule(worker_assignment={"worker-1": [lambda_id, row_id]}),
-        worker_ids=["worker-1"],
-    )
-    assert sleeps[:4] == pytest.approx([0.4, 0.5, 0.5, 0.2])
 
 
 @pytest.mark.asyncio
