@@ -97,9 +97,9 @@ join rows."""
 _INDEX_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 """One lock per job index, so batches that write one job's index take turns."""
 
-_DIGEST_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-"""One lock per record digest, held across its probe, fork decision and save, so
-two writers of one digest cannot both find it absent. It holds within this
+_PUBLISH_LOCK = asyncio.Lock()
+"""One publication's preflight and save hold this lock, so two jobs computing
+different values at one digest cannot both find it absent. It holds within this
 server process: a store written by several processes needs a create-if-absent
 put to close the race between them."""
 
@@ -534,27 +534,30 @@ class RecordWriter:
         their addresses and the members' index rows saved."""
         if publication.failed:
             return []
-        saved: list[RecordEntry] = []
-        conflicts: list[RecordConflict] = []
-        for entry in publication.entries:
-            stored = await asyncio.to_thread(read_entry, self._storage, entry.digest)
-            if stored is None:
-                saved.append(entry)
-            elif stored.value_digest != entry.value_digest:
-                conflicts.append(
-                    RecordConflict(
-                        op=entry.address.op,
-                        record=entry.address.record,
-                        round_number=entry.address.round,
-                    )
+        async with _PUBLISH_LOCK:
+            saved: list[RecordEntry] = []
+            conflicts: list[RecordConflict] = []
+            for entry in publication.entries:
+                stored = await asyncio.to_thread(
+                    read_entry, self._storage, entry.digest
                 )
-        if conflicts:
-            return conflicts
-        for entry in saved:
-            await asyncio.to_thread(self._save_entry, entry)
-        index_rows = publication.index_rows({entry.digest for entry in saved})
-        for member in sorted(index_rows):
-            await self._write_index(member, index_rows[member])
+                if stored is None:
+                    saved.append(entry)
+                elif stored.value_digest != entry.value_digest:
+                    conflicts.append(
+                        RecordConflict(
+                            op=entry.address.op,
+                            record=entry.address.record,
+                            round_number=entry.address.round,
+                        )
+                    )
+            if conflicts:
+                return conflicts
+            for entry in saved:
+                await asyncio.to_thread(self._save_entry, entry)
+            index_rows = publication.index_rows({entry.digest for entry in saved})
+            for member in sorted(index_rows):
+                await self._write_index(member, index_rows[member])
         if saved:
             self.logger.info(
                 "Record store published %d record(s) for job %s", len(saved), job_id

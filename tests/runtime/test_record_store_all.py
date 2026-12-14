@@ -1,5 +1,6 @@
 """Per-record store: records, reuse keys, membership and the structural phase."""
 
+import asyncio
 import atexit
 import json
 import logging
@@ -21,7 +22,21 @@ from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.optimizer.base import Schedule
-from lumilake_server.runtime.record_writer import read_index
+from lumilake_server.runtime.record_store import (
+    EffectVersions,
+    RecordAddress,
+    RecordEntry,
+    RecordRealization,
+    RecordSource,
+    digest_of,
+    entry_digest,
+)
+from lumilake_server.runtime.record_writer import (
+    Publication,
+    RecordWriter,
+    read_entry,
+    read_index,
+)
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.reuse_planner import (
     ReusePlan,
@@ -605,6 +620,50 @@ async def test_a_job_with_a_failed_record_publishes_nothing(
     )
     assert outputs["flat_outputs"]
     assert read_index(job_storage, "req-1") is None
+
+
+@pytest.mark.asyncio
+async def test_two_concurrent_publishes_of_one_digest_save_once(
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """Two jobs computing different values at one signature: one publishes, the other
+    is refused, and the stored value is the publisher's."""
+
+    def entry(value: str, job: str) -> RecordEntry:
+        address = RecordAddress(op="Ask", record="a")
+        return RecordEntry(
+            digest=entry_digest(
+                spec_digest="s",
+                address=address,
+                input_digests=[],
+                input_values=[],
+                realization=RecordRealization(),
+                versions=EffectVersions(),
+            ),
+            address=address,
+            spec_digest="s",
+            value=value,
+            value_digest=digest_of(value),
+            source=RecordSource(job=job, task_id=f"task-{job}"),
+            written_at=0.0,
+        )
+
+    first, second = entry("A", "req-a"), entry("B", "req-b")
+    assert first.digest == second.digest
+    writer = RecordWriter(storage=job_storage, enabled=True, logger=w_LOG)
+
+    def publication(item: RecordEntry, job: str) -> Publication:
+        made = Publication()
+        made.add(item, [(job, 0)], {})
+        return made
+
+    results = await asyncio.gather(
+        writer.publish(publication(first, "req-a"), job_id="req-a"),
+        writer.publish(publication(second, "req-b"), job_id="req-b"),
+    )
+    assert sorted(len(found) for found in results) == [0, 1]
+    stored = read_entry(job_storage, first.digest)
+    assert stored is not None and stored.value in {"A", "B"}
 
 
 @pytest.mark.asyncio
