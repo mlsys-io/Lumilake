@@ -71,7 +71,7 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 | `LUMILAKE_QUEUE_QUANTUM_MEDIUM` | Medium-priority queue quantum. Defaults to `10`. |
 | `LUMILAKE_QUEUE_QUANTUM_LOW` | Low-priority queue quantum. Defaults to `5`. |
 | `LUMILAKE_POLL_TIMEOUT_SECONDS` | Overall timeout for runtime polling, including time a batch spends queued behind earlier batches on its workers. Defaults to `inf`. |
-| `LUMILAKE_POLL_INTERVAL_SECONDS` | Longest wait between runtime status polls, in seconds. Defaults to `5`. A poll that saw any task status change is followed after a short 0.2 s wait and an idle poll doubles its wait up to this value, so a stage finishing just after its predecessor is noticed at once. The stage that ends a long one is still seen at the backed-off wait, so it can start up to one interval late; only the stages after it are noticed quickly. |
+| `LUMILAKE_POLL_INTERVAL_SECONDS` | Longest wait between runtime status polls, in seconds. Defaults to `5`. The wait after a poll doubles on each poll that sees no task status change and resets to a short 0.2 s wait on one that does, so a stage finishing just after its predecessor is noticed at once, while a long stage backs off to this interval. The stage that ends a long one is still seen at the backed-off wait, so it can be noticed up to one interval late; only the stages after it are noticed quickly. FlowMesh dispatches each stage itself, so this bounds only when the job's completion is seen, not when the next stage starts. |
 | `LUMILAKE_FLOWMESH_OUTPUT_DESTINATION` | FlowMesh result delivery mode. `local` (default) or `http`. |
 
 ### Scheduling policy
