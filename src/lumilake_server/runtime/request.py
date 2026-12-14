@@ -42,6 +42,10 @@ class RequestInfo:
     profiles the optimizer scheduled with. CPU nodes offer every other
     selected worker, so an idle GPU worker never takes a CPU step."""
 
+    fuse_python_steps: bool = False
+    """True when every member of the batch opted in to python-step fusion and
+    none stores records; a mixed batch fuses nothing."""
+
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)
     data_profile_graph: RuntimeGraph = field(init=False)

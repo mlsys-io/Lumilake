@@ -821,6 +821,9 @@ class PriorityJobManager(BaseJobManager):
             # All items in a single user queue share priority + config, so the
             # first item's config is representative for the whole batch.
             config = selected_items[0].config.model_copy(deep=True)
+            config.fuse_python_steps = all(
+                item.config.fuse_python_steps for item in selected_items
+            )
             runtime_graphs = {
                 item.workflow_id: item.runtime_graph for item in selected_items
             }

@@ -7,6 +7,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    StrictBool,
     StrictInt,
     StrictStr,
     Tag,
@@ -243,6 +244,7 @@ class NativeWorkflowPayload(BaseModel):
     graph: dict[StrictStr, Any]
     """The ops as written; the typed reader validates each one."""
     seed: StrictInt = 0
+    fuse_python_steps: StrictBool = False
 
 
 def read_native_payload(payload: dict[str, Any], where: str) -> NativeWorkflowPayload:
@@ -251,8 +253,13 @@ def read_native_payload(payload: dict[str, Any], where: str) -> NativeWorkflowPa
         document = payload
     else:
         document = {
-            "graph": {key: op for key, op in payload.items() if key != "seed"},
+            "graph": {
+                key: op
+                for key, op in payload.items()
+                if key not in {"seed", "fuse_python_steps"}
+            },
             "seed": payload.get("seed", 0),
+            "fuse_python_steps": payload.get("fuse_python_steps", False),
         }
     try:
         return NativeWorkflowPayload.model_validate(document)
@@ -294,7 +301,12 @@ def read_native_graph(
                 " its op's '_id' must name the same op"
             )
     ops: dict[str, OpEntry] = {op_id: entry for op_id, entry in parsed.graph.items()}
-    return ParsedGraph(ops=ops, inputs=inputs or {}, seed=payload.seed)
+    return ParsedGraph(
+        ops=ops,
+        inputs=inputs or {},
+        seed=payload.seed,
+        fuse_python_steps=payload.fuse_python_steps,
+    )
 
 
 def _rewrite_error(exc: ValueError | ValidationError, authored: dict[str, str]) -> str:

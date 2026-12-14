@@ -3097,6 +3097,7 @@ class LumilakeServer:
             gpu_worker_ids={
                 worker for worker in selected_workers if worker_profiles[worker].has_gpu
             },
+            fuse_python_steps=batch.config.fuse_python_steps,
         )
         batch_request_info.batch_id = batch_id
         batch_request_info.runtime_graph = merged_graph
