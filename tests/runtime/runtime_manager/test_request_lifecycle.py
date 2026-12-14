@@ -913,11 +913,12 @@ async def test_archive_queue_waits_at_its_limit(
     flowmesh_manager: FlowmeshRuntimeManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """At the queue limit a new archive waits for one to finish."""
-    set_runtime_token(monkeypatch)
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager._ARCHIVE_QUEUE_LIMIT", 1
     )
-    request_info, _ = single_row_api_request()
+    request_info = RequestInfo(
+        request_id="req-q", runtime_graphs={}, data_profile_graphs={}
+    )
     release = asyncio.Event()
 
     async def _hold(*a: Any, **k: Any) -> None:
