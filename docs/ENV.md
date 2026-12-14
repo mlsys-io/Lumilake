@@ -94,7 +94,7 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 |-----|---------|
 | `LUMILAKE_CPU_WORKER_GROUP_SIZE` | Number of CPU workers FlowMesh provisions. |
 | `LUMILAKE_GPU_WORKER_GROUP_SIZE` | GPU workers one dispatch claims, and so the GPU workers `deploy` provisions. At least one of CPU / GPU size must be `> 0`. `0` still claims one GPU worker for a workflow with GPU work, so a GPU worker registered outside `lumilake deploy` serves it. |
-| `LUMILAKE_GPU_DEVICES` | GPU device ids Lumilake assigns to FlowMesh workers (one per device). Specific index (`0`), comma-separated subset (`0,2`), or `all` to cover every `nvidia-smi` device. Blank or unset (the default) creates no GPU workers. |
+| `LUMILAKE_GPU_DEVICES` | GPU device ids Lumilake assigns to FlowMesh workers (one per device). Specific index (`0`), comma-separated subset (`0,2`), or `all` to cover every `nvidia-smi` device. A MIG slice's uuid (`MIG-...`) puts its worker on that slice alone, so one card serves several deployments. Blank or unset (the default) creates no GPU workers. |
 
 ## Plugins
 

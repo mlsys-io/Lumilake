@@ -1054,3 +1054,24 @@ def test_up_refuses_results_dirs_the_server_does_not_share(tmp_path: Path) -> No
 
     with pytest.raises(DeployError, match="SERVER_RESULTS_DIR"):
         fm.stack_up(env_file)
+
+
+def test_a_mig_uuid_gpu_device_reaches_the_worker_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A MIG slice's uuid is passed as the single GPU worker target, so its
+    worker is created on that slice alone."""
+    uuid = "MIG-c8da1f9d-1940-5f9a-9b2b-65a785534841"
+    created = Mock(return_value=[])
+    monkeypatch.setattr(fm, "sdk_create_workers", created)
+    monkeypatch.setattr(fm, "NodeClient", lambda **_kw: nullcontext())
+    monkeypatch.setattr(fm, "_pull_worker_image", lambda *_a, **_kw: None)
+    env_file = tmp_path / ".env.flowmesh"
+    env_file.write_text("SERVER_HTTP_PORT=18000\nSERVER_TOKEN=t\n")
+
+    fm.create_workers(env_file, cpu_count=0, gpu_devices=uuid)
+
+    gpu_call = created.call_args_list[-1].kwargs
+    assert gpu_call["kind"] == "gpu"
+    assert gpu_call["targets"] == uuid
+    assert gpu_call["count"] == 1

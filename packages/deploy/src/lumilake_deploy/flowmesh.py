@@ -130,9 +130,10 @@ _PATH_PREFIXES = ("/", "./", "../", "~")
 def _configured_results_dir(env_file: Path) -> str:
     """The results directory ``.env.flowmesh`` names, or blank for the stack volume."""
     env = parse_env_file(env_file)
-    return env.get("WORKER_RESULTS_DIR", "").strip() or env.get(
-        "SERVER_RESULTS_DIR", ""
-    ).strip()
+    return (
+        env.get("WORKER_RESULTS_DIR", "").strip()
+        or env.get("SERVER_RESULTS_DIR", "").strip()
+    )
 
 
 def resolve_results_location(env_file: Path) -> str:
@@ -400,16 +401,17 @@ def create_workers(env_file: str | Path, cpu_count: int, gpu_devices: str) -> No
 def _resolve_gpu_device_ids(gpu_devices: str) -> tuple[list[str], str]:
     """Resolve a LUMILAKE_GPU_DEVICES-style string into explicit device ids.
 
-    A blank value selects no device, a list selects exactly those indices, and
-    ``all`` selects every GPU ``nvidia-smi`` reports. The second item explains an
-    empty selection for the deploy log and is blank when devices were selected.
+    A blank value selects no device, a list selects exactly those indices or GPU
+    device uuids (a MIG slice's uuid, or a ``GPU-`` uuid), and ``all`` selects
+    every GPU ``nvidia-smi`` reports. The second item explains an empty
+    selection for the deploy log and is blank when devices were selected.
     """
     normalized = gpu_devices.strip()
     if not normalized:
         return [], (
             "LUMILAKE_GPU_DEVICES is blank; creating no GPU workers. "
-            "Set it to a comma-separated list of indices, or to `all`, "
-            "to create GPU workers."
+            "Set it to a comma-separated list of indices or GPU device uuids, "
+            "or to `all`, to create GPU workers."
         )
     if normalized.lower() != "all":
         selected = [tok.strip() for tok in normalized.split(",") if tok.strip()]
