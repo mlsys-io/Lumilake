@@ -658,13 +658,13 @@ async def test_a_job_publishes_once_at_its_success_boundary(
     plain: dict[str, Any] = {**c_TAG, "code": "def tag(c):\n    return 'no json'\n"}
     await c_run(graph, "req-4")
     assert read_index(job_storage, "req-4") is not None
-    flaky = c_workflow(
+    failing_parse = c_workflow(
         [plain, c_CHAT, failing],
         c_AMENDED,
         "Ask",
         extra=[{"name": "parsed", "ref": "Parse"}],
     )
-    assert (await c_run(flaky, "req-5"))["flat_outputs"]
+    assert (await c_run(failing_parse, "req-5"))["flat_outputs"]
     assert read_index(job_storage, "req-5") is None
 
     monkeypatch.setattr(

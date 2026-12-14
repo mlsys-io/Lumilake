@@ -32,7 +32,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
     data = list(_PLAN)
     columns = [_column(entry, inputs, decode) for entry in data]
     decoded_rows = _rows(columns, data, _NODE)
-    entries: list[tuple[str | None, Any, list[int], dict[str, Any] | None]] = []
+    entries: list[tuple[str | None, list[int], dict[str, Any] | None]] = []
     by_key: dict[str, int] = {}
     for i, row in enumerate(decoded_rows):
         try:
@@ -46,19 +46,19 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             # Only a row whose key cannot be read has no key: it is the marker itself,
             # or the key path reaches one. Its group is itself, and it emits that
             # marker.
-            entries.append((None, None, [i], marker))
+            entries.append((None, [i], marker))
             continue
         marker = failure_of(value)
         if marker is not None:
-            entries.append((None, None, [i], marker))
+            entries.append((None, [i], marker))
             continue
         group = _group_text(value)
         if group not in by_key:
             by_key[group] = len(entries)
-            entries.append((group, value, [], None))
-        entries[by_key[group]][2].append(i)
+            entries.append((group, [], None))
+        entries[by_key[group]][1].append(i)
     items = []
-    for key, _by_value, members, own in entries:
+    for key, members, own in entries:
         if own is not None:
             # The group is the one row without a key, and it emits its marker, which
             # names the op that failed rather than this one.

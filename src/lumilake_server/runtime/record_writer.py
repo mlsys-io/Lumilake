@@ -573,9 +573,12 @@ class RecordWriter:
             if conflicts:
                 return conflicts
             saved = [entry for entry, held in zip(entries, stored) if held is None]
-            await asyncio.gather(
-                *(asyncio.to_thread(self._save_entry, entry) for entry in saved)
+            results = await asyncio.gather(
+                *(asyncio.to_thread(self._save_entry, entry) for entry in saved),
+                return_exceptions=True,
             )
+            if failure := next((e for e in results if isinstance(e, Exception)), None):
+                raise failure
             # A record the store already held with this value is this job's too:
             # it is indexed like one this job saved, so a store-only rerun and its
             # lineage both see it.
