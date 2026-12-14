@@ -1,11 +1,12 @@
 """Per-record store writer and lineage read.
 
-The writer runs once per execution batch and, for every node it stores, writes
-one entry per record: one per keyed row, or one covering the whole op, each
-under ``records/<digest>.json``, then one index object per member job. An entry
-names the signature digest of every record it read, so lineage walks a final
-record back through what it depended on. An archive failure never fails a job
-whose values were returned, and a stored value is redacted.
+The writer drafts each execution batch's records: for every node it stores, one
+entry per record, one per keyed row or one covering the whole op, each under
+``records/<digest>.json``. A job publishes them once at its success boundary,
+then one index object per member job. An entry names the signature digest of
+every record it read, so lineage walks a final record back through what it
+depended on. An archive failure never fails a job whose values were returned,
+and a stored value is redacted.
 """
 
 import asyncio
@@ -301,7 +302,7 @@ class RecordPlan:
 
 class Publication:
     """A job's new records, drafted as its batches ran and published once at its
-    success boundary: no batch saves an entry, an address or an index row first."""
+    success boundary: no batch saves an entry or an index row first."""
 
     def __init__(self) -> None:
         self._entries: dict[str, RecordEntry] = {}
@@ -547,8 +548,8 @@ class RecordWriter:
         Preflight every entry against the store first: a value the store already
         holds at the digest answers instead of being written, and a different value
         there refuses this job's publication, so no stored record is overwritten
-        and no job reads a value it did not compute. Only then are the entries,
-        their addresses and the members' index rows saved."""
+        and no job reads a value it did not compute. Only then are the entries and
+        the members' index rows saved."""
         if publication.failed:
             return []
         async with _PUBLISH_LOCK:

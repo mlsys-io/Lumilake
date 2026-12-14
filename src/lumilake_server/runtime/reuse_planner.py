@@ -2,7 +2,7 @@
 
 A hit is a whole op whose every record the store already holds; it leaves the
 graph, and its readers carry the stored values in their column-plan entries.
-A miss names its cause from the newest entry the address holds.
+A miss names its first cause.
 """
 
 import json

@@ -96,7 +96,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
 def _group_text(value: Any) -> str:
     # A group's record key is the planner's own spelling: a string that is not itself
     # JSON is its own text, anything else its canonical JSON, so a number 1 and the
-    # text "1" stay two groups and a stored slot matches its own group.
+    # text "1" stay two groups.
     if isinstance(value, str):
         try:
             json.loads(value)
