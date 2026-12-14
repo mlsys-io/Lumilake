@@ -18,12 +18,12 @@ from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes import trace as trace_routes
 from lumilake_server.runtime.optimizer import create_optimizer
 from lumilake_server.runtime.protocol import LumilakeResponse
-from lumilake_server.runtime.reuse_planner import OpDecision
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.data_specs import runtime_op
 from tests.support.runtime_graphs import StubCompiledServer
+from tests.support.runtime_server import StoreStubs
 
 pytestmark = pytest.mark.usefixtures("clear_hook_state")
 
@@ -55,7 +55,7 @@ class _RecordingRuntimeManager:
         return None
 
 
-class _FakeRuntimeServer(StubCompiledServer):
+class _FakeRuntimeServer(StoreStubs, StubCompiledServer):
     is_started = True
 
     def __init__(self) -> None:
@@ -83,18 +83,6 @@ class _FakeRuntimeServer(StubCompiledServer):
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
         return [f"trace-{job_id}"]
-
-    def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
-        return []
-
-    async def publish_records_for_request(self, request_id: str) -> list[Any]:
-        return []
-
-    def drop_records_for_request(self, request_id: str) -> None:
-        return None
-
-    def store_refusals_for_request(self, request_id: str) -> list[Any]:
-        return []
 
     def optimization_seconds_for_request(self, job_id: str) -> float:
         return 0.01

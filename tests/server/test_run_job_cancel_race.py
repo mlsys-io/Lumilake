@@ -20,6 +20,7 @@ from lumilake_server.routes.jobs import _run_job
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
+from tests.support.runtime_server import StoreStubs
 
 pytestmark = pytest.mark.usefixtures("anyio_backend")
 
@@ -63,7 +64,7 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
 
     response_payload: dict[str, Any] = {"outputs": {}, "error_info": None}
 
-    class _FakeServer:
+    class _FakeServer(StoreStubs):
         runtime_manager: Any = type(
             "_RM",
             (),
@@ -81,18 +82,6 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
 
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
-
-        def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        def store_refusals_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        async def publish_records_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        def drop_records_for_request(self, *_a: Any) -> None:
-            return None
 
         def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
             return []
@@ -189,7 +178,7 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
     record.status = JobStatus.CANCELLED
     record.finished_at = "2026-06-12T12:00:00+00:00"
 
-    class _FakeServer:
+    class _FakeServer(StoreStubs):
         runtime_manager: Any = type(
             "_RM",
             (),
@@ -207,18 +196,6 @@ async def test_run_job_prestart_cancel_persists_zero_usage(
 
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
-
-        def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        def store_refusals_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        async def publish_records_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        def drop_records_for_request(self, *_a: Any) -> None:
-            return None
 
         def optimization_seconds_for_request(self, *_a: Any) -> float:
             return 0.0
@@ -305,7 +282,7 @@ async def test_run_job_keeps_workflow_dispatches(
     """A job's terminal save carries its dispatch row whether the run raised."""
     record = _make_record("job-exc-keeps-rows")
 
-    class _FakeServer:
+    class _FakeServer(StoreStubs):
         runtime_manager: Any = type(
             "_RM",
             (),
@@ -325,18 +302,6 @@ async def test_run_job_keeps_workflow_dispatches(
 
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
-
-        def reuse_decisions_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        def store_refusals_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        async def publish_records_for_request(self, *_a: Any) -> list[Any]:
-            return []
-
-        def drop_records_for_request(self, *_a: Any) -> None:
-            return None
 
         def workflow_dispatches_for_request(self, *_a: Any) -> list[Any]:
             return [

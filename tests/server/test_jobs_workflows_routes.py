@@ -394,35 +394,40 @@ async def test_lineage_reads_a_stored_chain(app: FastAPI, job_routes: Any) -> No
     job_id = "job-lineage"
     _seed_job(job_routes, job_id, [])
     storage = job_routes._job_storage
-
-    def entry(op: str, *, task_id: str, round_number: int, producer: Any) -> Any:
-        address = RecordAddress(op=op, record="a", round=round_number)
-        inputs = [] if producer is None else [producer.digest]
-        values = [] if producer is None else [producer.value_digest or ""]
-        value = {"id": "a", "text": "ONE"} if producer is None else {}
-        return RecordEntry(
-            digest=entry_digest(
-                spec_digest=digest_of({"op": op}),
-                address=address,
-                input_digests=inputs,
-                input_values=values,
+    spec = digest_of({"op": "lineage"})
+    address = RecordAddress(op="Mark", record="a")
+    upstream = RecordEntry(
+        digest=entry_digest(
+            spec_digest=spec,
+            address=address,
+            input_digests=[],
+            input_values=[],
+            realization=RecordRealization(),
+            versions=EffectVersions(),
+        ),
+        address=address,
+        spec_digest=spec,
+        value={"id": "a", "text": "ONE"},
+        value_digest=digest_of({"id": "a", "text": "ONE"}),
+        source=RecordSource(job=job_id, task_id="task-mark"),
+        written_at=0.0,
+    )
+    consumer = upstream.model_copy(
+        update={
+            "digest": entry_digest(
+                spec_digest=spec,
+                address=RecordAddress(op="Join", record="a", round=2),
+                input_digests=[upstream.digest],
+                input_values=[upstream.value_digest or ""],
                 realization=RecordRealization(),
                 versions=EffectVersions(),
             ),
-            address=address,
-            spec_digest=digest_of({"op": op}),
-            value=value,
-            value_digest=digest_of(value),
-            input_digests=inputs,
-            input_values=values,
-            source=RecordSource(
-                job=job_id, round=round_number, task_id=task_id, member_jobs=[job_id]
-            ),
-            written_at=0.0,
-        )
-
-    upstream = entry("Mark", task_id="task-mark", round_number=0, producer=None)
-    consumer = entry("Join", task_id="task-join", round_number=2, producer=upstream)
+            "address": RecordAddress(op="Join", record="a", round=2),
+            "input_digests": [upstream.digest],
+            "input_values": [upstream.value_digest or ""],
+            "source": RecordSource(job=job_id, task_id="task-join", round=2),
+        }
+    )
     for item in (upstream, consumer):
         storage.save_blob(
             entry_object_name(item.digest), item.body(), "application/json"
@@ -469,24 +474,11 @@ async def test_get_job_reports_a_refused_store_write(
 ) -> None:
     """A refused record write reaches the job response and survives a storage
     reload, naming the op, key and round so the submitter learns it."""
-    record = JobRecord(
-        job_id="j-refused",
-        status=JobStatus.COMPLETED,
-        submitted_at=dt.datetime.now(dt.UTC).isoformat(),
-        inputs={},
-        output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
-        org_id="demo",
-        user_id="alice@example.com",
-        store_refusals=[
-            StoreRefusal(
-                op="ClashPrep",
-                record="k1",
-                round=0,
-                reason="op 'ClashPrep' has two records under key 'k1' at round 0",
-            )
-        ],
-    )
-    job_routes._job_storage.save(record)
+    _seed_job(job_routes, "j-refused", [])
+    job_routes.jobs["j-refused"].store_refusals = [
+        StoreRefusal(op="ClashPrep", record="k1", round=0, reason="two records")
+    ]
+    job_routes._job_storage.save(job_routes.jobs["j-refused"])
     job_routes.jobs.clear()
 
     transport = httpx.ASGITransport(app=app)
@@ -509,15 +501,8 @@ async def test_get_job_reloads_workflow_dispatches_from_storage(
 ) -> None:
     """Rows survive a storage reload: JobRecord(**loaded) rehydrates the dicts
     back into WorkflowDispatch with every field equal."""
-    record = JobRecord(
-        job_id="j-dispatch-reload",
-        status=JobStatus.COMPLETED,
-        submitted_at=dt.datetime.now(dt.UTC).isoformat(),
-        inputs={},
-        output_location={"out": S3Location(type=LocationType.S3, prefix="x/y")},
-        org_id="demo",
-        user_id="alice@example.com",
-    )
+    _seed_job(job_routes, "j-dispatch-reload", [])
+    record = job_routes.jobs["j-dispatch-reload"]
     row = WorkflowDispatch(
         workflow_id="wf-1",
         graph_name="ga",

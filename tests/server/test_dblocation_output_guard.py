@@ -26,11 +26,11 @@ from lumilake_server.routes.jobs import (
     _validate_db_location_live,
 )
 from lumilake_server.runtime.protocol import LumilakeResponse
-from lumilake_server.runtime.reuse_planner import OpDecision
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import DBLocation, LocationType, S3Location
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.runtime_server import StoreStubs
 
 pytestmark = [
     pytest.mark.usefixtures("reset_hooks"),
@@ -38,7 +38,7 @@ pytestmark = [
 ]
 
 
-class _FakeRuntimeServer:
+class _FakeRuntimeServer(StoreStubs):
     is_started = True
 
     def parse_query(self, graph_specs: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -54,18 +54,6 @@ class _FakeRuntimeServer:
         return LumilakeResponse(outputs={})
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
-        return []
-
-    def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
-        return []
-
-    async def publish_records_for_request(self, request_id: str) -> list[Any]:
-        return []
-
-    def drop_records_for_request(self, request_id: str) -> None:
-        return None
-
-    def store_refusals_for_request(self, request_id: str) -> list[Any]:
         return []
 
     def optimization_seconds_for_request(self, job_id: str) -> float:

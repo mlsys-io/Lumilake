@@ -463,7 +463,7 @@ async def test_archive_task_response_returns_the_response_not_its_key(
         "lumilake_server.runtime.runtime_manager.flowmesh_for_context",
         lambda: _FakeFlowMeshClient(payload),
     )
-    saved: dict[str, Any] = {}
+    saved: list[Any] = []
 
     async def _fake_save_json_artifact(
         _self: FlowmeshRuntimeManager,
@@ -471,7 +471,7 @@ async def test_archive_task_response_returns_the_response_not_its_key(
         _filename: str,
         data: Any,
     ) -> str:
-        saved["data"] = data
+        saved.append(data)
         return "memory://archived.json"
 
     monkeypatch.setattr(
@@ -483,13 +483,11 @@ async def test_archive_task_response_returns_the_response_not_its_key(
         request_id="req-1", runtime_graphs={}, data_profile_graphs={}
     )
     request_info.batch_id = "batch-1"
-
-    response = await flowmesh_manager._archive_task_response(
-        request_info, "task-1", "node-a"
+    assert (
+        await flowmesh_manager._archive_task_response(request_info, "task-1", "node-a")
+        == payload
     )
-
-    assert response == payload
-    assert saved["data"] == payload.model_dump(mode="json")
+    assert saved == [payload.model_dump(mode="json")]
 
 
 def test_task_spec_dump_redacts_the_archive_copy_only() -> None:

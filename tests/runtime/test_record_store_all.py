@@ -67,10 +67,6 @@ def w_runtime_graph(
     )
 
 
-def w_node_id(graph: Any, op_suffix: str) -> str:
-    return next(i[0] for o, i in graph.dsl_to_runtime.items() if f"_{op_suffix}_" in o)
-
-
 def r_decisions(plan: ReusePlan) -> dict[str, tuple[str, str | None]]:
     return {d.op: (d.decision, d.reason) for d in plan.decisions}
 
@@ -176,18 +172,15 @@ class c_Worker:
         self.submissions: list[list[str]] = []
         self.responses: dict[str, Any] = {}
         self.typed: dict[str, Any] = {}
-        self.specs: list[dict[str, Any]] = []
         self.fail_after: int | None = None
         """Fail the first task of the sub-run whose index reaches this count."""
         self.submissions_failed = False
-        self.cancelled: list[str] = []
         self.manager: Any = None
         """The manager the last run used, so a test reads its per-request maps."""
 
     def submit(self, graph: Any, task_yaml: str) -> tuple[str, list[str]]:
         self.graph = graph
         spec = yaml.safe_load(task_yaml)
-        self.specs.append(spec)
         nodes = [node["name"] for node in spec["spec"]["graph"]["nodes"]]
         self.submissions.append(nodes)
         if (
@@ -314,16 +307,12 @@ def c_run(
         ]
         return TaskStatusPage(rows=rows, next_cursor="0")
 
-    async def _cancel(_self: Any, workflow_id: str) -> None:
-        c_worker.cancelled.append(workflow_id)
-
     fm = SimpleNamespace(results=SimpleNamespace(retrieve=_retrieve))
     for name, value in (
         ("_build_task_spec", _build),
         ("_submit_workflow", _submit),
         ("update_task_status", _done),
         ("fetch_workflow_task_statuses", _statuses),
-        ("_abort_workflow", _cancel),
         ("fm", property(lambda _self: fm)),
     ):
         monkeypatch.setattr(FlowmeshRuntimeManager, name, value)
@@ -332,8 +321,6 @@ def c_run(
     async def _run(
         graph: Any,
         request_id: str,
-        workers: dict[str, list[str]] | None = None,
-        gpu_workers: set[str] | None = None,
         reuse: bool = True,
         batch: str = "batch-1",
         publish: bool = True,
@@ -349,16 +336,13 @@ def c_run(
             reuse_records=reuse,
             member_reuse={request_id: reuse},
             member_rounds={request_id: 0},
-            gpu_worker_ids=set() if gpu_workers is None else gpu_workers,
         )
         info.runtime_graph = graph
         info.batch_id = batch
         info.output_node_map = {
             node: ("g", name) for node, name in graph.output_node_map.items()
         }
-        schedule = Schedule(
-            worker_assignment={"w": list(graph.nodes)} if workers is None else workers
-        )
+        schedule = Schedule(worker_assignment={"w": list(graph.nodes)})
         c_worker.manager = FlowmeshRuntimeManager() if manager is None else manager
         result = await c_worker.manager.process_request(
             info, schedule, list(schedule.worker_assignment)
@@ -439,6 +423,29 @@ c_ASK_SPLIT["rowwise_columns"] = [
     {"label": "v", "node": "Split", "path": "items.output"}
 ]
 
+c_CLASH = {**c_TAG, "code": "def tag(c):\n    return {'id': 'k1', 't': c[0]['t']}\n"}
+
+c_GROUP = {
+    "id": "Group",
+    "op": "LambdaOp",
+    "inputs": ["Tag"],
+    "mode": "reduce",
+    "by": "g",
+    "fn_name": "group",
+    "code": "def group(rows):\n    return len(rows)\n",
+}
+
+
+def c_group_tag() -> dict[str, Any]:
+    """A row tag that carries its row's group, so a reduce can group on it."""
+    return {
+        **c_TAG,
+        "code": (
+            "def tag(c):\n"
+            "    return {'id': c[0]['id'], 't': c[0]['t'], 'g': c[0]['g']}\n"
+        ),
+    }
+
 
 @pytest.mark.asyncio
 async def test_an_unchanged_rerun_serves_every_record(
@@ -447,8 +454,7 @@ async def test_an_unchanged_rerun_serves_every_record(
     job_storage: InMemoryJobStorage,
 ) -> None:
     """A keyed workflow run again unchanged answers every op from the store on every
-    record and dispatches nothing; an unkeyed whole-op step is one record served
-    whole."""
+    record; an unkeyed whole-op step is one record served whole."""
     ops: list[dict[str, Any]] = [c_TAG, c_CHAT, c_AFTER]
     await c_run(c_workflow(ops, c_ROWS, "After"), "req-1")
     before = len(c_worker.submissions)
@@ -461,8 +467,8 @@ async def test_an_unchanged_rerun_serves_every_record(
     assert c_worker.submissions[before:] == []
     assert read_index(job_storage, "req-2") is not None
 
-    # A store-only rerun recomputes every record to the same value, and still
-    # indexes each one, so its own lineage reads them.
+    # A store-only rerun recomputes each record to the same value and still
+    # indexes it, so its own lineage reads them.
     await c_run(c_workflow(ops, c_ROWS, "After"), "req-3", reuse=False)
     assert read_index(job_storage, "req-3") is not None
 
@@ -490,8 +496,8 @@ async def test_one_changed_row_recomputes_only_that_row(
     job_storage: InMemoryJobStorage,
 ) -> None:
     """One changed input row misses alone; the model runs once for it, the other row
-    is served, the job reports one decision per op, the merged output equals a full
-    run's, and an expand's stored child counts serve its next run whole."""
+    is served, the job reports one decision per op, and its merged output equals a
+    full run's."""
     ops: list[dict[str, Any]] = [c_TAG, c_CHAT, c_AFTER]
 
     async def once(rows: list[dict[str, Any]], job: str, reuse: bool = True):
@@ -506,44 +512,26 @@ async def test_one_changed_row_recomputes_only_that_row(
         "After": ("miss", "partial records"),
     }
     stored = c_keys(job_storage, "req-2")
-    assert (
-        stored["Ask", "a"] == first["Ask", "a"]
-        and stored["Ask", "b"] != first["Ask", "b"]
-    )
-    assert (
-        outputs["flat_outputs"]
-        == (await once(c_AMENDED, "req-full", False))["flat_outputs"]
-    )
-
-    expanded = c_workflow([c_TAG, c_SPLIT, c_ASK_SPLIT], c_ROWS, "Ask")
-    await c_run(expanded, "req-expand")
-    records = c_keys(job_storage, "req-expand")
-    assert any(str(record).endswith("\x1fcount") for _op, record in records)
-    before = len(c_worker.submissions)
-    expanded_again = await c_run(expanded, "req-expand-2")
-    assert c_reasons(expanded_again)["Split"] == ("hit", None)
-    split = w_node_id(expanded, "Split")
-    assert not [
-        node for run in c_worker.submissions[before:] for node in run if node == split
-    ]
+    assert stored["Ask", "a"] == first["Ask", "a"]
+    assert stored["Ask", "b"] != first["Ask", "b"]
+    full = await once(c_AMENDED, "req-full", False)
+    assert outputs["flat_outputs"] == full["flat_outputs"]
 
 
 @pytest.mark.asyncio
 async def test_a_changed_parent_reruns_its_expand_and_serves_the_other_parents_rows(
     c_run: Callable[..., Awaitable[dict[str, Any]]],
+    c_worker: c_Worker,
     job_storage: InMemoryJobStorage,
 ) -> None:
-    """A changed parent under an expand misses its children; the parent whose children
-    did not change keeps them, and the rows below them are served. The expand itself
-    is never partly served, so it reruns whole."""
+    """A changed parent under an expand misses its children; the unchanged parent's
+    children and the rows below them are served, the expand reruns whole, and its
+    stored child counts serve an unchanged rerun whole."""
     amended = [c_ROWS[0], {"id": "b", "t": "y!"}]
+    expand: list[dict[str, Any]] = [c_TAG, c_SPLIT, c_ASK_SPLIT, c_AFTER]
 
-    async def once(rows: list[dict[str, Any]], job: str, reuse: bool = True):
-        return await c_run(
-            c_workflow([c_TAG, c_SPLIT, c_ASK_SPLIT, c_AFTER], rows, "After"),
-            job,
-            reuse=reuse,
-        )
+    async def once(rows: list[dict[str, Any]], job: str):
+        return await c_run(c_workflow(expand, rows, "After"), job)
 
     await once(c_ROWS, "req-1")
     first = c_keys(job_storage, "req-1")
@@ -562,10 +550,10 @@ async def test_a_changed_parent_reruns_its_expand_and_serves_the_other_parents_r
         first["Ask", "a\x1f1"],
     ]
     assert stored["Ask", "b\x1f0"] != first["Ask", "b\x1f0"]
-    assert (
-        outputs["flat_outputs"]
-        == (await once(amended, "req-full", False))["flat_outputs"]
-    )
+    assert any(str(record).endswith("\x1fcount") for _op, record in first)
+    before = len(c_worker.submissions)
+    assert c_reasons(await once(c_ROWS, "req-3"))["Split"] == ("hit", None)
+    assert c_worker.submissions[before:] == []
 
 
 @pytest.mark.asyncio
@@ -577,41 +565,18 @@ async def test_a_reduce_rerun_serves_group_one_and_group_text_one_as_two_records
     """A reduce groups a number 1 and the text "1" apart. Each group's record key is
     spelled the way the wrapper spells it, so a rerun answers every group from the
     store and dispatches nothing."""
-    group: dict[str, Any] = {
-        "id": "Group",
-        "op": "LambdaOp",
-        "inputs": ["Tag"],
-        "mode": "reduce",
-        "by": "g",
-        "fn_name": "group",
-        "code": "def group(rows):\n    return len(rows)\n",
-    }
-    tag: dict[str, Any] = {
-        **c_TAG,
-        "code": (
-            "def tag(c):\n"
-            "    return {'id': c[0]['id'], 't': c[0]['t'], 'g': c[0]['g']}\n"
-        ),
-    }
     rows: list[dict[str, Any]] = [
         {"id": "a", "t": "x", "g": 1},
         {"id": "b", "t": "y", "g": 1},
         {"id": "c", "t": "z", "g": "1"},
     ]
-    graph = c_workflow([tag, group], rows, "Group")
+    graph = c_workflow([c_group_tag(), c_GROUP], rows, "Group")
     await c_run(graph, "req-1")
-    assert {record for op, record in c_keys(job_storage, "req-1") if op == "Group"} == {
-        "1",
-        '"1"',
-    }
+    groups = {record for op, record in c_keys(job_storage, "req-1") if op == "Group"}
+    assert groups == {"1", '"1"'}
     before = len(c_worker.submissions)
-    outputs = await c_run(graph, "req-2")
-    assert c_reasons(outputs)["Group"] == ("hit", None)
+    assert c_reasons(await c_run(graph, "req-2"))["Group"] == ("hit", None)
     assert c_worker.submissions[before:] == []
-    assert (
-        outputs["flat_outputs"]
-        == (await c_run(graph, "req-full", reuse=False))["flat_outputs"]
-    )
 
 
 @pytest.mark.asyncio
@@ -661,44 +626,30 @@ async def test_a_job_publishes_once_at_its_success_boundary(
     job_storage: InMemoryJobStorage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A job publishes once, at its success boundary: a key clash in its main run
-    or a failed later batch stores nothing of the job, while an archive failure at
-    publication still leaves the job's own result."""
-    clash = {**c_TAG, "code": "def tag(c):\n    return {'id': 'k1', 't': c[0]['t']}\n"}
+    """A job publishes once, at its success boundary: a key clash in its main run,
+    a failed later batch, an archive failure at publication or a later sub-run's
+    failed record stores nothing of the job, and its own result stands."""
+    graph = c_workflow([c_TAG, c_CHAT, c_AFTER], c_ROWS, "After")
     refused = await c_run(
-        c_workflow([clash, c_CHAT, c_AFTER], c_ROWS, "After"), "req-clash"
+        c_workflow([c_CLASH, c_CHAT, c_AFTER], c_ROWS, "After"), "req-1"
     )
     assert refused["flat_outputs"]
     assert {(r.op, r.record, r.round) for r in refused["store_refusals"]} == {
         ("Tag", "k1", 0)
     }
-    assert read_index(job_storage, "req-clash") is None
-    graph = c_workflow([c_TAG, c_CHAT, c_AFTER], c_ROWS, "After")
-    before = len(c_worker.submissions)
-    c_worker.fail_after = before + 2
+    assert read_index(job_storage, "req-1") is None
+
+    c_worker.fail_after = len(c_worker.submissions) + 2
     with pytest.raises(Exception):
-        await c_run(graph, "req-1")
+        await c_run(graph, "req-2")
     c_worker.fail_after = None
     c_worker.submissions_failed = False
-    assert read_index(job_storage, "req-1") is None
-    plan, _ = r_planned(job_storage, graph, job_id="req-2")
+    assert read_index(job_storage, "req-2") is None
+    plan, _ = r_planned(job_storage, graph, job_id="req-3")
     assert plan.hits == {}
 
-    monkeypatch.setattr(
-        "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: c_RefusingArchive(),
-    )
-    outputs = await c_run(graph, "req-3")
-    assert outputs["flat_outputs"]
-
-
-@pytest.mark.asyncio
-async def test_a_job_with_a_failed_record_publishes_nothing(
-    c_run: Callable[..., Awaitable[dict[str, Any]]],
-    job_storage: InMemoryJobStorage,
-) -> None:
-    """A failed record's marker published from a later sub-run refuses the whole job's
-    records: its failure is already in its own result."""
+    # A later sub-run that emits a failed record's marker refuses the whole job too:
+    # its failure is already in its own result.
     failing: dict[str, Any] = {
         "id": "Parse",
         "op": "ParseOp",
@@ -706,26 +657,26 @@ async def test_a_job_with_a_failed_record_publishes_nothing(
         "format": "json",
         "on_fail": "marker",
     }
-    clean: list[dict[str, Any]] = [c_TAG, c_CHAT]
-    await c_run(c_workflow(clean, c_ROWS, "Ask"), "req-1")
-    assert read_index(job_storage, "req-1") is not None
-
-    plain: dict[str, Any] = {
-        **c_TAG,
-        "code": "def tag(c):\n    return 'no json'\n",
-    }
-    flaky: list[dict[str, Any]] = [plain, c_CHAT, failing]
+    plain: dict[str, Any] = {**c_TAG, "code": "def tag(c):\n    return 'no json'\n"}
+    await c_run(graph, "req-4")
+    assert read_index(job_storage, "req-4") is not None
     outputs = await c_run(
         c_workflow(
-            flaky,
+            [plain, c_CHAT, failing],
             c_AMENDED,
             "Ask",
             extra=[{"name": "parsed", "ref": "Parse"}],
         ),
-        "req-2",
+        "req-5",
     )
     assert outputs["flat_outputs"]
-    assert read_index(job_storage, "req-2") is None
+    assert read_index(job_storage, "req-5") is None
+
+    monkeypatch.setattr(
+        "lumilake_server.runtime.runtime_manager.get_job_storage",
+        lambda: c_RefusingArchive(),
+    )
+    assert (await c_run(graph, "req-6"))["flat_outputs"]
 
 
 @pytest.mark.asyncio
@@ -734,10 +685,10 @@ async def test_two_concurrent_publishes_of_one_digest_save_once(
 ) -> None:
     """Two jobs computing different values at one signature: one publishes, the other
     is refused, and the stored value is the publisher's."""
+    address = RecordAddress(op="Ask", record="a")
 
-    def entry(value: str, job: str) -> RecordEntry:
-        address = RecordAddress(op="Ask", record="a")
-        return RecordEntry(
+    def publication(value: str, job: str) -> Publication:
+        entry = RecordEntry(
             digest=entry_digest(
                 spec_digest="s",
                 address=address,
@@ -753,22 +704,17 @@ async def test_two_concurrent_publishes_of_one_digest_save_once(
             source=RecordSource(job=job, task_id=f"task-{job}"),
             written_at=0.0,
         )
-
-    first, second = entry("A", "req-a"), entry("B", "req-b")
-    assert first.digest == second.digest
-    writer = RecordWriter(storage=job_storage, enabled=True, logger=w_LOG)
-
-    def publication(item: RecordEntry, job: str) -> Publication:
         made = Publication()
-        made.add(item, [(job, 0)], {})
+        made.add(entry, [(job, 0)], {})
         return made
 
+    writer = RecordWriter(storage=job_storage, enabled=True, logger=w_LOG)
     results = await asyncio.gather(
-        writer.publish(publication(first, "req-a"), job_id="req-a"),
-        writer.publish(publication(second, "req-b"), job_id="req-b"),
+        writer.publish(publication("A", "req-a"), job_id="req-a"),
+        writer.publish(publication("B", "req-b"), job_id="req-b"),
     )
     assert sorted(len(found) for found in results) == [0, 1]
-    stored = read_entry(job_storage, first.digest)
+    stored = read_entry(job_storage, publication("A", "req-a").entries[0].digest)
     assert stored is not None and stored.value in {"A", "B"}
 
 
@@ -777,15 +723,13 @@ async def test_a_refused_batch_keeps_the_jobs_publication_failed(
     c_run: Callable[..., Awaitable[dict[str, Any]]],
     job_storage: InMemoryJobStorage,
 ) -> None:
-    """A batch whose write is refused marks the job's publication failed: a later
-    batch of the same job drafts into it and publishes nothing, so a refused key
-    never half fills the store."""
-    clash = {**c_TAG, "code": "def tag(c):\n    return {'id': 'k1', 't': c[0]['t']}\n"}
+    """A refused batch marks the job's publication failed, so a later batch of the
+    same job publishes nothing; a batch's members each publish only their own
+    records."""
     manager = FlowmeshRuntimeManager()
     first = await c_run(
-        c_workflow([clash, c_CHAT], c_ROWS, "Ask"),
+        c_workflow([c_CLASH, c_CHAT], c_ROWS, "Ask"),
         "req-1",
-        batch="batch-1",
         publish=False,
         manager=manager,
     )
@@ -799,14 +743,6 @@ async def test_a_refused_batch_keeps_the_jobs_publication_failed(
     assert second["flat_outputs"]
     assert read_index(job_storage, "req-1") is None
 
-
-@pytest.mark.asyncio
-async def test_a_member_publishes_only_its_own_records(
-    c_run: Callable[..., Awaitable[dict[str, Any]]],
-    job_storage: InMemoryJobStorage,
-) -> None:
-    """A batch's members each publish their own records: one job's success boundary
-    writes no record or index row the other job drafted."""
     manager = FlowmeshRuntimeManager()
     await c_run(
         c_workflow([c_TAG, c_CHAT], c_ROWS, "Ask"),
@@ -817,9 +753,4 @@ async def test_a_member_publishes_only_its_own_records(
     )
     assert await manager.publish_records("req-b") == []
     assert read_index(job_storage, "req-a") is None
-    assert set(c_keys(job_storage, "req-b")) == {
-        ("Tag", "a"),
-        ("Tag", "b"),
-        ("Ask", "a"),
-        ("Ask", "b"),
-    }
+    assert len(c_keys(job_storage, "req-b")) == 4

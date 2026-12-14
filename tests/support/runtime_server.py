@@ -42,6 +42,23 @@ def cleanup_runtime_result_dirs() -> None:
         _RUNTIME_RESULT_DIRS.pop().cleanup()
 
 
+class StoreStubs:
+    """The record-store answers a fake server gives a route that finalizes a job:
+    no reuse decisions, no refusals, and nothing to publish or drop."""
+
+    def reuse_decisions_for_request(self, job_id: str) -> list[Any]:
+        return []
+
+    def store_refusals_for_request(self, request_id: str) -> list[Any]:
+        return []
+
+    async def publish_records_for_request(self, request_id: str) -> list[Any]:
+        return []
+
+    def drop_records_for_request(self, request_id: str) -> None:
+        return None
+
+
 class RecordingRuntimeManager:
     def __init__(
         self,

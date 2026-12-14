@@ -19,12 +19,12 @@ from lumilake_server.middleware import TraceIdMiddleware
 from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse
-from lumilake_server.runtime.reuse_planner import OpDecision
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.progress import RuntimeStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.runtime_graphs import StubCompiledServer
+from tests.support.runtime_server import StoreStubs
 from tests.support.workflows import compile_all
 
 pytestmark = [
@@ -45,7 +45,7 @@ class _PreviewResult:
         self.optimization_seconds = 0.0
 
 
-class _FakeRuntimeServer(StubCompiledServer):
+class _FakeRuntimeServer(StoreStubs, StubCompiledServer):
     is_started = True
 
     async def execute(
@@ -58,18 +58,6 @@ class _FakeRuntimeServer(StubCompiledServer):
         return LumilakeResponse(outputs={})
 
     def trace_ids_for_request(self, job_id: str) -> list[str]:
-        return []
-
-    def reuse_decisions_for_request(self, job_id: str) -> list[OpDecision]:
-        return []
-
-    async def publish_records_for_request(self, request_id: str) -> list[Any]:
-        return []
-
-    def drop_records_for_request(self, request_id: str) -> None:
-        return None
-
-    def store_refusals_for_request(self, request_id: str) -> list[Any]:
         return []
 
     def optimization_seconds_for_request(self, job_id: str) -> float:

@@ -1774,14 +1774,6 @@ def test_row_wrapper_field_path_resolves_without_json_decode(
     assert _flowmesh_walk(out, "value.items.value.question") == ["what?"]
 
 
-def _run_generated(source: str, inputs: dict[str, str], runtime_path: Path) -> Any:
-    """Run one generated step's code over staged upstreams."""
-    namespace: dict[str, Any] = {}
-    code = source.replace(python_step.TASK_RUNTIME_MOUNT, str(runtime_path))
-    exec(code, namespace)
-    return namespace["main"](inputs)
-
-
 def test_a_merge_step_refuses_a_row_count_it_cannot_place(
     tmp_path: Path, task_runtime_path: Path
 ) -> None:
@@ -1795,7 +1787,10 @@ def test_a_merge_step_refuses_a_row_count_it_cannot_place(
         ]
     )
     computed = _stage(tmp_path, "ask", {"items": [{"output": ["only"]}]})
+    namespace: dict[str, Any] = {}
+    source = python_step.merge_source("m", plan).replace(
+        python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)
+    )
+    exec(source, namespace)
     with pytest.raises(ValueError, match="1 computed row"):
-        _run_generated(
-            python_step.merge_source("m", plan), {"ask": computed}, task_runtime_path
-        )
+        namespace["main"]({"ask": computed})
