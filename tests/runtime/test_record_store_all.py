@@ -338,12 +338,13 @@ def c_run(
         batch: str = "batch-1",
         publish: bool = True,
         manager: FlowmeshRuntimeManager | None = None,
+        members: set[str] | None = None,
     ) -> dict[str, Any]:
         info = RequestInfo(
             request_id=f"exec-{request_id}",
             runtime_graphs={"g": graph},
             data_profile_graphs={},
-            member_request_ids={request_id},
+            member_request_ids={request_id} if members is None else members,
             store_records=True,
             reuse_records=reuse,
             member_reuse={request_id: reuse},
@@ -711,6 +712,31 @@ async def test_a_refused_batch_keeps_the_jobs_publication_failed(
     )
     assert second["flat_outputs"]
     assert read_index(job_storage, "req-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_member_publishes_only_its_own_records(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A batch's members each publish their own records: one job's success boundary
+    writes no record or index row the other job drafted."""
+    manager = FlowmeshRuntimeManager()
+    await c_run(
+        c_workflow([c_TAG, c_CHAT], c_ROWS, "Ask"),
+        "req-a",
+        publish=False,
+        manager=manager,
+        members={"req-a", "req-b"},
+    )
+    assert await manager.publish_records("req-b") == []
+    assert read_index(job_storage, "req-a") is None
+    assert set(c_keys(job_storage, "req-b")) == {
+        ("Tag", "a"),
+        ("Tag", "b"),
+        ("Ask", "a"),
+        ("Ask", "b"),
+    }
 
 
 @pytest.mark.asyncio

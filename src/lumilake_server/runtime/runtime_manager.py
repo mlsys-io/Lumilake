@@ -2615,7 +2615,8 @@ class FlowmeshRuntimeManager:
         return plan, schedule
 
     def _draft(self, request_info: RequestInfo, written: Publication) -> None:
-        """Keep a batch's drafted records for its job's single publication."""
+        """Keep a batch's drafted records for its job's single publication, each
+        member taking only the entries and index rows targeted at itself."""
         if not request_info.store_records:
             return
         for member in sorted(request_info.member_request_ids) or [
@@ -2623,9 +2624,9 @@ class FlowmeshRuntimeManager:
         ]:
             current = self._publications.get(member)
             if current is None:
-                self._publications[member] = written
+                self._publications[member] = written.for_member(member)
                 continue
-            current.adopt(written)
+            current.adopt(written.for_member(member))
 
     def pending_entries(self, request_id: str) -> dict[str, RecordEntry]:
         """The request's drafted entries by digest, for a later plan to serve."""

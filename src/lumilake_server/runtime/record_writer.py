@@ -361,6 +361,22 @@ class Publication:
             self._served.setdefault(member, []).extend(rows)
         self.failed |= stored.failed
 
+    def for_member(self, member: str) -> Self:
+        """This publication cut to one member job: the entries targeted at it and
+        the index rows it was served, so that job's publish writes its own."""
+        own = type(self)()
+        own.failed = self.failed
+        for digest, targets in self._targets.items():
+            mine = [(job, at) for job, at in targets if job == member]
+            if not mine:
+                continue
+            own._entries[digest] = self._entries[digest]
+            own._targets[digest] = mine
+        served = self._served.get(member)
+        if served:
+            own._served[member] = list(served)
+        return own
+
     @property
     def has_index_rows(self) -> bool:
         """Whether the publication lists the records its job's store served it."""
