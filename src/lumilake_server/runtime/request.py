@@ -60,9 +60,6 @@ class RequestInfo:
     """Whether each member job asked for reuse, keyed by job id."""
     store_refusals: list[StoreRefusal] = field(default_factory=list)
     """Each record write this batch refused, so the job reports it."""
-    store_forks: dict[str, str] = field(default_factory=dict)
-    """Each drafted digest the phase or level commit forked, mapped to the digest
-    it was saved at, so the main run signs its readers over the fork."""
 
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)

@@ -586,31 +586,6 @@ class RecordWriter:
             )
         return []
 
-    async def _index_served(
-        self,
-        member_job_ids: list[str],
-        served: Mapping[str, NodeRecords],
-        *,
-        store: Mapping[str, bool],
-        rounds: Mapping[str, int],
-        owners: Mapping[str, set[str]],
-    ) -> None:
-        """List the entries a reuse plan served in each storing member's index."""
-        for node_id, node_records in served.items():
-            if not node_records.entries:
-                continue
-            members = _storing_owners(
-                node_id, member_job_ids, store=store, owners=owners
-            )
-            for member in members:
-                await self._write_index(
-                    member,
-                    [
-                        (entry, rounds.get(member, entry.address.round))
-                        for entry in node_records.entries
-                    ],
-                )
-
     def _save_entry(self, entry: RecordEntry) -> None:
         """Save one published entry at its own digest."""
         self._storage.save_blob(

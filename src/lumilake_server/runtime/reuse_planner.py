@@ -363,17 +363,23 @@ class ReusePlanner:
                 children, missed_parents = expanded
                 answered_children = [entry for group in children for entry in group]
                 if missed_parents:
-                    # A partly answered expand re-expands every live parent.
+                    # A partly answered expand re-expands every live parent; one
+                    # nothing answered is no entry, not a partial.
+                    reason = (
+                        "partial children rerun whole"
+                        if answered_children
+                        else "no entry"
+                    )
                     decision.decisions.append(
                         RecordDecision(
                             op=plan.op_name,
                             node=node_id,
                             decision=DecisionState.MISS,
-                            reason="partial children rerun whole",
+                            reason=reason,
                             records=len(missed_parents),
                         )
                     )
-                    missing[node_id] = "partial children rerun whole"
+                    missing[node_id] = reason
                     continue
                 decision.decisions.append(
                     RecordDecision(
@@ -404,33 +410,43 @@ class ReusePlanner:
                 round_number=round_number,
             )
             if grouped is not None:
-                group_reason, answered, live_count = grouped
-                hit_groups = list(answered.items())
-                if group_reason != "partial group records":
+                reduced, live_count = grouped
+                if isinstance(reduced, str):
                     decision.decisions.append(
                         RecordDecision(
                             op=plan.op_name,
                             node=node_id,
                             decision=DecisionState.MISS,
-                            reason=group_reason,
+                            reason=reduced,
                         )
                     )
-                    missing[node_id] = group_reason
+                    missing[node_id] = reduced
                     continue
-                if len(hit_groups) != live_count:
+                answered_hit = reduced
+                if not answered_hit:
+                    decision.decisions.append(
+                        RecordDecision(
+                            op=plan.op_name,
+                            node=node_id,
+                            decision=DecisionState.MISS,
+                            reason="no entry",
+                        )
+                    )
+                    missing[node_id] = "no entry"
+                    continue
+                if len(answered_hit) != live_count:
                     # A partly answered reduce re-groups every live group.
                     decision.decisions.append(
                         RecordDecision(
                             op=plan.op_name,
                             node=node_id,
                             decision=DecisionState.MISS,
-                            reason=group_reason,
-                            records=len(hit_groups),
+                            reason="partial group records",
+                            records=len(answered_hit),
                         )
                     )
-                    missing[node_id] = group_reason
+                    missing[node_id] = "partial group records"
                     continue
-                answered_hit = [entry for _, entry in hit_groups]
                 decision.decisions.append(
                     RecordDecision(
                         op=plan.op_name,
@@ -466,7 +482,7 @@ class ReusePlanner:
                 node_id=node_id,
                 groups=groups,
             )
-            reason, hit = outcome.reason, outcome.entries
+            miss_reason, hit = outcome.reason, outcome.entries
             if outcome.partial is not None:
                 merge_step = _merge_step(plan.op.task_type)
                 carries = not merge_step or node_id not in runtime_graph.output_node_map
@@ -498,7 +514,7 @@ class ReusePlanner:
                         ),
                     )
                 )
-                missing[node_id] = refusal or reason or "no entry"
+                missing[node_id] = refusal or miss_reason or "no entry"
                 continue
             decision.decisions.append(
                 RecordDecision(
@@ -507,14 +523,14 @@ class ReusePlanner:
                     decision=(
                         DecisionState.HIT if hit is not None else DecisionState.MISS
                     ),
-                    reason=reason,
+                    reason=miss_reason,
                     records=(
                         len(hit) if hit is not None else _counted(plan, records, inputs)
                     ),
                 )
             )
             if hit is None:
-                missing[node_id] = _miss_cause(plan, missing, reason)
+                missing[node_id] = _miss_cause(plan, missing, miss_reason)
                 continue
             if not self._accept_hit(decision, plan, node_id, hit, runtime_graph):
                 missing[node_id] = decision.decisions[-1].reason or "no entry"
@@ -711,23 +727,23 @@ class ReusePlanner:
         rows: Sequence[Any] | None,
         *,
         round_number: int,
-    ) -> tuple[str, dict[str, RecordEntry], int] | None:
-        """A reduce's ``(reason, answered entries, live group count)`` or ``None`` when
-        it is not a reduce; every group answering serves the op, the rest dispatches
-        it whole."""
+    ) -> tuple[str | list[RecordEntry], int] | None:
+        """A reduce's ``(reason or answered entries, live group count)``, or ``None``
+        when it is not a reduce; every group answering serves the op, the rest
+        dispatches it whole."""
         spec = plan.op.data_spec
         if not isinstance(spec, PythonData) or spec.mode is not PythonMode.REDUCE:
             return None
         if rows is None:
             # The input runs in this batch, so its rows and groups are not known
             # until it finishes.
-            return "input dispatched", {}, 0
+            return "input dispatched", 0
         groups = _group_members(plan, rows)
         if groups is None:
-            return "unkeyed row", {}, 0
+            return "unkeyed row", 0
         versions = effect_versions(plan.op)
         keyed, whole = split_inputs([item.named for item in inputs])
-        answered: dict[str, RecordEntry] = {}
+        answered: list[RecordEntry] = []
         for group_key, members in groups:
             input_digests, input_values, membership = group_inputs(
                 keyed, whole, members
@@ -741,8 +757,8 @@ class ReusePlanner:
                 versions,
             )
             if entry is not None and _entry_miss_reason(entry) is None:
-                answered[group_key] = entry
-        return "partial group records", answered, len(groups)
+                answered.append(entry)
+        return answered, len(groups)
 
     def _decide(
         self,

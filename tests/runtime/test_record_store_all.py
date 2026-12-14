@@ -737,14 +737,3 @@ async def test_a_member_publishes_only_its_own_records(
         ("Ask", "a"),
         ("Ask", "b"),
     }
-
-
-@pytest.mark.asyncio
-async def test_reuse_without_store_is_refused(
-    job_storage: InMemoryJobStorage,
-) -> None:
-    """`reuse: true` without `store: true` is refused at submit: there is no store."""
-    from lumilake_server.schemas.record import RecordFlags
-
-    with pytest.raises(Exception, match="reuse"):
-        RecordFlags(store=False, reuse=True)

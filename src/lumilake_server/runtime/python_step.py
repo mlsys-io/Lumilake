@@ -290,7 +290,6 @@ def wrapper_source(
     }
     if program_name == "wrapper_row":
         slots["__SERVED_ROLE__"] = PlanRole.SERVED.value
-    if program_name == "wrapper_row":
         slots["__MISSED__"] = MISSED
     if mode not in UNSEEDED_MODES:
         slots["__SEED_ROLE__"] = PlanRole.SEED.value
