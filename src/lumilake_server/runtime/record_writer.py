@@ -549,36 +549,37 @@ class RecordWriter:
         holds at the digest answers instead of being written, and a different value
         there refuses this job's publication, so no stored record is overwritten
         and no job reads a value it did not compute. Only then are the entries and
-        the members' index rows saved."""
+        the members' index rows saved. The lock serialises publishes within one
+        server process; inside it, the reads and the saves run together."""
         if publication.failed:
             return []
         async with _PUBLISH_LOCK:
-            saved: list[RecordEntry] = []
-            conflicts: list[RecordConflict] = []
-            for entry in publication.entries:
-                stored = await asyncio.to_thread(
-                    read_entry, self._storage, entry.digest
+            entries = publication.entries
+            stored = await asyncio.gather(
+                *(
+                    asyncio.to_thread(read_entry, self._storage, entry.digest)
+                    for entry in entries
                 )
-                if stored is None:
-                    saved.append(entry)
-                elif stored.value_digest != entry.value_digest:
-                    conflicts.append(
-                        RecordConflict(
-                            op=entry.address.op,
-                            record=entry.address.record,
-                            round_number=entry.address.round,
-                        )
-                    )
+            )
+            conflicts = [
+                RecordConflict(
+                    op=entry.address.op,
+                    record=entry.address.record,
+                    round_number=entry.address.round,
+                )
+                for entry, held in zip(entries, stored)
+                if held is not None and held.value_digest != entry.value_digest
+            ]
             if conflicts:
                 return conflicts
-            for entry in saved:
-                await asyncio.to_thread(self._save_entry, entry)
+            saved = [entry for entry, held in zip(entries, stored) if held is None]
+            await asyncio.gather(
+                *(asyncio.to_thread(self._save_entry, entry) for entry in saved)
+            )
             # A record the store already held with this value is this job's too:
             # it is indexed like one this job saved, so a store-only rerun and its
             # lineage both see it.
-            index_rows = publication.index_rows(
-                {entry.digest for entry in publication.entries}
-            )
+            index_rows = publication.index_rows({entry.digest for entry in entries})
             for member in sorted(index_rows):
                 await self._write_index(member, index_rows[member])
         if saved:
