@@ -1,5 +1,6 @@
 """Stage latency: the status poll follows a completion instead of waiting out a
-fixed interval.
+fixed interval, and a slow response archive does not hold up the request's
+completion path.
 """
 
 import asyncio
@@ -11,6 +12,7 @@ from lumilake import envs
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.runtime.runtime_manager.conftest import serve
 from tests.support.lumid_envs import set_runtime_token
 from tests.support.runtime_graphs import single_row_api_request
 
@@ -106,3 +108,46 @@ async def test_poll_shortens_its_wait_after_a_stage_completes(
         worker_ids=["worker-1"],
     )
     assert loop.time() - started < _POLL_INTERVAL / 2
+
+
+@pytest.mark.asyncio
+async def test_slow_archive_does_not_hold_up_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A response artifact upload that takes far longer than the request must
+    not delay the request's return; the file is written in the background."""
+    set_runtime_token(monkeypatch)
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.05)
+    manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
+    monkeypatch.setattr(
+        "lumilake_server.runtime.runtime_manager.get_job_storage",
+        lambda: storage,
+    )
+    request_info, row_id = single_row_api_request()
+    _fm_patch(monkeypatch)
+    serve(monkeypatch, {"task-row0": "DONE"}, {"task-row0": row_id})
+
+    original = manager._save_task_response
+    saved = asyncio.Event()
+
+    async def _slow(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(0.5)
+        await original(*args, **kwargs)
+        saved.set()
+
+    monkeypatch.setattr(manager, "_save_task_response", _slow)
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    result = await manager.process_request(
+        request_info,
+        Schedule(worker_assignment={"worker-1": [row_id]}),
+        worker_ids=["worker-1"],
+    )
+    # The response is aggregated without waiting out the 0.5 s upload.
+    assert result["flat_outputs"][row_id] == ["reply"]
+    assert loop.time() - started < 0.4
+    # The archive still lands before the server tears down.
+    await asyncio.wait_for(manager.drain_archive_tasks(), timeout=2.0)
+    assert saved.is_set()

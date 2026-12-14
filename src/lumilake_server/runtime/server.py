@@ -519,6 +519,10 @@ class LumilakeServer:
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
 
+            # Background task-response archives outlive the batch that queued
+            # them; let them finish before the client closes.
+            await self.runtime_manager.drain_archive_tasks()
+
             try:
                 await close_current_loop_http_client()
             except Exception:

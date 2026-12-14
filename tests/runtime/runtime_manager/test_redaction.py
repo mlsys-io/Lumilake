@@ -25,9 +25,7 @@ from lumilake_server.runtime.runtime_manager import (
     _sanitize_flowmesh_api_error,
 )
 from tests.runtime.runtime_manager.conftest import (
-    API_URL,
     RESULT_ADAPTER,
-    api_result,
     serve,
 )
 from tests.support.lumid_envs import set_runtime_token
@@ -96,6 +94,14 @@ def test_sanitize_flowmesh_api_error_truncates_long_body() -> None:
     assert sanitized.body.endswith("...[truncated]")
 
 
+async def _archive_one(
+    manager: FlowmeshRuntimeManager, request_info: RequestInfo
+) -> None:
+    """Retrieve and archive one task's response, as the poll does."""
+    result = await manager._retrieve_task_result(request_info.request_id, "task-1")
+    await manager._save_task_response(request_info, "task-1", "node-a", result)
+
+
 @pytest.mark.asyncio
 async def test_fetch_workflow_task_statuses_sanitizes_api_error_before_reraising(
     flowmesh_manager: FlowmeshRuntimeManager,
@@ -162,12 +168,12 @@ async def test_fetch_task_description_sanitizes_api_error_before_reraising(
 
 
 @pytest.mark.asyncio
-async def test_archive_task_response_sanitizes_api_error_before_reraising(
+async def test_response_archive_sanitizes_api_error_before_reraising(
     flowmesh_manager: FlowmeshRuntimeManager,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A FlowMesh rejection while archiving a task response can echo back the
-    submitted task spec, Authorization header included. _archive_task_response
+    submitted task spec, Authorization header included. The response archive
     must re-raise a sanitized APIError so the credential never reaches the
     caller, the log, or the persisted job error record."""
 
@@ -193,7 +199,7 @@ async def test_archive_task_response_sanitizes_api_error_before_reraising(
     request_info.batch_id = "batch-1"
 
     with pytest.raises(APIError) as excinfo:
-        await flowmesh_manager._archive_task_response(request_info, "task-1", "node-a")
+        await _archive_one(flowmesh_manager, request_info)
 
     assert "sk-live-secret" not in str(excinfo.value)
     assert "sk-live-secret" not in str(excinfo.value.body)
@@ -222,26 +228,7 @@ async def test_output_result_retrieval_sanitizes_api_error_before_reraising(
             pass
 
     class _FakeResults:
-        def __init__(self) -> None:
-            self.calls = 0
-
         async def retrieve(self, task_id: str) -> Any:
-            self.calls += 1
-            if self.calls == 1:
-                return api_result(
-                    items=[
-                        {
-                            "index": 0,
-                            "url": API_URL,
-                            "status_code": 200,
-                            "json": {
-                                "choices": [{"message": {"content": "assistant reply"}}]
-                            },
-                            "text": "assistant reply",
-                            "prompt": "{{prompt}}",
-                        }
-                    ]
-                )
             raise APIError(
                 "task spec invalid",
                 status_code=422,
@@ -328,7 +315,7 @@ class _FakeFlowMeshClient:
 
 
 @pytest.mark.asyncio
-async def test_archive_task_response_redacts_credential_under_unexpected_key(
+async def test_response_archive_redacts_credential_under_unexpected_key(
     flowmesh_manager: FlowmeshRuntimeManager,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -368,13 +355,13 @@ async def test_archive_task_response_redacts_credential_under_unexpected_key(
     )
     request_info.batch_id = "batch-1"
 
-    await flowmesh_manager._archive_task_response(request_info, "task-1", "node-a")
+    await _archive_one(flowmesh_manager, request_info)
 
     assert "sk-live-leaked-secret" not in str(saved["data"])
 
 
 @pytest.mark.asyncio
-async def test_archive_task_response_archives_grouped_api_result(
+async def test_response_archive_keeps_grouped_api_rows(
     flowmesh_manager: FlowmeshRuntimeManager,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -444,7 +431,7 @@ async def test_archive_task_response_archives_grouped_api_result(
     )
     request_info.batch_id = "batch-1"
 
-    await flowmesh_manager._archive_task_response(request_info, "task-1", "node-a")
+    await _archive_one(flowmesh_manager, request_info)
 
     assert saved["data"]["items"][0]["rows"][1]["text"] == '{"kind": "second"}'
 

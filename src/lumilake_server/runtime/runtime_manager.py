@@ -96,6 +96,9 @@ _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
 # A status poll waits this long after a new task reached a terminal status,
 # and doubles it on each poll that sees none, up to the configured interval.
 _STATUS_POLL_FIRST_DELAY_S: Final = 0.2
+# Per-task response artifacts are written in the background, at most this many
+# at once, so a slow archive upload does not hold up the job's completion.
+_ARCHIVE_CONCURRENCY: Final = 4
 
 
 @dataclass(frozen=True)
@@ -497,6 +500,12 @@ class FlowmeshRuntimeManager:
         # (member request id, workflow id) -> owned task ids, for per-job usage.
         self._request_task_ids: dict[tuple[str, str], list[str]] = {}
         self._cancelled_requests: set[str] = set()
+        # A request's retrieved task results, held from the poll that saw a
+        # response until the output aggregation that reads it.
+        self._task_results: dict[str, dict[str, AnyExecutorResult]] = {}
+        # Per-task response archives still uploading in the background.
+        self._archive_tasks: set[asyncio.Task[None]] = set()
+        self._archive_semaphore = asyncio.Semaphore(_ARCHIVE_CONCURRENCY)
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -1544,32 +1553,81 @@ class FlowmeshRuntimeManager:
             return [_coerce_output_value(values)]
         return [_coerce_output_value(value) for value in values]
 
-    async def _archive_task_response(
-        self,
-        request_info: RequestInfo,
-        tid: str,
-        node_id: str,
+    async def _retrieve_task_result(
+        self, request_id: str, tid: str
     ) -> AnyExecutorResult:
-        """Archive a task's redacted FlowMesh response and return the result."""
+        """A task's result from FlowMesh, retrieved once and held for reading."""
+        results = self._task_results.setdefault(request_id, {})
+        cached = results.get(tid)
+        if cached is not None:
+            return cached
         try:
             result = await _retry_transient_read(
                 lambda: self.fm.results.retrieve(tid), f"task {tid}"
             )
         except APIError as e:
             raise _sanitize_flowmesh_api_error(e) from None
-        response_data = result.model_dump(mode="json")
+        results[tid] = result
+        return result
+
+    async def _save_task_response(
+        self,
+        request_info: RequestInfo,
+        tid: str,
+        node_id: str,
+        result: AnyExecutorResult,
+    ) -> None:
+        """Archive a retrieved task's redacted response, timing the write."""
+        body = redact_sensitive(result.model_dump(mode="json"))
+        started = time.monotonic()
         response_uri = await self._save_json_artifact(
             request_info,
             f"per-task-response/{tid}.json",
-            redact_sensitive(response_data),
+            body,
         )
         self.logger.info(
-            "Archived response for task %s (%s) to %s",
+            "Archived response for task %s (%s) to %s in %.3fs",
             tid,
             node_id,
             response_uri,
+            time.monotonic() - started,
         )
-        return result
+
+    def _archive_task_response_in_background(
+        self,
+        request_info: RequestInfo,
+        tid: str,
+        node_id: str,
+        result: AnyExecutorResult,
+    ) -> None:
+        """Archive a task's response without holding up the completion path.
+
+        Up to ``_ARCHIVE_CONCURRENCY`` writes run at once; the rest start as
+        earlier ones finish. A failed write is logged and leaves the task's
+        output intact.
+        """
+        semaphore = self._archive_semaphore
+
+        async def _run() -> None:
+            async with semaphore:
+                try:
+                    await self._save_task_response(request_info, tid, node_id, result)
+                except Exception:
+                    self.logger.error(
+                        "Failed to archive response for task %s (%s)",
+                        tid,
+                        node_id,
+                        exc_info=True,
+                    )
+
+        task = asyncio.create_task(_run())
+        self._archive_tasks.add(task)
+        task.add_done_callback(self._archive_tasks.discard)
+
+    async def drain_archive_tasks(self) -> None:
+        """Wait for every pending background response archive to finish."""
+        while self._archive_tasks:
+            await asyncio.gather(*list(self._archive_tasks), return_exceptions=True)
 
     def _assert_retrieval_key(
         self,
@@ -1650,6 +1708,8 @@ class FlowmeshRuntimeManager:
             for workflow_id in submitted:
                 await self._abort_workflow(workflow_id)
             raise
+        finally:
+            self._task_results.pop(request_info.request_id, None)
 
     async def _process_request(
         self,
@@ -1846,14 +1906,17 @@ class FlowmeshRuntimeManager:
                                 "Missing task->node mapping for task "
                                 f"{tid}. Known task ids={sorted(task_node_map.keys())}"
                             )
-                        task_result = await self._archive_task_response(
-                            request_info, tid, node_id
+                        task_result = await self._retrieve_task_result(
+                            request_info.request_id, tid
                         )
                         self._assert_rows_one(
                             request_info.runtime_graph, node_id, task_result
                         )
                         self._assert_retrieval_key(
                             request_info.runtime_graph, node_id, task_result
+                        )
+                        self._archive_task_response_in_background(
+                            request_info, tid, node_id, task_result
                         )
                         downloaded_tasks.add(tid)
 
@@ -1958,7 +2021,9 @@ class FlowmeshRuntimeManager:
 
             try:
                 output_result = await _retry_transient_read(
-                    lambda: self.fm.results.retrieve(output_task_id),
+                    lambda: self._retrieve_task_result(
+                        request_info.request_id, output_task_id
+                    ),
                     f"task {output_task_id}",
                 )
             except APIError as e:
