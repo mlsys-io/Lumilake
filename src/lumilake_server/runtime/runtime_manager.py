@@ -1563,8 +1563,8 @@ class FlowmeshRuntimeManager:
         ``keep`` holds the result for output aggregation, its only reader; an
         archived result is dropped otherwise.
         """
-        results = self._task_results.setdefault(request_id, {})
-        cached = results.get(tid)
+        results = self._task_results.get(request_id)
+        cached = None if results is None else results.get(tid)
         if cached is not None:
             return cached
         started = time.monotonic()
@@ -1578,7 +1578,7 @@ class FlowmeshRuntimeManager:
             "Retrieved result for task %s in %.3fs", tid, time.monotonic() - started
         )
         if keep:
-            results[tid] = result
+            self._task_results.setdefault(request_id, {})[tid] = result
         return result
 
     async def _save_task_response(
