@@ -211,6 +211,12 @@ def _own_written(
     }
 
 
+def _job_ids(request_info: RequestInfo) -> list[str]:
+    """The member jobs a batch's records are filed under; a batch of the synthetic
+    ``exec-`` id alone files them under that id."""
+    return sorted(request_info.member_request_ids) or [request_info.request_id]
+
+
 def _batch_reuses_as_one(request_info: RequestInfo) -> bool:
     """Whether every member of the batch asked for reuse under one round."""
     if not request_info.member_reuse:
@@ -2620,30 +2626,20 @@ class FlowmeshRuntimeManager:
         member taking only the entries and index rows targeted at itself."""
         if not request_info.store_records:
             return
-        for member in sorted(request_info.member_request_ids) or [
-            request_info.request_id
-        ]:
-            current = self._publications.get(member)
-            if current is None:
-                self._publications[member] = written.for_member(member)
-                continue
-            current.adopt(written.for_member(member))
+        for member in _job_ids(request_info):
+            self._publications.setdefault(member, Publication()).adopt(
+                written.for_member(member)
+            )
 
-    def pending_entries(self, request_id: str) -> dict[str, RecordEntry]:
-        """The request's drafted entries by digest, for a later plan to serve."""
-        publication = self._publications.get(request_id)
-        if publication is None:
-            return {}
-        return {entry.digest: entry for entry in publication.entries}
-
-    def _job_pending(self, request_info: RequestInfo) -> dict[str, RecordEntry]:
-        """Every member job's drafted entries, since one batch's own id is the
-        synthetic ``exec-`` one and its records are filed under the owning jobs."""
+    def pending_entries(self, request_info: RequestInfo) -> dict[str, RecordEntry]:
+        """Every member job's drafted entries by digest, for a later plan to serve;
+        one batch's own id is the synthetic ``exec-`` one, and its records are filed
+        under the owning jobs."""
         pending: dict[str, RecordEntry] = {}
-        for member in sorted(request_info.member_request_ids) or [
-            request_info.request_id
-        ]:
-            pending |= self.pending_entries(member)
+        for member in _job_ids(request_info):
+            publication = self._publications.get(member)
+            if publication is not None:
+                pending |= {entry.digest: entry for entry in publication.entries}
         return pending
 
     async def publish_records(self, job_id: str) -> list[RecordConflict]:
@@ -2681,9 +2677,7 @@ class FlowmeshRuntimeManager:
         before the job drafted anything starts a failed one to stand in."""
         if not request_info.store_records:
             return
-        for member in sorted(request_info.member_request_ids) or [
-            request_info.request_id
-        ]:
+        for member in _job_ids(request_info):
             publication = self._publications.setdefault(member, Publication())
             publication.failed = True
 
@@ -2720,7 +2714,7 @@ class FlowmeshRuntimeManager:
                 ReusePlanner(
                     storage=get_job_storage(),
                     logger=self.logger,
-                    pending=self._job_pending(request_info),
+                    pending=self.pending_entries(request_info),
                 ).plan,
                 runtime_graph=source,
                 round_number=request_info.round_number,
@@ -2959,7 +2953,7 @@ class FlowmeshRuntimeManager:
             ReusePlanner(
                 storage=get_job_storage(),
                 logger=self.logger,
-                pending=self._job_pending(request_info),
+                pending=self.pending_entries(request_info),
             ).plan,
             runtime_graph=request_info.runtime_graph,
             round_number=request_info.round_number,
@@ -3096,7 +3090,7 @@ class FlowmeshRuntimeManager:
             enabled=request_info.store_records,
             logger=self.logger,
         )
-        job_ids = sorted(request_info.member_request_ids) or [request_info.request_id]
+        job_ids = _job_ids(request_info)
         try:
             written, publication = await writer.write(
                 job_id=job_ids[0],

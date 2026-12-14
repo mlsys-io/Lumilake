@@ -411,50 +411,33 @@ class ReusePlanner:
             )
             if grouped is not None:
                 reduced, live_count = grouped
+                group_reason: str | None = None
+                answered_hit: list[RecordEntry]
                 if isinstance(reduced, str):
-                    decision.decisions.append(
-                        RecordDecision(
-                            op=plan.op_name,
-                            node=node_id,
-                            decision=DecisionState.MISS,
-                            reason=reduced,
-                        )
-                    )
-                    missing[node_id] = reduced
-                    continue
-                answered_hit = reduced
-                if not answered_hit:
-                    decision.decisions.append(
-                        RecordDecision(
-                            op=plan.op_name,
-                            node=node_id,
-                            decision=DecisionState.MISS,
-                            reason="no entry",
-                        )
-                    )
-                    missing[node_id] = "no entry"
-                    continue
-                if len(answered_hit) != live_count:
-                    # A partly answered reduce re-groups every live group.
-                    decision.decisions.append(
-                        RecordDecision(
-                            op=plan.op_name,
-                            node=node_id,
-                            decision=DecisionState.MISS,
-                            reason="partial group records",
-                            records=len(answered_hit),
-                        )
-                    )
-                    missing[node_id] = "partial group records"
-                    continue
+                    group_reason, answered_hit = reduced, []
+                else:
+                    answered_hit = reduced
+                    if not answered_hit:
+                        group_reason = "no entry"
+                    elif len(answered_hit) != live_count:
+                        # A partly answered reduce re-groups every live group.
+                        group_reason = "partial group records"
                 decision.decisions.append(
                     RecordDecision(
                         op=plan.op_name,
                         node=node_id,
-                        decision=DecisionState.HIT,
+                        decision=(
+                            DecisionState.HIT
+                            if group_reason is None
+                            else DecisionState.MISS
+                        ),
+                        reason=group_reason,
                         records=len(answered_hit),
                     )
                 )
+                if group_reason is not None:
+                    missing[node_id] = group_reason
+                    continue
                 if not self._accept_hit(
                     decision, plan, node_id, answered_hit, runtime_graph
                 ):
