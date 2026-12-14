@@ -64,6 +64,8 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
 
     response_payload: dict[str, Any] = {"outputs": {}, "error_info": None}
 
+    published: list[str] = []
+
     class _FakeServer(StoreStubs):
         runtime_manager: Any = type(
             "_RM",
@@ -79,6 +81,10 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
 
         async def execute(self, *args: Any, **kwargs: Any) -> Any:
             return _FakeResponse(response_payload)
+
+        async def publish_records_for_request(self, request_id: str) -> list[Any]:
+            published.append(request_id)
+            return []
 
         def trace_ids_for_request(self, *_a: Any) -> list[str]:
             return []
@@ -165,6 +171,7 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
         record.finished_at == cancel_finished_at
     ), "finalize overwrote cancel-set finished_at"
     assert record.error == "cancelled by user"
+    assert published == [], "a job cancelled before its success boundary published"
 
 
 @pytest.mark.anyio

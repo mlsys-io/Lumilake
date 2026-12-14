@@ -2832,8 +2832,11 @@ async def _run_job(
                 job_id,
             )
         # Records publish only after the whole job succeeded; a failure or a
-        # cancellation drops everything its batches drafted.
-        if validated_result.error_info:
+        # cancellation — one that landed before this check too — drops everything
+        # its batches drafted.
+        async with jobs_lock:
+            cancelled = record.status in TERMINAL_JOB_STATUSES
+        if validated_result.error_info or cancelled:
             server.drop_records_for_request(job_id)
         else:
             await server.publish_records_for_request(job_id)

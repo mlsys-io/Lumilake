@@ -157,6 +157,8 @@ c_AFTER2 = {
     "code": "def then(c):\n    return str(c[0]) + '?'\n",
 }
 
+c_CHAIN: list[dict[str, Any]] = [c_TAG, c_CHAT, c_AFTER]
+
 c_ROWS = [{"id": "a", "t": "x"}, {"id": "b", "t": "y"}]
 
 c_AMENDED = [c_ROWS[0], {"id": "b", "t": "z"}]
@@ -498,10 +500,9 @@ async def test_one_changed_row_recomputes_only_that_row(
     """One changed input row misses alone; the model runs once for it, the other row
     is served, the job reports one decision per op, and its merged output equals a
     full run's."""
-    ops: list[dict[str, Any]] = [c_TAG, c_CHAT, c_AFTER]
 
     async def once(rows: list[dict[str, Any]], job: str, reuse: bool = True):
-        return await c_run(c_workflow(ops, rows, "After"), job, reuse=reuse)
+        return await c_run(c_workflow(c_CHAIN, rows, "After"), job, reuse=reuse)
 
     await once(c_ROWS, "req-1")
     first = c_keys(job_storage, "req-1")
@@ -587,10 +588,11 @@ async def test_a_second_model_level_plans_from_the_first_levels_drafted_rows(
     first drafted, so its own chat answers the unchanged row and recomputes one."""
     rows: list[dict[str, Any]] = [{"id": "c", "t": "p"}, {"id": "d", "t": "q"}]
     amended = [rows[0], {"id": "d", "t": "r"}]
-    chain: list[dict[str, Any]] = [c_TAG, c_CHAT, c_AFTER, c_CHAT2, c_AFTER2]
 
     async def once(changed: list[dict[str, Any]], job: str):
-        return await c_run(c_workflow(chain, changed, "Then"), job)
+        return await c_run(
+            c_workflow([*c_CHAIN, c_CHAT2, c_AFTER2], changed, "Then"), job
+        )
 
     await once(rows, "req-l1")
     second = await once(amended, "req-l2")
@@ -629,14 +631,11 @@ async def test_a_job_publishes_once_at_its_success_boundary(
     """A job publishes once, at its success boundary: a key clash in its main run,
     a failed later batch, an archive failure at publication or a later sub-run's
     failed record stores nothing of the job, and its own result stands."""
-    graph = c_workflow([c_TAG, c_CHAT, c_AFTER], c_ROWS, "After")
-    refused = await c_run(
-        c_workflow([c_CLASH, c_CHAT, c_AFTER], c_ROWS, "After"), "req-1"
-    )
+    graph = c_workflow(c_CHAIN, c_ROWS, "After")
+    refused = await c_run(c_workflow([c_CLASH, *c_CHAIN[1:]], c_ROWS, "After"), "req-1")
     assert refused["flat_outputs"]
-    assert {(r.op, r.record, r.round) for r in refused["store_refusals"]} == {
-        ("Tag", "k1", 0)
-    }
+    refusal = {(r.op, r.record, r.round) for r in refused["store_refusals"]}
+    assert refusal == {("Tag", "k1", 0)}
     assert read_index(job_storage, "req-1") is None
 
     c_worker.fail_after = len(c_worker.submissions) + 2
@@ -660,16 +659,13 @@ async def test_a_job_publishes_once_at_its_success_boundary(
     plain: dict[str, Any] = {**c_TAG, "code": "def tag(c):\n    return 'no json'\n"}
     await c_run(graph, "req-4")
     assert read_index(job_storage, "req-4") is not None
-    outputs = await c_run(
-        c_workflow(
-            [plain, c_CHAT, failing],
-            c_AMENDED,
-            "Ask",
-            extra=[{"name": "parsed", "ref": "Parse"}],
-        ),
-        "req-5",
+    flaky = c_workflow(
+        [plain, c_CHAT, failing],
+        c_AMENDED,
+        "Ask",
+        extra=[{"name": "parsed", "ref": "Parse"}],
     )
-    assert outputs["flat_outputs"]
+    assert (await c_run(flaky, "req-5"))["flat_outputs"]
     assert read_index(job_storage, "req-5") is None
 
     monkeypatch.setattr(
