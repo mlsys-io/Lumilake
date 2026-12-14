@@ -933,10 +933,8 @@ class LumilakeServer:
                         selection_seconds=selection_only_elapsed,
                         clustering_seconds=batch.clustering_seconds,
                     )
-                    gpu_group_size = (
-                        self.config.gpu_worker_group_size
-                        if self._batch_requires_gpu(batch)
-                        else 0
+                    gpu_group_size = self._batch_gpu_group_size(
+                        self.config, batch
                     )
                     self.logger.info(
                         "Dispatching batch (size=%d) to workers %s "
@@ -1126,9 +1124,7 @@ class LumilakeServer:
         task type that only busy workers advertise. Never blocks waiting for
         capacity.
         """
-        gpu_group_size = (
-            self.config.gpu_worker_group_size if self._batch_requires_gpu(batch) else 0
-        )
+        gpu_group_size = self._batch_gpu_group_size(self.config, batch)
         nodes = self._batch_gated_nodes(batch)
         cpu_group_size = self.config.cpu_worker_group_size
         if requires_cpu_worker(nodes) and cpu_group_size <= 0:
@@ -1459,6 +1455,19 @@ class LumilakeServer:
         # selection rule — drift means the scheduler asks for 0 GPU workers
         # and the dispatcher then stalls trying to route to one.
         return FlowmeshRuntimeManager._runtime_op_requires_gpu(op)
+
+    @classmethod
+    def _batch_gpu_group_size(cls, config: LumilakeServerConfig, batch: BatchSelection) -> int:
+        """GPU workers one dispatch of ``batch`` claims.
+
+        A GPU batch claims at least one GPU worker, like a CPU-only node's CPU
+        group, so a batch is planned and dispatched on a registered GPU worker
+        when the configured group size is zero (a worker started outside
+        ``lumilake deploy``).
+        """
+        if not cls._batch_requires_gpu(batch):
+            return 0
+        return max(1, config.gpu_worker_group_size)
 
     @classmethod
     def _batch_requires_gpu(cls, batch: BatchSelection) -> bool:

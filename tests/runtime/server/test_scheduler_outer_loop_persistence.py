@@ -262,6 +262,43 @@ async def test_scheduler_cpu_batch_requests_a_cpu_worker_when_group_size_is_zero
     assert claimed == [["cpu-0"]]
 
 
+@pytest.mark.asyncio
+async def test_scheduler_gpu_batch_claims_a_worker_when_group_size_is_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    server_factory,
+) -> None:
+    """A GPU batch with LUMILAKE_GPU_WORKER_GROUP_SIZE=0 and a registered GPU
+    worker dispatches to that worker.
+
+    The group size counts the GPU workers a deploy provisions. A GPU worker
+    started from outside the deploy still serves GPU work, so the batch must
+    claim it rather than leave the plan with no GPU worker for HALO to reject.
+    """
+    server = server_factory()
+    server.config.gpu_worker_group_size = 0
+    server.config.cpu_worker_group_size = 1
+    server.job_manager = cast(Any, _GpuBatchJobManager())
+
+    claimed: list[list[str]] = []
+
+    async def _no_accumulation_wait(free: Any = None) -> None:
+        return
+
+    async def _noop_run_batch(workers: list[str], batch: Any) -> None:
+        claimed.append(list(workers))
+
+    patch_capacity(server, ["cpu-0"], ["gpu-0"])
+    monkeypatch.setattr(
+        server, "_maybe_wait_for_batch_accumulation", _no_accumulation_wait
+    )
+    monkeypatch.setattr(server, "_run_batch", _noop_run_batch)
+
+    await server._scheduler_loop()
+    await asyncio.sleep(0)
+
+    assert claimed == [["gpu-0", "cpu-0"]]
+
+
 class _GpuBatchJobManager:
     """Yields one batch containing a GPU-backend op then cancels."""
 

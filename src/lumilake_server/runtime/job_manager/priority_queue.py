@@ -301,11 +301,16 @@ class PriorityJobManager(BaseJobManager):
         return (*base, item.requires_gpu)
 
     def _partition_group_sizes(self, partition: PartitionKey) -> tuple[int, int]:
-        """``(cpu_group_size, gpu_group_size)`` one dispatch of ``partition`` claims."""
+        """``(cpu_group_size, gpu_group_size)`` one dispatch of ``partition`` claims.
+
+        A GPU partition claims at least one GPU worker even when the configured
+        group size is zero, matching a CPU-only node's CPU group, so a GPU
+        worker registered from outside `lumilake deploy` is still used.
+        """
         requires_gpu = _partition_requires_gpu(partition)
         return (
             self._cpu_worker_group_size,
-            self._gpu_worker_group_size if requires_gpu else 0,
+            max(1, self._gpu_worker_group_size) if requires_gpu else 0,
         )
 
     def _partition_dispatch_count(
