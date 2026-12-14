@@ -1554,20 +1554,29 @@ class FlowmeshRuntimeManager:
         return [_coerce_output_value(value) for value in values]
 
     async def _retrieve_task_result(
-        self, request_id: str, tid: str
+        self, request_id: str, tid: str, *, keep: bool = False
     ) -> AnyExecutorResult:
-        """A task's result from FlowMesh, retrieved once and held for reading."""
+        """A task's result from FlowMesh, timing the retrieve.
+
+        ``keep`` holds the result for output aggregation, its only reader; an
+        archived result is dropped otherwise.
+        """
         results = self._task_results.setdefault(request_id, {})
         cached = results.get(tid)
         if cached is not None:
             return cached
+        started = time.monotonic()
         try:
             result = await _retry_transient_read(
                 lambda: self.fm.results.retrieve(tid), f"task {tid}"
             )
         except APIError as e:
             raise _sanitize_flowmesh_api_error(e) from None
-        results[tid] = result
+        self.logger.info(
+            "Retrieved result for task %s in %.3fs", tid, time.monotonic() - started
+        )
+        if keep:
+            results[tid] = result
         return result
 
     async def _save_task_response(
@@ -1593,17 +1602,18 @@ class FlowmeshRuntimeManager:
             time.monotonic() - started,
         )
 
-    def _archive_task_response_in_background(
+    async def _archive_task_response_in_background(
         self,
         request_info: RequestInfo,
         tid: str,
         node_id: str,
-        result: AnyExecutorResult,
+        result: AnyExecutorResult | None = None,
     ) -> None:
-        """Archive a task's response without holding up the completion path.
+        """Queue a task's response archive off the completion path.
 
         Up to ``_ARCHIVE_CONCURRENCY`` writes run at once; the rest start as
-        earlier ones finish. A failed write is logged and leaves the task's
+        earlier ones finish. A task whose result was not retrieved inline
+        retrieves it here. A failed write is logged and leaves the task's
         output intact.
         """
         semaphore = self._archive_semaphore
@@ -1611,7 +1621,12 @@ class FlowmeshRuntimeManager:
         async def _run() -> None:
             async with semaphore:
                 try:
-                    await self._save_task_response(request_info, tid, node_id, result)
+                    held = result
+                    if held is None:
+                        held = await self._retrieve_task_result(
+                            request_info.request_id, tid
+                        )
+                    await self._save_task_response(request_info, tid, node_id, held)
                 except Exception:
                     self.logger.error(
                         "Failed to archive response for task %s (%s)",
@@ -1627,7 +1642,10 @@ class FlowmeshRuntimeManager:
     async def drain_archive_tasks(self) -> None:
         """Wait for every pending background response archive to finish."""
         while self._archive_tasks:
-            await asyncio.gather(*list(self._archive_tasks), return_exceptions=True)
+            pending = [task for task in self._archive_tasks if not task.done()]
+            if not pending:
+                break
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _assert_retrieval_key(
         self,
@@ -1814,6 +1832,15 @@ class FlowmeshRuntimeManager:
         total_nodes = len(task_ids)
         output_nodes = len(output_node_indices)
         raw_task_node_map: dict[str, str] = {}
+        # Only an output node's result is read again (aggregation) and only a
+        # retrieval node's is checked (rows: one, key); every other task's
+        # result is retrieved by its background archive job.
+        output_node_ids = {node_id for _, node_id in output_node_indices}
+        inline_node_ids = output_node_ids | {
+            node_id
+            for node_id, op in request_info.runtime_graph.nodes.items()
+            if isinstance(op.data_spec, RetrievalData)
+        }
 
         batch_key = (request_info.request_id, request_info.batch_id)
         # The loop owns this workflow's status feed until it ends.
@@ -1896,7 +1923,9 @@ class FlowmeshRuntimeManager:
                     self._execution_workflow_id[batch_key],
                 )
 
-                # Download responses for newly completed tasks
+                # Download responses for newly completed tasks. Only an output
+                # node's result is read again, so only it is retrieved inline;
+                # the archive job retrieves the rest.
                 for tid in task_ids:
                     status = self._execution_task_status[batch_key][tid]
                     if status == "DONE" and tid not in downloaded_tasks:
@@ -1906,16 +1935,20 @@ class FlowmeshRuntimeManager:
                                 "Missing task->node mapping for task "
                                 f"{tid}. Known task ids={sorted(task_node_map.keys())}"
                             )
-                        task_result = await self._retrieve_task_result(
-                            request_info.request_id, tid
-                        )
-                        self._assert_rows_one(
-                            request_info.runtime_graph, node_id, task_result
-                        )
-                        self._assert_retrieval_key(
-                            request_info.runtime_graph, node_id, task_result
-                        )
-                        self._archive_task_response_in_background(
+                        task_result = None
+                        if node_id in inline_node_ids:
+                            task_result = await self._retrieve_task_result(
+                                request_info.request_id,
+                                tid,
+                                keep=node_id in output_node_ids,
+                            )
+                            self._assert_rows_one(
+                                request_info.runtime_graph, node_id, task_result
+                            )
+                            self._assert_retrieval_key(
+                                request_info.runtime_graph, node_id, task_result
+                            )
+                        await self._archive_task_response_in_background(
                             request_info, tid, node_id, task_result
                         )
                         downloaded_tasks.add(tid)
