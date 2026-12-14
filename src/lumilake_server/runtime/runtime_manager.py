@@ -1927,9 +1927,9 @@ class FlowmeshRuntimeManager:
                     self._execution_workflow_id[batch_key],
                 )
 
-                # Download responses for newly completed tasks. Only an output
-                # node's result is read again, so only it is retrieved inline;
-                # the archive job retrieves the rest.
+                # Download responses for newly completed tasks. Output and
+                # retrieval nodes are retrieved inline (for aggregation and the
+                # key checks); the archive job retrieves every other task's.
                 for tid in task_ids:
                     status = self._execution_task_status[batch_key][tid]
                     if status == "DONE" and tid not in downloaded_tasks:
@@ -1969,7 +1969,8 @@ class FlowmeshRuntimeManager:
                     for s in output_task_status.values()
                 }
 
-                if self._execution_task_status[batch_key] != status_before:
+                changed = self._execution_task_status[batch_key] != status_before
+                if changed:
                     self.logger.info(
                         f"Polling {total_nodes} nodes ({output_nodes} outputs):"
                         f" all={status_counts}, outputs={output_status_counts} |"
@@ -2014,12 +2015,12 @@ class FlowmeshRuntimeManager:
                         f" ({len(failed_tasks)} task(s) failed in total)"
                     )
 
-                await asyncio.sleep(poll_delay)
                 poll_delay = (
                     min(_STATUS_POLL_FIRST_DELAY_S, poll_interval)
-                    if self._execution_task_status[batch_key] != status_before
+                    if changed
                     else min(poll_delay * 2, poll_interval)
                 )
+                await asyncio.sleep(poll_delay)
         finally:
             self._active_execution_loops.discard(batch_key)
             self._workflow_status_cursors.pop(workflow_id, None)

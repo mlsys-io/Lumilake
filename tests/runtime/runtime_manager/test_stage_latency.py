@@ -282,9 +282,9 @@ async def test_a_status_change_resets_the_backed_off_wait(
         worker_ids=["worker-1"],
     )
 
-    # Waits after each poll: short, doubled twice on the idle polls, then reset
-    # to the short wait by the change instead of doubling again.
-    assert sleeps[:4] == pytest.approx([0.2, 0.4, 0.8, 0.2])
+    # The wait that follows each poll: doubled on the idle polls, then reset by
+    # the change instead of doubling again.
+    assert sleeps[:4] == pytest.approx([0.4, 0.8, 0.2, 0.4])
     assert len(polled) >= 5
 
 
