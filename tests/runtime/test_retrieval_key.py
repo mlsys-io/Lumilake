@@ -63,6 +63,7 @@ def test_a_declared_key_reaches_the_node_and_a_bad_one_is_refused(
     ("items", "problem"),
     [
         ([_df({"case_id": {"0": "a"}}), _df({"case_id": {"0": "c"}})], None),
+        ([_df({"case_id": {"0": "1", "1": 1}})], None),
         (
             [_df({"case_id": {"0": "a", "1": "a"}})],
             "repeated at row 0 of item 0 and row 1 of item 0 of this batch",

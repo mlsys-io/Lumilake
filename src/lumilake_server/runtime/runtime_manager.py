@@ -74,6 +74,7 @@ from lumilake_server.runtime.record_store import (
     RecordClash,
     RecordConflict,
     RecordEntry,
+    key_text,
 )
 from lumilake_server.runtime.record_writer import (
     NodeRecords,
@@ -871,8 +872,8 @@ class ShardRewriteResult:
 def retrieval_key_problem(items: list[DataRetrievalItem], column: str) -> str | None:
     """Why one task's retrieval rows break their key ``column``, or ``None``.
 
-    A string key is its own text; any other value is compared as canonical JSON,
-    so ``1`` and ``"1"`` differ.
+    A record key is its text under ``key_text``, the spelling a record's
+    address carries, so ``1`` and ``"1"`` differ.
     """
     seen: dict[str, str] = {}
     for position, item in enumerate(items):
@@ -885,7 +886,7 @@ def retrieval_key_problem(items: list[DataRetrievalItem], column: str) -> str | 
             value = row.get(column)
             if value is None:
                 return f"{where} of this batch has no key"
-            key = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+            key = key_text(value)
             if key in seen:
                 first = seen[key]
                 return (
