@@ -785,7 +785,7 @@ def _build_rowwise_lambda_output_request() -> tuple[RequestInfo, str, str]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fail_upload", [False, True])
 async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
-    monkeypatch: pytest.MonkeyPatch, fail_upload: bool
+    monkeypatch: pytest.MonkeyPatch, job_storage: InMemoryJobStorage, fail_upload: bool
 ) -> None:
     """One grouped item flattens to one value per row, emits no history, and
     the hidden task's result is fetched only by the background archive: the
@@ -839,7 +839,6 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
 
     manager._archive_semaphore = asyncio.Semaphore(1)
     gate = asyncio.Event()
-    saved: list[str] = []
     original = FlowmeshRuntimeManager._save_task_response
 
     async def _gated(self: Any, info: Any, tid: str, node: str, r: Any) -> None:
@@ -847,7 +846,6 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
             await gate.wait()
             if fail_upload:
                 raise RuntimeError("archive store unavailable")
-            saved.append(tid)
         await original(self, info, tid, node, r)
 
     monkeypatch.setattr(FlowmeshRuntimeManager, "_save_task_response", _gated)
@@ -898,8 +896,18 @@ async def test_rowwise_lambda_output_flattens_and_archives_off_the_poll(
         gate.set()
     await asyncio.wait_for(manager.drain_archive_tasks(), 5.0)
     assert fetches.count("task-lambda") == 1
+
+    def stored(tid: str) -> bool:
+        key = f"runtime/{request_info.batch_id}/per-task-response/{tid}.json"
+        try:
+            job_storage.get_artifact(request_info.request_id, key)
+            return True
+        except KeyError:
+            return False
+
     assert any("Failed to archive" in e for e in errors) is fail_upload
-    assert ("task-llm" in saved) is not fail_upload
+    assert stored("task-lambda")
+    assert stored("task-llm") is not fail_upload
     assert request_info.request_id not in manager._task_results
 
 
