@@ -206,13 +206,13 @@ async def test_response_archive_sanitizes_api_error_before_reraising(
 
 
 @pytest.mark.asyncio
-async def test_output_result_retrieval_sanitizes_api_error_before_reraising(
+async def test_output_node_retrieval_sanitizes_api_error_before_reraising(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A FlowMesh rejection while retrieving an output node's result can echo
-    back the submitted task spec, Authorization header included. process_request
-    must re-raise a sanitized APIError so the credential never reaches the
-    caller, the log, or the persisted job error record."""
+    """A FlowMesh rejection while retrieving an output node's result inline can
+    echo back the submitted task spec, Authorization header included.
+    process_request must re-raise a sanitized APIError so the credential never
+    reaches the caller, the log, or the persisted job error record."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
 

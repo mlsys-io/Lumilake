@@ -93,8 +93,8 @@ from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
-# A status poll waits this long after a new task reached a terminal status,
-# and doubles it on each poll that sees none, up to the configured interval.
+# A poll waits this short after any task status change, doubling the wait on
+# each poll that sees none, up to the configured interval.
 _STATUS_POLL_FIRST_DELAY_S: Final = 0.2
 # Per-task response archives are written in the background, this many at once
 # and at most this many waiting, so a slow write neither holds up a job nor
@@ -1912,9 +1912,6 @@ class FlowmeshRuntimeManager:
             output_terminal = False
             output_task_status: dict[str, str] = {}
             start_time = time.time()
-            # A poll that saw a task change is followed by a short one, so a
-            # stage finishing just after its predecessor is noticed at once; an
-            # idle poll backs off to the configured interval.
             poll_delay = min(_STATUS_POLL_FIRST_DELAY_S, poll_interval)
 
             while (elapsed := time.time() - start_time) < poll_timeout:
@@ -1972,11 +1969,12 @@ class FlowmeshRuntimeManager:
                     for s in output_task_status.values()
                 }
 
-                self.logger.info(
-                    f"Polling {total_nodes} nodes ({output_nodes} outputs):"
-                    f" all={status_counts}, outputs={output_status_counts} | elapsed:"
-                    f" {elapsed:.1f}s"
-                )
+                if self._execution_task_status[batch_key] != status_before:
+                    self.logger.info(
+                        f"Polling {total_nodes} nodes ({output_nodes} outputs):"
+                        f" all={status_counts}, outputs={output_status_counts} |"
+                        f" elapsed: {elapsed:.1f}s"
+                    )
 
                 # Check if all output nodes are terminal
                 output_terminal = all(
@@ -2017,9 +2015,6 @@ class FlowmeshRuntimeManager:
                     )
 
                 await asyncio.sleep(poll_delay)
-                # A poll that reported a change is followed by a short wait,
-                # because the next stage may already be running; a poll that saw
-                # nothing doubles the wait up to the configured interval.
                 poll_delay = (
                     min(_STATUS_POLL_FIRST_DELAY_S, poll_interval)
                     if self._execution_task_status[batch_key] != status_before
@@ -2059,15 +2054,9 @@ class FlowmeshRuntimeManager:
                     f"node={output_op_id}. Known nodes={sorted(node_task_map.keys())}"
                 )
 
-            try:
-                output_result = await _retry_transient_read(
-                    lambda: self._retrieve_task_result(
-                        request_info.request_id, output_task_id
-                    ),
-                    f"task {output_task_id}",
-                )
-            except APIError as e:
-                raise _sanitize_flowmesh_api_error(e) from None
+            output_result = await self._retrieve_task_result(
+                request_info.request_id, output_task_id, keep=True
+            )
             output_node = request_info.runtime_graph.nodes.get(output_op_id)
             items = self._resolve_output_items(output_result, output_op_id)
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from flowmesh.models.tasks import TaskStatusPage
 
 from lumilake import envs
 from lumilake_server.graphs import Graph
@@ -28,31 +29,41 @@ from tests.support.runtime_graphs import single_row_api_request
 _POLL_INTERVAL = 30.0
 
 
-def _fm(monkeypatch: pytest.MonkeyPatch, text: str = "reply") -> None:
-    """One-task FlowMesh fake: submit one task and answer its result."""
+def _fm(
+    monkeypatch: pytest.MonkeyPatch,
+    tasks: tuple[str, ...] = ("task-row0",),
+    results: dict[str, Any] | None = None,
+) -> None:
+    """A FlowMesh fake: ``submit`` answers ``tasks``; ``retrieve`` answers
+    ``results`` (default: an API chat reply per task)."""
 
     class _Workflows:
         async def submit(self, task_yaml: str) -> Any:
             return SimpleNamespace(
-                tasks=[SimpleNamespace(task_id="task-row0")], workflow_id="wf-1"
+                tasks=[SimpleNamespace(task_id=tid) for tid in tasks],
+                workflow_id="wf-1",
             )
 
         async def cancel(self, workflow_id: str) -> None:
             return None
 
+    async def _retrieve(task_id: str) -> Any:
+        if results is not None:
+            return results[task_id]
+        return api_result(
+            items=[
+                {
+                    "index": 0,
+                    "url": "https://api.example.com/v1/chat",
+                    "status_code": 200,
+                    "json": {"choices": [{"message": {"content": "reply"}}]},
+                    "text": "reply",
+                }
+            ]
+        )
+
     class _Results:
-        async def retrieve(self, task_id: str) -> Any:
-            return api_result(
-                items=[
-                    {
-                        "index": 0,
-                        "url": "https://api.example.com/v1/chat",
-                        "status_code": 200,
-                        "json": {"choices": [{"message": {"content": text}}]},
-                        "text": text,
-                    }
-                ]
-            )
+        retrieve = staticmethod(_retrieve)
 
     class _Fm:
         def __init__(self) -> None:
@@ -87,18 +98,14 @@ async def test_only_an_output_task_result_is_retrieved_inline(
     """
     monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.05)
     manager, request_info, hidden_id, out_id = _two_lambda_request(monkeypatch)
-
-    class _Results:
-        async def retrieve(self, task_id: str) -> Any:
-            value = "reply" if task_id == "task-out" else "hidden"
-            return python_result({"items": [{"output": value}]})
-
-    class _Fm:
-        def __init__(self) -> None:
-            self.workflows = _Workflows([("task-hidden", "task-out")])
-            self.results = _Results()
-
-    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: _Fm()))
+    _fm(
+        monkeypatch,
+        ("task-hidden", "task-out"),
+        {
+            "task-out": python_result({"items": [{"output": "reply"}]}),
+            "task-hidden": python_result({"items": [{"output": "hidden"}]}),
+        },
+    )
     serve(
         monkeypatch,
         {"task-hidden": "DONE", "task-out": "DONE"},
@@ -134,22 +141,6 @@ async def test_only_an_output_task_result_is_retrieved_inline(
     never.set()
     await asyncio.wait_for(manager.drain_archive_tasks(), timeout=2.0)
     assert sorted(set(retrieved_inline)) == ["task-hidden", "task-out"]
-
-
-class _Workflows:
-    """A submit that answers with ``(task_id, ...)`` per task, in order."""
-
-    def __init__(self, tasks: list[tuple[str, ...]]) -> None:
-        self._tasks = tasks
-
-    async def submit(self, task_yaml: str) -> Any:
-        return SimpleNamespace(
-            tasks=[SimpleNamespace(task_id=tid) for ids in self._tasks for tid in ids],
-            workflow_id="wf-1",
-        )
-
-    async def cancel(self, workflow_id: str) -> None:
-        return None
 
 
 def _two_lambda_request(
@@ -223,3 +214,139 @@ async def test_the_archive_queue_waits_at_its_limit(
     release.set()
     await asyncio.wait_for(queued, timeout=2.0)
     await asyncio.wait_for(manager.drain_archive_tasks(), timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_slow_archive_does_not_hold_up_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A response upload far slower than the request must not delay the
+    request's return; it runs in the background and lands before shutdown."""
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.05)
+    request_info, row_id = _request(monkeypatch)
+    manager = FlowmeshRuntimeManager()
+    _fm(monkeypatch)
+    serve(monkeypatch, {"task-row0": "DONE"}, {"task-row0": row_id})
+
+    original = manager._save_task_response
+    saved = asyncio.Event()
+    never = asyncio.Event()
+
+    async def _slow(*args: Any, **kwargs: Any) -> None:
+        await never.wait()
+        await original(*args, **kwargs)
+        saved.set()
+
+    monkeypatch.setattr(manager, "_save_task_response", _slow)
+
+    result = await manager.process_request(
+        request_info,
+        Schedule(worker_assignment={"worker-1": [row_id]}),
+        worker_ids=["worker-1"],
+    )
+    assert result["flat_outputs"][row_id] == ["reply"]
+    # Not blocked on the upload, which is still pending.
+    assert not saved.is_set()
+
+    never.set()
+    await asyncio.wait_for(manager.drain_archive_tasks(), timeout=2.0)
+    assert saved.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_status_change_resets_the_backed_off_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two idle polls back the wait off; the next change must reset it to the
+    short wait instead of continuing to back off."""
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", _POLL_INTERVAL)
+    request_info, row_id = _request(monkeypatch)
+    _fm(monkeypatch)
+    polled = _serve_polls(
+        monkeypatch,
+        ["PENDING", "PENDING", "DISPATCHED", "DISPATCHED", "DONE"],
+        row_id,
+    )
+    sleeps: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def _record_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", _record_sleep)
+
+    await FlowmeshRuntimeManager().process_request(
+        request_info,
+        Schedule(worker_assignment={"worker-1": [row_id]}),
+        worker_ids=["worker-1"],
+    )
+
+    # Waits after each poll: short, doubled twice on the idle polls, then reset
+    # to the short wait by the change instead of doubling again.
+    assert sleeps[:4] == pytest.approx([0.2, 0.4, 0.8, 0.2])
+    assert len(polled) >= 5
+
+
+@pytest.mark.asyncio
+async def test_a_failed_background_archive_leaves_the_output_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An archive that raises is logged and dropped; the job's output stands."""
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.05)
+    request_info, row_id = _request(monkeypatch)
+    manager = FlowmeshRuntimeManager()
+    _fm(monkeypatch)
+    serve(monkeypatch, {"task-row0": "DONE"}, {"task-row0": row_id})
+
+    errors: list[str] = []
+
+    async def _fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("archive store unavailable")
+
+    monkeypatch.setattr(manager, "_save_task_response", _fail)
+    monkeypatch.setattr(
+        manager.logger, "error", lambda msg, *a, **k: errors.append(msg % a)
+    )
+
+    result = await manager.process_request(
+        request_info,
+        Schedule(worker_assignment={"worker-1": [row_id]}),
+        worker_ids=["worker-1"],
+    )
+    await manager.drain_archive_tasks()
+
+    assert result["flat_outputs"][row_id] == ["reply"]
+    assert any("Failed to archive" in e for e in errors)
+
+
+def _serve_polls(
+    monkeypatch: pytest.MonkeyPatch, statuses: list[str], row_id: str
+) -> list[float]:
+    """Serve task-row0 through ``statuses`` in order; return poll times."""
+    served = iter(statuses)
+    current = {"status": statuses[0]}
+    polled: list[float] = []
+
+    async def _list(
+        self: FlowmeshRuntimeManager,
+        workflow_id: str,
+        fields: list[str] | None = None,
+        cursor: str | None = None,
+    ) -> TaskStatusPage:
+        if fields is None:
+            polled.append(asyncio.get_running_loop().time())
+            current["status"] = next(served, statuses[-1])
+        return TaskStatusPage(
+            rows=[
+                {
+                    "task_id": "task-row0",
+                    "status": current["status"],
+                    "graph_node_name": row_id,
+                }
+            ],
+            next_cursor="task-row0",
+        )
+
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fetch_workflow_task_statuses", _list)
+    return polled
