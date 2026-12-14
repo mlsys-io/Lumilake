@@ -628,8 +628,8 @@ async def test_a_job_publishes_once_at_its_success_boundary(
     job_storage: InMemoryJobStorage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A job publishes once, at its success boundary: a key clash, a failed later
-    batch, an archive failure or a later sub-run's failed record stores nothing."""
+    """A job publishes at its success boundary only: a clash, a failed batch, an
+    archive failure or a failed record stores nothing."""
     graph = c_workflow(c_CHAIN, c_ROWS, "After")
     refused = await c_run(c_workflow([c_CLASH, *c_CHAIN[1:]], c_ROWS, "After"), "req-1")
     assert refused["flat_outputs"]
