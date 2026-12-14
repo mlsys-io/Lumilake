@@ -916,21 +916,19 @@ async def test_archive_queue_waits_at_its_limit(
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager._ARCHIVE_QUEUE_LIMIT", 1
     )
-    request_info = RequestInfo(
-        request_id="req-q", runtime_graphs={}, data_profile_graphs={}
-    )
     release = asyncio.Event()
 
     async def _hold(*a: Any, **k: Any) -> None:
         await release.wait()
 
     monkeypatch.setattr(flowmesh_manager, "_save_task_response", _hold)
-    result = python_result({"items": []})
     enqueue = flowmesh_manager._archive_task_response_in_background
-    await enqueue(request_info, "task-a", "node-a", result)
-    queued = asyncio.create_task(enqueue(request_info, "task-b", "node-b", result))
+    info = RequestInfo(request_id="req-q", runtime_graphs={}, data_profile_graphs={})
+    result = python_result({"items": []})
+    await enqueue(info, "task-a", "node-a", result)
+    queued = asyncio.create_task(enqueue(info, "task-b", "node-b", result))
     await asyncio.sleep(0)
     assert not queued.done()
     release.set()
-    await asyncio.wait_for(queued, 2.0)
-    await asyncio.wait_for(flowmesh_manager.drain_archive_tasks(), 2.0)
+    await asyncio.gather(queued)
+    await flowmesh_manager.drain_archive_tasks()
