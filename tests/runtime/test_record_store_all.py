@@ -24,13 +24,10 @@ from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime import python_step, record_writer
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.record_store import (
-    EffectVersions,
     RecordAddress,
     RecordEntry,
-    RecordRealization,
     RecordSource,
     digest_of,
-    entry_digest,
 )
 from lumilake_server.runtime.record_writer import (
     Publication,
@@ -382,6 +379,27 @@ def c_reasons(outputs: dict[str, Any]) -> dict[str, tuple[str, str | None]]:
     return {d.op: (d.decision, d.reason) for d in outputs["reuse_decisions"]}
 
 
+def c_record(digest: str, value: str, job: str) -> RecordEntry:
+    """One record at ``digest``, for the publication tests."""
+    return RecordEntry(
+        digest=digest,
+        address=RecordAddress(op="Ask", record="a"),
+        spec_digest="s",
+        value=value,
+        value_digest=digest_of(value),
+        source=RecordSource(job=job, task_id=f"task-{job}"),
+        written_at=0.0,
+    )
+
+
+def c_publication(*entries: RecordEntry) -> Publication:
+    """One job's publication holding ``entries``, each targeted at its own job."""
+    made = Publication()
+    for entry in entries:
+        made.add(entry, [(entry.source.job, 0)], {})
+    return made
+
+
 def c_keys(storage: InMemoryJobStorage, job_id: str) -> dict[tuple[str, Any], str]:
     """Every record one job stored, addressed by op name and record key."""
     index = read_index(storage, job_id)
@@ -681,37 +699,17 @@ async def test_two_concurrent_publishes_of_one_digest_save_once(
 ) -> None:
     """Two jobs computing different values at one signature: one publishes, the other
     is refused, and the stored value is the publisher's."""
-    address = RecordAddress(op="Ask", record="a")
-
-    def publication(value: str, job: str) -> Publication:
-        entry = RecordEntry(
-            digest=entry_digest(
-                spec_digest="s",
-                address=address,
-                input_digests=[],
-                input_values=[],
-                realization=RecordRealization(),
-                versions=EffectVersions(),
-            ),
-            address=address,
-            spec_digest="s",
-            value=value,
-            value_digest=digest_of(value),
-            source=RecordSource(job=job, task_id=f"task-{job}"),
-            written_at=0.0,
-        )
-        made = Publication()
-        made.add(entry, [(job, 0)], {})
-        return made
-
+    first = c_record("sig", "A", "req-a")
+    second = c_record("sig", "B", "req-b")
+    assert first.digest == second.digest
     writer = RecordWriter(storage=job_storage, enabled=True, logger=w_LOG)
     results = await asyncio.gather(
-        writer.publish(publication("A", "req-a"), job_id="req-a"),
-        writer.publish(publication("B", "req-b"), job_id="req-b"),
+        writer.publish(c_publication(first), job_id="req-a"),
+        writer.publish(c_publication(second), job_id="req-b"),
     )
     assert sorted(len(found) for found in results) == [0, 1]
     (publisher,) = [value for value, found in zip("AB", results) if found == []]
-    stored = read_entry(job_storage, publication("A", "req-a").entries[0].digest)
+    stored = read_entry(job_storage, first.digest)
     assert stored is not None and stored.value == publisher
 
 
@@ -720,59 +718,39 @@ async def test_a_failed_save_lands_before_the_lock_frees(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One save raises while a sibling save is held mid-write: the publish keeps the
-    lock until the sibling lands, so a job computing another value at its digest is
-    refused, and the stored value is the sibling's. The gate holds the sibling's
-    write, so the check never depends on timing."""
+    lock across both, so job 1 is still running while the gate is closed and a job
+    computing another value at the held digest is refused afterwards. The gate holds
+    the sibling's write, so nothing depends on timing."""
     # The module lock binds to the first loop that waits on it, and each test gets a
     # fresh loop, so this test takes one bound to its own.
     monkeypatch.setattr(record_writer, "_PUBLISH_LOCK", asyncio.Lock())
-    address = RecordAddress(op="Ask", record="a")
-    opened = threading.Event()
-    blocked = threading.Event()
-
-    def entry(digest: str, value: str, job: str) -> RecordEntry:
-        return RecordEntry(
-            digest=digest,
-            address=address,
-            spec_digest="s",
-            value=value,
-            value_digest=digest_of(value),
-            source=RecordSource(job=job, task_id=f"task-{job}"),
-            written_at=0.0,
-        )
+    opened, started = threading.Event(), asyncio.Event()
+    loop = asyncio.get_running_loop()
 
     class _Archive(InMemoryJobStorage):
         def save_blob(self, key: str, data: bytes, content_type: str) -> str:
             if key.endswith("boom.json"):
                 raise ArchiveError("archive unavailable")
             if key.endswith("slow.json"):
-                blocked.set()
-                assert opened.wait(5), "gate never opened"
+                loop.call_soon_threadsafe(started.set)
+                assert opened.wait(10), "gate never opened"
             return super().save_blob(key, data, content_type)
-
-    async def _wait(event: threading.Event) -> None:
-        for _ in range(500):
-            if event.is_set():
-                return
-            await asyncio.sleep(0.01)
-        raise TimeoutError("event never set")
 
     archive = _Archive()
     writer = RecordWriter(storage=archive, enabled=True, logger=w_LOG)
-    both = Publication()
-    both.add(entry("slow", "A", "req-1"), [("req-1", 0)], {})
-    both.add(entry("boom", "X", "req-1"), [("req-1", 0)], {})
+    both = c_publication(c_record("boom", "X", "req-1"), c_record("slow", "A", "req-1"))
+    later = c_publication(c_record("slow", "B", "req-2"))
     first = asyncio.create_task(writer.publish(both, job_id="req-1"))
-    await _wait(blocked)
-    later = Publication()
-    later.add(entry("slow", "B", "req-2"), [("req-2", 0)], {})
-    second = asyncio.create_task(writer.publish(later, job_id="req-2"))
-    await asyncio.wait({second}, timeout=0.2)
-    assert not second.done()
-    opened.set()
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+        second = asyncio.create_task(writer.publish(later, job_id="req-2"))
+        await asyncio.wait({first, second}, timeout=0.2)
+        assert not first.done() and not second.done()
+    finally:
+        opened.set()
     with pytest.raises(ArchiveError):
-        await asyncio.wait_for(first, 5)
-    assert [c.record for c in await asyncio.wait_for(second, 5)] == ["a"]
+        await asyncio.wait_for(first, 10)
+    assert [c.record for c in await asyncio.wait_for(second, 10)] == ["a"]
     stored = read_entry(archive, "slow")
     assert stored is not None and stored.value == "A"
 
