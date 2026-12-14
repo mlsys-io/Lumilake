@@ -93,6 +93,9 @@ from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
+# A status poll waits this long after a new task reached a terminal status,
+# and doubles it on each poll that sees none, up to the configured interval.
+_STATUS_POLL_FIRST_DELAY_S: Final = 0.2
 
 
 @dataclass(frozen=True)
@@ -1815,6 +1818,10 @@ class FlowmeshRuntimeManager:
             output_terminal = False
             output_task_status: dict[str, str] = {}
             start_time = time.time()
+            # A poll that saw a task change is followed by a short one, so a
+            # stage finishing just after its predecessor is noticed at once; an
+            # idle poll backs off to the configured interval.
+            poll_delay = min(_STATUS_POLL_FIRST_DELAY_S, poll_interval)
 
             while (elapsed := time.time() - start_time) < poll_timeout:
                 if await self.is_request_cancelled(request_info.request_id):
@@ -1823,6 +1830,7 @@ class FlowmeshRuntimeManager:
                         request_info.request_id,
                     )
                     raise RequestCancelledError(request_info.request_id)
+                status_before = dict(self._execution_task_status[batch_key])
                 await self.update_task_status(
                     self._execution_task_status[batch_key],
                     self._execution_workflow_id[batch_key],
@@ -1905,7 +1913,15 @@ class FlowmeshRuntimeManager:
                         f" ({len(failed_tasks)} task(s) failed in total)"
                     )
 
-                await asyncio.sleep(poll_interval)
+                await asyncio.sleep(poll_delay)
+                # A poll that reported a change is followed by a short wait,
+                # because the next stage may already be running; a poll that saw
+                # nothing doubles the wait up to the configured interval.
+                poll_delay = (
+                    min(_STATUS_POLL_FIRST_DELAY_S, poll_interval)
+                    if self._execution_task_status[batch_key] != status_before
+                    else min(poll_delay * 2, poll_interval)
+                )
         finally:
             self._active_execution_loops.discard(batch_key)
             self._workflow_status_cursors.pop(workflow_id, None)
