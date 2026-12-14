@@ -456,6 +456,11 @@ async def test_an_unchanged_rerun_serves_every_record(
     assert c_worker.submissions[before:] == []
     assert read_index(job_storage, "req-2") is not None
 
+    # A store-only rerun recomputes every record to the same value, and still
+    # indexes each one, so its own lineage reads them.
+    await c_run(c_workflow(ops, c_ROWS, "After"), "req-3", reuse=False)
+    assert read_index(job_storage, "req-3") is not None
+
     workflow = {
         "name": "whole",
         "inputs": {
@@ -466,8 +471,8 @@ async def test_an_unchanged_rerun_serves_every_record(
         ],
         "outputs": [{"name": "kept", "ref": "Keep"}],
     }
-    await c_run(w_runtime_graph(workflow), "req-3")
-    assert [record for _op, record in c_keys(job_storage, "req-3")] == [None]
+    await c_run(w_runtime_graph(workflow), "req-4")
+    assert [record for _op, record in c_keys(job_storage, "req-4")] == [None]
     plan, sent = r_planned(job_storage, w_runtime_graph(workflow))
     assert r_decisions(plan)["Keep"] == ("hit", None)
     assert sent.nodes == {}

@@ -555,7 +555,12 @@ class RecordWriter:
                 return conflicts
             for entry in saved:
                 await asyncio.to_thread(self._save_entry, entry)
-            index_rows = publication.index_rows({entry.digest for entry in saved})
+            # A record the store already held with this value is this job's too:
+            # it is indexed like one this job saved, so a store-only rerun and its
+            # lineage both see it.
+            index_rows = publication.index_rows(
+                {entry.digest for entry in publication.entries}
+            )
             for member in sorted(index_rows):
                 await self._write_index(member, index_rows[member])
         if saved:
