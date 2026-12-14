@@ -58,19 +58,17 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             entries.append((group, value, [], None))
         entries[by_key[group]][2].append(i)
     items = []
-    for key, by_value, members, own in entries:
+    for key, _by_value, members, own in entries:
         if own is not None:
             # The group is the one row without a key, and it emits its marker, which
             # names the op that failed rather than this one.
-            items.append({"output": own, "key": by_value, "members": members})
+            items.append({"output": own, "key": key, "members": members})
             continue
         rows = [decoded_rows[i] for i in members]
         markers = [m for m in map(carried_marker, rows) if m is not None]
         if markers:
             if ReduceOnFail(_ON_FAIL) is ReduceOnFail.FAIL_GROUP:
-                items.append(
-                    {"output": markers[0], "key": by_value, "members": members}
-                )
+                items.append({"output": markers[0], "key": key, "members": members})
                 continue
             rows = [row for row in rows if carried_marker(row) is None]
             members = [
@@ -82,7 +80,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 items.append(
                     {
                         "output": fail_marker(_NODE, "empty group"),
-                        "key": by_value,
+                        "key": key,
                         "members": members,
                     }
                 )
