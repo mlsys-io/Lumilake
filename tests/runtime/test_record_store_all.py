@@ -529,6 +529,92 @@ async def test_one_changed_row_recomputes_only_that_row(
 
 
 @pytest.mark.asyncio
+async def test_a_changed_parent_reruns_its_expand_and_serves_the_other_parents_rows(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A changed parent under an expand misses its children; the parent whose children
+    did not change keeps them, and the rows below them are served. The expand itself
+    is never partly served, so it reruns whole."""
+    amended = [c_ROWS[0], {"id": "b", "t": "y!"}]
+
+    async def once(rows: list[dict[str, Any]], job: str, reuse: bool = True):
+        return await c_run(
+            c_workflow([c_TAG, c_SPLIT, c_ASK_SPLIT, c_AFTER], rows, "After"),
+            job,
+            reuse=reuse,
+        )
+
+    await once(c_ROWS, "req-1")
+    first = c_keys(job_storage, "req-1")
+    outputs = await once(amended, "req-2")
+    assert c_reasons(outputs) == {
+        "Tag": ("hit", None),
+        "Split": ("hit", None),
+        "Ask": ("miss", "partial records"),
+        "After": ("miss", "partial records"),
+    }
+    (ask,) = [d for d in outputs["reuse_decisions"] if d.op == "Ask"]
+    assert (ask.reason, ask.records) == ("partial records", 2)
+    stored = c_keys(job_storage, "req-2")
+    assert [stored["Ask", record] for record in ("a\x1f0", "a\x1f1")] == [
+        first["Ask", "a\x1f0"],
+        first["Ask", "a\x1f1"],
+    ]
+    assert stored["Ask", "b\x1f0"] != first["Ask", "b\x1f0"]
+    assert (
+        outputs["flat_outputs"]
+        == (await once(amended, "req-full", False))["flat_outputs"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reduce_rerun_serves_group_one_and_group_text_one_as_two_records(
+    c_run: Callable[..., Awaitable[dict[str, Any]]],
+    c_worker: c_Worker,
+    job_storage: InMemoryJobStorage,
+) -> None:
+    """A reduce groups a number 1 and the text "1" apart. Each group's record key is
+    spelled the way the wrapper spells it, so a rerun answers every group from the
+    store and dispatches nothing."""
+    group: dict[str, Any] = {
+        "id": "Group",
+        "op": "LambdaOp",
+        "inputs": ["Tag"],
+        "mode": "reduce",
+        "by": "g",
+        "fn_name": "group",
+        "code": "def group(rows):\n    return len(rows)\n",
+    }
+    tag: dict[str, Any] = {
+        **c_TAG,
+        "code": (
+            "def tag(c):\n"
+            "    return {'id': c[0]['id'], 't': c[0]['t'], 'g': c[0]['g']}\n"
+        ),
+    }
+    rows: list[dict[str, Any]] = [
+        {"id": "a", "t": "x", "g": 1},
+        {"id": "b", "t": "y", "g": 1},
+        {"id": "c", "t": "z", "g": "1"},
+    ]
+    graph = c_workflow([tag, group], rows, "Group")
+    await c_run(graph, "req-1")
+    assert {record for op, record in c_keys(job_storage, "req-1") if op == "Group"} == {
+        "1",
+        '"1"',
+    }
+    before = len(c_worker.submissions)
+    outputs = await c_run(graph, "req-2")
+    assert c_reasons(outputs)["Group"] == ("hit", None)
+    assert c_worker.submissions[before:] == []
+    assert (
+        outputs["flat_outputs"]
+        == (await c_run(graph, "req-full", reuse=False))["flat_outputs"]
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_second_model_level_plans_from_the_first_levels_drafted_rows(
     c_run: Callable[..., Awaitable[dict[str, Any]]],
 ) -> None:

@@ -1178,11 +1178,12 @@ def _index_field(item: Mapping[str, Any], field: str) -> int:
 
 
 def _group_key(item: Mapping[str, Any], groups: NodeRecords | None) -> str | None:
-    """A reduce item's group key: its ``by`` value, or, for the group of one row whose
-    ``by`` could not be read, that row's key or its value digest."""
+    """A reduce item's group key: its ``by`` value as the wrapper already spells it,
+    or, for the group of one row whose ``by`` could not be read, that row's key or
+    its value digest."""
     value = item.get("key")
     if value is not None:
-        return key_text(value)
+        return value if isinstance(value, str) else key_text(value)
     members = item.get("members")
     if groups is None or not isinstance(members, list) or len(members) != 1:
         return None
