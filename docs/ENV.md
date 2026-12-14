@@ -93,7 +93,7 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 | Key | Purpose |
 |-----|---------|
 | `LUMILAKE_CPU_WORKER_GROUP_SIZE` | Number of CPU workers FlowMesh provisions. |
-| `LUMILAKE_GPU_WORKER_GROUP_SIZE` | Number of GPU workers FlowMesh provisions. At least one of CPU / GPU size must be `> 0`. |
+| `LUMILAKE_GPU_WORKER_GROUP_SIZE` | GPU workers one dispatch claims, and so the GPU workers `deploy` provisions. At least one of CPU / GPU size must be `> 0`. `0` still claims one GPU worker for a workflow with GPU work, so a GPU worker registered outside `lumilake deploy` serves it. |
 | `LUMILAKE_GPU_DEVICES` | GPU device ids Lumilake assigns to FlowMesh workers (one per device). Specific index (`0`), comma-separated subset (`0,2`), or `all` to cover every `nvidia-smi` device. Blank or unset (the default) creates no GPU workers. |
 
 ## Plugins
@@ -156,6 +156,10 @@ Picked up by the bundled FlowMesh deploy helpers.
 | `REDIS_TLS_DIR` | Directory holding Redis TLS certs, in `.env.flowmesh`. Empty disables TLS bind-mounts. |
 | `SERVER_TLS_DIR` | Directory holding FlowMesh server gRPC TLS certs, in `.env.flowmesh`. Empty disables TLS. |
 | `SERVER_WORKER_CONFIG` | Path to a FlowMesh worker config override, in `.env.flowmesh`. |
+| `WORKER_RESULTS_DIR` | Where the FlowMesh server and its workers keep task results and traces, in `.env.flowmesh`. A path (absolute, or relative to the deployment) is a host directory mounted into both, so results and traces survive `deploy down` and `deploy clean`; a bare name is a Docker volume. Empty keeps the stack's `<slug>_results` volume, which `deploy clean` deletes. |
+| `SERVER_RESULTS_DIR` | The same place for the FlowMesh server alone, in `.env.flowmesh`. Set it only when `WORKER_RESULTS_DIR` is empty. Two different values fail `deploy up`, since a server pointed elsewhere cannot read its workers' results. |
+
+A configured `WORKER_RESULTS_DIR` is given to both the FlowMesh server and its workers, so the server reads exactly where the workers write.
 
 A relative path in `REDIS_TLS_DIR`, `SERVER_TLS_DIR`, `SERVER_WORKER_CONFIG` or `FLOWMESH_PLUGIN_DIR` resolves under the deployment's `.flowmesh` directory, beside its `.env.flowmesh`. `FLOWMESH_PLUGIN_DATA_DIR` does too, so each deployment mounts its own `.flowmesh/plugin-data` rather than the bundled stack's folder; a bare name there selects a named Docker volume instead.
 

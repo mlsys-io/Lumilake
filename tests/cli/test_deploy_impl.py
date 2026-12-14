@@ -1007,3 +1007,50 @@ def test_blank_gpu_devices_create_only_cpu_workers(
     env_file.write_text("SERVER_HTTP_PORT=18000\nSERVER_TOKEN=t\n")
     fm.create_workers(env_file, cpu_count=1, gpu_devices="")
     assert [c.kwargs["kind"] for c in create.call_args_list] == ["cpu"]
+
+
+def test_configured_worker_results_dir_is_shared_by_server_and_workers(
+    tmp_path: Path,
+) -> None:
+    """A ``.env.flowmesh`` results directory is the one place both read and write,
+    so ``server``-side results 404s stop and the hosts's traces outlive teardown."""
+    env_file = tmp_path / ".env.flowmesh"
+    env_file.write_text("SERVER_HTTP_PORT=18000\nWORKER_RESULTS_DIR=/srv/results\n")
+
+    env = fm._slug_env(env_file)
+
+    assert env["WORKER_RESULTS_DIR"] == env["SERVER_RESULTS_DIR"] == "/srv/results"
+
+
+def test_results_dir_defaults_to_the_stack_volume(tmp_path: Path) -> None:
+    """Without a configured directory both sides keep the stack volume, which
+    ``deploy clean`` deletes."""
+    env_file = tmp_path / ".env.flowmesh"
+    env_file.write_text("SERVER_HTTP_PORT=18000\n")
+
+    env = fm._slug_env(env_file)
+
+    assert env["WORKER_RESULTS_DIR"] == "flowmesh_node_results"
+    assert "SERVER_RESULTS_DIR" not in env
+
+
+def test_relative_results_dir_resolves_beside_the_deployment(tmp_path: Path) -> None:
+    """A relative results path becomes a host directory under the deployment,
+    so a bind mount names an absolute path."""
+    env_file = tmp_path / ".env.flowmesh"
+    env_file.write_text("SERVER_HTTP_PORT=18000\nWORKER_RESULTS_DIR=./results\n")
+
+    assert fm.resolve_results_location(env_file) == (tmp_path / "results").as_posix()
+
+
+def test_up_refuses_results_dirs_the_server_does_not_share(tmp_path: Path) -> None:
+    """A server results dir the workers do not write leaves every CPU result
+    unreadable, so ``up`` refuses it."""
+    env_file = tmp_path / ".env.flowmesh"
+    env_file.write_text(
+        "SERVER_HTTP_PORT=18000\nSERVER_RESULTS_DIR=/srv/server\n"
+        "WORKER_RESULTS_DIR=/srv/workers\n"
+    )
+
+    with pytest.raises(DeployError, match="SERVER_RESULTS_DIR"):
+        fm.stack_up(env_file)

@@ -26,6 +26,7 @@ from flowmesh_stack.workers import create_workers as sdk_create_workers
 from lumilake.log import init_child_logger
 
 from .env import ENV_FILE_NAME, read_env_value
+from .errors import DeployError
 
 logger = init_child_logger("deploy.flowmesh")
 
@@ -123,14 +124,76 @@ def _server_image_exists(env_file: str | Path) -> bool:
         return False
 
 
+_PATH_PREFIXES = ("/", "./", "../", "~")
+
+
+def _configured_results_dir(env_file: Path) -> str:
+    """The results directory ``.env.flowmesh`` names, or blank for the stack volume."""
+    env = parse_env_file(env_file)
+    return env.get("WORKER_RESULTS_DIR", "").strip() or env.get(
+        "SERVER_RESULTS_DIR", ""
+    ).strip()
+
+
+def resolve_results_location(env_file: Path) -> str:
+    """Host directory or Docker volume the FlowMesh server and its workers share.
+
+    ``WORKER_RESULTS_DIR`` (or, failing that, ``SERVER_RESULTS_DIR``) in
+    ``.env.flowmesh`` names the place: a path (``/``, ``./``, ``../`` or ``~``)
+    is a host directory bind-mounted into both, so task results and traces
+    survive ``deploy down`` and ``deploy clean``, a relative path resolving
+    under the deployment; any other name is a Docker volume. Without either,
+    both use the stack's ``<slug>_results`` volume, which ``deploy clean``
+    deletes.
+    """
+    configured = _configured_results_dir(env_file)
+    if not configured:
+        return f"{stack_slug(env_file)}_results"
+    if configured.startswith(_PATH_PREFIXES):
+        base = Path(env_file).resolve().parent
+        return (base / Path(configured).expanduser()).resolve().as_posix()
+    return configured
+
+
+def check_results_dirs(env_file: Path) -> None:
+    """Refuse a results location the FlowMesh server and its workers do not share.
+
+    They read and write results in one place: a server pointed at another
+    directory never sees a CPU task's result and answers 404 for it.
+    """
+    env = parse_env_file(env_file)
+    worker_dir = env.get("WORKER_RESULTS_DIR", "").strip()
+    server_dir = env.get("SERVER_RESULTS_DIR", "").strip()
+    if not worker_dir or not server_dir or worker_dir == server_dir:
+        return
+    raise DeployError(
+        f"WORKER_RESULTS_DIR={worker_dir} and SERVER_RESULTS_DIR={server_dir} "
+        f"in {Path(env_file).name} name different places, so the FlowMesh server "
+        "would not read its workers' results. Set one of the two, or set both to "
+        "the same directory."
+    )
+
+
 def _slug_env(env_file: Path) -> dict[str, str]:
-    """Resolve the FlowMesh stack slug into compose-bound env vars."""
+    """Resolve the FlowMesh stack slug into compose-bound env vars.
+
+    A configured results directory is passed to both the server and its
+    workers, so the server reads where the workers write. Without one, compose
+    mounts the stack's ``<slug>_results`` volume on both, and
+    ``SERVER_RESULTS_DIR`` stays unset so compose resolves its own volume key.
+    """
     slug = stack_slug(env_file)
-    return {
+    env = {
         "FLOWMESH_STACK_SLUG": slug,
         "COMPOSE_PROJECT_NAME": slug,
         "WORKER_RESULTS_DIR": f"{slug}_results",
     }
+    configured = _configured_results_dir(env_file)
+    if configured:
+        results_dir = resolve_results_location(env_file)
+        env["SERVER_RESULTS_DIR"] = results_dir
+        env["WORKER_RESULTS_DIR"] = results_dir
+    return env
 
 
 def stack_name_for(env_file: Path) -> str:
@@ -166,6 +229,7 @@ def stack_pull(env_file: str | Path) -> None:
 def stack_up(env_file: str | Path) -> None:
     """Start the FlowMesh Docker Compose stack."""
     env_path = Path(env_file).resolve()
+    check_results_dirs(env_path)
     workdir = _make_workdir(_workdir_for(env_path))
     _load_env(env_path)
     ensure_deploy_paths(workdir)
@@ -213,9 +277,12 @@ def stack_down(env_file: str | Path) -> None:
 
 
 def stack_clean(env_file: str | Path) -> None:
-    """Stop the FlowMesh stack and remove volumes."""
+    """Stop the FlowMesh stack and remove volumes, task traces included."""
     env_path = Path(env_file).resolve()
-    _info("Cleaning FlowMesh stack (removing volumes)...")
+    _info(
+        "Cleaning FlowMesh stack (removing volumes; task results and traces "
+        "kept there are deleted)..."
+    )
     _stack.run(
         ["--profile", "root", "down", "-v"],
         env_file=env_path,

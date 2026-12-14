@@ -106,7 +106,7 @@ def run_stop(
     cmd.append("down")
     if purge:
         cmd.append("-v")
-        info("Purging volumes...")
+        info("Purging volumes, task results and traces included...")
 
     run(cmd, cwd=project_root, check=False)
 

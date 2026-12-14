@@ -69,7 +69,7 @@ If another FlowMesh stack is already running on the host, resolve port collision
 | `lumilake deploy pull` | Pull the published server image from the registry (`$LUMILAKE_REGISTRY`). |
 | `lumilake deploy up` | Start the local stack (image must already be present). |
 | `lumilake deploy down [--wipe-archive]` | Stop the stack but keep data volumes. Non-destructive. |
-| `lumilake deploy clean` | Stop the stack and delete volumes. Destructive. |
+| `lumilake deploy clean` | Stop the stack and delete volumes, task results and traces included. Destructive. |
 | `lumilake deploy purge <image_tag> [--dry-run] [--force]` | Remove one local Lumilake server image tag for the configured registry. |
 | `lumilake deploy reset [--yes]` | Wipe every volume, then start the stack again. Destructive. |
 | `lumilake deploy status` | Show known stack container state. |
@@ -82,7 +82,7 @@ If another FlowMesh stack is already running on the host, resolve port collision
 | Command | Stops services | Removes data volumes |
 |---------|----------------|----------------------|
 | `lumilake deploy down` | yes | no — `deploy up` resumes against the same lumid-data-app state. The archive layer (job records, runtime artifacts) lives in lumid-data-app under `S3_ARCHIVE_PREFIX` and is not managed by `lumilake deploy`. `--wipe-archive` wipes the FlowMesh runtime-state volumes that `lumilake deploy` own. |
-| `lumilake deploy clean` | yes | yes (every Lumilake-managed volume) |
+| `lumilake deploy clean` | yes | yes (every Lumilake-managed volume, including the FlowMesh task results and traces unless `WORKER_RESULTS_DIR` in `.env.flowmesh` names a host directory) |
 | `lumilake deploy reset` | yes | yes (every Lumilake-managed volume), then re-runs `deploy up`. Prompts for confirmation; pass `--yes` to skip the prompt in scripts. |
 
 Use `deploy down` between sessions. Reach for `clean` / `reset` only when you intentionally want to drop the local stack state. Use `deploy purge <image_tag> --dry-run` to preview image cleanup; it removes local server image tags only, not containers or volumes.

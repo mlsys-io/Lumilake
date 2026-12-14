@@ -323,7 +323,7 @@ def down(
 
 @app.command()
 def clean(ctx: typer.Context) -> None:
-    """Stop all services and delete volumes."""
+    """Stop all services and delete volumes, including task results and traces."""
     try:
         stop_mod.run_stop(_project_dir(ctx), purge=True)
     except DeployError as exc:
