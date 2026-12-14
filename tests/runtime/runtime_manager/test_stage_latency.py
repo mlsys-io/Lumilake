@@ -179,3 +179,47 @@ def _two_lambda_request(
         nodes={}, node_order=[], output_node_map={}
     )
     return FlowmeshRuntimeManager(), request_info, hidden_id, out_id
+
+
+@pytest.mark.asyncio
+async def test_the_archive_queue_waits_at_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the queue limit a new archive waits for one to finish, so a slow
+    store cannot keep a whole run's results queued."""
+    set_runtime_token(monkeypatch)
+    manager = FlowmeshRuntimeManager()
+    monkeypatch.setattr(
+        "lumilake_server.runtime.runtime_manager._ARCHIVE_QUEUE_LIMIT", 2
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.runtime_manager.get_job_storage",
+        lambda: InMemoryJobStorage(),
+    )
+    request_info, _ = single_row_api_request()
+    release = asyncio.Event()
+
+    async def _hold(*args: Any, **kwargs: Any) -> None:
+        await release.wait()
+
+    monkeypatch.setattr(manager, "_save_task_response", _hold)
+
+    await manager._archive_task_response_in_background(
+        request_info, "task-a", "node-a", python_result({"items": []})
+    )
+    await manager._archive_task_response_in_background(
+        request_info, "task-b", "node-b", python_result({"items": []})
+    )
+    assert len(manager._archive_tasks) == 2
+
+    queued = asyncio.create_task(
+        manager._archive_task_response_in_background(
+            request_info, "task-c", "node-c", python_result({"items": []})
+        )
+    )
+    await asyncio.sleep(0)
+    assert not queued.done()
+
+    release.set()
+    await asyncio.wait_for(queued, timeout=2.0)
+    await asyncio.wait_for(manager.drain_archive_tasks(), timeout=2.0)

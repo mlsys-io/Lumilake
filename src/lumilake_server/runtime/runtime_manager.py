@@ -96,9 +96,11 @@ _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
 # A status poll waits this long after a new task reached a terminal status,
 # and doubles it on each poll that sees none, up to the configured interval.
 _STATUS_POLL_FIRST_DELAY_S: Final = 0.2
-# Per-task response artifacts are written in the background, at most this many
-# at once, so a slow archive upload does not hold up the job's completion.
+# Per-task response archives are written in the background, this many at once
+# and at most this many waiting, so a slow write neither holds up a job nor
+# keeps a whole run's results in memory.
 _ARCHIVE_CONCURRENCY: Final = 4
+_ARCHIVE_QUEUE_LIMIT: Final = 64
 
 
 @dataclass(frozen=True)
@@ -1611,11 +1613,16 @@ class FlowmeshRuntimeManager:
     ) -> None:
         """Queue a task's response archive off the completion path.
 
-        Up to ``_ARCHIVE_CONCURRENCY`` writes run at once; the rest start as
-        earlier ones finish. A task whose result was not retrieved inline
-        retrieves it here. A failed write is logged and leaves the task's
-        output intact.
+        Up to ``_ARCHIVE_CONCURRENCY`` writes run at once and at most
+        ``_ARCHIVE_QUEUE_LIMIT`` wait behind them. A task whose result was not
+        retrieved inline retrieves it here. A failed write is logged and leaves
+        the task's output intact.
         """
+        while len(self._archive_tasks) >= _ARCHIVE_QUEUE_LIMIT:
+            pending = {task for task in self._archive_tasks if not task.done()}
+            if not pending:
+                break
+            await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
         semaphore = self._archive_semaphore
 
         async def _run() -> None:
