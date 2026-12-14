@@ -1056,11 +1056,11 @@ def test_up_refuses_results_dirs_the_server_does_not_share(tmp_path: Path) -> No
         fm.stack_up(env_file)
 
 
-def test_a_mig_uuid_gpu_device_reaches_the_worker_target(
+def test_a_mig_uuid_gpu_device_is_sent_as_the_single_device(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A MIG slice's uuid is passed as the single GPU worker target, so its
-    worker is created on that slice alone."""
+    """A MIG slice's uuid is passed as the single-target device the node
+    resolves, so its worker is created on that slice alone."""
     uuid = "MIG-c8da1f9d-1940-5f9a-9b2b-65a785534841"
     created = Mock(return_value=[])
     monkeypatch.setattr(fm, "sdk_create_workers", created)
@@ -1073,5 +1073,6 @@ def test_a_mig_uuid_gpu_device_reaches_the_worker_target(
 
     gpu_call = created.call_args_list[-1].kwargs
     assert gpu_call["kind"] == "gpu"
-    assert gpu_call["targets"] == uuid
+    assert gpu_call["device"] == uuid
     assert gpu_call["count"] == 1
+    assert "targets" not in gpu_call

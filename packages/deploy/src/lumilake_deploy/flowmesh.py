@@ -387,12 +387,17 @@ def create_workers(env_file: str | Path, cpu_count: int, gpu_devices: str) -> No
             _pull_worker_image(env_file, "gpu")
             targets = ",".join(device_ids)
             _info(f"Creating {len(device_ids)} GPU worker(s): {targets}...")
+            options: dict[str, object] = {"targets": targets}
+            if len(device_ids) == 1 and not device_ids[0].isdigit():
+                # A MIG slice is the single-target form, which the stack SDK
+                # resolves on the node rather than as a card list.
+                options = {"device": device_ids[0]}
             created = sdk_create_workers(
                 client,
                 kind="gpu",
                 count=len(device_ids),
-                targets=targets,
                 slug=slug or None,
+                **options,
             )
             for label, resp in created:
                 _info(f"Created {label}: {resp['alias']}")
