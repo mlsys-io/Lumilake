@@ -4,6 +4,7 @@ import pytest
 
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
 from lumilake_server.runtime.request import RequestHandler
+from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.server import RequestState
 from lumilake_server.schemas.progress import (
     BatchNodeStats,
@@ -136,6 +137,48 @@ async def test_get_request_status_runtime_percentage_is_capped(
     assert overall.total_nodes_runtime == 2
     assert overall.completed_nodes == done
     assert overall.percentage == expected
+
+
+def _seed_manager(m: FlowmeshRuntimeManager, exec_id: str, statuses, chain=None):
+    key = (exec_id, "b")
+    m._execution_output_tasks[key] = set(statuses)
+    m._execution_task_status[key] = dict(statuses)
+    m._execution_workflow_id[key] = "wf"
+    m._active_execution_loops.add(key)
+    m._batch_status[key] = BatchStatus.RUNNING
+    if chain:
+        m._chain_map[key] = chain
+        m._task_node_map[key] = dict.fromkeys(chain.values(), "B")
+
+
+@pytest.mark.parametrize("fused", [True, False])
+@pytest.mark.asyncio
+async def test_get_request_status_counts_all_job_executions(server_factory, fused):
+    server = server_factory()
+    m = FlowmeshRuntimeManager()
+    _seed_manager(m, "exec-1", {"t": "DONE"}, {"A": "B"} if fused else None)
+    _seed_manager(m, "exec-2", {"p1": "PENDING", "p2": "PENDING"})
+    server.runtime_manager = cast(Any, m)
+    server._progress["req-a"] = JobProgress()
+    server._request_execution_ids["req-a"] = {"exec-1", "exec-2"}
+    server._requests["req-a"] = RequestState(
+        handler=cast(RequestHandler, FakeHandler()),
+        config=LumilakeRequestConfig(user_id="req-a", principal_id="req-a"),
+        pending_workflows=set(),
+        workflow_lengths={},
+        pending_runtime_nodes_raw=0,
+        processing_runtime_nodes_optimized=2,
+        processed_runtime_nodes_optimized=0,
+        ready=True,
+    )
+    status = await server.get_request_status("req-a")
+    assert status is not None
+    o = status.batch_progress.overall_progress
+    assert (o.physical_total_nodes, o.physical_completed_nodes, o.percentage) == (
+        3,
+        1,
+        pytest.approx(100 / 3) if fused else 50.0,
+    )
 
 
 @pytest.mark.asyncio

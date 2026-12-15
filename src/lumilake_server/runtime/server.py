@@ -595,7 +595,7 @@ class LumilakeServer:
             overall.processed_runtime_nodes_optimized = (
                 state.processed_runtime_nodes_optimized
             )
-            if overall.physical_total_nodes > 0:
+            if overall.physical_total_nodes > 0 and batch_progress.chains:
                 percentage = (
                     overall.physical_completed_nodes
                     / overall.physical_total_nodes

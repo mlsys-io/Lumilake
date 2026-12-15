@@ -1167,7 +1167,6 @@ class FlowmeshRuntimeManager:
             remaining_batches = running_count + pending_count
             eta = round(avg_batch_time * remaining_batches, 1)
 
-        fused = any(self._chain_map.get(batch_key) for batch_key in batch_keys)
         return BatchProgress(
             total=len(batch_keys),
             completed=completed_count,
@@ -1183,8 +1182,8 @@ class FlowmeshRuntimeManager:
                     if total_nodes_overall > 0
                     else 0
                 ),
-                physical_total_nodes=total_nodes_overall if fused else 0,
-                physical_completed_nodes=completed_nodes_overall if fused else 0,
+                physical_total_nodes=total_nodes_overall,
+                physical_completed_nodes=completed_nodes_overall,
                 raw_nodes=raw_nodes_overall,
                 flowmesh_nodes=flowmesh_nodes_overall,
             ),
