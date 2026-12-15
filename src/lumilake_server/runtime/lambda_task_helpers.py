@@ -351,20 +351,24 @@ def _finite_json(value: Any) -> Any:
 def canonical_result_text(value: Any) -> str:
     """A python step's return as the worker writes it into ``results.json``.
 
-    The envelope's own encoder turns a non-finite float into ``null`` and fails
-    on a value json cannot carry, so a fused member's result is exactly what a
-    mounted one would hold. Stdlib only: this module runs inside every task.
+    The standalone path writes the return with stdlib json, reads it back, then
+    serializes the worker's ``PythonResult`` (which maps non-finite floats to
+    ``null`` and rejects a lone surrogate). Stdlib only: this module runs inside
+    every task.
     """
+    roundtripped = json.loads(json.dumps(value, allow_nan=True))
     envelope = {
         "result": {
             "ok": True,
             "task_type": "python",
             "exit_code": 0,
-            "value": _finite_json(value),
+            "value": _finite_json(roundtripped),
             "metrics": {},
         }
     }
-    return json.dumps(envelope, allow_nan=False)
+    text = json.dumps(envelope, ensure_ascii=False, allow_nan=False)
+    text.encode("utf-8")
+    return text
 
 
 def _stage_items(

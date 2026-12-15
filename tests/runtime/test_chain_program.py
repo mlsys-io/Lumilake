@@ -1,9 +1,9 @@
 """Run a rendered chain program locally beside its members run alone."""
 
-import json
 from pathlib import Path
 
 import pytest
+from flowmesh.models.result import PythonResult, ResultEnvelope
 
 from lumilake_server import data_specs as ds
 from lumilake_server.runtime import lambda_task_helpers as helpers
@@ -20,7 +20,11 @@ def _run(code, runtime_path, inputs):
 def _mount(tmp_path, value):
     d = tmp_path / f"m{len(list(tmp_path.iterdir()))}"
     d.mkdir()
-    (d / "results.json").write_text(json.dumps({"task_id": "t", "result": value}))
+    envelope = ResultEnvelope(
+        task_id="t",
+        result=PythonResult(exit_code=0, value=value, metrics={}),
+    )
+    (d / "results.json").write_text(envelope.model_dump_json(indent=2))
     return str(d)
 
 
@@ -63,7 +67,7 @@ def test_fused_chain_matches_members_run_alone(
     one = _run(
         python_step.step_code("first", a.step, a.step.plan), task_runtime_path, inputs
     )
-    mounted = {"first": _mount(tmp_path, {"value": one})}
+    mounted = {"first": _mount(tmp_path, one)}
     expected = _run(
         python_step.step_code("tail", b.step, b.step.plan), task_runtime_path, mounted
     )
@@ -75,9 +79,12 @@ def test_fused_chain_matches_members_run_alone(
 def test_chain_canonical_text_handles_non_finite_and_unserializable_values(
     task_runtime_path: Path,
 ):
-    assert '"x": null' in helpers.canonical_result_text(
-        {"items": [{"output": {"x": float("nan")}}]}
+    text = helpers.canonical_result_text(
+        {"items": [{"output": {float("nan"): 1, "x": float("nan")}}]}
     )
+    assert '"NaN"' in text and '"x": null' in text
+    with pytest.raises(UnicodeEncodeError):
+        helpers.canonical_result_text({"items": [{"output": {"x": "a\ud800b"}}]})
     good = _member(
         "good", "def f(x):\n    return [float('nan')]\n", [], ds.PythonMode.LIST
     )
@@ -86,3 +93,20 @@ def test_chain_canonical_text_handles_non_finite_and_unserializable_values(
     code = python_step.chain_source(chain, [m.step.plan for m in (good, bad)])
     with pytest.raises(RuntimeError, match="chain member bad failed"):
         _run(code, task_runtime_path, {})
+
+
+def test_chain_stage_reads_decode_fresh_copies(task_runtime_path: Path, tmp_path):
+    plan = {"kind": "stage", "node": "src", "whole": True}
+    inputs = {"src": _mount(tmp_path, {"items": [{"output": {"x": 1}}]})}
+    code = (
+        "def f(cols):\n"
+        "    a, b = cols\n"
+        "    if a is b:\n"
+        "        return ['shared']\n"
+        "    a[0]['x'] = 2\n"
+        "    return [str(b[0]['x'])]\n"
+    )
+    step = _member("step", code, [plan, plan], ds.PythonMode.LIST)
+    chain = ds.PythonChain(members=[step], timeout_s=1200)
+    source = python_step.chain_source(chain, [step.step.plan])
+    assert _run(source, task_runtime_path, inputs) == {"items": [{"output": "1"}]}
