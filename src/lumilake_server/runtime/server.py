@@ -108,6 +108,7 @@ from lumilake_server.schemas.preview import JobPreviewPayload
 from lumilake_server.schemas.progress import (
     BatchProgress,
     BatchProgressEntry,
+    ChainStatus,
     JobProgress,
     OverallProgress,
     ProgressDetails,
@@ -594,11 +595,18 @@ class LumilakeServer:
             overall.processed_runtime_nodes_optimized = (
                 state.processed_runtime_nodes_optimized
             )
-            percentage = (
-                overall.completed_nodes / overall.total_nodes_runtime * 100
-                if overall.total_nodes_runtime > 0
-                else 0.0
-            )
+            if overall.physical_total_nodes > 0:
+                percentage = (
+                    overall.physical_completed_nodes
+                    / overall.physical_total_nodes
+                    * 100
+                )
+            else:
+                percentage = (
+                    overall.completed_nodes / overall.total_nodes_runtime * 100
+                    if overall.total_nodes_runtime > 0
+                    else 0.0
+                )
             overall.percentage = min(100.0, max(0.0, percentage))
             status.batch_progress = batch_progress
         return status
@@ -639,6 +647,9 @@ class LumilakeServer:
         completed_nodes = 0
         raw_nodes = 0
         flowmesh_nodes = 0
+        physical_total = 0
+        physical_completed = 0
+        chains: list[ChainStatus] = []
         eta_values: list[float] = []
         for status in statuses:
             if status.batch_progress is None:
@@ -653,6 +664,13 @@ class LumilakeServer:
             completed_nodes += status.batch_progress.overall_progress.completed_nodes
             raw_nodes += status.batch_progress.overall_progress.raw_nodes
             flowmesh_nodes += status.batch_progress.overall_progress.flowmesh_nodes
+            physical_total += (
+                status.batch_progress.overall_progress.physical_total_nodes
+            )
+            physical_completed += (
+                status.batch_progress.overall_progress.physical_completed_nodes
+            )
+            chains.extend(status.batch_progress.chains)
             if status.batch_progress.eta_seconds is not None:
                 eta_values.append(status.batch_progress.eta_seconds)
 
@@ -673,9 +691,12 @@ class LumilakeServer:
                         if total_nodes > 0
                         else 0.0
                     ),
+                    physical_total_nodes=physical_total,
+                    physical_completed_nodes=physical_completed,
                     raw_nodes=raw_nodes,
                     flowmesh_nodes=flowmesh_nodes,
                 ),
+                chains=chains,
                 eta_seconds=max(eta_values) if eta_values else None,
             )
 

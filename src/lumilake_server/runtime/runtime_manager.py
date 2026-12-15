@@ -84,6 +84,7 @@ from lumilake_server.schemas.progress import (
     BatchProgress,
     BatchProgressEntry,
     BatchStatus,
+    ChainStatus,
     OverallProgress,
     ProgressDetails,
     ProgressStep,
@@ -479,6 +480,9 @@ class FlowmeshRuntimeManager:
         self._task_node_map: dict[tuple[str, str], dict[str, str]] = (
             {}
         )  # (request_id, batch_id) -> task_id -> node_id
+        self._chain_map: dict[tuple[str, str], dict[str, str]] = (
+            {}
+        )  # (request_id, batch_id) -> interior python node id -> tail node id
 
         # Batch-level tracking
         self._batch_status: dict[tuple[str, str], BatchStatus] = (
@@ -1023,6 +1027,46 @@ class FlowmeshRuntimeManager:
             if member_id == request_id
         }
 
+    def _batch_chain_statuses(self, batch_key: tuple[str, str]) -> list[ChainStatus]:
+        """Each fused python chain of a batch as one grouped status observation."""
+        chain_map = self._chain_map.get(batch_key)
+        if not chain_map:
+            return []
+        task_by_node = {
+            node_id: task_id
+            for task_id, node_id in self._task_node_map.get(batch_key, {}).items()
+        }
+        status_by_task = self._execution_task_status.get(batch_key, {})
+        members_by_tail: dict[str, list[str]] = {}
+        for interior, tail in chain_map.items():
+            members_by_tail.setdefault(tail, []).append(interior)
+        statuses: list[ChainStatus] = []
+        for tail, interiors in members_by_tail.items():
+            task_id = task_by_node.get(tail)
+            status = status_by_task.get(task_id, "PENDING") if task_id else "PENDING"
+            reached: str | None = None
+            if status == "DONE":
+                reached = tail
+            elif status == "FAILED" and task_id:
+                reached = self._chain_failed_member(task_id, [*interiors, tail])
+            statuses.append(
+                ChainStatus(
+                    members=[*interiors, tail],
+                    status=status,
+                    member_reached=reached,
+                )
+            )
+        return statuses
+
+    def _chain_failed_member(self, task_id: str, members: Sequence[str]) -> str | None:
+        error = self._execution_task_errors.get(task_id)
+        if not error:
+            return None
+        for member in members:
+            if f"chain member {member} failed" in error:
+                return member
+        return None
+
     def _build_batch_progress(self, batch_keys: list[tuple[str, str]]) -> BatchProgress:
         """Build detailed batch progress information with ETA."""
 
@@ -1041,6 +1085,7 @@ class FlowmeshRuntimeManager:
         completed_nodes_overall = 0
         raw_nodes_overall = 0
         flowmesh_nodes_overall = 0
+        chains_overall: list[ChainStatus] = []
         completed_batches_elapsed = 0.0
 
         for batch_key in batch_keys:
@@ -1104,6 +1149,7 @@ class FlowmeshRuntimeManager:
                 nodes = BatchNodeStats(total=flowmesh_nodes)
                 total_nodes_overall += flowmesh_nodes
 
+            chains_overall.extend(self._batch_chain_statuses(batch_key))
             batches.append(
                 BatchProgressEntry(
                     batch_id=batch_key[1],
@@ -1135,9 +1181,12 @@ class FlowmeshRuntimeManager:
                     if total_nodes_overall > 0
                     else 0
                 ),
+                physical_total_nodes=total_nodes_overall,
+                physical_completed_nodes=completed_nodes_overall,
                 raw_nodes=raw_nodes_overall,
                 flowmesh_nodes=flowmesh_nodes_overall,
             ),
+            chains=chains_overall,
             eta_seconds=eta,
         )
 
@@ -1771,14 +1820,24 @@ class FlowmeshRuntimeManager:
                         )
                     raw_task_node_map[task_id] = flowmesh_to_raw[node_name]
                 self._task_node_map[batch_key] = raw_task_node_map
+                chain_map = dict(request_info.python_chain_map)
+                self._chain_map[batch_key] = chain_map
                 # Attribute each task to the member requests whose pre-dedup
-                # graphs contributed its canonical node.
+                # graphs contributed its canonical node; a fused chain's task
+                # belongs to the union of its members' owners.
                 owner_members = request_info.task_owner_members
+                owners_by_tail: dict[str, set[str]] = {}
+                for interior, tail in chain_map.items():
+                    owners_by_tail.setdefault(tail, set()).update(
+                        owner_members.get(interior, set())
+                    )
                 member_task_ids: dict[str, list[str]] = {
                     member_id: [] for member_id in request_info.member_request_ids
                 }
                 for task_id, canonical_node in raw_task_node_map.items():
-                    for member_id in owner_members.get(canonical_node, set()):
+                    owners = set(owner_members.get(canonical_node, set()))
+                    owners.update(owners_by_tail.get(canonical_node, set()))
+                    for member_id in owners:
                         if member_id in member_task_ids:
                             member_task_ids[member_id].append(task_id)
                 for member_id, owned_task_ids in member_task_ids.items():
@@ -1808,6 +1867,17 @@ class FlowmeshRuntimeManager:
                 len(raw_task_node_map),
                 mapping_uri,
             )
+            if request_info.python_chain_map:
+                chain_uri = await self._save_json_artifact(
+                    request_info,
+                    "python-chain-map.json",
+                    request_info.python_chain_map,
+                )
+                self.logger.info(
+                    "Archived python chain mapping (%d interior nodes) to %s",
+                    len(request_info.python_chain_map),
+                    chain_uri,
+                )
 
             # Poll for completion
             poll_timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
