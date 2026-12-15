@@ -2140,6 +2140,8 @@ class FlowmeshRuntimeManager:
                     runtime_graph=runtime_graph,
                     worker_candidates=worker_candidates,
                     worker_assignment=active_worker_assignment,
+                    owner_members=request_info.task_owner_members,
+                    allowed_members=request_info.fuse_python_members,
                 )
             )
         if schedule is not None:
@@ -2316,6 +2318,8 @@ class FlowmeshRuntimeManager:
         runtime_graph: RuntimeGraph,
         worker_candidates: Mapping[str, Sequence[str]],
         worker_assignment: Mapping[str, Sequence[str]],
+        owner_members: Mapping[str, set[str]],
+        allowed_members: frozenset[str],
     ) -> tuple[
         list[dict[str, Any]], dict[str, list[str]], dict[str, str], dict[str, str]
     ]:
@@ -2329,6 +2333,10 @@ class FlowmeshRuntimeManager:
             fitted
             for plan in detected
             for fitted in self._fit_chain(plan, runtime_graph)
+            if all(
+                (owners := owner_members.get(node)) and owners.issubset(allowed_members)
+                for node in plan.members
+            )
         ]
         chain_map: dict[str, str] = {}
         for plan in plans:

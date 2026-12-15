@@ -43,6 +43,7 @@ def _info(fuse=True):
         member_request_ids={"req-1", "req-2"},
         task_owner_members={"A": {"req-1"}, "B": {"req-2"}, "C": {"req-2"}},
         fuse_python_steps=fuse,
+        fuse_python_members=frozenset({"req-1", "req-2"}) if fuse else frozenset(),
     )
     info.batch_id = "batch-1"
     info.runtime_graph = graph
@@ -155,3 +156,39 @@ async def test_unfused_dispatch_keeps_one_task_per_node(
     status = await manager.get_request_status("req-fuse")
     assert _chains(status) == []
     assert status.batch_progress.overall_progress.physical_total_nodes == 3
+
+
+@pytest.mark.asyncio
+async def test_mixed_consent_batch_fuses_only_the_opted_in_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = RuntimeGraph(
+        nodes={
+            "A": _step("A"),
+            "B": _step("B", "A"),
+            "D": _step("D"),
+            "E": _step("E", "D"),
+        },
+        node_order=["A", "B", "D", "E"],
+        output_node_map={"B": "b", "E": "e"},
+        dsl_to_runtime={},
+    )
+    info = _info()
+    info.runtime_graph = graph
+    info.runtime_graphs = {"g": graph}
+    info.task_owner_members = {
+        "A": {"req-1"},
+        "B": {"req-1"},
+        "D": {"req-2"},
+        "E": {"req-2"},
+    }
+    info.fuse_python_members = frozenset({"req-1"})
+    manager, submitted = _install(
+        monkeypatch,
+        {"t-b": "DONE", "t-d": "DONE", "t-e": "DONE"},
+        {"t-b": "B", "t-d": "D", "t-e": "E"},
+    )
+    schedule = Schedule(worker_assignment={"worker-1": ["A", "B", "D", "E"]})
+    await manager.process_request(info, schedule, ["worker-1"])
+    assert submitted[0].count("taskType: python") == 3
+    assert info.python_chain_map == {"A": "B"}

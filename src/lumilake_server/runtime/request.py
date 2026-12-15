@@ -43,8 +43,11 @@ class RequestInfo:
     selected worker, so an idle GPU worker never takes a CPU step."""
 
     fuse_python_steps: bool = False
-    """True when every member of the batch opted in to python-step fusion and
-    none stores records; a mixed batch fuses nothing."""
+    """True when any member of the batch opted in to python-step fusion."""
+
+    fuse_python_members: frozenset[str] = frozenset()
+    """Member request ids that opted in to python-step fusion; a chain fuses
+    only when every member node is owned exclusively by these members."""
 
     python_chain_map: dict[str, str] = field(default_factory=dict)
     """Interior python node id -> its chain's tail node id for this dispatch."""
