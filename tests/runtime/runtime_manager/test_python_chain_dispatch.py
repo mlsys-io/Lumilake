@@ -55,6 +55,7 @@ def _install(monkeypatch, statuses, errors=None, cancel=False, last_errors=None)
         async def _poll(self, wf, fields=None, cursor=None):
             if fields is None and not manager._cancelled_requests:
                 await manager.cancel_request("req-fuse")
+                fm.workflows.cancel.assert_awaited_once_with(wf)
             return await orig(self, wf, fields=fields, cursor=cursor)
 
         monkeypatch.setattr(
@@ -120,7 +121,6 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
                 assert "(node B)" in str(raised.value)
             assert bool(manager._cancelled_requests) == cancel
         if cancel and not marked:
-            rm.flowmesh_for_server().workflows.cancel.assert_awaited()
             s = await manager.get_request_status("req-fuse")
             o = s.batch_progress.overall_progress
             assert (o.physical_total_nodes, o.physical_completed_nodes) == (2, 2)
