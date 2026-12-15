@@ -926,8 +926,7 @@ class FlowmeshRuntimeManager:
                 if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
                 elif row.status == "CANCELLED":
-                    error = row.error or row.last_error
-                    if error and error.strip():
+                    if row.error and row.error.strip():
                         self._flowmesh_cancelled_tasks.add(row.task_id)
             cursor = page.next_cursor
             if not page.has_more:

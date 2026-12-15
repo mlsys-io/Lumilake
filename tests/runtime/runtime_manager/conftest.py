@@ -85,6 +85,7 @@ def serve(
     statuses: dict[str, str],
     nodes: dict[str, str] | None = None,
     errors: dict[str, str | None] | None = None,
+    last_errors: dict[str, str | None] | None = None,
     by_workflow: dict[str, dict[str, str]] | None = None,
     cursors: list[str | None] | None = None,
     expired: set[str] | None = None,
@@ -115,6 +116,7 @@ def serve(
                 "status": value,
                 "graph_node_name": (nodes or {}).get(task_id),
                 "error": (errors or {}).get(task_id),
+                "last_error": (last_errors or {}).get(task_id),
             }
             for task_id, value in listed.items()
         ]

@@ -38,7 +38,7 @@ def _info(fuse=True, outputs=None):
     return info
 
 
-def _install(monkeypatch, statuses, errors=None, cancel=False):
+def _install(monkeypatch, statuses, errors=None, cancel=False, last_errors=None):
     manager = FlowmeshRuntimeManager()
     tasks = [NS(task_id=t) for t in statuses]
     submit = AsyncMock(return_value=NS(tasks=tasks, workflow_id="wf-1"))
@@ -48,7 +48,7 @@ def _install(monkeypatch, statuses, errors=None, cancel=False):
     )
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
     monkeypatch.setattr(rm, "flowmesh_for_server", lambda: fm)
-    serve(monkeypatch, statuses, {k: NODES[k] for k in statuses}, errors)
+    serve(monkeypatch, statuses, {k: NODES[k] for k in statuses}, errors, last_errors)
     if cancel:
         orig = FlowmeshRuntimeManager.fetch_workflow_task_statuses
 
@@ -103,11 +103,13 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
     assert manager._chain_failed_member("t-chain", ["A", "B"]) is None
     for cancel, marked in [(True, False), (False, True), (False, False)]:
         for chain_output in (True, False):
+            stale = "old" if not (cancel or marked or chain_output) else None
             manager, _ = _install(
                 monkeypatch,
                 {"t-chain": "CANCELLED", "t-c": "DONE"},
-                errors={"t-chain": "cancelled" if marked else None},
+                {"t-chain": "cancelled" if marked else None},
                 cancel=cancel,
+                last_errors={"t-chain": stale},
             )
             outputs = None if chain_output else {"C": "c"}
             expected = RequestCancelledError if cancel or marked else RuntimeError
@@ -115,6 +117,7 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
                 await manager.process_request(_info(outputs=outputs), SCHEDULE, WORKERS)
             if expected is RuntimeError:
                 assert "t-chain" in str(raised.value)
+                assert "(node B)" in str(raised.value)
             assert bool(manager._cancelled_requests) == cancel
         if cancel and not marked:
             rm.flowmesh_for_server().workflows.cancel.assert_awaited()
