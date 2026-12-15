@@ -3107,9 +3107,6 @@ class LumilakeServer:
                 break
         cache_state = self._requests.get(cache_owner_request_id)
 
-        fusion_members = frozenset(
-            item.request_id for item in batch.workflows if item.config.fuse_python_steps
-        )
         batch_request_info = RequestInfo(
             request_id=execution_request_id,
             runtime_graphs=runtime_graphs_by_name,
@@ -3121,8 +3118,9 @@ class LumilakeServer:
             gpu_worker_ids={
                 worker for worker in selected_workers if worker_profiles[worker].has_gpu
             },
-            fuse_python_steps=bool(fusion_members),
-            fuse_python_members=fusion_members,
+            fuse_python_steps=all(
+                item.config.fuse_python_steps for item in batch.workflows
+            ),
         )
         batch_request_info.batch_id = batch_id
         batch_request_info.runtime_graph = merged_graph
