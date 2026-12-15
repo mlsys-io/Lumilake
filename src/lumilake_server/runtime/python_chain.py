@@ -144,6 +144,10 @@ def detect_python_chains(
             return False
         if consumers[parent] != {child}:
             return False
+        if _common_worker(parent, worker_candidates) != _common_worker(
+            child, worker_candidates
+        ):
+            return False
         parent_spec = graph.nodes[parent].data_spec
         child_spec = graph.nodes[child].data_spec
         assert isinstance(parent_spec, PythonData)

@@ -76,6 +76,7 @@ def test_detect_and_exclusions() -> None:
         (_p(cache=True), W),
         (_p(image="img:1"), W),
         (_p(timeout_omitted=False), W),
+        (_p(), {"A": ["w0"], "B": ["w1"], "C": ["w0"], "D": ["w0"]}),
     ],
 )
 def test_ineligible_not_fused(nodes, cands) -> None:
