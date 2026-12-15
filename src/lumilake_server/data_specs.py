@@ -612,11 +612,6 @@ class PythonChain(DataSpecModel):
     gpu: GpuRequest | None = None
     cache: bool | None = None
 
-    @property
-    def gpu_request(self) -> GpuRequest | None:
-        """The GPUs this chain's task asks FlowMesh for, if any."""
-        return self.gpu
-
 
 class RetrievalParam(Column):
     """One retrieval placeholder bound to a literal list or an upstream read,
