@@ -83,9 +83,7 @@ def _same_physical_profile(head: PythonData, tail: PythonData) -> bool:
     )
 
 
-def _ancestors(
-    graph: RuntimeGraph, node_id: str, reads: Mapping[str, set[str]]
-) -> set[str]:
+def _ancestors(node_id: str, reads: Mapping[str, set[str]]) -> set[str]:
     seen: set[str] = set()
     stack = list(reads.get(node_id, ()))
     while stack:
@@ -161,7 +159,7 @@ def detect_python_chains(
             or child_spec.cache
         ):
             return False
-        parent_ancestors = _ancestors(graph, parent, reads)
+        parent_ancestors = _ancestors(parent, reads)
         return all(dep == parent or dep in parent_ancestors for dep in reads[child])
 
     depth: dict[str, int] = {}

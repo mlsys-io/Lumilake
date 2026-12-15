@@ -2142,7 +2142,7 @@ class FlowmeshRuntimeManager:
                 worker_assignment=active_worker_assignment,
                 node_names=runtime_graph.node_order,
             )
-            nodes, active_worker_assignment, flowmesh_to_raw, chain_map = (
+            nodes, active_worker_assignment, chain_map = (
                 self._fuse_python_chains_in_place(
                     nodes=nodes,
                     runtime_graph=runtime_graph,
@@ -2324,13 +2324,11 @@ class FlowmeshRuntimeManager:
         runtime_graph: RuntimeGraph,
         worker_candidates: Mapping[str, Sequence[str]],
         worker_assignment: Mapping[str, Sequence[str]],
-    ) -> tuple[
-        list[dict[str, Any]], dict[str, list[str]], dict[str, str], dict[str, str]
-    ]:
+    ) -> tuple[list[dict[str, Any]], dict[str, list[str]], dict[str, str]]:
         """Fold eligible python chains into one physical node per chain.
 
         Returns the rewritten node list, the projected worker assignment (interior
-        ids removed), the node-name map, and the chain map interior -> tail.
+        ids removed), and the chain map interior -> tail.
         """
         detected = python_chain.detect_python_chains(runtime_graph, worker_candidates)
         plans = [
@@ -2349,7 +2347,6 @@ class FlowmeshRuntimeManager:
                     worker: list(assigned)
                     for worker, assigned in worker_assignment.items()
                 },
-                {node["name"]: node["name"] for node in nodes},
                 {},
             )
 
@@ -2385,12 +2382,7 @@ class FlowmeshRuntimeManager:
             worker: [node_id for node_id in assigned if node_id not in interior]
             for worker, assigned in worker_assignment.items()
         }
-        return (
-            new_nodes,
-            projected,
-            {node["name"]: node["name"] for node in new_nodes},
-            chain_map,
-        )
+        return new_nodes, projected, chain_map
 
     @staticmethod
     def _check_no_removed_refs(nodes: list[dict[str, Any]], removed: set[str]) -> None:

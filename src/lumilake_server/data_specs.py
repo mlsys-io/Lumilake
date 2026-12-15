@@ -617,10 +617,6 @@ class PythonChain(DataSpecModel):
         """The GPUs this chain's task asks FlowMesh for, if any."""
         return self.gpu
 
-    @property
-    def tail(self) -> PythonData:
-        return self.members[-1].step
-
 
 class RetrievalParam(Column):
     """One retrieval placeholder bound to a literal list or an upstream read,
