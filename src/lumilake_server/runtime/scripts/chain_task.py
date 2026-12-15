@@ -23,7 +23,7 @@ def _run_member(
     member: dict[str, Any],
     inputs: dict[str, str],
     stored: dict[str, str],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str]:
     node = member["node"]
     namespace: dict[str, Any] = {"__name__": f"lumilake_chain_{node}"}
     try:
@@ -38,9 +38,10 @@ def _run_member(
         raise RuntimeError(f"chain member {node} defines no main")
     try:
         result = main(inputs)
+        text = runtime.canonical_result_text(result)
     except BaseException as exc:
         raise RuntimeError(f"chain member {node} failed: {exc}") from exc
-    return result
+    return result, text
 
 
 def main(inputs: dict[str, str]) -> dict[str, Any]:
@@ -48,7 +49,6 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
     stored: dict[str, str] = {}
     result: dict[str, Any] = {}
     for member in _MEMBERS:
-        node = member["node"]
-        result = _run_member(runtime, member, inputs, stored)
-        stored[node] = runtime.canonical_result_text(result)
+        result, text = _run_member(runtime, member, inputs, stored)
+        stored[member["node"]] = text
     return result
