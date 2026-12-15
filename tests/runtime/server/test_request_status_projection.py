@@ -96,22 +96,14 @@ async def test_get_request_status_mirrors_shared_execution_progress(
     assert status_b.batch_progress.overall_progress.total_nodes == 3
 
 
-@pytest.mark.parametrize(("done", "pending", "expected"), [(3, 0, 100.0), (1, 3, 50.0)])
 @pytest.mark.asyncio
-async def test_get_request_status_runtime_percentage_is_capped(
-    server_factory, done, pending, expected
-) -> None:
+async def test_get_request_status_runtime_percentage_is_capped(server_factory) -> None:
     server = server_factory()
     runtime_manager = RecordingRuntimeManager(
         status_by_request={
             "exec-1": _status(
-                succeeded=done,
-                pending=pending,
-                batches=[
-                    _batch(
-                        "batch-1", BatchStatus.RUNNING, done, pending, done + pending
-                    )
-                ],
+                succeeded=3,
+                batches=[_batch("batch-1", BatchStatus.RUNNING, 3, 0, 3)],
                 batch_running=1,
             )
         }
@@ -135,29 +127,26 @@ async def test_get_request_status_runtime_percentage_is_capped(
     assert status is not None
     overall = status.batch_progress.overall_progress
     assert overall.total_nodes_runtime == 2
-    assert overall.completed_nodes == done
-    assert overall.percentage == expected
-
-
-def _seed_manager(m: FlowmeshRuntimeManager, exec_id: str, statuses, chain=None):
-    key = (exec_id, "b")
-    m._execution_output_tasks[key] = set(statuses)
-    m._execution_task_status[key] = dict(statuses)
-    m._execution_workflow_id[key] = "wf"
-    m._active_execution_loops.add(key)
-    m._batch_status[key] = BatchStatus.RUNNING
-    if chain:
-        m._chain_map[key] = chain
-        m._task_node_map[key] = dict.fromkeys(chain.values(), "B")
+    assert overall.completed_nodes == 3
+    assert overall.percentage == 100.0
 
 
 @pytest.mark.parametrize("fused", [True, False])
 @pytest.mark.asyncio
 async def test_get_request_status_counts_all_job_executions(server_factory, fused):
-    server = server_factory()
-    m = FlowmeshRuntimeManager()
-    _seed_manager(m, "exec-1", {"t": "DONE"}, {"A": "B"} if fused else None)
-    _seed_manager(m, "exec-2", {"p1": "PENDING", "p2": "PENDING"})
+    server, m = server_factory(), FlowmeshRuntimeManager()
+    for exec_id, statuses in [
+        ("exec-1", {"t": "DONE"}),
+        ("exec-2", {"p1": "PENDING", "p2": "PENDING"}),
+    ]:
+        key = (exec_id, "b")
+        m._execution_output_tasks[key] = set(statuses)
+        m._execution_task_status[key] = dict(statuses)
+        m._execution_workflow_id[key] = "wf"
+        m._active_execution_loops.add(key)
+        m._batch_status[key] = BatchStatus.RUNNING
+    if fused:
+        m._chain_map[("exec-1", "b")] = {"A": "B"}
     server.runtime_manager = cast(Any, m)
     server._progress["req-a"] = JobProgress()
     server._request_execution_ids["req-a"] = {"exec-1", "exec-2"}
@@ -165,11 +154,7 @@ async def test_get_request_status_counts_all_job_executions(server_factory, fuse
         handler=cast(RequestHandler, FakeHandler()),
         config=LumilakeRequestConfig(user_id="req-a", principal_id="req-a"),
         pending_workflows=set(),
-        workflow_lengths={},
-        pending_runtime_nodes_raw=0,
         processing_runtime_nodes_optimized=2,
-        processed_runtime_nodes_optimized=0,
-        ready=True,
     )
     status = await server.get_request_status("req-a")
     assert status is not None

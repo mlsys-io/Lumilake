@@ -6,7 +6,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.support.data_specs import python_op
 
-W = dict.fromkeys("ABCD", ["w0"])
+W = dict.fromkeys("ABCDEFG", ["w0"])
 
 
 def _m(nodes, cands=W, outputs=None):
@@ -46,16 +46,15 @@ def test_detect_output_fork_and_split(lumid_envs) -> None:
     assert _m(p) == [("A", "B")]
     assert _m(p, outputs={"A": "out"}) == _m({**p, "C": python_op("C", "A")}) == []
     assert _m({**p, "C": python_op("C", "A", "B")}) == [("B", "C")]
-    long = {
-        n: python_op(n, *r, spec={"timeout_s": 1500})
-        for n, r in (("A", ()), ("B", ("A",)), ("C", ("B",)))
-    }
+    long = {"A": python_op("A")}
+    for node, parent in zip("BCDEFG", "ABCDEF"):
+        long[node] = python_op(node, parent)
     g = RuntimeGraph(
         nodes=long, node_order=list(long), output_node_map={}, dsl_to_runtime={}
     )
     (plan,) = detect_python_chains(g, W)
     assert [c.members for c in FlowmeshRuntimeManager()._fit_chain(plan, g)] == [
-        ("A", "B")
+        tuple("ABCDEF")
     ]
 
 
@@ -65,9 +64,7 @@ def test_detect_output_fork_and_split(lumid_envs) -> None:
 def test_timeout_omitted_survives_dedupe_only_when_all_omitted(flags, expected):
     graphs = {
         str(i): RuntimeGraph(
-            nodes={
-                str(i): python_op(str(i), spec={"timeout_s": 600, "timeout_omitted": o})
-            },
+            nodes={str(i): python_op(str(i), spec={"timeout_omitted": o})},
             node_order=[str(i)],
             output_node_map={},
             dsl_to_runtime={"S": [str(i)]},
