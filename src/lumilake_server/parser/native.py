@@ -253,13 +253,8 @@ def read_native_payload(payload: dict[str, Any], where: str) -> NativeWorkflowPa
         document = payload
     else:
         document = {
-            "graph": {
-                key: op
-                for key, op in payload.items()
-                if key not in {"seed", "fuse_python_steps"}
-            },
+            "graph": {key: op for key, op in payload.items() if key != "seed"},
             "seed": payload.get("seed", 0),
-            "fuse_python_steps": payload.get("fuse_python_steps", False),
         }
     try:
         return NativeWorkflowPayload.model_validate(document)
