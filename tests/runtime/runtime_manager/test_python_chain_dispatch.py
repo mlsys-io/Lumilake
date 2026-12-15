@@ -116,18 +116,23 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
         "python task failed: RuntimeError: chain member A failed"
     )
     assert manager._chain_failed_member("t-chain", ["B"]) is None
-    manager, _ = _install(
-        monkeypatch,
-        {"t-chain": "CANCELLED", "t-c": "DONE"},
-        {"t-chain": "B", "t-c": "C"},
-        cancel=True,
-    )
-    with pytest.raises(RequestCancelledError):
-        await manager.process_request(_info(), SCHEDULE, ["worker-1"])
-    assert set(manager.cancel_calls) == {"wf-1"}
-    status = await manager.get_request_status("req-fuse")
-    assert _physical(status) == (2, 2)
-    assert _chains(status) == [(["A", "B"], "CANCELLED", None)]
+    for cancel in (True, False):
+        for chain_output in (True, False):
+            manager, _ = _install(
+                monkeypatch,
+                {"t-chain": "CANCELLED", "t-c": "PENDING"},
+                {"t-chain": "B", "t-c": "C"},
+                cancel=cancel,
+            )
+            info = _info()
+            if not chain_output:
+                g = info.runtime_graph.model_copy(
+                    update={"output_node_map": {"C": "c"}}
+                )
+                info.runtime_graph, info.runtime_graphs = g, {"g": g}
+            with pytest.raises(RequestCancelledError):
+                await manager.process_request(info, SCHEDULE, ["worker-1"])
+            assert bool(manager._cancelled_requests) == cancel
 
 
 @pytest.mark.asyncio

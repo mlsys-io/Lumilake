@@ -1905,6 +1905,11 @@ class FlowmeshRuntimeManager:
                         request_info.request_id,
                     )
                     raise RequestCancelledError(request_info.request_id)
+                if any(
+                    status == "CANCELLED"
+                    for status in self._execution_task_status[batch_key].values()
+                ):
+                    raise RequestCancelledError(request_info.request_id)
 
                 # Download responses for newly completed tasks
                 for tid in task_ids:
@@ -1996,6 +2001,8 @@ class FlowmeshRuntimeManager:
 
         # Check for failures in output nodes
         for tid, status in output_task_status.items():
+            if status == "CANCELLED":
+                raise RequestCancelledError(request_info.request_id)
             if status == "FAILED":
                 reason = self._task_failure_reason(tid, task_node_map)
                 raise RuntimeError(f"Output task {tid} failed{reason}")
