@@ -4,6 +4,7 @@ from typing import Any
 
 from lumilake_server.runtime.python_chain import detect_python_chains
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
 
@@ -172,3 +173,19 @@ def test_a_node_with_two_consumers_refuses_both_edges() -> None:
     # A has consumers B and C, so neither A->B nor A->C fuses; B and C fuse.
     chains = detect_python_chains(graph, ONE_WORKER)
     assert [chain.members for chain in chains] == [("B", "C")]
+
+
+def test_a_chain_over_the_spec_timeout_splits_at_the_overflowing_member(
+    lumid_envs: Any,
+) -> None:
+    graph = _graph(
+        {
+            "A": _step("A", timeout_s=1500),
+            "B": _step("B", dependencies=("A",), stage_nodes=("A",), timeout_s=1500),
+            "C": _step("C", dependencies=("B",), stage_nodes=("B",), timeout_s=1500),
+        }
+    )
+    (plan,) = detect_python_chains(graph, ONE_WORKER)
+    manager = FlowmeshRuntimeManager()
+    fitted = manager._fit_chain(plan, graph)
+    assert [c.members for c in fitted] == [("A", "B")]
