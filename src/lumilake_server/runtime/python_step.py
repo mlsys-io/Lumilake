@@ -7,7 +7,7 @@ FlowMesh ``python`` task in a per-task container.
 import hashlib
 import inspect
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import Any
@@ -18,8 +18,10 @@ from lumilake_server.data_specs import (
     SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
+    GpuRequest,
     ParseSpec,
     PlanKind,
+    PythonChain,
     PythonData,
     PythonMode,
     ReduceOnFail,
@@ -40,6 +42,8 @@ WHOLE_RESULT_LAMBDA_WORDS = "a list, expand or reduce Lambda"
 BACKEND = "python"
 DEFAULT_TIMEOUT_SECONDS = 600
 MAX_BLOBS_PER_TASK = 16
+MAX_CHAIN_CODE_BYTES = 256 * 1024
+MAX_CHAIN_TIMEOUT_SECONDS = 3600
 
 _WRAPPER_PROGRAMS = {
     PythonMode.ROW: "wrapper_row",
@@ -274,68 +278,156 @@ def _required[T](value: T | None, field: str, mode: PythonMode) -> T:
     return value
 
 
-def flowmesh_spec(
+def step_code(
     node_id: str,
     data_spec: PythonData,
-    published_blobs: Mapping[str, PublishedBlob],
-) -> dict[str, Any]:
-    """The FlowMesh ``python`` task spec for a runtime python step."""
-    plan, literal_mounts = resolve_plan(data_spec.plan, published_blobs)
+    plan: ColumnPlan,
+) -> str:
+    """The program text of one standalone python step over its resolved plan."""
     mode = data_spec.mode or PythonMode.ROW
     if mode is PythonMode.JOIN:
-        code = join_step.join_source(
+        return join_step.join_source(
             node_id,
             _required(data_spec.join, "join", mode),
             plan,
             TASK_RUNTIME_MOUNT,
         )
-    elif mode is PythonMode.FLATTEN:
-        code = flatten_source(
+    if mode is PythonMode.FLATTEN:
+        return flatten_source(
             node_id, plan, _required(data_spec.template, "template", mode)
         )
-    elif mode is PythonMode.REGROUP:
-        code = regroup_source(node_id, plan)
-    elif mode is PythonMode.PAIRS:
-        code = pairs_source(node_id, plan)
-    elif mode is PythonMode.FLATTEN_STEP:
-        code = flatten_step_source(node_id, plan)
-    elif mode is PythonMode.PARSE:
-        code = parse_source(node_id, plan, _required(data_spec.parse, "parse", mode))
-    else:
-        code = wrapper_source(
-            node_id,
-            _required(data_spec.fn_name, "fn_name", mode),
-            _required(data_spec.code, "code", mode),
-            plan,
-            data_spec.on_fail,
-            data_spec.on_empty,
-            mode,
-            data_spec.by,
+    if mode is PythonMode.REGROUP:
+        return regroup_source(node_id, plan)
+    if mode is PythonMode.PAIRS:
+        return pairs_source(node_id, plan)
+    if mode is PythonMode.FLATTEN_STEP:
+        return flatten_step_source(node_id, plan)
+    if mode is PythonMode.PARSE:
+        return parse_source(node_id, plan, _required(data_spec.parse, "parse", mode))
+    return wrapper_source(
+        node_id,
+        _required(data_spec.fn_name, "fn_name", mode),
+        _required(data_spec.code, "code", mode),
+        plan,
+        data_spec.on_fail,
+        data_spec.on_empty,
+        mode,
+        data_spec.by,
+    )
+
+
+def chain_source(chain: PythonChain, plans: list[ColumnPlan]) -> str:
+    """The program text of a fused chain: each member rendered as today."""
+    member_specs = [
+        {
+            "node": member.node_id,
+            "code": step_code(member.node_id, member.step, plan),
+        }
+        for member, plan in zip(chain.members, plans)
+    ]
+    return render(
+        program("chain_task"),
+        {
+            "__MEMBERS__": member_specs,
+            "__MODULE__": TASK_RUNTIME_MODULE,
+            "__MOUNT__": TASK_RUNTIME_MOUNT,
+        },
+    )
+
+
+def flowmesh_spec(
+    node_id: str,
+    data_spec: PythonData | PythonChain,
+    published_blobs: Mapping[str, PublishedBlob],
+) -> dict[str, Any]:
+    """The FlowMesh ``python`` task spec for a runtime python step or chain."""
+    if isinstance(data_spec, PythonChain):
+        return _chain_flowmesh_spec(data_spec, published_blobs)
+    plan, literal_mounts = resolve_plan(data_spec.plan, published_blobs)
+    code = step_code(node_id, data_spec, plan)
+    stages = [
+        node
+        for node in dict.fromkeys(
+            entry.node for entry in plan if entry.kind is PlanKind.STAGE
         )
+        if node is not None
+    ]
+    return _python_task_spec(
+        code=code,
+        timeout_s=data_spec.timeout_s,
+        image=data_spec.image,
+        cache=data_spec.cache,
+        memory_mb=data_spec.memory_mb,
+        gpu=data_spec.gpu,
+        literal_mounts=literal_mounts,
+        stages=stages,
+        published_blobs=published_blobs,
+    )
+
+
+def _chain_flowmesh_spec(
+    chain: PythonChain,
+    published_blobs: Mapping[str, PublishedBlob],
+) -> dict[str, Any]:
+    member_nodes = {member.node_id for member in chain.members}
+    plans: list[ColumnPlan] = []
+    seen_mounts: dict[str, PublishedBlob] = {}
+    stage_names: list[str] = []
+    for member in chain.members:
+        plan, mounts = resolve_plan(member.step.plan, published_blobs)
+        plans.append(plan)
+        for blob in mounts:
+            seen_mounts.setdefault(blob.key, blob)
+        for entry in plan:
+            if entry.kind is PlanKind.STAGE and entry.node is not None:
+                stage_names.append(entry.node)
+    stages = [name for name in dict.fromkeys(stage_names) if name not in member_nodes]
+    return _python_task_spec(
+        code=chain_source(chain, plans),
+        timeout_s=chain.timeout_s,
+        image=chain.image,
+        cache=chain.cache,
+        memory_mb=chain.memory_mb,
+        gpu=chain.gpu,
+        literal_mounts=list(seen_mounts.values()),
+        stages=stages,
+        published_blobs=published_blobs,
+    )
+
+
+def _python_task_spec(
+    *,
+    code: str,
+    timeout_s: int | float,
+    image: str | None,
+    cache: bool | None,
+    memory_mb: int | None,
+    gpu: GpuRequest | None,
+    literal_mounts: Sequence[PublishedBlob],
+    stages: Sequence[str],
+    published_blobs: Mapping[str, PublishedBlob],
+) -> dict[str, Any]:
     spec: dict[str, Any] = {
         "taskType": PYTHON_TASK_TYPE,
         "code": code,
         "entrypoint": "main",
-        "timeoutSeconds": data_spec.timeout_s,
+        "timeoutSeconds": timeout_s,
     }
-    if data_spec.image:
-        spec["image"] = data_spec.image
-    if data_spec.cache is not None:
-        spec["cache"] = data_spec.cache
+    if image:
+        spec["image"] = image
+    if cache is not None:
+        spec["cache"] = cache
     runtime = published_blobs[runtime_blob().key]
     spec["blobs"] = [_blob_entry(runtime)] + [
         _blob_entry(blob) for blob in literal_mounts
     ]
-    stages = list(
-        dict.fromkeys(entry.node for entry in plan if entry.kind is PlanKind.STAGE)
-    )
     if stages:
         spec["inputs"] = [{"stage": stage} for stage in stages]
     hardware: dict[str, Any] = {}
-    if data_spec.memory_mb is not None:
-        hardware["memory"] = f"{data_spec.memory_mb}Mi"
-    if data_spec.gpu is not None:
-        hardware["gpu"] = data_spec.gpu.model_dump(exclude_none=True)
+    if memory_mb is not None:
+        hardware["memory"] = f"{memory_mb}Mi"
+    if gpu is not None:
+        hardware["gpu"] = gpu.model_dump(exclude_none=True)
     if hardware:
         spec["resources"] = {"hardware": hardware}
     return spec

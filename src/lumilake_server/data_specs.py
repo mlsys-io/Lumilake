@@ -590,6 +590,38 @@ class PythonData(DataSpecModel):
         return self.gpu
 
 
+class PythonChainMember(DataSpecModel):
+    """One step of a fused python chain, keyed by the runtime node it stands for."""
+
+    node_id: str
+    step: PythonData
+
+
+class PythonChain(DataSpecModel):
+    """A fused run of python steps, in order, as one physical task.
+
+    The last member produces the task's result. A member's stage input that
+    names an earlier member reads that member's in-memory result instead of a
+    mounted FlowMesh input.
+    """
+
+    members: list[PythonChainMember]
+    timeout_s: int | float = 600
+    memory_mb: int | None = None
+    image: str | None = None
+    gpu: GpuRequest | None = None
+    cache: bool | None = None
+
+    @property
+    def gpu_request(self) -> GpuRequest | None:
+        """The GPUs this chain's task asks FlowMesh for, if any."""
+        return self.gpu
+
+    @property
+    def tail(self) -> PythonData:
+        return self.members[-1].step
+
+
 class RetrievalParam(Column):
     """One retrieval placeholder bound to a literal list or an upstream read,
     carrying any other key the user wrote for the worker."""

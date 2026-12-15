@@ -55,10 +55,11 @@ from lumilake_server.data_specs import (
     DataFrame,
     ListData,
     NodeRead,
+    PythonChain,
     PythonData,
     RetrievalData,
 )
-from lumilake_server.runtime import python_step
+from lumilake_server.runtime import python_chain, python_step
 from lumilake_server.runtime.flowmesh_client import (
     flowmesh_for_context,
     flowmesh_for_server,
@@ -2057,6 +2058,20 @@ class FlowmeshRuntimeManager:
             if schedule is not None
             else {}
         )
+        chain_map: dict[str, str] = {}
+        if request_info.fuse_python_steps and schedule is not None:
+            worker_candidates, _ = self._collect_node_worker_candidates(
+                worker_assignment=active_worker_assignment,
+                node_names=runtime_graph.node_order,
+            )
+            nodes, active_worker_assignment, flowmesh_to_raw, chain_map = (
+                self._fuse_python_chains_in_place(
+                    nodes=nodes,
+                    runtime_graph=runtime_graph,
+                    worker_candidates=worker_candidates,
+                    worker_assignment=active_worker_assignment,
+                )
+            )
         if schedule is not None:
             rewrite = self._rewrite_nodes_for_shard_intent(
                 nodes=nodes,
@@ -2067,12 +2082,19 @@ class FlowmeshRuntimeManager:
             active_worker_assignment = rewrite.worker_assignment
             flowmesh_to_raw = rewrite.flowmesh_to_raw
 
-        python_nodes: list[tuple[dict[str, Any], dict[str, Any], str, PythonData]] = []
+        python_nodes: list[
+            tuple[dict[str, Any], dict[str, Any], str, PythonData | PythonChain]
+        ] = []
         final_plans: list[python_step.ColumnPlan] = []
         for node in nodes:
             node_name = node["name"]
             view_spec = node["spec"]
             if view_spec["taskType"] != PYTHON_TASK_TYPE:
+                continue
+            if node_name in chain_map.values():
+                chain_spec = PythonChain.model_validate(view_spec["data"])
+                python_nodes.append((node, view_spec, node_name, chain_spec))
+                final_plans.extend(member.step.plan for member in chain_spec.members)
                 continue
             data_spec = PythonData.model_validate(view_spec["data"])
             python_nodes.append((node, view_spec, node_name, data_spec))
@@ -2080,10 +2102,10 @@ class FlowmeshRuntimeManager:
 
         published_blobs = await self._publish_python_task_blobs(final_plans)
 
-        for node, view_spec, node_name, data_spec in python_nodes:
+        for node, view_spec, node_name, task_data in python_nodes:
             generated = python_step.flowmesh_spec(
                 node_name,
-                data_spec,
+                task_data,
                 published_blobs,
             )
             node["spec"] = {
@@ -2161,6 +2183,7 @@ class FlowmeshRuntimeManager:
                 }
             spec["metadata"]["annotations"]["schedule_hint"] = schedule_hint_annotation
 
+        request_info.python_chain_map = chain_map
         return spec, output_node_indices, flowmesh_to_raw
 
     def _resolve_api_credentials(
@@ -2215,6 +2238,145 @@ class FlowmeshRuntimeManager:
         credential = next((c for c in credentials if c is not None), None)
         if credential is not None:
             _rewrite_data_credentials(task_spec, credential)
+
+    def _fuse_python_chains_in_place(
+        self,
+        *,
+        nodes: list[dict[str, Any]],
+        runtime_graph: RuntimeGraph,
+        worker_candidates: Mapping[str, Sequence[str]],
+        worker_assignment: Mapping[str, Sequence[str]],
+    ) -> tuple[
+        list[dict[str, Any]], dict[str, list[str]], dict[str, str], dict[str, str]
+    ]:
+        """Fold eligible python chains into one physical node per chain.
+
+        Returns the rewritten node list, the projected worker assignment (interior
+        ids removed), the node-name map, and the chain map interior -> tail.
+        """
+        detected = python_chain.detect_python_chains(runtime_graph, worker_candidates)
+        plans = [
+            fitted
+            for plan in detected
+            for fitted in self._fit_chain(plan, runtime_graph)
+        ]
+        chain_map: dict[str, str] = {}
+        for plan in plans:
+            for member_id in plan.interior:
+                chain_map[member_id] = plan.tail
+        if not chain_map:
+            return (
+                nodes,
+                {
+                    worker: list(assigned)
+                    for worker, assigned in worker_assignment.items()
+                },
+                {node["name"]: node["name"] for node in nodes},
+                {},
+            )
+
+        tails = {plan.tail: plan for plan in plans}
+        node_by_name = {node["name"]: node for node in nodes}
+        for tail_id, plan in tails.items():
+            tail_node = node_by_name[tail_id]
+            members = python_chain.chain_member_data(runtime_graph, plan)
+            steps = [member.step for member in members]
+            chain = PythonChain(
+                members=members,
+                timeout_s=sum(step.timeout_s for step in steps),
+                image=steps[-1].image,
+                memory_mb=steps[-1].memory_mb,
+                gpu=steps[-1].gpu,
+                cache=steps[-1].cache,
+            )
+            tail_node["spec"]["data"] = chain.model_dump(mode="json", exclude_none=True)
+            dependencies: list[str] = []
+            for member_id in plan.members:
+                for dep in runtime_graph.nodes[member_id].dependencies:
+                    if dep not in plan.members and dep not in dependencies:
+                        dependencies.append(dep)
+            if dependencies:
+                tail_node["dependsOn"] = dependencies
+            else:
+                tail_node.pop("dependsOn", None)
+
+        interior = set(chain_map)
+        new_nodes = [node for node in nodes if node["name"] not in interior]
+        self._check_no_removed_refs(new_nodes, interior)
+        projected: dict[str, list[str]] = {
+            worker: [node_id for node_id in assigned if node_id not in interior]
+            for worker, assigned in worker_assignment.items()
+        }
+        return (
+            new_nodes,
+            projected,
+            {node["name"]: node["name"] for node in new_nodes},
+            chain_map,
+        )
+
+    @staticmethod
+    def _check_no_removed_refs(nodes: list[dict[str, Any]], removed: set[str]) -> None:
+        """Refuse a physical plan that still names a node fusion removed."""
+        for node in nodes:
+            name = node["name"]
+            spec = node.get("spec", {})
+            deps = list(node.get("dependsOn") or [])
+            if name in removed:
+                raise ValueError(f"fused plan still emits removed node {name!r}")
+            for dep in deps:
+                if dep in removed:
+                    raise ValueError(f"node {name!r} depends on removed node {dep!r}")
+            condition = spec.get("condition")
+            if isinstance(condition, dict) and condition.get("node") in removed:
+                raise ValueError(
+                    f"node {name!r} is conditioned on removed node"
+                    f" {condition.get('node')!r}"
+                )
+
+    def _fit_chain(
+        self,
+        plan: python_chain.PythonChainPlan,
+        runtime_graph: RuntimeGraph,
+    ) -> list[python_chain.PythonChainPlan]:
+        """Split a detected chain down to member runs that fit FlowMesh.
+
+        The first member that would overflow the rendered-code, timeout or
+        blob-mount limits starts a new chain. Runs below two members stay single
+        tasks.
+        """
+        chains: list[python_chain.PythonChainPlan] = []
+        current: list[str] = []
+        for member in plan.members:
+            candidate = python_chain.PythonChainPlan(members=(*current, member))
+            if current and not self._chain_fits(candidate, runtime_graph):
+                chains.append(python_chain.PythonChainPlan(members=tuple(current)))
+                current = [member]
+            else:
+                current.append(member)
+        if current:
+            chains.append(python_chain.PythonChainPlan(members=tuple(current)))
+        return [chain for chain in chains if len(chain.members) >= 2]
+
+    def _chain_fits(
+        self,
+        plan: python_chain.PythonChainPlan,
+        runtime_graph: RuntimeGraph,
+    ) -> bool:
+        """Whether one chain's rendered task stays inside FlowMesh's limits."""
+        members = python_chain.chain_member_data(runtime_graph, plan)
+        if (
+            sum(member.step.timeout_s for member in members)
+            > python_step.MAX_CHAIN_TIMEOUT_SECONDS
+        ):
+            return False
+        published = {python_step.runtime_blob().key: python_step.runtime_blob()}
+        for member in members:
+            published.update(python_step.literal_blobs(member.step.plan))
+        chain = PythonChain(members=members)
+        spec = python_step.flowmesh_spec(plan.tail, chain, published)
+        if len(spec["code"].encode("utf-8")) > python_step.MAX_CHAIN_CODE_BYTES:
+            return False
+        return len(spec.get("blobs", [])) <= python_step.MAX_BLOBS_PER_TASK
 
     def _apply_per_node_resource_hints(
         self,

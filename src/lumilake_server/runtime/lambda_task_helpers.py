@@ -1,13 +1,12 @@
 """Worker-side helpers for generated standalone Lambda and reshape tasks."""
 
 import json
+import math
 import os
 import re
 from collections.abc import Callable, Iterable
 from enum import StrEnum
 from typing import Any, NotRequired, TypedDict
-
-from flowmesh.models.result.catalog import PythonResult, ResultEnvelope
 
 FAIL_KEY = "_fail"
 _FENCE = re.compile(r"```[\w-]*\n(.*?)\n?```", re.DOTALL)
@@ -338,17 +337,34 @@ def _keep(value: Any) -> Any:
     return value
 
 
+def _finite_json(value: Any) -> Any:
+    """A value held to json's own encoder plus the worker's non-finite rule."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_json(item) for item in value]
+    return value
+
+
 def canonical_result_text(value: Any) -> str:
     """A python step's return as the worker writes it into ``results.json``.
 
     The envelope's own encoder turns a non-finite float into ``null`` and fails
     on a value json cannot carry, so a fused member's result is exactly what a
-    mounted one would hold.
+    mounted one would hold. Stdlib only: this module runs inside every task.
     """
-    return ResultEnvelope(
-        task_id="",
-        result=PythonResult(task_type="python", exit_code=0, value=value),
-    ).model_dump_json()
+    envelope = {
+        "result": {
+            "ok": True,
+            "task_type": "python",
+            "exit_code": 0,
+            "value": _finite_json(value),
+            "metrics": {},
+        }
+    }
+    return json.dumps(envelope, allow_nan=False)
 
 
 def _stage_items(

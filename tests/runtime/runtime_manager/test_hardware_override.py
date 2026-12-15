@@ -61,7 +61,10 @@ async def test_task_spec_uses_full_hardware_override(
     request_info = cast(
         Any,
         SimpleNamespace(
-            request_id="req-1", hardware_requirements=hardware, gpu_worker_ids=set()
+            request_id="req-1",
+            hardware_requirements=hardware,
+            gpu_worker_ids=set(),
+            fuse_python_steps=False,
         ),
     )
 
@@ -110,7 +113,10 @@ async def test_task_spec_partial_override_falls_back_to_env_per_field(
     request_info = cast(
         Any,
         SimpleNamespace(
-            request_id="req-2", hardware_requirements=hardware, gpu_worker_ids=set()
+            request_id="req-2",
+            hardware_requirements=hardware,
+            gpu_worker_ids=set(),
+            fuse_python_steps=False,
         ),
     )
 
@@ -146,7 +152,10 @@ async def test_task_spec_no_override_uses_env_defaults(
     request_info = cast(
         Any,
         SimpleNamespace(
-            request_id="req-3", hardware_requirements=None, gpu_worker_ids=set()
+            request_id="req-3",
+            hardware_requirements=None,
+            gpu_worker_ids=set(),
+            fuse_python_steps=False,
         ),
     )
 
@@ -171,6 +180,7 @@ async def test_task_spec_rejects_gpu_zero_against_gpu_op(
             request_id="req-no-gpu",
             hardware_requirements=HardwareRequirements(gpu=0),
             gpu_worker_ids=set(),
+            fuse_python_steps=False,
         ),
     )
 

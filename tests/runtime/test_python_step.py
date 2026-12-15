@@ -1296,7 +1296,13 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
 
     spec, _, _ = await FlowmeshRuntimeManager()._build_task_spec(
         request_info=type(
-            "Request", (), {"request_id": "req", "hardware_requirements": None}
+            "Request",
+            (),
+            {
+                "request_id": "req",
+                "hardware_requirements": None,
+                "fuse_python_steps": False,
+            },
         )(),
         runtime_graph=graph,
     )

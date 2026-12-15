@@ -33,7 +33,10 @@ async def test_build_task_spec_pins_planned_gpu_nodes_and_offers_cpu_pool(
     )
     gpu_ids = {"gpu-0", "gpu-1"}
     request_info: Any = SimpleNamespace(
-        request_id="req-1", hardware_requirements=None, gpu_worker_ids=gpu_ids
+        request_id="req-1",
+        hardware_requirements=None,
+        gpu_worker_ids=gpu_ids,
+        fuse_python_steps=False,
     )
 
     spec, _, _ = await flowmesh_manager._build_task_spec(
