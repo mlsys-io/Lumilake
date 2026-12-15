@@ -7,25 +7,24 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.support.data_specs import runtime_op
 
-W = {"A": ["w0"], "B": ["w0"], "C": ["w0"], "D": ["w0"]}
+W = dict.fromkeys("ABCD", ["w0"])
 COND = {"node": "A", "equals": "x"}
 
 
-def _step(node, reads=(), cond=None, skip=False, **f):
-    plan = [{"kind": "stage", "node": d} for d in reads]
-    spec = {
+def _s(n, *reads, cond=None, skip=False, **spec):
+    data = {
         "code": "def f(x):\n    return x\n",
         "fn_name": "f",
         "timeout_omitted": True,
-        **f,
-        "plan": plan,
+        "plan": [{"kind": "stage", "node": d} for d in reads],
+        **spec,
     }
     return runtime_op(
-        node,
+        n,
         "python",
         "python",
         "",
-        spec,
+        data,
         {},
         {},
         dependencies=reads,
@@ -44,52 +43,40 @@ def _m(nodes, cands=W, outputs=None):
     return [c.members for c in detect_python_chains(g, cands)]
 
 
-def _p(**b):
-    return {"A": _step("A"), "B": _step("B", ("A",), **b)}
+def _p(**kw):
+    return {"A": _s("A"), "B": _s("B", "A", **kw)}
 
 
-def test_detect_and_exclusions() -> None:
-    assert _m(_p()) == [("A", "B")]
-    assert _m(_p(), outputs={"A": "out"}) == []
-    fork = {"A": _step("A"), "B": _step("B", ("A",)), "C": _step("C", ("A",))}
-    assert _m(fork) == []
+def _line(**kw):
+    return {**_p(), "C": _s("C", "B", **kw)}
 
 
 @pytest.mark.parametrize(
     "nodes, cands",
     [
         (_p(cond=COND), W),
-        (
-            {
-                "A": _step("A"),
-                "B": _step("B", ("A",)),
-                "C": _step("C", ("B",), cond=COND),
-            },
-            W,
-        ),
-        ({"A": _step("A"), "X": _step("X"), "B": _step("B", ("A", "X"))}, W),
-        (
-            {"A": _step("A"), "B": _step("B", ("A",)), "C": _step("C", ("B",))},
-            {**W, "C": ["w0", "w1"]},
-        ),
         (_p(skip=True), W),
         (_p(cache=True), W),
-        (_p(image="img:1"), W),
+        (_p(image="i"), W),
         (_p(timeout_omitted=False), W),
-        (_p(), {"A": ["w0"], "B": ["w1"], "C": ["w0"], "D": ["w0"]}),
+        (_line(), {**W, "C": ["w0", "w1"]}),
+        (_line(cond=COND), W),
+        ({"A": _s("A"), "X": _s("X"), "B": _s("B", "A", "X")}, W),
+        (_p(), {**W, "B": ["w1"]}),
     ],
 )
 def test_ineligible_not_fused(nodes, cands) -> None:
     assert _m(nodes, cands) == []
 
 
-def test_shared_node_and_timeout_split(lumid_envs) -> None:
-    saw = {"A": _step("A"), "B": _step("B", ("A",)), "C": _step("C", ("A", "B"))}
-    assert _m(saw) == [("B", "C")]
+def test_detect_output_fork_and_split(lumid_envs) -> None:
+    assert _m(_p()) == [("A", "B")]
+    assert _m(_p(), outputs={"A": "out"}) == []
+    assert _m({"A": _s("A"), "B": _s("B", "A"), "C": _s("C", "A")}) == []
+    assert _m({**_p(), "C": _s("C", "A", "B")}) == [("B", "C")]
     long = {
-        "A": _step("A", timeout_s=1500),
-        "B": _step("B", ("A",), timeout_s=1500),
-        "C": _step("C", ("B",), timeout_s=1500),
+        n: _s(n, *r, timeout_s=1500)
+        for n, r in (("A", ()), ("B", ("A",)), ("C", ("B",)))
     }
     g = RuntimeGraph(
         nodes=long, node_order=list(long), output_node_map={}, dsl_to_runtime={}

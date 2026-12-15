@@ -7,8 +7,7 @@ from tests.support.data_specs import runtime_op
 
 
 @pytest.mark.parametrize(
-    "flags, expected",
-    [((True, True), True), ((True, False), False), ((False,), False)],
+    "flags, expected", [((True, True), True), ((True, False), False), ((False,), False)]
 )
 def test_timeout_omitted_survives_dedupe_only_when_all_omitted(flags, expected):
     graphs = {}

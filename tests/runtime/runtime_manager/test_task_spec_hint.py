@@ -94,8 +94,6 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
         hardware_requirements=None,
         gpu_worker_ids=set(),
         fuse_python_steps=True,
-        fuse_python_members=frozenset(),
-        task_owner_members={},
         python_chain_map={},
     )
     spec, _, _ = await flowmesh_manager._build_task_spec(
@@ -105,3 +103,5 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
     )
     assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == ["A", "B"]
     assert request_info.python_chain_map == {}
+    hint = spec["metadata"]["annotations"]["schedule_hint"]
+    assert hint["node_execution_order"] == ["A", "B"]

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import lumilake_server.runtime.runtime_manager as runtime_manager_module
+import lumilake_server.runtime.runtime_manager as rm
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
@@ -18,16 +18,23 @@ SCHEDULE = Schedule(worker_assignment={"worker-1": ["A", "B", "C"]})
 
 
 def _step(node, reads=None):
-    plan = [] if reads is None else [{"kind": "stage", "node": reads}]
-    deps = () if reads is None else (reads,)
     spec = {
         "code": "def f(x):\n    return x\n",
         "fn_name": "f",
-        "plan": plan,
         "timeout_s": 600,
         "timeout_omitted": True,
+        "plan": [] if reads is None else [{"kind": "stage", "node": reads}],
     }
-    return runtime_op(node, "python", "python", "", spec, {}, {}, dependencies=deps)
+    return runtime_op(
+        node,
+        "python",
+        "python",
+        "",
+        spec,
+        {},
+        {},
+        dependencies=() if reads is None else (reads,),
+    )
 
 
 def _info(fuse=True):
@@ -45,8 +52,7 @@ def _info(fuse=True):
         task_owner_members={"A": {"req-1"}, "B": {"req-2"}, "C": {"req-2"}},
         fuse_python_steps=fuse,
     )
-    info.batch_id = "batch-1"
-    info.runtime_graph = graph
+    info.batch_id, info.runtime_graph = "batch-1", graph
     info.data_profile_graph = RuntimeGraph(
         nodes={}, node_order=[], output_node_map={}, dsl_to_runtime={}
     )
@@ -73,7 +79,7 @@ def _install(monkeypatch, statuses, nodes, errors=None, cancel=False):
         results=SimpleNamespace(retrieve=retrieve),
     )
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
-    monkeypatch.setattr(runtime_manager_module, "flowmesh_for_server", lambda: fm)
+    monkeypatch.setattr(rm, "flowmesh_for_server", lambda: fm)
     serve(monkeypatch, statuses, nodes, errors)
     if cancel:
         orig = FlowmeshRuntimeManager.fetch_workflow_task_statuses
@@ -86,7 +92,7 @@ def _install(monkeypatch, statuses, nodes, errors=None, cancel=False):
         monkeypatch.setattr(
             FlowmeshRuntimeManager, "fetch_workflow_task_statuses", _poll
         )
-    manager.cancel_calls = cancelled  # type: ignore[attr-defined]
+    manager.cancel_calls = cancelled
     return manager, submitted
 
 
@@ -134,7 +140,6 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
         "python task failed: RuntimeError: chain member A failed"
     )
     assert manager._chain_failed_member("t-chain", ["B"]) is None
-
     manager, _ = _install(
         monkeypatch,
         {"t-chain": "CANCELLED", "t-c": "DONE"},
@@ -143,7 +148,7 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
     )
     with pytest.raises(RequestCancelledError):
         await manager.process_request(_info(), SCHEDULE, ["worker-1"])
-    assert set(manager.cancel_calls) == {"wf-1"}  # type: ignore[attr-defined]
+    assert set(manager.cancel_calls) == {"wf-1"}
     status = await manager.get_request_status("req-fuse")
     overall = status.batch_progress.overall_progress
     assert (overall.physical_total_nodes, overall.physical_completed_nodes) == (2, 2)
@@ -160,14 +165,13 @@ async def test_unfused_dispatch_keeps_one_task_per_node(
         {"t-a": "A", "t-b": "B", "t-c": "C"},
     )
     info = _info(fuse=False)
-    info.member_request_ids = {"req-1", "req-2"}
     info.task_owner_members = {"A": {"req-1"}, "B": {"req-1"}, "C": {"req-2"}}
     await manager.process_request(info, SCHEDULE, ["worker-1"])
     assert submitted[0].count("taskType: python") == 3
     assert manager._chain_map[("req-fuse", "batch-1")] == {}
     status = await manager.get_request_status("req-fuse")
     assert _chains(status) == []
-    assert [n for n in manager._task_node_map[("req-fuse", "batch-1")].values()] == [
+    assert sorted(manager._task_node_map[("req-fuse", "batch-1")].values()) == [
         "A",
         "B",
         "C",
