@@ -37,6 +37,21 @@ def runtime_op(
     )
 
 
+def python_op(
+    node_id: str, *reads: str, spec: dict[str, Any] | None = None, **fields: Any
+) -> RuntimeOp:
+    """A standalone python step reading ``reads``, with fusion's default fields."""
+    step: dict[str, Any] = {
+        "code": "def f(x):\n    return x",
+        "fn_name": "f",
+        "timeout_omitted": True,
+        "plan": [{"kind": "stage", "node": r} for r in reads],
+    }
+    step.update(spec or {})
+    fields.setdefault("dependencies", reads)
+    return runtime_op(node_id, "python", "python", "", step, {}, {}, **fields)
+
+
 def llm_config(op_id: str) -> OpEntry:
     """A minimal chat op entry for a forward-reference test."""
     return _ENTRY.validate_python(

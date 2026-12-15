@@ -6,7 +6,7 @@ import pytest
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
-from tests.support.data_specs import runtime_op
+from tests.support.data_specs import python_op, runtime_op
 
 
 def _op(node_id: str, task_type: str = "api") -> RuntimeOp:
@@ -65,31 +65,13 @@ async def test_build_task_spec_pins_planned_gpu_nodes_and_offers_cpu_pool(
 async def test_build_task_spec_keeps_separate_placements_unfused(
     flowmesh_manager,
 ) -> None:
-    def _step(node: str, dep: str | None = None) -> RuntimeOp:
-        spec = {
-            "code": "def f(x):\n    return x\n",
-            "fn_name": "f",
-            "timeout_omitted": True,
-            "plan": [] if dep is None else [{"kind": "stage", "node": dep}],
-        }
-        return runtime_op(
-            node,
-            "python",
-            "python",
-            "",
-            spec,
-            {},
-            {},
-            dependencies=() if dep is None else (dep,),
-        )
-
     graph = RuntimeGraph(
-        nodes={"A": _step("A"), "B": _step("B", "A")},
+        nodes={"A": python_op("A"), "B": python_op("B", "A")},
         node_order=["A", "B"],
         output_node_map={"B": "b"},
         dsl_to_runtime={},
     )
-    request_info: Any = SimpleNamespace(
+    info: Any = SimpleNamespace(
         request_id="req-1",
         hardware_requirements=None,
         gpu_worker_ids={"w-0", "w-1"},
@@ -97,12 +79,12 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
         python_chain_map={},
     )
     spec, _, _ = await flowmesh_manager._build_task_spec(
-        request_info=request_info,
+        request_info=info,
         runtime_graph=graph,
         schedule=Schedule(worker_assignment={"w-0": ["A"], "w-1": ["B"]}),
     )
     assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == ["A", "B"]
-    assert request_info.python_chain_map == {}
+    assert info.python_chain_map == {}
     hint = spec["metadata"]["annotations"]["schedule_hint"]
     assert hint["node_execution_order"] == ["A", "B"]
     assert hint["selected_worker"]["selected"] == {"A": ["w-0"], "B": ["w-1"]}

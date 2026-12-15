@@ -1,7 +1,5 @@
-"""Fused python chains through process_request."""
-
 import json
-from types import SimpleNamespace
+from types import SimpleNamespace as NS
 
 import pytest
 
@@ -12,34 +10,15 @@ from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.runtime.runtime_manager.conftest import python_result, serve
-from tests.support.data_specs import runtime_op
+from tests.support.data_specs import python_op
 
 SCHEDULE = Schedule(worker_assignment={"worker-1": ["A", "B", "C"]})
-
-
-def _step(node, reads=None):
-    spec = {
-        "code": "def f(x):\n    return x\n",
-        "fn_name": "f",
-        "timeout_s": 600,
-        "timeout_omitted": True,
-        "plan": [] if reads is None else [{"kind": "stage", "node": reads}],
-    }
-    return runtime_op(
-        node,
-        "python",
-        "python",
-        "",
-        spec,
-        {},
-        {},
-        dependencies=() if reads is None else (reads,),
-    )
+EMPTY = RuntimeGraph(nodes={}, node_order=[], output_node_map={}, dsl_to_runtime={})
 
 
 def _info(fuse=True):
     graph = RuntimeGraph(
-        nodes={"A": _step("A"), "B": _step("B", "A"), "C": _step("C")},
+        nodes={"A": python_op("A"), "B": python_op("B", "A"), "C": python_op("C")},
         node_order=["A", "B", "C"],
         output_node_map={"B": "b", "C": "c"},
         dsl_to_runtime={},
@@ -52,31 +31,26 @@ def _info(fuse=True):
         task_owner_members={"A": {"req-1"}, "B": {"req-2"}, "C": {"req-2"}},
         fuse_python_steps=fuse,
     )
-    info.batch_id, info.runtime_graph = "batch-1", graph
-    info.data_profile_graph = RuntimeGraph(
-        nodes={}, node_order=[], output_node_map={}, dsl_to_runtime={}
-    )
+    info.batch_id, info.runtime_graph, info.data_profile_graph = "batch-1", graph, EMPTY
     return info
 
 
 def _install(monkeypatch, statuses, nodes, errors=None, cancel=False):
     manager, submitted, cancelled = FlowmeshRuntimeManager(), [], []
+    tasks = [NS(task_id=t) for t in statuses]
 
-    async def submit(task_yaml):
-        submitted.append(task_yaml)
-        return SimpleNamespace(
-            tasks=[SimpleNamespace(task_id=t) for t in statuses], workflow_id="wf-1"
-        )
+    async def submit(yaml):
+        submitted.append(yaml)
+        return NS(tasks=tasks, workflow_id="wf-1")
 
-    async def retrieve(task_id):
-        return python_result({"items": [{"output": task_id}]})
+    async def retrieve(tid):
+        return python_result({"items": [{"output": tid}]})
 
     async def cancel_wf(wf):
         cancelled.append(wf)
 
-    fm = SimpleNamespace(
-        workflows=SimpleNamespace(submit=submit, cancel=cancel_wf),
-        results=SimpleNamespace(retrieve=retrieve),
+    fm = NS(
+        workflows=NS(submit=submit, cancel=cancel_wf), results=NS(retrieve=retrieve)
     )
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
     monkeypatch.setattr(rm, "flowmesh_for_server", lambda: fm)
@@ -100,6 +74,11 @@ def _chains(s):
     return [(c.members, c.status, c.member_reached) for c in s.batch_progress.chains]
 
 
+def _physical(status):
+    o = status.batch_progress.overall_progress
+    return (o.physical_total_nodes, o.physical_completed_nodes)
+
+
 @pytest.mark.asyncio
 async def test_fused_dispatch_progress_owners_status_and_chain_map(
     monkeypatch: pytest.MonkeyPatch, job_storage
@@ -109,15 +88,12 @@ async def test_fused_dispatch_progress_owners_status_and_chain_map(
     )
     await manager.process_request(_info(), SCHEDULE, ["worker-1"])
     assert "timeoutSeconds: 1200" in submitted[0]
-    chain_map = json.loads(
-        job_storage.get_artifact("req-fuse", "runtime/batch-1/python-chain-map.json")[0]
-    )
-    assert chain_map == {"A": "B"}
+    uri = "runtime/batch-1/python-chain-map.json"
+    assert json.loads(job_storage.get_artifact("req-fuse", uri)[0]) == {"A": "B"}
     assert manager._request_task_ids[("req-1", "wf-1")] == ["t-chain"]
     assert sorted(manager._request_task_ids[("req-2", "wf-1")]) == ["t-c", "t-chain"]
     status = await manager.get_request_status("req-fuse")
-    overall = status.batch_progress.overall_progress
-    assert (overall.physical_total_nodes, overall.physical_completed_nodes) == (2, 2)
+    assert _physical(status) == (2, 2)
     assert _chains(status) == [(["A", "B"], "DONE", "B")]
 
 
@@ -150,8 +126,7 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
         await manager.process_request(_info(), SCHEDULE, ["worker-1"])
     assert set(manager.cancel_calls) == {"wf-1"}
     status = await manager.get_request_status("req-fuse")
-    overall = status.batch_progress.overall_progress
-    assert (overall.physical_total_nodes, overall.physical_completed_nodes) == (2, 2)
+    assert _physical(status) == (2, 2)
     assert _chains(status) == [(["A", "B"], "CANCELLED", None)]
 
 
@@ -169,8 +144,7 @@ async def test_unfused_dispatch_keeps_one_task_per_node(
     await manager.process_request(info, SCHEDULE, ["worker-1"])
     assert submitted[0].count("taskType: python") == 3
     assert manager._chain_map[("req-fuse", "batch-1")] == {}
-    status = await manager.get_request_status("req-fuse")
-    assert _chains(status) == []
+    assert _chains(await manager.get_request_status("req-fuse")) == []
     assert sorted(manager._task_node_map[("req-fuse", "batch-1")].values()) == [
         "A",
         "B",

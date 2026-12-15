@@ -95,14 +95,22 @@ async def test_get_request_status_mirrors_shared_execution_progress(
     assert status_b.batch_progress.overall_progress.total_nodes == 3
 
 
+@pytest.mark.parametrize(("done", "pending", "expected"), [(3, 0, 100.0), (1, 3, 50.0)])
 @pytest.mark.asyncio
-async def test_get_request_status_runtime_percentage_is_capped(server_factory) -> None:
+async def test_get_request_status_runtime_percentage_is_capped(
+    server_factory, done, pending, expected
+) -> None:
     server = server_factory()
     runtime_manager = RecordingRuntimeManager(
         status_by_request={
             "exec-1": _status(
-                succeeded=3,
-                batches=[_batch("batch-1", BatchStatus.RUNNING, 3, 0, 3)],
+                succeeded=done,
+                pending=pending,
+                batches=[
+                    _batch(
+                        "batch-1", BatchStatus.RUNNING, done, pending, done + pending
+                    )
+                ],
                 batch_running=1,
             )
         }
@@ -126,8 +134,8 @@ async def test_get_request_status_runtime_percentage_is_capped(server_factory) -
     assert status is not None
     overall = status.batch_progress.overall_progress
     assert overall.total_nodes_runtime == 2
-    assert overall.completed_nodes == 3
-    assert overall.percentage == 100.0
+    assert overall.completed_nodes == done
+    assert overall.percentage == expected
 
 
 @pytest.mark.asyncio
@@ -217,34 +225,3 @@ def test_apply_status_keeps_a_step_the_status_omits() -> None:
     assert progress.execution.completed is False
     assert progress.outputs.completed is True
     assert progress.batch_progress.total == 1
-
-
-@pytest.mark.asyncio
-async def test_unfused_shared_execution_keeps_legacy_percentage(server_factory) -> None:
-    server = server_factory()
-    runtime_manager = RecordingRuntimeManager(
-        status_by_request={
-            "exec-1": _status(
-                succeeded=1,
-                pending=3,
-                batches=[_batch("batch-1", BatchStatus.RUNNING, 1, 3, 4)],
-                batch_running=1,
-            )
-        }
-    )
-    server.runtime_manager = cast(Any, runtime_manager)
-    server._progress["req-a"] = JobProgress()
-    server._request_execution_ids["req-a"] = {"exec-1"}
-    server._requests["req-a"] = RequestState(
-        handler=cast(RequestHandler, FakeHandler()),
-        config=LumilakeRequestConfig(user_id="req-a", principal_id="req-a"),
-        pending_workflows=set(),
-        workflow_lengths={},
-        pending_runtime_nodes_raw=0,
-        processing_runtime_nodes_optimized=2,
-        processed_runtime_nodes_optimized=0,
-        ready=True,
-    )
-    status = await server.get_request_status("req-a")
-    assert status is not None
-    assert status.batch_progress.overall_progress.percentage == 50.0
