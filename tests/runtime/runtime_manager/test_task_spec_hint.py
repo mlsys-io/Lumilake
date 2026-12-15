@@ -92,7 +92,7 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
     request_info: Any = SimpleNamespace(
         request_id="req-1",
         hardware_requirements=None,
-        gpu_worker_ids=set(),
+        gpu_worker_ids={"w-0", "w-1"},
         fuse_python_steps=True,
         python_chain_map={},
     )
@@ -105,3 +105,4 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
     assert request_info.python_chain_map == {}
     hint = spec["metadata"]["annotations"]["schedule_hint"]
     assert hint["node_execution_order"] == ["A", "B"]
+    assert hint["selected_worker"]["selected"] == {"A": ["w-0"], "B": ["w-1"]}
