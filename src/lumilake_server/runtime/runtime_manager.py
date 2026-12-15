@@ -499,6 +499,9 @@ class FlowmeshRuntimeManager:
         # (member request id, workflow id) -> owned task ids, for per-job usage.
         self._request_task_ids: dict[tuple[str, str], list[str]] = {}
         self._cancelled_requests: set[str] = set()
+        # Tasks whose cancellation FlowMesh marked with a reason (a workflow
+        # cancel); an unmarked cancellation (a worker shutting down) does not.
+        self._flowmesh_cancelled_tasks: set[str] = set()
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -747,6 +750,31 @@ class FlowmeshRuntimeManager:
             reason += f": {error}"
         return reason
 
+    def _cancelled_task_error(
+        self,
+        request_id: str,
+        cancelled_tasks: Sequence[str],
+        task_node_map: Mapping[str, str],
+    ) -> Exception:
+        """The error for tasks FlowMesh cancelled outside this request.
+
+        An explicit request cancellation takes the non-retry path. A task
+        cancelled without one (a worker shutting down) is a runtime failure
+        naming the task, so failure isolation can re-run the other requests.
+        """
+        if request_id in self._cancelled_requests or all(
+            tid in self._flowmesh_cancelled_tasks for tid in cancelled_tasks
+        ):
+            return RequestCancelledError(request_id)
+        reasons = "; ".join(
+            f"Task {tid} was cancelled{self._task_failure_reason(tid, task_node_map)}"
+            for tid in cancelled_tasks
+        )
+        return RuntimeError(
+            f"{reasons}; aborting workflow"
+            f" ({len(cancelled_tasks)} task(s) cancelled in total)"
+        )
+
     async def _resolve_task_node_maps(
         self,
         workflow_id: str,
@@ -897,6 +925,10 @@ class FlowmeshRuntimeManager:
                 task_status[row.task_id] = row.status
                 if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
+                elif row.status == "CANCELLED":
+                    error = row.error or row.last_error
+                    if error and error.strip():
+                        self._flowmesh_cancelled_tasks.add(row.task_id)
             cursor = page.next_cursor
             if not page.has_more:
                 return cursor
@@ -1905,11 +1937,17 @@ class FlowmeshRuntimeManager:
                         request_info.request_id,
                     )
                     raise RequestCancelledError(request_info.request_id)
-                if any(
-                    status == "CANCELLED"
-                    for status in self._execution_task_status[batch_key].values()
-                ):
-                    raise RequestCancelledError(request_info.request_id)
+                cancelled_tasks = sorted(
+                    tid
+                    for tid, status in self._execution_task_status[batch_key].items()
+                    if status == "CANCELLED"
+                )
+                if cancelled_tasks:
+                    raise self._cancelled_task_error(
+                        request_info.request_id,
+                        cancelled_tasks,
+                        task_node_map,
+                    )
 
                 # Download responses for newly completed tasks
                 for tid in task_ids:
@@ -2001,8 +2039,6 @@ class FlowmeshRuntimeManager:
 
         # Check for failures in output nodes
         for tid, status in output_task_status.items():
-            if status == "CANCELLED":
-                raise RequestCancelledError(request_info.request_id)
             if status == "FAILED":
                 reason = self._task_failure_reason(tid, task_node_map)
                 raise RuntimeError(f"Output task {tid} failed{reason}")

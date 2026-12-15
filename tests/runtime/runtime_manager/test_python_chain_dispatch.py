@@ -38,7 +38,7 @@ def _info(fuse=True, outputs=None):
     return info
 
 
-def _install(monkeypatch, statuses, cancel=False):
+def _install(monkeypatch, statuses, errors=None, cancel=False):
     manager = FlowmeshRuntimeManager()
     tasks = [NS(task_id=t) for t in statuses]
     submit = AsyncMock(return_value=NS(tasks=tasks, workflow_id="wf-1"))
@@ -48,12 +48,12 @@ def _install(monkeypatch, statuses, cancel=False):
     )
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
     monkeypatch.setattr(rm, "flowmesh_for_server", lambda: fm)
-    serve(monkeypatch, statuses, {k: NODES[k] for k in statuses}, None)
+    serve(monkeypatch, statuses, {k: NODES[k] for k in statuses}, errors)
     if cancel:
         orig = FlowmeshRuntimeManager.fetch_workflow_task_statuses
 
         async def _poll(self, wf, fields=None, cursor=None):
-            if fields is not None and not manager._cancelled_requests:
+            if fields is None and not manager._cancelled_requests:
                 await manager.cancel_request("req-fuse")
             return await orig(self, wf, fields=fields, cursor=cursor)
 
@@ -101,15 +101,27 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
         "python task failed: RuntimeError: chain member A failed"
     )
     assert manager._chain_failed_member("t-chain", ["A", "B"]) is None
-    for cancel in (True, False):
+    for cancel, marked in [(True, False), (False, True), (False, False)]:
         for chain_output in (True, False):
             manager, _ = _install(
-                monkeypatch, {"t-chain": "CANCELLED", "t-c": "PENDING"}, cancel=cancel
+                monkeypatch,
+                {"t-chain": "CANCELLED", "t-c": "DONE"},
+                errors={"t-chain": "cancelled" if marked else None},
+                cancel=cancel,
             )
             outputs = None if chain_output else {"C": "c"}
-            with pytest.raises(RequestCancelledError):
+            expected = RequestCancelledError if cancel or marked else RuntimeError
+            with pytest.raises(expected) as raised:
                 await manager.process_request(_info(outputs=outputs), SCHEDULE, WORKERS)
+            if expected is RuntimeError:
+                assert "t-chain" in str(raised.value)
             assert bool(manager._cancelled_requests) == cancel
+        if cancel and not marked:
+            rm.flowmesh_for_server().workflows.cancel.assert_awaited()
+            s = await manager.get_request_status("req-fuse")
+            o = s.batch_progress.overall_progress
+            assert (o.physical_total_nodes, o.physical_completed_nodes) == (2, 2)
+            assert _chains(s) == [(["A", "B"], "CANCELLED", None)]
 
 
 @pytest.mark.asyncio
