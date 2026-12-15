@@ -7,6 +7,8 @@ from collections.abc import Callable, Iterable
 from enum import StrEnum
 from typing import Any, NotRequired, TypedDict
 
+from flowmesh.models.result.catalog import PythonResult, ResultEnvelope
+
 FAIL_KEY = "_fail"
 _FENCE = re.compile(r"```[\w-]*\n(.*?)\n?```", re.DOTALL)
 
@@ -336,8 +338,48 @@ def _keep(value: Any) -> Any:
     return value
 
 
+def canonical_result_text(value: Any) -> str:
+    """A python step's return as the worker writes it into ``results.json``.
+
+    The envelope's own encoder turns a non-finite float into ``null`` and fails
+    on a value json cannot carry, so a fused member's result is exactly what a
+    mounted one would hold.
+    """
+    return ResultEnvelope(
+        task_id="",
+        result=PythonResult(task_type="python", exit_code=0, value=value),
+    ).model_dump_json()
+
+
+def _stage_items(
+    node: str, envelope: dict[str, Any] | None, stored: dict[str, str] | None
+) -> list[Any]:
+    """One stage's items, from an earlier member's stored text or its mounted file.
+
+    ``stored`` holds the canonical envelope text a fused chain keeps in memory;
+    each read parses it afresh, as a mounted read does.
+    """
+    text = None if stored is None else stored.get(node)
+    if text is not None:
+        envelope = json.loads(text)
+    if envelope is None:
+        raise ValueError(f"upstream {node!r} has no result")
+    result = envelope.get("result", envelope)
+    items = result.get("items")
+    if items is None and isinstance(result.get("value"), dict):
+        items = result["value"].get("items")
+    if items is None and isinstance(result.get("text"), str):
+        items = [{"output": result["text"]}]
+    if not isinstance(items, list):
+        raise ValueError(f"upstream {node!r} produced no items")
+    return items
+
+
 def _column(
-    entry: dict[str, Any], inputs: dict[str, str], read: Callable[[Any], Any]
+    entry: dict[str, Any],
+    inputs: dict[str, str],
+    read: Callable[[Any], Any],
+    stored: dict[str, str] | None = None,
 ) -> list[Any]:
     if entry.get("whole"):
         # A whole-cell column keeps each upstream value as it stands, so the function
@@ -350,16 +392,11 @@ def _column(
         else:
             values = entry["values"]
         return [read(v) for v in values]
-    with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
-        envelope = json.load(fh)
-    result = envelope.get("result", envelope)
-    items = result.get("items")
-    if items is None and isinstance(result.get("value"), dict):
-        items = result["value"].get("items")
-    if items is None and isinstance(result.get("text"), str):
-        items = [{"output": result["text"]}]
-    if not isinstance(items, list):
-        raise ValueError(f"upstream {entry['node']!r} produced no items")
+    envelope: dict[str, Any] | None = None
+    if stored is None or entry["node"] not in stored:
+        with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
+            envelope = json.load(fh)
+    items = _stage_items(entry["node"], envelope, stored)
     path = entry.get("path")
     if path:
         parts = [part for part in re.split(r"[.\[\]]", path) if part]
