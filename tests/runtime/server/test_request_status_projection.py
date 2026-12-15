@@ -217,3 +217,34 @@ def test_apply_status_keeps_a_step_the_status_omits() -> None:
     assert progress.execution.completed is False
     assert progress.outputs.completed is True
     assert progress.batch_progress.total == 1
+
+
+@pytest.mark.asyncio
+async def test_unfused_shared_execution_keeps_legacy_percentage(server_factory) -> None:
+    server = server_factory()
+    runtime_manager = RecordingRuntimeManager(
+        status_by_request={
+            "exec-1": _status(
+                succeeded=1,
+                pending=3,
+                batches=[_batch("batch-1", BatchStatus.RUNNING, 1, 3, 4)],
+                batch_running=1,
+            )
+        }
+    )
+    server.runtime_manager = cast(Any, runtime_manager)
+    server._progress["req-a"] = JobProgress()
+    server._request_execution_ids["req-a"] = {"exec-1"}
+    server._requests["req-a"] = RequestState(
+        handler=cast(RequestHandler, FakeHandler()),
+        config=LumilakeRequestConfig(user_id="req-a", principal_id="req-a"),
+        pending_workflows=set(),
+        workflow_lengths={},
+        pending_runtime_nodes_raw=0,
+        processing_runtime_nodes_optimized=2,
+        processed_runtime_nodes_optimized=0,
+        ready=True,
+    )
+    status = await server.get_request_status("req-a")
+    assert status is not None
+    assert status.batch_progress.overall_progress.percentage == 50.0

@@ -93,7 +93,7 @@ from lumilake_server.schemas.progress import (
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
-TERMINAL_STATUSES = {"DONE", "FAILED"}
+TERMINAL_STATUSES = {"DONE", "FAILED", "CANCELLED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
 
 
@@ -917,11 +917,14 @@ class FlowmeshRuntimeManager:
         self,
         task_status: dict[str, str],
     ) -> ProgressDetails:
+        not_terminal = [t for t in task_status.values() if t not in TERMINAL_STATUSES]
         return ProgressDetails(
             succeeded=len([t for t in task_status.values() if t == "DONE"]),
-            failed=len([t for t in task_status.values() if t == "FAILED"]),
-            pending=len([t for t in task_status.values() if t == "PENDING"]),
-            dispatched=len([t for t in task_status.values() if t == "DISPATCHED"]),
+            failed=len(
+                [t for t in task_status.values() if t in {"FAILED", "CANCELLED"}]
+            ),
+            pending=len([t for t in not_terminal if t == "PENDING"]),
+            dispatched=len([t for t in not_terminal if t != "PENDING"]),
         )
 
     def _output_task_status_aggregated(
@@ -1134,12 +1137,7 @@ class FlowmeshRuntimeManager:
                     failed=node_details.failed,
                     pending=node_details.pending,
                     dispatched=node_details.dispatched,
-                    total=(
-                        node_details.succeeded
-                        + node_details.failed
-                        + node_details.pending
-                        + node_details.dispatched
-                    ),
+                    total=len(task_status),
                 )
 
                 # Track overall progress using displayed total
@@ -1166,6 +1164,7 @@ class FlowmeshRuntimeManager:
             remaining_batches = running_count + pending_count
             eta = round(avg_batch_time * remaining_batches, 1)
 
+        fused = any(self._chain_map.get(batch_key) for batch_key in batch_keys)
         return BatchProgress(
             total=len(batch_keys),
             completed=completed_count,
@@ -1181,8 +1180,8 @@ class FlowmeshRuntimeManager:
                     if total_nodes_overall > 0
                     else 0
                 ),
-                physical_total_nodes=total_nodes_overall,
-                physical_completed_nodes=completed_nodes_overall,
+                physical_total_nodes=total_nodes_overall if fused else 0,
+                physical_completed_nodes=completed_nodes_overall if fused else 0,
                 raw_nodes=raw_nodes_overall,
                 flowmesh_nodes=flowmesh_nodes_overall,
             ),
@@ -1898,6 +1897,12 @@ class FlowmeshRuntimeManager:
                     self._execution_task_status[batch_key],
                     self._execution_workflow_id[batch_key],
                 )
+                if await self.is_request_cancelled(request_info.request_id):
+                    self.logger.info(
+                        "Stopping request %s (cancelled during execution)",
+                        request_info.request_id,
+                    )
+                    raise RequestCancelledError(request_info.request_id)
 
                 # Download responses for newly completed tasks
                 for tid in task_ids:

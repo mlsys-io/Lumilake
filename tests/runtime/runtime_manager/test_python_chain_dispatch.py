@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import lumilake_server.runtime.runtime_manager as runtime_manager_module
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
@@ -53,7 +54,7 @@ def _info(fuse=True):
 
 
 def _install(monkeypatch, statuses, nodes, errors=None, cancel=False):
-    manager, submitted = FlowmeshRuntimeManager(), []
+    manager, submitted, cancelled = FlowmeshRuntimeManager(), [], []
 
     async def submit(task_yaml):
         submitted.append(task_yaml)
@@ -64,26 +65,28 @@ def _install(monkeypatch, statuses, nodes, errors=None, cancel=False):
     async def retrieve(task_id):
         return python_result({"items": [{"output": task_id}]})
 
-    async def noop(wf):
-        pass
+    async def cancel_wf(wf):
+        cancelled.append(wf)
 
     fm = SimpleNamespace(
-        workflows=SimpleNamespace(submit=submit, cancel=noop),
+        workflows=SimpleNamespace(submit=submit, cancel=cancel_wf),
         results=SimpleNamespace(retrieve=retrieve),
     )
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
+    monkeypatch.setattr(runtime_manager_module, "flowmesh_for_server", lambda: fm)
     serve(monkeypatch, statuses, nodes, errors)
     if cancel:
         orig = FlowmeshRuntimeManager.fetch_workflow_task_statuses
 
         async def _poll(self, wf, fields=None, cursor=None):
-            if fields is None:
-                self._cancelled_requests.add("req-fuse")
+            if fields is not None and not manager._cancelled_requests:
+                await manager.cancel_request("req-fuse")
             return await orig(self, wf, fields=fields, cursor=cursor)
 
         monkeypatch.setattr(
             FlowmeshRuntimeManager, "fetch_workflow_task_statuses", _poll
         )
+    manager.cancel_calls = cancelled  # type: ignore[attr-defined]
     return manager, submitted
 
 
@@ -95,10 +98,11 @@ def _chains(s):
 async def test_fused_dispatch_progress_owners_status_and_chain_map(
     monkeypatch: pytest.MonkeyPatch, job_storage
 ) -> None:
-    manager, _ = _install(
+    manager, submitted = _install(
         monkeypatch, {"t-chain": "DONE", "t-c": "DONE"}, {"t-chain": "B", "t-c": "C"}
     )
     await manager.process_request(_info(), SCHEDULE, ["worker-1"])
+    assert "timeoutSeconds: 1200" in submitted[0]
     chain_map = json.loads(
         job_storage.get_artifact("req-fuse", "runtime/batch-1/python-chain-map.json")[0]
     )
@@ -129,15 +133,17 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
 
     manager, _ = _install(
         monkeypatch,
-        {"t-chain": "PENDING", "t-c": "PENDING"},
+        {"t-chain": "CANCELLED", "t-c": "DONE"},
         {"t-chain": "B", "t-c": "C"},
         cancel=True,
     )
     with pytest.raises(RequestCancelledError):
         await manager.process_request(_info(), SCHEDULE, ["worker-1"])
+    assert set(manager.cancel_calls) == {"wf-1"}  # type: ignore[attr-defined]
     status = await manager.get_request_status("req-fuse")
-    assert status.batch_progress.overall_progress.physical_completed_nodes == 0
-    assert _chains(status) == [(["A", "B"], "PENDING", None)]
+    overall = status.batch_progress.overall_progress
+    assert (overall.physical_total_nodes, overall.physical_completed_nodes) == (2, 2)
+    assert _chains(status) == [(["A", "B"], "CANCELLED", None)]
 
 
 @pytest.mark.asyncio
