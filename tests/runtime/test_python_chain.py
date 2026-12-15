@@ -1,191 +1,99 @@
-"""Eligibility rules and emission for fused python chains."""
+"""Eligibility rules for fused python chains."""
 
-from typing import Any
+import pytest
 
 from lumilake_server.runtime.python_chain import detect_python_chains
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
-from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
 
+W = {"A": ["w0"], "B": ["w0"], "C": ["w0"], "D": ["w0"]}
+COND = {"node": "A", "equals": "x"}
 
-def _step(
-    node_id: str,
-    *,
-    dependencies: tuple[str, ...] = (),
-    stage_nodes: tuple[str, ...] = (),
-    condition: dict[str, str] | None = None,
-    skip: bool = False,
-    **fields: Any,
-) -> RuntimeOp:
-    plan = [{"kind": "stage", "node": node} for node in stage_nodes]
-    data: dict[str, Any] = {
+
+def _step(node, reads=(), cond=None, skip=False, **f):
+    plan = [{"kind": "stage", "node": d} for d in reads]
+    spec = {
         "code": "def f(x):\n    return x\n",
         "fn_name": "f",
-        "plan": plan,
         "timeout_omitted": True,
-        **fields,
+        **f,
+        "plan": plan,
     }
     return runtime_op(
-        node_id,
+        node,
         "python",
         "python",
         "",
-        data,
+        spec,
         {},
         {},
-        dependencies=dependencies,
-        condition=condition,
+        dependencies=reads,
+        condition=cond,
         skip_when_all_inputs_empty=skip,
     )
 
 
-def _graph(
-    nodes: dict[str, RuntimeOp],
-    *,
-    order: list[str] | None = None,
-    outputs: dict[str, str] | None = None,
-) -> RuntimeGraph:
-    order = order or list(nodes)
-    return RuntimeGraph(
+def _m(nodes, cands=W, outputs=None):
+    g = RuntimeGraph(
         nodes=nodes,
-        node_order=order,
+        node_order=list(nodes),
         output_node_map=outputs or {},
         dsl_to_runtime={},
     )
+    return [c.members for c in detect_python_chains(g, cands)]
 
 
-ONE_WORKER = {"A": ["w0"], "B": ["w0"], "C": ["w0"], "D": ["w0"]}
+def _p(**b):
+    return {"A": _step("A"), "B": _step("B", ("A",), **b)}
 
 
-def test_a_two_step_chain_is_detected() -> None:
-    graph = _graph(
-        {"A": _step("A"), "B": _step("B", dependencies=("A",), stage_nodes=("A",))}
-    )
-    chains = detect_python_chains(graph, ONE_WORKER)
-    assert [chain.members for chain in chains] == [("A", "B")]
+def test_detect_and_exclusions() -> None:
+    assert _m(_p()) == [("A", "B")]
+    assert _m(_p(), outputs={"A": "out"}) == []
+    fork = {"A": _step("A"), "B": _step("B", ("A",)), "C": _step("C", ("A",))}
+    assert _m(fork) == []
 
 
-def test_an_output_node_is_never_consumed_into_a_chain() -> None:
-    graph = _graph(
-        {"A": _step("A"), "B": _step("B", dependencies=("A",), stage_nodes=("A",))},
-        outputs={"A": "out"},
-    )
-    assert detect_python_chains(graph, ONE_WORKER) == []
+@pytest.mark.parametrize(
+    "nodes, cands",
+    [
+        (_p(cond=COND), W),
+        (
+            {
+                "A": _step("A"),
+                "B": _step("B", ("A",)),
+                "C": _step("C", ("B",), cond=COND),
+            },
+            W,
+        ),
+        ({"A": _step("A"), "X": _step("X"), "B": _step("B", ("A", "X"))}, W),
+        (
+            {"A": _step("A"), "B": _step("B", ("A",)), "C": _step("C", ("B",))},
+            {**W, "C": ["w0", "w1"]},
+        ),
+        (_p(skip=True), W),
+        (_p(cache=True), W),
+        (_p(image="img:1"), W),
+        (_p(timeout_omitted=False), W),
+    ],
+)
+def test_ineligible_not_fused(nodes, cands) -> None:
+    assert _m(nodes, cands) == []
 
 
-def test_a_second_consumer_refuses_the_edge() -> None:
-    graph = _graph(
-        {
-            "A": _step("A"),
-            "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
-            "C": _step("C", dependencies=("A",), stage_nodes=("A",)),
-        }
-    )
-    assert detect_python_chains(graph, ONE_WORKER) == []
-
-
-def test_a_condition_on_or_naming_a_node_refuses_fusion() -> None:
-    named = _graph(
-        {
-            "A": _step("A"),
-            "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
-            "C": _step(
-                "C", dependencies=("B",), condition={"node": "A", "equals": "x"}
-            ),
-        }
-    )
-    assert detect_python_chains(named, ONE_WORKER) == []
-    flagged = _graph(
-        {
-            "A": _step("A"),
-            "B": _step(
-                "B",
-                dependencies=("A",),
-                stage_nodes=("A",),
-                condition={"node": "A", "equals": "x"},
-            ),
-        }
-    )
-    assert detect_python_chains(flagged, ONE_WORKER) == []
-
-
-def test_skip_flag_cache_and_differing_image_refuse_the_edge() -> None:
-    base = {
-        "A": _step("A"),
-        "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
+def test_shared_node_and_timeout_split(lumid_envs) -> None:
+    saw = {"A": _step("A"), "B": _step("B", ("A",)), "C": _step("C", ("A", "B"))}
+    assert _m(saw) == [("B", "C")]
+    long = {
+        "A": _step("A", timeout_s=1500),
+        "B": _step("B", ("A",), timeout_s=1500),
+        "C": _step("C", ("B",), timeout_s=1500),
     }
-    assert detect_python_chains(_graph(base), ONE_WORKER) != []
-    no_skip = {
-        "A": _step("A", skip=True),
-        "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
-    }
-    assert detect_python_chains(_graph(no_skip), ONE_WORKER) == []
-    cached = {
-        "A": _step("A", cache=True),
-        "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
-    }
-    assert detect_python_chains(_graph(cached), ONE_WORKER) == []
-    image = {
-        "A": _step("A", image="img:1"),
-        "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
-    }
-    assert detect_python_chains(_graph(image), ONE_WORKER) == []
-
-
-def test_an_explicit_timeout_refuses_the_edge() -> None:
-    graph = _graph(
-        {
-            "A": _step("A", timeout_omitted=False),
-            "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
-        }
+    g = RuntimeGraph(
+        nodes=long, node_order=list(long), output_node_map={}, dsl_to_runtime={}
     )
-    assert detect_python_chains(graph, ONE_WORKER) == []
-
-
-def test_a_side_input_that_is_not_an_ancestor_refuses_the_edge() -> None:
-    graph = _graph(
-        {
-            "A": _step("A"),
-            "X": _step("X"),
-            "B": _step("B", dependencies=("A", "X"), stage_nodes=("A", "X")),
-        }
-    )
-    assert detect_python_chains(graph, ONE_WORKER) == []
-
-
-def test_an_explicit_shard_skips_the_whole_dispatch() -> None:
-    graph = _graph(
-        {"A": _step("A"), "B": _step("B", dependencies=("A",), stage_nodes=("A",))}
-    )
-    candidates = {"A": ["w0"], "B": ["w0"], "C": ["w0", "w1"]}
-    assert detect_python_chains(graph, candidates) == []
-
-
-def test_a_node_with_two_consumers_refuses_both_edges() -> None:
-    graph = _graph(
-        {
-            "A": _step("A"),
-            "B": _step("B", dependencies=("A",), stage_nodes=("A",)),
-            "C": _step("C", dependencies=("A", "B"), stage_nodes=("A", "B")),
-        }
-    )
-    # A has consumers B and C, so neither A->B nor A->C fuses; B and C fuse.
-    chains = detect_python_chains(graph, ONE_WORKER)
-    assert [chain.members for chain in chains] == [("B", "C")]
-
-
-def test_a_chain_over_the_spec_timeout_splits_at_the_overflowing_member(
-    lumid_envs: Any,
-) -> None:
-    graph = _graph(
-        {
-            "A": _step("A", timeout_s=1500),
-            "B": _step("B", dependencies=("A",), stage_nodes=("A",), timeout_s=1500),
-            "C": _step("C", dependencies=("B",), stage_nodes=("B",), timeout_s=1500),
-        }
-    )
-    (plan,) = detect_python_chains(graph, ONE_WORKER)
-    manager = FlowmeshRuntimeManager()
-    fitted = manager._fit_chain(plan, graph)
-    assert [c.members for c in fitted] == [("A", "B")]
+    (plan,) = detect_python_chains(g, W)
+    assert [c.members for c in FlowmeshRuntimeManager()._fit_chain(plan, g)] == [
+        ("A", "B")
+    ]
