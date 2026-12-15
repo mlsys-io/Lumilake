@@ -499,9 +499,8 @@ class FlowmeshRuntimeManager:
         # (member request id, workflow id) -> owned task ids, for per-job usage.
         self._request_task_ids: dict[tuple[str, str], list[str]] = {}
         self._cancelled_requests: set[str] = set()
-        # Tasks whose cancellation FlowMesh marked with a reason (a workflow
-        # cancel); an unmarked cancellation (a worker shutting down) does not.
-        self._flowmesh_cancelled_tasks: set[str] = set()
+        # Workflows with a current FlowMesh cancel marker; cleared with the loop.
+        self._workflow_cancel_marked: set[str] = set()
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -753,17 +752,19 @@ class FlowmeshRuntimeManager:
     def _cancelled_task_error(
         self,
         request_id: str,
+        workflow_id: str,
         cancelled_tasks: Sequence[str],
         task_node_map: Mapping[str, str],
     ) -> Exception:
-        """The error for tasks FlowMesh cancelled outside this request.
+        """The error for tasks FlowMesh cancelled.
 
-        An explicit request cancellation takes the non-retry path. A task
-        cancelled without one (a worker shutting down) is a runtime failure
-        naming the task, so failure isolation can re-run the other requests.
+        An explicit request cancellation or a current cancel marker in the
+        workflow takes the non-retry path; otherwise a worker interruption is a
+        runtime failure naming the task so failure isolation can retry peers.
         """
-        if request_id in self._cancelled_requests or all(
-            tid in self._flowmesh_cancelled_tasks for tid in cancelled_tasks
+        if (
+            request_id in self._cancelled_requests
+            or workflow_id in self._workflow_cancel_marked
         ):
             return RequestCancelledError(request_id)
         reasons = "; ".join(
@@ -886,14 +887,14 @@ class FlowmeshRuntimeManager:
         )
         try:
             reached = await self._drain_task_status(
-                task_status, workflow_id, pending_task_ids, cursor
+                task_status, workflow_id, pending_task_ids, cursor, advance_cursor
             )
         except CursorExpiredError:
             if cursor is None:
                 raise
             self._workflow_status_cursors.pop(workflow_id, None)
             reached = await self._drain_task_status(
-                task_status, workflow_id, pending_task_ids, None
+                task_status, workflow_id, pending_task_ids, None, advance_cursor
             )
         if not advance_cursor:
             return all(
@@ -915,8 +916,9 @@ class FlowmeshRuntimeManager:
         workflow_id: str,
         pending_task_ids: set[str],
         cursor: str | None,
+        record_cancel_marker: bool = False,
     ) -> str:
-        """Apply the feed's pages for these pending tasks and return the last cursor."""
+        """Apply the feed's pages and return the last cursor."""
         while True:
             page = await self.fetch_workflow_task_statuses(workflow_id, cursor=cursor)
             for row in page.rows:
@@ -925,9 +927,13 @@ class FlowmeshRuntimeManager:
                 task_status[row.task_id] = row.status
                 if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
-                elif row.status == "CANCELLED":
-                    if row.error and row.error.strip():
-                        self._flowmesh_cancelled_tasks.add(row.task_id)
+                elif (
+                    row.status in {"CANCELLED", "CANCELLING"}
+                    and record_cancel_marker
+                    and row.error
+                    and row.error.strip()
+                ):
+                    self._workflow_cancel_marked.add(workflow_id)
             cursor = page.next_cursor
             if not page.has_more:
                 return cursor
@@ -1944,6 +1950,7 @@ class FlowmeshRuntimeManager:
                 if cancelled_tasks:
                     raise self._cancelled_task_error(
                         request_info.request_id,
+                        workflow_id,
                         cancelled_tasks,
                         task_node_map,
                     )
@@ -2029,6 +2036,7 @@ class FlowmeshRuntimeManager:
         finally:
             self._active_execution_loops.discard(batch_key)
             self._workflow_status_cursors.pop(workflow_id, None)
+            self._workflow_cancel_marked.discard(workflow_id)
 
         # Check timeout
         if not output_terminal:

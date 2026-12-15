@@ -125,6 +125,12 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
             o = s.batch_progress.overall_progress
             assert (o.physical_total_nodes, o.physical_completed_nodes) == (2, 2)
             assert _chains(s) == [(["A", "B"], "CANCELLED", None)]
+    for status in ("CANCELLED", "CANCELLING"):
+        manager, _ = _install(
+            monkeypatch, {"t-chain": "CANCELLED", "t-c": status}, {"t-c": "cancelled"}
+        )
+        with pytest.raises(RequestCancelledError):
+            await manager.process_request(_info(), SCHEDULE, WORKERS)
 
 
 @pytest.mark.asyncio
