@@ -1065,9 +1065,12 @@ class FlowmeshRuntimeManager:
         error = self._execution_task_errors.get(task_id)
         if not error:
             return None
-        for member in members:
-            if f"chain member {member} failed" in error:
-                return member
+        match = re.match(
+            r"^python task failed: (?:[A-Za-z_][\w.]*: )?chain member (\S+) failed: ",
+            error,
+        )
+        if match is not None and match.group(1) in members:
+            return match.group(1)
         return None
 
     def _build_batch_progress(self, batch_keys: list[tuple[str, str]]) -> BatchProgress:

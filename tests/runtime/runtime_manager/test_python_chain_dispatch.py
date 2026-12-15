@@ -130,6 +130,10 @@ async def test_failed_and_cancelled_chains_report_grouped_status(
     assert _chains(await manager.get_request_status("req-fuse")) == [
         (["A", "B"], "FAILED", "A")
     ]
+    manager._execution_task_errors["t-chain"] = (
+        "python task failed: RuntimeError: chain member A failed"
+    )
+    assert manager._chain_failed_member("t-chain", ["B"]) is None
 
     manager, _ = _install(
         monkeypatch,

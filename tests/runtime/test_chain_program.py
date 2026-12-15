@@ -77,7 +77,7 @@ def test_fused_chain_matches_members_run_alone(
 
 
 def test_chain_canonical_text_handles_non_finite_and_unserializable_values(
-    task_runtime_path: Path,
+    task_runtime_path: Path, tmp_path: Path
 ):
     text = helpers.canonical_result_text(
         {"items": [{"output": {float("nan"): 1, "x": float("nan")}}]}
@@ -85,14 +85,22 @@ def test_chain_canonical_text_handles_non_finite_and_unserializable_values(
     assert '"NaN"' in text and '"x": null' in text
     with pytest.raises(UnicodeEncodeError):
         helpers.canonical_result_text({"items": [{"output": {"x": "a\ud800b"}}]})
+    marker = tmp_path / "tail_ran"
     good = _member(
-        "good", "def f(x):\n    return [float('nan')]\n", [], ds.PythonMode.LIST
+        "good",
+        "import pathlib\n"
+        "def f(x):\n"
+        f"    pathlib.Path({str(marker)!r}).write_text('x')\n"
+        "    return []\n",
+        [],
+        ds.PythonMode.LIST,
     )
     bad = _member("bad", "def f(x):\n    return object()\n", [], ds.PythonMode.LIST)
-    chain = ds.PythonChain(members=[good, bad], timeout_s=1200)
-    code = python_step.chain_source(chain, [m.step.plan for m in (good, bad)])
+    chain = ds.PythonChain(members=[bad, good], timeout_s=1200)
+    code = python_step.chain_source(chain, [m.step.plan for m in (bad, good)])
     with pytest.raises(RuntimeError, match="chain member bad failed"):
         _run(code, task_runtime_path, {})
+    assert not marker.exists()
 
 
 def test_chain_stage_reads_decode_fresh_copies(task_runtime_path: Path, tmp_path):
