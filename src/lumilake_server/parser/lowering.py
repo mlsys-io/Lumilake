@@ -198,7 +198,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             message.model_copy(
                 update={
                     "content": lowering.user_id_to_internal.get(
-                        message.content, message.content
+                        refs.target(message.content), message.content
                     )
                 }
             )
@@ -760,14 +760,14 @@ def _queue_message(
         if fmt.id not in seen:
             seen.append(fmt.id)
     contents = {
-        lowering.user_id_to_internal.get(message.content, message.content)
+        lowering.user_id_to_internal.get(refs.target(message.content), message.content)
         for message in prepared
     }
     messages = [
         message.model_copy(
             update={
                 "content": lowering.user_id_to_internal.get(
-                    message.content, message.content
+                    refs.target(message.content), message.content
                 )
             }
         )
@@ -833,7 +833,7 @@ def _wrap_user_contents(
         if message.role != "user":
             prepared.append(message)
             continue
-        target = lowering.user_id_to_internal.get(message.content)
+        target = lowering.user_id_to_internal.get(refs.target(message.content))
         if target is None:
             prepared.append(message)
             continue
