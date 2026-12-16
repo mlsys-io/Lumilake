@@ -75,6 +75,16 @@ TERMINAL_JOB_STATUSES: frozenset[JobStatus] = frozenset(
 IO_LOCATION_ADAPTER: TypeAdapter[IOLocation] = TypeAdapter(IOLocation)
 
 
+class ConvergentCheckpoint(BaseModel):
+    """The last acknowledged convergent child and the decision taken from it."""
+
+    child_job_id: str
+    iteration: int
+    export_name: str
+    settled: bool
+    pending: list[str | int]
+
+
 class JobRecord(BaseModel):
     """One job's stored fields, each already its parsed type."""
 
@@ -104,7 +114,7 @@ class JobRecord(BaseModel):
     parent_job_id: str | None = None
     child_job_ids: list[str] = Field(default_factory=list)
     lumid_job_id: str | None = None
-    convergent_checkpoint: dict[str, Any] | None = None
+    convergent_checkpoint: ConvergentCheckpoint | None = None
 
 
 def record_from_payload(loaded: dict[str, Any]) -> JobRecord:
