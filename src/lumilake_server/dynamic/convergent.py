@@ -28,15 +28,14 @@ def convergent_payload_spec(payload: Any) -> dict[str, Any] | None:
     """The single annotated repeat entry of a YAML payload, or None."""
     if not isinstance(payload, dict) or not isinstance(payload.get("ops"), list):
         return None
+    ops = payload["ops"]
     repeats = [
         e
-        for e in payload["ops"]
+        for e in ops
         if isinstance(e, dict) and e.get("op") == "RepeatOp" and e.get("until_settled")
     ]
     if len(repeats) > 1:
-        raise ValueError(
-            "a convergent workflow takes exactly one RepeatOp with until_settled"
-        )
+        raise ValueError("a convergent workflow takes one RepeatOp with until_settled")
     return repeats[0] if repeats else None
 
 
@@ -67,17 +66,15 @@ class ConvergentPlan:
 
 
 class _StageScope(Scoped):
-    """A stage binder: allowed ids resolve to their names; others are refused."""
-
     def __init__(
         self,
         ids: Mapping[str, str],
         where: str,
-        names: Mapping[str, str],
+        names: dict[str, str],
         forbidden: Mapping[str, str],
         used: set[str],
     ) -> None:
-        super().__init__(ids, where, {}, dict(names), None)
+        super().__init__(ids, where, {}, names, None)
         self._forbidden = forbidden
         self._used = used
 
@@ -109,7 +106,7 @@ def _lower(
     used: set[str] | None = None,
 ) -> ParsedGraph:
     resolved = dict(names)
-    reads = used if used is not None else set()
+    reads = set() if used is None else used
 
     def bind(ids: Mapping[str, str], where: str, referrer: str) -> Scoped:
         return _StageScope(ids, where, resolved, forbidden, reads)
@@ -117,12 +114,6 @@ def _lower(
     return lower_workflow(
         ops, inputs, outputs, scope, job_seed=job_seed, copies=copies, bind=bind
     )
-
-
-def _stage_names(
-    inputs: Mapping[str, str], extra: Mapping[str, str] | None = None
-) -> dict[str, str]:
-    return {**inputs, **(extra or {})}
 
 
 def validate_convergent(
@@ -138,43 +129,41 @@ def validate_convergent(
     if len(repeats) != 1:
         raise ValueError("a convergent workflow takes exactly one top-level RepeatOp")
     repeat = repeats[0]
-    position = list(ops).index(repeat)
-    prefix, tail = tuple(ops[:position]), tuple(ops[position + 1 :])
-    body = tuple(repeat.body)
-    body_ids = {e.id for e in body}
+    pos = list(ops).index(repeat)
+    prefix, tail = tuple(ops[:pos]), tuple(ops[pos + 1 :])
+    body_ids = {e.id for e in repeat.body}
     prefix_ids = {e.id for e in prefix}
     tail_ids = {e.id for e in tail}
     if repeat.output not in body_ids:
-        raise ValueError(
-            f"RepeatOp '{repeat.id}' output '{repeat.output}' is not a body id"
-        )
+        raise ValueError(f"RepeatOp '{repeat.id}' output '{repeat.output}' is not body")
     if repeat.input not in prefix_ids | set(inputs):
-        raise ValueError(
-            f"RepeatOp '{repeat.id}' input '{repeat.input}' must be a workflow"
-            " input or prefix op"
-        )
+        raise ValueError(f"RepeatOp '{repeat.id}' input '{repeat.input}' is unknown")
     if body_ids & (prefix_ids | tail_ids):
         raise ValueError(f"RepeatOp '{repeat.id}' body id collides with an outer id")
     for name in repeat.exports:
         if name not in body_ids:
-            raise ValueError(f"RepeatOp '{repeat.id}' export '{name}' is not a body id")
-    input_names = {i: i for i in inputs}
-    prefix_names = {**input_names, **{p: p for p in prefix_ids}}
+            raise ValueError(f"RepeatOp '{repeat.id}' export '{name}' is not body")
+    ins = {i: i for i in inputs}
+    prefix_names = {**ins, **{p: p for p in prefix_ids}}
     body_names = {
-        **input_names,
+        **ins,
         INPUT_REF: repeat.input,
         **{b: f"{repeat.id}.1.{b}" for b in body_ids},
     }
     tail_names = {
-        **input_names,
+        **ins,
         **{p: p for p in prefix_ids},
         **{t: t for t in tail_ids},
         repeat.id: repeat.id,
     }
-    body_copies, _ = iteration_copies(repeat, 1, repeat.input)
     copies = {f"{repeat.id}.1.{b}": CopyIdentity(repeat.id, 1, b) for b in body_ids}
     placeholders = {**{i: ["x"] for i in inputs}, repeat.input: ["x"]}
-    tail_inputs = {**placeholders, **{p: ["x"] for p in prefix_ids}, repeat.id: ["{}"]}
+    body_copies, _ = iteration_copies(repeat, 1, repeat.input)
+    body_forbid = {
+        **{p: "prefix" for p in prefix_ids if p != repeat.input},
+        **{t: "tail" for t in tail_ids},
+        repeat.id: "repeat",
+    }
     _lower(
         prefix,
         inputs,
@@ -191,18 +180,14 @@ def validate_convergent(
         [],
         "preflight",
         names=body_names,
-        forbidden={
-            **{p: "prefix" for p in prefix_ids if p != repeat.input},
-            **{t: "tail" for t in tail_ids},
-            repeat.id: "repeat",
-        },
+        forbidden=body_forbid,
         job_seed=seed,
         copies=copies,
         used=used,
     )
     _lower(
         tail,
-        tail_inputs,
+        {**placeholders, **{p: ["x"] for p in prefix_ids}, repeat.id: ["{}"]},
         outputs,
         repeat.id,
         names=tail_names,
@@ -210,22 +195,11 @@ def validate_convergent(
         job_seed=seed,
         used=used,
     )
-    exports = tuple(
-        entry.id for entry in prefix if entry.id in used or entry.id == repeat.input
-    )
-    return ConvergentPlan(
-        repeat=repeat,
-        prefix=prefix,
-        tail=tail,
-        outputs=tuple(outputs),
-        inputs=inputs,
-        prefix_exports=exports,
-        seed=seed,
-    )
+    exports = tuple(e.id for e in prefix if e.id in used or e.id == repeat.input)
+    return ConvergentPlan(repeat, prefix, tail, tuple(outputs), inputs, exports, seed)
 
 
 def _prefix_values(entry: DocumentOp, archived: list[str]) -> list[str]:
-    """Archived prefix strings as literal inputs this round reads."""
     if isinstance(entry, LambdaOpEntry) and entry.mode in {"list", "expand", "reduce"}:
         rows: list[Any] = []
         for value in archived:
@@ -238,30 +212,26 @@ def _prefix_values(entry: DocumentOp, archived: list[str]) -> list[str]:
     return list(archived)
 
 
-def _row_values(rows: Sequence[Any]) -> list[str]:
-    return [row if isinstance(row, str) else json.dumps(row) for row in rows]
+def _rows(rows: Sequence[Any]) -> list[str]:
+    return [r if isinstance(r, str) else json.dumps(r) for r in rows]
 
 
-def _export_outputs(
-    graph: ParsedGraph,
-    graph_name: str,
-    exported: Sequence[tuple[str, str, str]],
+def _graph_with_exports(
+    graph: ParsedGraph, name: str, exported: Sequence[tuple[str, str, str]]
 ) -> tuple[ParsedGraph, dict[str, str]]:
-    graph_ops = dict(graph.ops)
+    ops = dict(graph.ops)
     outputs: dict[str, str] = {}
     for public_id, user_id, op_type in exported:
-        internal = make_id(graph_name, op_id_prefix(op_type), user_id)
-        if internal not in graph_ops:
-            raise ValueError(
-                f"exported node '{public_id}' is not in graph '{graph_name}'"
-            )
-        name = f"export_{public_id}"
-        out_id = make_id(graph_name, "output", name)
-        graph_ops[out_id] = OutputOpEntry(
-            id=out_id, op=OpType.OUTPUT, inputs=[internal], name=name, path=None
+        internal = make_id(name, op_id_prefix(op_type), user_id)
+        if internal not in ops:
+            raise ValueError(f"exported node '{public_id}' is not in graph '{name}'")
+        out_name = f"export_{public_id}"
+        out_id = make_id(name, "output", out_name)
+        ops[out_id] = OutputOpEntry(
+            id=out_id, op=OpType.OUTPUT, inputs=[internal], name=out_name, path=None
         )
-        outputs[public_id] = name
-    return ParsedGraph(ops=graph_ops, inputs=graph.inputs, seed=graph.seed), outputs
+        outputs[public_id] = out_name
+    return ParsedGraph(ops=ops, inputs=graph.inputs, seed=graph.seed), outputs
 
 
 def build_convergent_graph(
@@ -284,10 +254,10 @@ def build_convergent_graph(
     if iteration > 1:
         if carry_rows is None or carried_prefix is None:
             raise ValueError(f"round {iteration} needs the latest carry and prefix")
-        missing = [e for e in plan.prefix_exports if e not in carried_prefix]
+        missing = [p for p in plan.prefix_exports if p not in carried_prefix]
         if missing:
             raise ValueError(f"round {iteration} missing carried prefix {missing}")
-        inputs_map[repeat.id] = _row_values(carry_rows)
+        inputs_map[repeat.id] = _rows(carry_rows)
         for entry in plan.prefix:
             if entry.id in plan.prefix_exports:
                 inputs_map[entry.id] = _prefix_values(entry, carried_prefix[entry.id])
@@ -310,15 +280,14 @@ def build_convergent_graph(
             rename[e.id]: CopyIdentity(repeat.id, iteration, e.id) for e in repeat.body
         },
     )
-    types: dict[str, str] = {e.id: e.op for e in repeat.body}
+    body_types = {e.id: e.op for e in repeat.body}
     exported: list[tuple[str, str, str]] = []
     if iteration == 1:
-        types.update({e.id: e.op for e in plan.prefix})
         exported.extend(
             (e.id, e.id, e.op) for e in plan.prefix if e.id in plan.prefix_exports
         )
-    exported.append((repeat.id, rename[repeat.output], types[repeat.output]))
-    return _export_outputs(graph, graph_name, exported)
+    exported.append((repeat.id, rename[repeat.output], body_types[repeat.output]))
+    return _graph_with_exports(graph, graph_name, exported)
 
 
 def build_convergent_tail_graph(
@@ -331,15 +300,14 @@ def build_convergent_tail_graph(
     outputs: Sequence[Any],
     job_seed: int = 0,
 ) -> tuple[ParsedGraph, dict[str, list[str]]]:
-    """The final tail graph reading frozen prefix values and the exact carry."""
     repeat = plan.repeat
     bound = {k: list(v) for k, v in inputs.items()}
     for entry in plan.prefix:
         if entry.id in plan.prefix_exports:
             if entry.id not in carried_prefix:
-                raise ValueError(f"tail is missing carried prefix '{entry.id}'")
+                raise ValueError(f"tail missing carried prefix '{entry.id}'")
             bound[entry.id] = _prefix_values(entry, carried_prefix[entry.id])
-    bound[repeat.id] = _row_values(carry_rows)
+    bound[repeat.id] = _rows(carry_rows)
     names = {
         **{i: i for i in bound},
         **{e.id: e.id for e in plan.prefix},
@@ -361,7 +329,6 @@ def build_convergent_tail_graph(
 def parse_carry(
     archived: Sequence[str], until: UntilSettled, *, where: str
 ) -> list[dict[str, Any]]:
-    """Archived export values decoded to carry row objects."""
     rows: list[Any] = []
     for value in archived:
         if not isinstance(value, str):
@@ -388,31 +355,25 @@ def check_carry(
     expected_keys: set[Any] | None = None,
     expected_active: Mapping[Any, bool | None] | None = None,
 ) -> set[Any]:
-    """Check carry keys, strict flags and frozen active flags; return the keys."""
     keys: set[Any] = set()
     for index, row in enumerate(rows):
         if until.row_key not in row:
             raise ValueError(f"{where}: carry row {index} has no '{until.row_key}'")
         key = row[until.row_key]
         if isinstance(key, bool) or not isinstance(key, (str, int)):
-            raise ValueError(
-                f"{where}: carry key must be a string or integer, got {key!r}"
-            )
+            raise ValueError(f"{where}: carry key must be a string or integer: {key!r}")
         if key in keys:
             raise ValueError(f"{where}: duplicate carry key {key!r}")
         keys.add(key)
         for flag in (until.active, until.settled):
             if flag in row and not isinstance(row[flag], bool):
                 raise ValueError(
-                    f"{where}: carry key {key!r} '{flag}' must be a strict"
-                    f" boolean, got {row[flag]!r}"
+                    f"{where}: carry key {key!r} '{flag}' must be a strict boolean"
                 )
         if expected_active is not None and row.get(until.active) != expected_active.get(
             key
         ):
-            raise ValueError(
-                f"{where}: carry key {key!r} changed active flag {until.active!r}"
-            )
+            raise ValueError(f"{where}: carry key {key!r} changed active flag")
     if expected_keys is not None and keys != expected_keys:
         missing = sorted(map(str, expected_keys - keys))
         extra = sorted(map(str, keys - expected_keys))
@@ -425,7 +386,6 @@ def check_carry(
 def pending_keys(
     rows: Sequence[Mapping[str, Any]], until: UntilSettled, *, where: str
 ) -> list[Any]:
-    """Keys still open: active rows without a strict-true settled flag."""
     return [
         row[until.row_key]
         for row in rows
