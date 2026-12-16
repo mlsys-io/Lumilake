@@ -10,6 +10,7 @@ from lumilake_server.schemas.progress import (
     BatchProgress,
     BatchProgressEntry,
     BatchStatus,
+    ChainStatus,
     JobProgress,
     OverallProgress,
     ProgressDetails,
@@ -28,6 +29,8 @@ def _status(
     batch_completed: int = 0,
     batch_running: int = 0,
     eta_seconds: float | None = None,
+    physical: tuple[int, int] = (0, 0),
+    chained: bool = False,
 ) -> RuntimeStatus:
     entries = batches or []
     return RuntimeStatus(
@@ -43,7 +46,10 @@ def _status(
             overall_progress=OverallProgress(
                 total_nodes=sum(batch.nodes.total for batch in entries),
                 completed_nodes=sum(batch.nodes.succeeded for batch in entries),
+                physical_total_nodes=physical[0],
+                physical_completed_nodes=physical[1],
             ),
+            chains=[ChainStatus(members=["A", "B"], status="DONE")] if chained else [],
             eta_seconds=eta_seconds,
         ),
     )
@@ -177,6 +183,8 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
                 completed=True,
                 batches=[_batch("batch-old", BatchStatus.COMPLETED, 2, 0, 2)],
                 batch_completed=1,
+                physical=(1, 1),
+                chained=True,
             ),
             "exec-new": _status(
                 succeeded=1,
@@ -184,6 +192,7 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
                 batches=[_batch("batch-new", BatchStatus.RUNNING, 1, 1, 2)],
                 batch_running=1,
                 eta_seconds=12.0,
+                physical=(2, 0),
             ),
         }
     )
@@ -191,6 +200,12 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
     server._progress["req-a"] = JobProgress()
     server._request_execution_ids["req-a"] = {"exec-new"}
     server._request_execution_history_ids["req-a"] = {"exec-old", "exec-new"}
+    server._requests["req-a"] = RequestState(
+        handler=cast(RequestHandler, FakeHandler()),
+        config=LumilakeRequestConfig(user_id="req-a", principal_id="req-a"),
+        pending_workflows=set(),
+        processing_runtime_nodes_optimized=6,
+    )
 
     status = await server.get_request_status("req-a")
 
@@ -199,6 +214,16 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
     assert status.batch_progress.running == 1
     batch_ids = [batch.batch_id for batch in status.batch_progress.batches]
     assert batch_ids == ["batch-new", "batch-old"]
+    o = status.batch_progress.overall_progress
+    assert (o.physical_total_nodes, o.physical_completed_nodes) == (3, 1)
+    assert o.percentage == pytest.approx(100 / 3)
+    cast(
+        BatchProgress, runtime_manager.status_by_request["exec-old"].batch_progress
+    ).chains.clear()
+    status = await server.get_request_status("req-a")
+    assert (
+        status is not None and status.batch_progress.overall_progress.percentage == 50.0
+    )
 
 
 def test_apply_status_keeps_a_step_the_status_omits() -> None:

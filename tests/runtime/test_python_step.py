@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from flowmesh.models.result import PythonResult
+from flowmesh.models.result import PythonResult, ResultEnvelope
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -34,9 +34,10 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.paths import DotPath
-from lumilake_server.runtime import python_step
+from lumilake_server.runtime import lambda_task_helpers, python_step
 from lumilake_server.runtime.lambda_task_helpers import ExpandOnEmpty, ReduceOnFail
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
+from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -1295,9 +1296,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     )
 
     spec, _, _ = await FlowmeshRuntimeManager()._build_task_spec(
-        request_info=type(
-            "Request", (), {"request_id": "req", "hardware_requirements": None}
-        )(),
+        request_info=RequestInfo("req", {}, {}),
         runtime_graph=graph,
     )
 
@@ -1766,3 +1765,77 @@ def test_row_wrapper_field_path_resolves_without_json_decode(
         {},
     )
     assert _flowmesh_walk(out, "value.items.value.question") == ["what?"]
+
+
+def _chain_code(members):
+    return python_step.chain_source(
+        [(n, python_step.step_code(n, s, s.plan)) for n, s in members]
+    )
+
+
+def _sdk_stage(tmp_path: Path, name: str, value: Any) -> str:
+    stage = tmp_path / name
+    stage.mkdir()
+    env = ResultEnvelope(task_id="t", result=PythonResult(exit_code=0, value=value))
+    (stage / "results.json").write_text(env.model_dump_json())
+    return str(stage)
+
+
+def test_fused_chain_matches_members(task_runtime_path: Path, tmp_path: Path) -> None:
+    def step(node, code, plan, mode=None):
+        return node, PythonData(
+            code=code, fn_name="f", mode=mode, timeout_omitted=True, plan=_entries(plan)
+        )
+
+    def run(pair, inputs):
+        ns: dict[str, Any] = {}
+        code = python_step.step_code(pair[0], pair[1], pair[1].plan)
+        exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)), ns)
+        return ns["main"](inputs)
+
+    def run_chain(members, inputs):
+        ns: dict[str, Any] = {}
+        code = _chain_code(members)
+        exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)), ns)
+        return ns["main"](inputs)
+
+    def compare(a, b, inputs):
+        one = run(a, inputs)
+        exp = run(b, {a[0]: _sdk_stage(tmp_path, a[0], one)})
+        assert run_chain([a, b], inputs) == exp
+        return exp
+
+    src = {"src": _stage(tmp_path, "src", {"items": [{"output": {"k": "v"}}]})}
+    for i, (mode, c1, c2, path) in enumerate(
+        [
+            (None, "str(x[0])", "str(x[0]).upper()", None),
+            (PythonMode.LIST, "[x[0]]*2", "json.dumps(x)", "output.k"),
+            (PythonMode.LIST, "[[x[0]]]", "json.dumps(x)", "output.k"),
+        ]
+    ):
+        plan = {"kind": "stage", "node": "src", **({"path": path} if path else {})}
+        a = step(f"a{i}", f"def f(x): return {c1}", [plan], mode)
+        b = step(
+            "t", f"def f(x): return {c2}", [{"kind": "stage", "node": f"a{i}"}], mode
+        )
+        compare(a, b, src)
+
+    first = step("f1", "def f(x): return [{'x': 1}]", [], PythonMode.LIST)
+    whole = {"kind": "stage", "node": "f1", "whole": True}
+    code = "def f(c):\n a, b = c\n a[0]['x'] = 2\n return [str(b[0]['x'])]"
+    exp = compare(first, step("s", code, [whole, whole], PythonMode.LIST), {})
+    assert exp == {"items": [{"output": "1"}]}
+
+    m = str(tmp_path / "ran")
+    code = f"import pathlib as p\ndef f(x):\n p.Path({m!r}).write_text('x')\n return []"
+    tail = step("tail", code, [], PythonMode.LIST)
+    bad = step("bad", "def f(x): return [{1, 2}]", [], PythonMode.LIST)
+    with pytest.raises(RuntimeError, match="chain member bad failed"):
+        run_chain([bad, tail], {})
+    assert not Path(m).exists()
+    assert run(tail, {}) == {"items": []} and Path(m).exists()
+    crt = lambda_task_helpers.canonical_result_text
+    text = crt({"items": [{"output": {float("nan"): 1, "x": float("nan")}}]})
+    assert '"NaN"' in text and '"x": null' in text
+    with pytest.raises(UnicodeEncodeError):
+        crt({"items": [{"output": {"x": "a\ud800b"}}]})

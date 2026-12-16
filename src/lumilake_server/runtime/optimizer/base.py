@@ -7,7 +7,7 @@ from typing import Any
 
 from lumilake.log import Logger, LogLevel, init_child_logger
 from lumilake_hook import DataProfileResultRow, Schedule, WorkerProfile
-from lumilake_server.data_specs import remap_model, remap_node_dict
+from lumilake_server.data_specs import PythonData, remap_model, remap_node_dict
 from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
     chunk_group_parent,
@@ -81,8 +81,11 @@ def _normalize_spec_for_signature(
 
 
 def _runtime_signature(op: RuntimeOp, mapping: dict[str, str]) -> tuple[object, ...]:
+    # ``timeout_omitted`` records how the timeout was written, not what the
+    # step does, so it must not keep a dedupable pair apart.
     normalized_data_spec = _normalize_spec_for_signature(
-        op.data_spec.model_dump(exclude_none=True), mapping
+        op.data_spec.model_dump(exclude_none=True, exclude={"timeout_omitted"}),
+        mapping,
     )
     normalized_model_spec = _normalize_spec_for_signature(op.model_spec, mapping)
     normalized_inference_spec = _normalize_spec_for_signature(
@@ -196,6 +199,12 @@ def _dedupe_runtime_graph(
     if all(node_id == mapped for node_id, mapped in mapping.items()):
         return graph, mapping
 
+    explicit_timeout: set[str] = set()
+    for node_id in graph.node_order:
+        spec = graph.nodes[node_id].data_spec
+        if isinstance(spec, PythonData) and not spec.timeout_omitted:
+            explicit_timeout.add(mapping[node_id])
+
     new_nodes: dict[str, RuntimeOp] = {}
     new_order: list[str] = []
     for node_id in graph.node_order:
@@ -204,10 +213,13 @@ def _dedupe_runtime_graph(
             continue
         op = graph.nodes[canonical]
         remapped_deps = [mapping.get(dep, dep) for dep in op.dependencies]
+        data_spec = remap_model(op.data_spec, mapping)
+        if isinstance(data_spec, PythonData) and canonical in explicit_timeout:
+            data_spec = data_spec.model_copy(update={"timeout_omitted": False})
         new_nodes[canonical] = op.model_copy(
             update=dict(
                 node_id=canonical,
-                data_spec=remap_model(op.data_spec, mapping),
+                data_spec=data_spec,
                 model_spec=remap_node_dict(op.model_spec, mapping),
                 inference_spec=remap_node_dict(op.inference_spec, mapping),
                 api_spec=remap_node_dict(op.api_spec, mapping),
