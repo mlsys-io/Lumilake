@@ -1903,21 +1903,26 @@ def _conv_plan(
     return plan
 
 
+async def _conv_post(app: FastAPI, body: dict[str, Any]) -> httpx.Response:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        return await c.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+
+
 async def _conv_run(
     app: FastAPI,
     job_routes: Any,
     rounds: list[list[dict[str, Any]]],
     times: int = 3,
     original: list[dict[str, Any]] | None = None,
+    body: dict[str, Any] | None = None,
 ) -> Any:
     job_routes._fake_runtime_server.outputs_plan = _conv_plan(rounds, original)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-        resp = await c.post(
-            "/jobs",
-            json=_conv_body(times),
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
+    resp = await _conv_post(app, body or _conv_body(times))
     assert resp.status_code == 200, resp.text
     await _run_background(app)
     return job_routes.jobs[resp.json()["data"]["job_id"]]
@@ -1964,39 +1969,40 @@ async def test_convergent_runs_changed_carries_and_tail(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("rows", "original"),
+    [(_conv_rows(("a", False, True)), None), ([], [])],
+)
 async def test_convergent_zero_active_rows_and_early_settlement(
-    app: FastAPI, job_routes: Any
+    app: FastAPI,
+    job_routes: Any,
+    rows: list[dict[str, Any]],
+    original: list[dict[str, Any]] | None,
 ) -> None:
-    record = await _conv_run(app, job_routes, [_conv_rows(("a", False, True))])
+    record = await _conv_run(app, job_routes, [rows], original=original)
     assert record.status == "completed", record.error
     assert len(record.child_job_ids) == 2
     assert job_routes._fake_runtime_server.configs[-1].chain_round == 2
 
 
 @pytest.mark.anyio
-async def test_convergent_settles_on_round_sixteen_and_tails(
-    app: FastAPI, job_routes: Any
+@pytest.mark.parametrize("settled_last", [True, False])
+async def test_convergent_cap_at_round_sixteen(
+    app: FastAPI, job_routes: Any, settled_last: bool
 ) -> None:
     pending = _conv_rows(("a", True, False))
-    settled = _conv_rows(("a", True, True))
-    record = await _conv_run(app, job_routes, [pending] * 15 + [settled], times=16)
+    last = _conv_rows(("a", True, True)) if settled_last else pending
+    record = await _conv_run(app, job_routes, [pending] * 15 + [last], times=16)
+    if not settled_last:
+        assert record.status == "failed"
+        assert "unresolved at 16" in (record.error or "")
+        assert len(record.child_job_ids) == 16
+        assert len(job_routes._fake_runtime_server.executed_graphs) == 16
+        return
     assert record.status == "completed", record.error
     assert len(record.child_job_ids) == 17
     assert record.convergent_checkpoint is not None
     assert record.convergent_checkpoint.iteration == 16
-
-
-@pytest.mark.anyio
-async def test_convergent_unresolved_at_sixteen_fails_before_tail(
-    app: FastAPI, job_routes: Any
-) -> None:
-    record = await _conv_run(
-        app, job_routes, [_conv_rows(("a", True, False))], times=16
-    )
-    assert record.status == "failed"
-    assert "unresolved at 16" in (record.error or "")
-    assert len(record.child_job_ids) == 16
-    assert len(job_routes._fake_runtime_server.executed_graphs) == 16
 
 
 @pytest.mark.anyio
@@ -2059,15 +2065,6 @@ async def test_convergent_rejects_bad_carry(
 
 
 @pytest.mark.anyio
-async def test_convergent_genuinely_empty_original_settles(
-    app: FastAPI, job_routes: Any
-) -> None:
-    record = await _conv_run(app, job_routes, [[]], original=[])
-    assert record.status == "completed", record.error
-    assert len(record.child_job_ids) == 2
-
-
-@pytest.mark.anyio
 async def test_convergent_direct_input_carry_is_frozen(
     app: FastAPI, job_routes: Any
 ) -> None:
@@ -2079,19 +2076,12 @@ async def test_convergent_direct_input_carry_is_frozen(
             json.dumps(r) for r in _conv_rows(("a", True, False), ("b", True, False))
         ]
     }
-    job_routes._fake_runtime_server.outputs_plan = _conv_plan(
-        [_conv_rows(("a", False, True), ("b", True, True))]
+    record = await _conv_run(
+        app,
+        job_routes,
+        [_conv_rows(("a", False, True), ("b", True, True))],
+        body=body,
     )
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-        resp = await c.post(
-            "/jobs",
-            json=body,
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
-    assert resp.status_code == 200, resp.text
-    await _run_background(app)
-    record = job_routes.jobs[resp.json()["data"]["job_id"]]
     assert record.status == "failed"
     assert "changed active flag" in (record.error or "")
     assert len(job_routes._fake_runtime_server.executed_graphs) == 1
@@ -2113,13 +2103,7 @@ async def test_convergent_missing_or_malformed_export_fails(
         return {name: {"export_R": [json.dumps(["not-an-object"])]}}
 
     job_routes._fake_runtime_server.outputs_plan = plan
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-        resp = await c.post(
-            "/jobs",
-            json=_conv_body(),
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
+    resp = await _conv_post(app, _conv_body())
     await _run_background(app)
     record = job_routes.jobs[resp.json()["data"]["job_id"]]
     assert record.status == "failed"
@@ -2138,13 +2122,7 @@ async def test_convergent_rejects_unsupported_shapes_at_submit(
     app: FastAPI, old: str, new: str, message: str
 ) -> None:
     workflow = _CONVERGENT_YAML.format(times=3).replace(old, new)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-        resp = await c.post(
-            "/jobs",
-            json=_conv_body(workflow=workflow),
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
+    resp = await _conv_post(app, _conv_body(workflow=workflow))
     assert resp.status_code == 422, resp.text
     assert message in resp.text
 
@@ -2153,17 +2131,12 @@ async def test_convergent_rejects_unsupported_shapes_at_submit(
 async def test_convergent_cancel_during_child(
     app: FastAPI, job_routes: Any, wait_for_inflight_child: Any
 ) -> None:
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-        resp = await c.post(
-            "/jobs",
-            json=_conv_body(),
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
+    resp = await _conv_post(app, _conv_body())
     job_id = resp.json()["data"]["job_id"]
     job_routes._fake_runtime_server.hang_rounds = {0}
     task = asyncio.create_task(_run_background(app))
     child_id = await wait_for_inflight_child(job_routes, job_id)
+    transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         cancel = await c.post(
             f"/jobs/{job_id}/cancel", headers={"Authorization": "Bearer token"}
