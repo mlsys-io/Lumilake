@@ -73,7 +73,6 @@ from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.convergent import (
     ConvergentPlan,
     build_convergent_graph,
-    build_convergent_tail_graph,
     convergent_payload_spec,
     pending_keys,
     read_carry,
@@ -5140,8 +5139,9 @@ async def _run_convergent_job(
             raise RuntimeError(
                 f"convergent repeat '{plan.repeat.id}' unresolved at {done}: {pending}"
             )
-        tail, tail_in = build_convergent_tail_graph(
+        tail, tail_in = build_convergent_graph(
             plan,
+            iteration=None,
             graph_name=name,
             carried_prefix=prefixes,
             carry_rows=carry,

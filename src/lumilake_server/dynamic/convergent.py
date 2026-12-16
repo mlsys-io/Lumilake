@@ -188,17 +188,36 @@ def _export(
 def build_convergent_graph(
     plan: ConvergentPlan,
     *,
-    iteration: int,
+    iteration: int | None,
     graph_name: str,
     inputs: dict[str, list[str]],
     carried_prefix: Mapping[str, list[str]] | None = None,
     carry_rows: Sequence[Mapping[str, Any]] | None = None,
-) -> tuple[ParsedGraph, dict[str, str]]:
+) -> tuple[ParsedGraph, dict[str, Any]]:
+    """One round's graph and export map; iteration None builds the tail."""
     rep, rid = plan.repeat, plan.repeat.id
+    pre_ids = {e.id for e in plan.prefix}
+    if iteration is None:
+        bound = _bound(plan, inputs, carried_prefix or {}, "tail")
+        bound[rid] = _rows(carry_rows or [])
+        names = {
+            **{k: k for k in bound},
+            **{e.id: e.id for e in plan.prefix},
+            **{t.id: t.id for t in plan.tail},
+        }
+        graph = _lower(
+            plan.tail,
+            bound,
+            plan.outputs,
+            graph_name,
+            names,
+            {e.id: "repeat body" for e in rep.body},
+            plan.seed,
+        )
+        return graph, bound
     copies, rename = iteration_copies(
         rep, iteration, rep.input if iteration == 1 else rid
     )
-    pre_ids = {e.id for e in plan.prefix}
     if iteration == 1:
         bound = {k: list(v) for k, v in inputs.items()}
     elif carry_rows is None or carried_prefix is None:
@@ -231,34 +250,6 @@ def build_convergent_graph(
     ]
     exported.append((rid, rename[rep.output], types[rep.output]))
     return _export(graph, graph_name, exported)
-
-
-def build_convergent_tail_graph(
-    plan: ConvergentPlan,
-    *,
-    graph_name: str,
-    carried_prefix: Mapping[str, list[str]],
-    carry_rows: Sequence[Mapping[str, Any]],
-    inputs: dict[str, list[str]],
-) -> tuple[ParsedGraph, dict[str, list[str]]]:
-    rid = plan.repeat.id
-    bound = _bound(plan, inputs, carried_prefix, "tail")
-    bound[rid] = _rows(carry_rows)
-    names = {
-        **{k: k for k in bound},
-        **{e.id: e.id for e in plan.prefix},
-        **{t.id: t.id for t in plan.tail},
-    }
-    graph = _lower(
-        plan.tail,
-        bound,
-        plan.outputs,
-        graph_name,
-        names,
-        {e.id: "repeat body" for e in plan.repeat.body},
-        plan.seed,
-    )
-    return graph, bound
 
 
 def read_carry(
