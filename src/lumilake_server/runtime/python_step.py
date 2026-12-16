@@ -18,10 +18,8 @@ from lumilake_server.data_specs import (
     SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
-    GpuRequest,
     ParseSpec,
     PlanKind,
-    PythonChain,
     PythonData,
     PythonMode,
     ReduceOnFail,
@@ -316,19 +314,12 @@ def step_code(
     )
 
 
-def chain_source(chain: PythonChain, plans: list[ColumnPlan]) -> str:
-    """The program text of a fused chain: each member rendered as today."""
-    member_specs = [
-        {
-            "node": member.node_id,
-            "code": step_code(member.node_id, member.step, plan),
-        }
-        for member, plan in zip(chain.members, plans)
-    ]
+def chain_source(members: Sequence[tuple[str, str]]) -> str:
+    """The program text of a fused chain from ``(node_id, member_code)`` pairs."""
     return render(
         program("chain_task"),
         {
-            "__MEMBERS__": member_specs,
+            "__MEMBERS__": [{"node": node, "code": code} for node, code in members],
             "__MODULE__": TASK_RUNTIME_MODULE,
             "__MOUNT__": TASK_RUNTIME_MOUNT,
         },
@@ -337,97 +328,61 @@ def chain_source(chain: PythonChain, plans: list[ColumnPlan]) -> str:
 
 def flowmesh_spec(
     node_id: str,
-    data_spec: PythonData | PythonChain,
+    data_spec: PythonData,
     published_blobs: Mapping[str, PublishedBlob],
+    members: Sequence[tuple[str, PythonData]] = (),
 ) -> dict[str, Any]:
-    """The FlowMesh ``python`` task spec for a runtime python step or chain."""
-    if isinstance(data_spec, PythonChain):
-        return _chain_flowmesh_spec(data_spec, published_blobs)
-    plan, literal_mounts = resolve_plan(data_spec.plan, published_blobs)
-    code = step_code(node_id, data_spec, plan)
-    stages = [
-        node
-        for node in dict.fromkeys(
-            entry.node for entry in plan if entry.kind is PlanKind.STAGE
-        )
-        if node is not None
-    ]
-    return _python_task_spec(
-        code=code,
-        timeout_s=data_spec.timeout_s,
-        image=data_spec.image,
-        cache=data_spec.cache,
-        memory_mb=data_spec.memory_mb,
-        gpu=data_spec.gpu,
-        literal_mounts=literal_mounts,
-        stages=stages,
-        published_blobs=published_blobs,
-    )
+    """The FlowMesh ``python`` task spec for a runtime python step or a chain.
 
-
-def _chain_flowmesh_spec(
-    chain: PythonChain,
-    published_blobs: Mapping[str, PublishedBlob],
-) -> dict[str, Any]:
-    member_nodes = {member.node_id for member in chain.members}
+    For a chain, ``members`` are its earlier steps, head first, and ``data_spec``
+    is the tail step; the task takes the tail's image, memory, GPU and cache and
+    the sum of member timeouts.
+    """
+    nodes = [*members, (node_id, data_spec)]
+    member_ids = {member_id for member_id, _ in members}
     plans: list[ColumnPlan] = []
-    seen_mounts: dict[str, PublishedBlob] = {}
-    stage_names: list[str] = []
-    for member in chain.members:
-        plan, mounts = resolve_plan(member.step.plan, published_blobs)
+    mounts: dict[str, PublishedBlob] = {}
+    stages: list[str] = []
+    for member_id, step in nodes:
+        plan, resolved = resolve_plan(step.plan, published_blobs)
         plans.append(plan)
-        for blob in mounts:
-            seen_mounts.setdefault(blob.key, blob)
-        for entry in plan:
-            if entry.kind is PlanKind.STAGE and entry.node is not None:
-                stage_names.append(entry.node)
-    stages = [name for name in dict.fromkeys(stage_names) if name not in member_nodes]
-    return _python_task_spec(
-        code=chain_source(chain, plans),
-        timeout_s=chain.timeout_s,
-        image=chain.image,
-        cache=chain.cache,
-        memory_mb=chain.memory_mb,
-        gpu=chain.gpu,
-        literal_mounts=list(seen_mounts.values()),
-        stages=stages,
-        published_blobs=published_blobs,
-    )
-
-
-def _python_task_spec(
-    *,
-    code: str,
-    timeout_s: int | float,
-    image: str | None,
-    cache: bool | None,
-    memory_mb: int | None,
-    gpu: GpuRequest | None,
-    literal_mounts: Sequence[PublishedBlob],
-    stages: Sequence[str],
-    published_blobs: Mapping[str, PublishedBlob],
-) -> dict[str, Any]:
+        for blob in resolved:
+            mounts.setdefault(blob.key, blob)
+        stages.extend(
+            str(entry.node)
+            for entry in plan
+            if entry.kind is PlanKind.STAGE and entry.node not in member_ids
+        )
+    if members:
+        code = chain_source(
+            [
+                (member_id, step_code(member_id, step, plan))
+                for (member_id, step), plan in zip(nodes, plans)
+            ]
+        )
+    else:
+        code = step_code(node_id, data_spec, plans[0])
     spec: dict[str, Any] = {
         "taskType": PYTHON_TASK_TYPE,
         "code": code,
         "entrypoint": "main",
-        "timeoutSeconds": timeout_s,
+        "timeoutSeconds": sum(step.timeout_s for _, step in nodes),
     }
-    if image:
-        spec["image"] = image
-    if cache is not None:
-        spec["cache"] = cache
+    if data_spec.image:
+        spec["image"] = data_spec.image
+    if data_spec.cache is not None:
+        spec["cache"] = data_spec.cache
     runtime = published_blobs[runtime_blob().key]
     spec["blobs"] = [_blob_entry(runtime)] + [
-        _blob_entry(blob) for blob in literal_mounts
+        _blob_entry(blob) for blob in mounts.values()
     ]
     if stages:
-        spec["inputs"] = [{"stage": stage} for stage in stages]
+        spec["inputs"] = [{"stage": stage} for stage in dict.fromkeys(stages)]
     hardware: dict[str, Any] = {}
-    if memory_mb is not None:
-        hardware["memory"] = f"{memory_mb}Mi"
-    if gpu is not None:
-        hardware["gpu"] = gpu.model_dump(exclude_none=True)
+    if data_spec.memory_mb is not None:
+        hardware["memory"] = f"{data_spec.memory_mb}Mi"
+    if data_spec.gpu is not None:
+        hardware["gpu"] = data_spec.gpu.model_dump(exclude_none=True)
     if hardware:
         spec["resources"] = {"hardware": hardware}
     return spec

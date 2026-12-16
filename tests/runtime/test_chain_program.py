@@ -22,15 +22,15 @@ def _mount(tmp, value):
 
 def _m(node, code, plan, mode=None):
     plan = [ds.ColumnPlanEntry.model_validate(x) for x in plan]
-    step = ds.PythonData(
+    return node, ds.PythonData(
         code=code, fn_name="f", mode=mode, timeout_omitted=True, plan=plan
     )
-    return ds.PythonChainMember(node_id=node, step=step)
 
 
 def _chain_code(members):
-    chain = ds.PythonChain(members=members, timeout_s=1200)
-    return ps.chain_source(chain, [m.step.plan for m in members])
+    return ps.chain_source(
+        [(node, ps.step_code(node, step, step.plan)) for node, step in members]
+    )
 
 
 @pytest.mark.parametrize(
@@ -58,9 +58,9 @@ def test_fused_chain_matches_members_run_alone(
     a, b = _m("first", first, [plan], mode), _m(
         "tail", second, [{"kind": "stage", "node": "first"}], mode
     )
-    one = _run(ps.step_code("first", a.step, a.step.plan), task_runtime_path, inputs)
+    one = _run(ps.step_code("first", a[1], a[1].plan), task_runtime_path, inputs)
     exp = _run(
-        ps.step_code("tail", b.step, b.step.plan),
+        ps.step_code("tail", b[1], b[1].plan),
         task_runtime_path,
         {"first": _mount(tmp_path, one)},
     )
@@ -72,11 +72,9 @@ def test_stage_reads_and_codec(task_runtime_path, tmp_path):
     plan = {"kind": "stage", "node": "first", "whole": True}
     code = "def f(c):\n a, b = c\n a[0]['x'] = 2\n return [str(b[0]['x'])]"
     second = _m("second", code, [plan, plan], ds.PythonMode.LIST)
-    one = _run(
-        ps.step_code("first", first.step, first.step.plan), task_runtime_path, {}
-    )
+    one = _run(ps.step_code("first", first[1], first[1].plan), task_runtime_path, {})
     exp = _run(
-        ps.step_code("second", second.step, second.step.plan),
+        ps.step_code("second", second[1], second[1].plan),
         task_runtime_path,
         {"first": _mount(tmp_path, one)},
     )

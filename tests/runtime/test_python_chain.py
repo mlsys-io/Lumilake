@@ -16,7 +16,7 @@ def _m(nodes, cands=W, cpu=frozenset(), outputs=None):
         output_node_map=outputs or {},
         dsl_to_runtime={},
     )
-    return [c.members for c in detect_python_chains(g, cands, cpu)]
+    return list(detect_python_chains(g, cands, cpu))
 
 
 def _pair(**kw):
@@ -57,9 +57,7 @@ def test_detect_output_fork_and_split(lumid_envs) -> None:
         nodes=long, node_order=list(long), output_node_map={}, dsl_to_runtime={}
     )
     (plan,) = detect_python_chains(g, W)
-    assert [c.members for c in FlowmeshRuntimeManager()._fit_chain(plan, g)] == [
-        tuple("ABCDEF")
-    ]
+    assert list(FlowmeshRuntimeManager()._fit_chain(plan, g)) == [tuple("ABCDEF")]
 
 
 @pytest.mark.parametrize(
