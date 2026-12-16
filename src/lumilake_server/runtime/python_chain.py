@@ -1,6 +1,6 @@
 """Chain detection for python steps in the physical plan of one dispatch."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 
 from lumilake_server.data_specs import (
@@ -98,12 +98,15 @@ def _ancestors(node_id: str, reads: Mapping[str, set[str]]) -> set[str]:
 def detect_python_chains(
     graph: RuntimeGraph,
     worker_candidates: Mapping[str, Sequence[str]] | None,
+    cpu_worker_ids: Set[str] = frozenset(),
 ) -> list[PythonChainPlan]:
     """The maximal eligible python chains of ``graph``, in node order.
 
     ``worker_candidates`` maps each logical node id to its assigned workers; a
     member needs exactly one common worker. A node with more than one worker is
     an explicit shard, and any shard intent skips fusion for the whole dispatch.
+    Two CPU workers of the batch may differ between a pair: both assignments in
+    ``cpu_worker_ids`` and neither step requesting a GPU.
     """
     if worker_candidates is None:
         return []
@@ -142,14 +145,20 @@ def detect_python_chains(
             return False
         if consumers[parent] != {child}:
             return False
-        if _common_worker(parent, worker_candidates) != _common_worker(
-            child, worker_candidates
-        ):
-            return False
         parent_spec = graph.nodes[parent].data_spec
         child_spec = graph.nodes[child].data_spec
         assert isinstance(parent_spec, PythonData)
         assert isinstance(child_spec, PythonData)
+        parent_worker = _common_worker(parent, worker_candidates)
+        child_worker = _common_worker(child, worker_candidates)
+        if parent_worker is None or child_worker is None:
+            return False
+        if parent_worker != child_worker and not (
+            {parent_worker, child_worker} <= cpu_worker_ids
+            and parent_spec.gpu is None
+            and child_spec.gpu is None
+        ):
+            return False
         if not _same_physical_profile(parent_spec, child_spec):
             return False
         if (

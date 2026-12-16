@@ -62,8 +62,9 @@ async def test_build_task_spec_pins_planned_gpu_nodes_and_offers_cpu_pool(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("g, f", [({"a", "b"}, False), (set(), True), ({"b"}, False)])
 async def test_build_task_spec_keeps_separate_placements_unfused(
-    flowmesh_manager,
+    flowmesh_manager, g, f
 ) -> None:
     graph = RuntimeGraph(
         nodes={"A": python_op("A"), "B": python_op("B", "A")},
@@ -74,17 +75,19 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
     info: Any = SimpleNamespace(
         request_id="req-1",
         hardware_requirements=None,
-        gpu_worker_ids={"w-0", "w-1"},
+        gpu_worker_ids=g,
         fuse_python_steps=True,
     )
     spec, _, _ = await flowmesh_manager._build_task_spec(
         request_info=info,
         runtime_graph=graph,
-        schedule=Schedule(worker_assignment={"w-0": ["A"], "w-1": ["B"]}),
+        schedule=Schedule(worker_assignment={"a": ["A"], "b": ["B"]}),
     )
-    assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == ["A", "B"]
+    order = ["B"] if f else ["A", "B"]
+    assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == order
+    assert info.python_chain_map == ({"A": "B"} if f else {})
     hint = spec["metadata"]["annotations"]["schedule_hint"]
     assert (hint["node_execution_order"], hint["selected_worker"]["selected"]) == (
-        ["A", "B"],
-        {"A": ["w-0"], "B": ["w-1"]},
+        order,
+        {"B": ["a", "b"]} if f else {"A": ["a"], "B": ["b"]},
     )

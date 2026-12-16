@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2191,12 +2191,14 @@ class FlowmeshRuntimeManager:
                 worker_assignment=active_worker_assignment,
                 node_names=runtime_graph.node_order,
             )
+            cpu_worker_ids = set(active_worker_assignment) - request_info.gpu_worker_ids
             nodes, active_worker_assignment, chain_map = (
                 self._fuse_python_chains_in_place(
                     nodes=nodes,
                     runtime_graph=runtime_graph,
                     worker_candidates=worker_candidates,
                     worker_assignment=active_worker_assignment,
+                    cpu_worker_ids=cpu_worker_ids,
                 )
             )
         if schedule is not None:
@@ -2373,13 +2375,16 @@ class FlowmeshRuntimeManager:
         runtime_graph: RuntimeGraph,
         worker_candidates: Mapping[str, Sequence[str]],
         worker_assignment: Mapping[str, Sequence[str]],
+        cpu_worker_ids: Set[str],
     ) -> tuple[list[dict[str, Any]], dict[str, list[str]], dict[str, str]]:
         """Fold eligible python chains into one physical node per chain.
 
         Returns the rewritten node list, the projected worker assignment (interior
         ids removed), and the chain map interior -> tail.
         """
-        detected = python_chain.detect_python_chains(runtime_graph, worker_candidates)
+        detected = python_chain.detect_python_chains(
+            runtime_graph, worker_candidates, cpu_worker_ids
+        )
         plans = [
             fitted
             for plan in detected
