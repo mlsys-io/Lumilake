@@ -1840,35 +1840,18 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
 
 _CONVERGENT_YAML = """
 name: demo
-inputs:
-  State: ["seed"]
+inputs: {{State: ["seed"]}}
 ops:
-  - id: Prep
-    op: LambdaOp
-    mode: list
-    inputs: [State]
-    fn_name: prep
-    code: 'def prep(x): return x'
-  - id: R
-    op: RepeatOp
-    times: {times}
-    input: Prep
-    output: Step
-    until_settled: {{row_key: node_id, active: touched, settled: accepted}}
-    body:
-      - id: Step
-        op: LambdaOp
-        inputs: [$in]
-        fn_name: step
-        code: 'def step(x): return x'
-  - id: Tail
-    op: LambdaOp
-    inputs: [R]
-    fn_name: tail
-    code: 'def tail(x): return x'
+  - {{id: Prep, op: LambdaOp, mode: list, inputs: [State], fn_name: prep,
+     code: 'def prep(x): return x'}}
+  - {{id: R, op: RepeatOp, times: {times}, input: Prep, output: Step,
+     until_settled: {{row_key: node_id, active: touched, settled: accepted}},
+     body: [{{id: Step, op: LambdaOp, inputs: [$in], fn_name: step,
+       code: 'def step(x): return x'}}]}}
+  - {{id: Tail, op: LambdaOp, inputs: [R], fn_name: tail,
+     code: 'def tail(x): return x'}}
 outputs:
-  - name: result
-    ref: Tail
+  - {{name: result, ref: Tail}}
 """
 
 
