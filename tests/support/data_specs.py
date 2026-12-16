@@ -41,13 +41,9 @@ def python_op(
     node_id: str, *reads: str, spec: dict[str, Any] | None = None, **fields: Any
 ) -> RuntimeOp:
     """A standalone python step reading ``reads``, with fusion's default fields."""
-    step = {
-        "code": "def f(x):\n    return x",
-        "fn_name": "f",
-        "timeout_omitted": True,
-        "plan": [{"kind": "stage", "node": r} for r in reads],
-        **(spec or {}),
-    }
+    step = {"code": "def f(x):\n    return x", "fn_name": "f", "timeout_omitted": True}
+    step["plan"] = [{"kind": "stage", "node": r} for r in reads]
+    step.update(spec or {})
     return runtime_op(
         node_id, "python", "python", "", step, {}, {}, dependencies=reads, **fields
     )

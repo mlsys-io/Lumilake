@@ -59,16 +59,13 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
     flowmesh_manager, g, f
 ) -> None:
     nodes = {"A": python_op("A"), "B": python_op("B", "A")}
-    graph = RuntimeGraph(nodes=nodes, node_order=list(nodes))
+    graph = RuntimeGraph(nodes=nodes, node_order=["A", "B"])
     info = RequestInfo("r", {"g": graph}, {}, gpu_worker_ids=g, fuse_python_steps=True)
     spec, _, _ = await flowmesh_manager._build_task_spec(
         info, graph, Schedule(worker_assignment={"a": ["A"], "b": ["B"]})
     )
-    order = ["B"] if f else ["A", "B"]
+    exp = (["B"], {"B": ["a", "b"]}) if f else (["A", "B"], {"A": ["a"], "B": ["b"]})
     hint = spec["metadata"]["annotations"]["schedule_hint"]
-    assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == order
+    assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == exp[0]
     assert info.python_chain_map == ({"A": "B"} if f else {})
-    assert (hint["node_execution_order"], hint["selected_worker"]["selected"]) == (
-        order,
-        {"B": ["a", "b"]} if f else {"A": ["a"], "B": ["b"]},
-    )
+    assert (hint["node_execution_order"], hint["selected_worker"]["selected"]) == exp
