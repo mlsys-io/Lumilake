@@ -5033,6 +5033,7 @@ async def _run_convergent_job(
     optimizer_type: str | None,
     hardware_requirements: HardwareRequirements | None,
 ) -> None:
+    """Run the opt-in convergent rounds as one child job each, then the tail."""
     set_trace_id(trace_id)
     name = next(iter(record.output_location))
 
@@ -5064,11 +5065,13 @@ async def _run_convergent_job(
         if cid is None:
             return None
         async with jobs_lock:
-            status, result = jobs[cid].status, jobs[cid].result
+            child_record = jobs[cid]
+            status, result = child_record.status, child_record.result
         if status is JobStatus.CANCELLED:
             async with jobs_lock:
                 if record.status not in TERMINAL_JOB_STATUSES:
-                    record.status, record.finished_at = JobStatus.CANCELLED, _now()
+                    record.status = JobStatus.CANCELLED
+                    record.finished_at = _now()
             await save()
             return None
         if status is not JobStatus.COMPLETED or result is None:
@@ -5119,7 +5122,10 @@ async def _run_convergent_job(
             if frozen is None:
                 frozen = (
                     keys,
-                    {r[plan.until.row_key]: r.get(plan.until.active) for r in rows},
+                    {
+                        row[plan.until.row_key]: row.get(plan.until.active)
+                        for row in rows
+                    },
                 )
             pending = pending_keys(rows, plan.until)
             prefixes.update({k: v for k, v in pub.items() if k != plan.repeat.id})
@@ -5162,7 +5168,8 @@ async def _run_convergent_job(
     except Exception as exc:
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
-                record.status, record.error = JobStatus.FAILED, str(exc)
+                record.status = JobStatus.FAILED
+                record.error = str(exc)
                 record.finished_at = _now()
         await save()
     finally:
