@@ -103,7 +103,7 @@ def serve(
         cursor: str | None = None,
     ) -> TaskStatusPage:
         polled.append(workflow_id)
-        if on_poll is not None:
+        if on_poll is not None and fields is None:
             await on_poll(self, workflow_id)
         if cursors is not None:
             cursors.append(cursor)

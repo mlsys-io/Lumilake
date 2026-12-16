@@ -19,20 +19,15 @@ WORKERS = ["worker-1"]
 EMPTY = RuntimeGraph(nodes={}, node_order=[])
 
 
-def _info(fuse=True):
+def _info(fuse=True, outputs=None):
     graph = RuntimeGraph(
         nodes={"A": python_op("A"), "B": python_op("B", "A"), "C": python_op("C")},
         node_order=["A", "B", "C"],
-        output_node_map={"B": "b", "C": "c"},
+        output_node_map=outputs or {"B": "b", "C": "c"},
     )
-    info = RequestInfo(
-        "req-fuse",
-        {"g": graph},
-        {},
-        member_request_ids={"req-1", "req-2"},
-        task_owner_members={"A": {"req-1"}, "B": {"req-2"}, "C": {"req-2"}},
-        fuse_python_steps=fuse,
-    )
+    info = RequestInfo("req-fuse", {"g": graph}, {})
+    info.member_request_ids, info.fuse_python_steps = {"req-1", "req-2"}, fuse
+    info.task_owner_members = {"A": {"req-1"}, "B": {"req-2"}, "C": {"req-2"}}
     info.batch_id, info.runtime_graph, info.data_profile_graph = "batch-1", graph, EMPTY
     return info
 
@@ -40,19 +35,19 @@ def _info(fuse=True):
 def _install(monkeypatch, statuses, errors=None, old=None, poll=None):
     tasks = [NS(task_id=t) for t in statuses]
     submit = AsyncMock(return_value=NS(tasks=tasks, workflow_id="wf-1"))
-    result = AsyncMock(return_value=python_result({"items": []}))
-    fm = NS(
-        workflows=NS(submit=submit, cancel=AsyncMock()), results=NS(retrieve=result)
-    )
+    res = AsyncMock(return_value=python_result({"items": []}))
+    fm = NS(workflows=NS(submit=submit, cancel=AsyncMock()), results=NS(retrieve=res))
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
     monkeypatch.setattr(rm, "flowmesh_for_server", lambda: fm)
     serve(monkeypatch, statuses, {k: NODES[k] for k in statuses}, errors, poll, old)
     return submit
 
 
-def _chains(s):
+def _stats(s):
     assert s is not None and s.batch_progress is not None
-    return [(c.members, c.status, c.member_reached) for c in s.batch_progress.chains]
+    o = s.batch_progress.overall_progress
+    chains = [(c.members, c.status, c.member_reached) for c in s.batch_progress.chains]
+    return chains, (o.physical_total_nodes, o.physical_completed_nodes)
 
 
 @pytest.mark.asyncio
@@ -65,9 +60,10 @@ async def test_dispatch_progress_owners_status_and_chain_map(
     await flowmesh_manager.process_request(_info(fuse), SCHEDULE, WORKERS)
     account = flowmesh_manager._request_task_ids
     s = await flowmesh_manager.get_request_status("req-fuse")
+    assert _stats(s)[1] == (len(keys), len(keys))
     if not fuse:
         assert submit.call_args.args[0].count("taskType: python") == 3
-        assert account[("req-2", "wf-1")] == ["t-b", "t-c"] and _chains(s) == []
+        assert account[("req-2", "wf-1")] == ["t-b", "t-c"] and _stats(s)[0] == []
         return
     assert "timeoutSeconds: 1200" in submit.call_args.args[0]
     stored = job_storage.get_artifact(
@@ -76,9 +72,7 @@ async def test_dispatch_progress_owners_status_and_chain_map(
     assert json.loads(stored[0]) == {"A": "B"}
     assert account[("req-1", "wf-1")] == ["t-chain"]
     assert sorted(account[("req-2", "wf-1")]) == ["t-c", "t-chain"]
-    o = s.batch_progress.overall_progress
-    assert (o.physical_total_nodes, o.physical_completed_nodes) == (2, 2)
-    assert _chains(s) == [(["A", "B"], "DONE", "B")]
+    assert _stats(s)[0] == [(["A", "B"], "DONE", "B")]
 
 
 @pytest.mark.asyncio
@@ -100,15 +94,19 @@ async def test_chain_failure_and_cancel_cases(monkeypatch) -> None:
             await m.cancel_request("req-fuse")
             m.fm.workflows.cancel.assert_awaited_once_with(wf)
 
-    for statuses, errors, old, cancel, expected in cases:
+    out_c = {"C": "c"}
+    for outputs, (statuses, errors, old, cancel, expected) in [
+        *((None, c) for c in cases),
+        *((out_c, cases[i]) for i in (1, 3)),
+    ]:
         manager = FlowmeshRuntimeManager()
         _install(monkeypatch, statuses, errors, old, _poll if cancel else None)
         with pytest.raises(expected) as raised:
-            await manager.process_request(_info(), SCHEDULE, WORKERS)
+            await manager.process_request(_info(outputs=outputs), SCHEDULE, WORKERS)
         if expected is RuntimeError and "FAILED" in statuses.values():
             assert "chain member B failed" in str(raised.value)
             s = await manager.get_request_status("req-fuse")
-            assert _chains(s) == [(["A", "B"], "FAILED", "B")]
+            assert _stats(s)[0] == [(["A", "B"], "FAILED", "B")]
             manager._execution_task_errors["t-chain"] = (
                 "python task failed: RuntimeError: chain member A failed"
             )
@@ -118,7 +116,4 @@ async def test_chain_failure_and_cancel_cases(monkeypatch) -> None:
         assert bool(manager._cancelled_requests) == cancel
         if cancel:
             s = await manager.get_request_status("req-fuse")
-            assert s is not None and s.batch_progress is not None
-            o = s.batch_progress.overall_progress
-            assert (o.physical_total_nodes, o.physical_completed_nodes) == (2, 2)
-            assert _chains(s) == [(["A", "B"], "CANCELLED", None)]
+            assert _stats(s) == ([(["A", "B"], "CANCELLED", None)], (2, 2))
