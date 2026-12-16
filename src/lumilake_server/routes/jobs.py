@@ -5087,6 +5087,7 @@ async def _run_convergent_job(
                     iteration=iteration,
                     graph_name=public_name,
                     carried_prefix=prefix_values or None,
+                    carry_rows=None,
                     inputs=inputs,
                     job_seed=plan.seed,
                 )
