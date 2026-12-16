@@ -217,6 +217,7 @@ class RepeatOp(BaseModel):
     output: StrictStr
     body: list["DocumentOpKindField"]
     until_settled: UntilSettled | None = None
+    exports: list[StrictStr] = Field(default_factory=list)
 
     @field_validator("times", mode="before")
     @classmethod

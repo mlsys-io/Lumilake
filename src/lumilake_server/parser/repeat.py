@@ -24,6 +24,7 @@ __all__ = [
     "References",
     "Scoped",
     "Unrolled",
+    "iteration_copies",
     "unroll_repeats",
 ]
 
@@ -248,6 +249,22 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
         )
 
     return Unrolled(unrolled, bind, copies, frozenset(copied_routers))
+
+
+def iteration_copies(
+    entry: RepeatOp, iteration: int, source: str
+) -> tuple[list[DocumentOp], dict[str, str]]:
+    """One iteration's body copies and their rename map, as ``unroll_repeats``
+    makes them: ``<repeat>.<iteration>.<body id>``, ``$in`` named ``source``.
+
+    A body entry's literal seed is redrawn under its one-based iteration, so a
+    copy draws exactly as its slot in the fixed unroll does.
+    """
+    rename = {INPUT_REF: source}
+    for body in entry.body:
+        rename[body.id] = f"{entry.id}.{iteration}.{body.id}"
+    copies = [_iteration_copy(body, rename[body.id], iteration) for body in entry.body]
+    return copies, rename
 
 
 def _router_branch_ids(ops: Sequence[DocumentOp]) -> set[str]:

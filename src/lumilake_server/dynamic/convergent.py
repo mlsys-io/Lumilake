@@ -8,7 +8,8 @@ final job: tail when the carry has settled). Unannotated workflows keep their
 current unrolling.
 """
 
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -160,40 +161,152 @@ def _entry_refs(entry: DocumentOp) -> set[str]:
     return refs
 
 
-def _body_iteration(
-    body: Sequence[DocumentOp], iteration: int, output_id: str, repeat_id: str
-) -> list[DocumentOp]:
-    """The body entries for one-based ``iteration`` with one-copy identities."""
-    copies: list[DocumentOp] = []
-    for entry in body:
-        copies.append(
-            entry.model_copy(
-                update={
-                    "id": _iteration_id(entry.id, iteration),
-                }
-            )
-        )
-    return copies
-
-
-def _iteration_id(body_id: str, iteration: int) -> str:
-    return f"convergent_{iteration}_{body_id}" if False else body_id
+def _rename_entry(entry: DocumentOp, rename: Mapping[str, str]) -> DocumentOp:
+    """``entry`` with inputs, messages and bound refs renamed; ids kept."""
+    if not rename:
+        return entry
+    dumped = entry.model_dump(exclude_unset=True)
+    dumped["inputs"] = [rename.get(ref, ref) for ref in entry.inputs]
+    for field in (
+        "messages_ref",
+        "rowwise_messages",
+        "messages",
+        "input",
+        "content",
+        "prompt",
+        "query",
+        "candidates",
+        "image_source",
+    ):
+        value = dumped.get(field)
+        if isinstance(value, str) and value in rename:
+            dumped[field] = rename[value]
+    if isinstance(dumped.get("format_args"), list):
+        dumped["format_args"] = [rename.get(r, r) for r in dumped["format_args"]]
+    if isinstance(dumped.get("format_kwargs"), dict):
+        dumped["format_kwargs"] = {
+            k: rename.get(v, v) for k, v in dumped["format_kwargs"].items()
+        }
+    if isinstance(dumped.get("attach"), dict):
+        dumped["attach"] = {k: rename.get(v, v) for k, v in dumped["attach"].items()}
+    for table in ("aggregate_table", "rowwise_columns"):
+        if isinstance(dumped.get(table), list):
+            for col in dumped[table]:
+                if isinstance(col, dict) and isinstance(col.get("node"), str):
+                    col["node"] = rename.get(col["node"], col["node"])
+    if isinstance(dumped.get("data_spec"), dict):
+        for param in dumped["data_spec"].get("params") or []:
+            if isinstance(param, dict) and isinstance(param.get("node"), str):
+                param["node"] = rename.get(param["node"], param["node"])
+    return type(entry).model_validate(dumped)
 
 
 def build_convergent_graph(
     plan: ConvergentPlan,
+    repeat: RepeatOp,
     *,
-    round_index: int,
-    carried: dict[str, list[str]],
-    graph_name: str,
-    inputs: dict[str, list[str]] | None = None,
-    job_seed: int = 0,
     iteration: int,
+    graph_name: str,
+    carried_prefix: Mapping[str, list[str]] | None,
+    inputs: dict[str, list[str]],
+    job_seed: int = 0,
 ) -> tuple[ParsedGraph, dict[str, str]]:
-    """One child graph: prefix+body on round 1, body only later.
+    """One child graph: first round runs prefix plus one body copy; later
+    rounds run only the body, reading carried prefix values as inputs.
 
-    ``carried`` holds, per public id, the archived values a later round reads.
-    Returns the graph and the map from exported public ids to the output names
-    this graph writes (``leaf_*`` / ``export_*``).
+    Returns the graph and the map from public id to exported output name.
     """
-    raise NotImplementedError
+    from lumilake_server.ops.entries import OpType, OutputOpEntry, op_id_prefix
+    from lumilake_server.parser.common import make_id
+    from lumilake_server.parser.lowering import lower_workflow
+    from lumilake_server.parser.repeat import iteration_copies
+
+    if iteration == 1:
+        source = INPUT_REF
+    else:
+        source = repeat.input
+        if carried_prefix is None:
+            raise ValueError("later rounds need carried prefix values")
+        missing = [entry.id for entry in plan.prefix if entry.id not in carried_prefix]
+        if missing:
+            raise ValueError(f"round {iteration} missing carried prefix {missing}")
+    copies, body_rename = iteration_copies(repeat, iteration, source)
+    prefix = list(plan.prefix) if iteration == 1 else []
+    rename = dict(body_rename)
+    rename[INPUT_REF] = source
+    rename.update({entry.id: entry.id for entry in plan.prefix})
+    body = [_rename_entry(copy, rename) for copy in copies]
+    bound_inputs: dict[str, list[str]] = dict(inputs)
+    if iteration > 1:
+        assert carried_prefix is not None
+        for entry in plan.prefix:
+            bound_inputs[entry.id] = _prefix_values(entry, carried_prefix[entry.id])
+    lowered = lower_workflow(
+        [*prefix, *body],
+        bound_inputs,
+        [],
+        graph_name,
+        job_seed=job_seed,
+        round_number=None,
+    )
+    exported: list[tuple[str, str, str]] = []
+    if iteration == 1:
+        exported.extend((entry.id, entry.id, entry.op) for entry in plan.prefix)
+    body_types = {entry.id: entry.op for entry in repeat.body}
+    for public_id in [repeat.output, *repeat.exports]:
+        if public_id not in body_types:
+            raise ValueError(
+                f"RepeatOp '{repeat.id}' exports '{public_id}', not a body id"
+            )
+        exported.append((public_id, body_rename[public_id], body_types[public_id]))
+    graph_ops = dict(lowered.ops)
+    outputs: dict[str, str] = {}
+    for public_id, user_id, op_type in exported:
+        internal = make_id(graph_name, op_id_prefix(op_type), user_id)
+        if internal not in graph_ops:
+            raise ValueError(
+                f"exported node '{public_id}' is not in graph '{graph_name}'"
+            )
+        name = f"export_{public_id}"
+        out_id = make_id(graph_name, "output", name)
+        graph_ops[out_id] = OutputOpEntry(
+            id=out_id,
+            op=OpType.OUTPUT,
+            inputs=[internal],
+            name=name,
+            path=None,
+        )
+        outputs[public_id] = name
+    return ParsedGraph(ops=graph_ops, inputs=lowered.inputs, seed=job_seed), outputs
+
+
+def _prefix_values(entry: DocumentOp, archived: list[str]) -> list[str]:
+    """A prefix export's archived strings as literal inputs this round reads.
+
+    The runtime archives a list-mode Lambda's whole result as one JSON
+    string holding the row list, and a retrieval's items as their content;
+    literal columns decode each string back, so a list-mode result rides one
+    JSON row per input value and other values pass through as archived.
+    """
+    from lumilake_server.ops.entries import LambdaOpEntry
+
+    if isinstance(entry, LambdaOpEntry) and entry.mode in {"list", "expand", "reduce"}:
+        rows: list[Any] = []
+        for value in archived:
+            try:
+                decoded = json.loads(value)
+            except ValueError:
+                decoded = value
+            if isinstance(decoded, list):
+                rows.extend(decoded)
+            else:
+                rows.append(decoded)
+        return [
+            value if isinstance(value, str) else json.dumps(value) for value in rows
+        ]
+    return list(archived)
+
+
+def _tail_values(rows: list[Any]) -> list[str]:
+    """The settled carry rows as literal inputs a list-mode op reads."""
+    return [row if isinstance(row, str) else json.dumps(row) for row in rows]
