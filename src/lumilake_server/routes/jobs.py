@@ -1686,12 +1686,8 @@ def _convergent_plan_for(
     try:
         if convergent_payload_spec(workflow_payload) is None:
             return None
-        workflow = read_workflow(
-            {**workflow_payload, "name": graph_name, "inputs": inputs}
-        )
-        return validate_convergent(
-            workflow.ops, workflow.inputs, workflow.outputs, workflow.seed
-        )
+        wf = read_workflow({**workflow_payload, "name": graph_name, "inputs": inputs})
+        return validate_convergent(wf.ops, wf.inputs, wf.outputs, wf.seed)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
@@ -5103,10 +5099,9 @@ async def _run_convergent_job(
                 plan,
                 iteration=iteration,
                 graph_name=public_name,
+                inputs=inputs,
                 carried_prefix=prefix_values or None,
                 carry_rows=carry_rows or None,
-                inputs=inputs,
-                job_seed=plan.seed,
             )
             submitted = await child(iteration, graph, graph.inputs)
             if submitted is None:
@@ -5118,19 +5113,21 @@ async def _run_convergent_job(
                 "export_",
             )
             by_public = {key: exported[name] for key, name in exports.items()}
-            where = f"round {iteration}"
             rows, keys = read_carry(
                 by_public[plan.repeat.id],
                 plan.until,
-                where=where,
+                where=f"round {iteration}",
                 expected_keys=frozen[0] if frozen else None,
                 expected_active=frozen[1] if frozen else None,
             )
             if frozen is None:
-                active = {
-                    row[plan.until.row_key]: row.get(plan.until.active) for row in rows
-                }
-                frozen = (keys, active)
+                frozen = (
+                    keys,
+                    {
+                        row[plan.until.row_key]: row.get(plan.until.active)
+                        for row in rows
+                    },
+                )
             pending = pending_keys(rows, plan.until)
             prefix_values.update(
                 {k: v for k, v in by_public.items() if k != plan.repeat.id}
@@ -5168,8 +5165,6 @@ async def _run_convergent_job(
             carried_prefix=prefix_values,
             carry_rows=carry_rows,
             inputs=inputs,
-            outputs=plan.outputs,
-            job_seed=plan.seed,
         )
         submitted = await child(iteration_done + 1, tail_graph, tail_inputs)
         if submitted is None:
