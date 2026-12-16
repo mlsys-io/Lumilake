@@ -53,6 +53,8 @@ outputs:
 
 `seed` is the job seed, an integer that defaults to 0 and is recorded with the job; a keyed `rowwise_seed` derives each row's seed from it. A native graph payload takes the same top-level field, and workflows submitted together must share one seed. A bare native payload reserves the key `seed` for it, so an op there cannot carry that id.
 
+Record reuse is opt-in per workflow with top-level `reuse: true` (a wrapped native payload carries the same `reuse` flag in its envelope; bare native payloads reserve only `seed`). Any op may veto reuse with `reuse: false`. Local `LLMChatOp` and `LLMCompletionOp` ops pin their model commit with a 40-hex `revision:` field; it is dispatched with the model source and never enters sampling parameters. Reuse stays off for disabled, API, retrieval, embedding, aggregate, unseeded, unpinned, unsupported or version-unknown ops, and for generated keyed-seed validators; seed and image/runtime version checks apply before a fingerprint is admitted (`docs/OPS.md`).
+
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
 In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner`, `full` or `many_to_many` `JoinOp`), or broadcast when it holds one value.
