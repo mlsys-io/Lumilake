@@ -3,8 +3,13 @@
 import json
 
 import pytest
+import yaml
 
 from lumilake_server.data_specs import NodeColumn
+from lumilake_server.dynamic.convergent import (
+    build_convergent_graph,
+    validate_convergent,
+)
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import JoinOp, LambdaOp, LLMChatOp
 from lumilake_server.ops.entries import ChatOpEntry, MessageOpEntry, OpEntry
@@ -16,6 +21,7 @@ from lumilake_server.parser.keyed_seed import (
     SEED_MODULUS,
     keyed_seed,
 )
+from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.utils import lambda_runtime
 from tests.support.seeds import documented_seed
 
@@ -266,3 +272,58 @@ def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
 def test_a_repeat_that_cannot_be_unrolled_is_refused(ops: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         _graph(ops)
+
+
+def test_convergent_body_literals_stay_text_while_references_bind() -> None:
+    payload = yaml.safe_load("""
+name: demo
+inputs:
+  State: ["seed"]
+ops:
+  - {id: Prep, op: LambdaOp, mode: list, inputs: [State], fn_name: prep,
+     code: 'def prep(x): return x'}
+  - id: R
+    op: RepeatOp
+    times: 2
+    input: Prep
+    output: Step
+    until_settled: {row_key: node_id, active: touched, settled: accepted}
+    body:
+      - {id: Step, op: LambdaOp, inputs: [$in], fn_name: step,
+         code: 'def step(x): return x'}
+      - id: Ask
+        op: LLMChatOp
+        inputs: [Step]
+        config: {model: "Step"}
+        messages:
+          - {role: system, content: "Step"}
+          - {role: user, content: "Step is a literal"}
+        rowwise_template: "Step"
+        rowwise_columns: [{label: "Step", node: Step, path: items.output}]
+outputs:
+  - {name: result, ref: R}
+""")
+    wf = read_workflow({**payload, "inputs": {"State": ["seed"]}})
+    plan = validate_convergent(wf.ops, wf.inputs, wf.outputs, wf.seed)
+    assert plan is not None
+    graph, _ = build_convergent_graph(
+        plan, iteration=1, graph_name="demo", inputs={"State": ["seed"]}
+    )
+    step = next(
+        op for op in graph.ops.values() if op.id.startswith("lambda_demo_R_1_Step_")
+    )
+    ask = next(
+        op
+        for op in graph.ops.values()
+        if op.op == "LLMChatOp" and op.id.startswith("llm_demo_R_1_Ask_")
+    )
+    message = graph.ops[ask.messages]
+    assert isinstance(message, MessageOpEntry)
+    contents = [dict(m)["content"] for m in message.messages]
+    assert ask.config.model == "Step"
+    assert ask.rowwise_template == "Step"
+    assert ask.rowwise_columns is not None
+    assert ask.rowwise_columns[0].label == "Step"
+    assert ask.rowwise_columns[0].node == step.id
+    assert contents[0] == step.id
+    assert contents[1] == "Step is a literal"
