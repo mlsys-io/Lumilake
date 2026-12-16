@@ -74,10 +74,9 @@ from lumilake_server.dynamic.convergent import (
     ConvergentPlan,
     build_convergent_graph,
     build_convergent_tail_graph,
-    check_carry,
     convergent_payload_spec,
-    parse_carry,
     pending_keys,
+    read_carry,
     validate_convergent,
 )
 from lumilake_server.dynamic.driver import (
@@ -5120,9 +5119,8 @@ async def _run_convergent_job(
             )
             by_public = {key: exported[name] for key, name in exports.items()}
             where = f"round {iteration}"
-            rows = parse_carry(by_public[plan.repeat.id], plan.until, where=where)
-            keys = check_carry(
-                rows,
+            rows, keys = read_carry(
+                by_public[plan.repeat.id],
                 plan.until,
                 where=where,
                 expected_keys=frozen[0] if frozen else None,
@@ -5133,7 +5131,7 @@ async def _run_convergent_job(
                     row[plan.until.row_key]: row.get(plan.until.active) for row in rows
                 }
                 frozen = (keys, active)
-            pending = pending_keys(rows, plan.until, where=where)
+            pending = pending_keys(rows, plan.until)
             prefix_values.update(
                 {k: v for k, v in by_public.items() if k != plan.repeat.id}
             )
