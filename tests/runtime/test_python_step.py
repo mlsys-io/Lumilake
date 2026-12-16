@@ -1823,7 +1823,8 @@ def test_fused_chain_matches_members(task_runtime_path: Path, tmp_path: Path) ->
     first = step("f1", "def f(x): return [{'x': 1}]", [], PythonMode.LIST)
     whole = {"kind": "stage", "node": "f1", "whole": True}
     code = "def f(c):\n a, b = c\n a[0]['x'] = 2\n return [str(b[0]['x'])]"
-    exp = compare(first, step("s", code, [whole, whole], PythonMode.LIST), {})
+    second = step("s", code, [whole, whole], PythonMode.LIST)
+    exp = compare(first, second, {})
     assert exp == {"items": [{"output": "1"}]}
 
     m = str(tmp_path / "ran")
@@ -1839,3 +1840,11 @@ def test_fused_chain_matches_members(task_runtime_path: Path, tmp_path: Path) ->
     assert '"NaN"' in text and '"x": null' in text
     with pytest.raises(UnicodeEncodeError):
         crt({"items": [{"output": {"x": "a\ud800b"}}]})
+
+    task_runtime_path = task_runtime_path.with_name("p.py")
+    w = "\n_o=_column\ndef _column(e,i,r,stored=None):\n"
+    w += " assert len(stored or ())<2\n return _o(e,i,r,stored)\n"
+    task_runtime_path.write_text(python_step.runtime_blob().body.decode() + w)
+    st = {"kind": "stage", "node": "s"}
+    p3 = step("p3", "def f(x): return [x[0][0]]", [st] * 2, PythonMode.LIST)
+    assert run_chain([first, second, p3], {}) == exp

@@ -20,6 +20,7 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
                 namespace["_column"], stored=stored
             )
             result = namespace["main"](inputs)
+            stored.clear()
             stored[node] = _RUNTIME.canonical_result_text(result)
         except BaseException as exc:
             raise RuntimeError(f"chain member {node} failed: {exc}") from exc

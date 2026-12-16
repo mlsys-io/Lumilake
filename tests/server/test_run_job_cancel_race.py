@@ -8,7 +8,7 @@ before committing ``completed``/``failed`` and ``finished_at``.
 """
 
 import asyncio
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,6 +20,7 @@ from lumilake_server.routes.jobs import _run_job
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
+from lumilake_server.schemas.progress import RuntimeStatus
 
 pytestmark = pytest.mark.usefixtures("anyio_backend")
 
@@ -52,6 +53,9 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
     record = _make_record("job-cancel-race")
 
     cancel_finished_at = "2026-06-12T12:00:00+00:00"
+    bp = cast(Any, {"chains": [{"members": ["A", "B"], "status": "CANCELLED"}]})
+    bp["overall_progress"] = {"physical_total_nodes": 2, "physical_completed_nodes": 2}
+    snapshot = RuntimeStatus(batch_progress=bp)
 
     def _fake_store_artifacts(_job_id: str, payload: Any) -> Any:
         # Simulate the cancel_job HTTP handler firing during the unlocked
@@ -72,6 +76,9 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
                 "set_api_credential": staticmethod(lambda *a, **kw: None),
             },
         )()
+
+        async def get_request_status(self, _job_id: str) -> Any:
+            return snapshot
 
         def parse_query(self, graph_specs: Any) -> Any:
             return graph_specs
@@ -113,9 +120,10 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
         job_routes_module, "build_request_data_profile_tasks", lambda **_: []
     )
     monkeypatch.setattr(job_routes_module, "_store_artifacts", _fake_store_artifacts)
-    monkeypatch.setattr(
-        job_routes_module._job_storage, "save", lambda _r: None, raising=False
-    )
+    store = type(job_routes_module._job_storage)()
+    monkeypatch.setattr(job_routes_module, "_job_storage", store)
+    monkeypatch.setattr(job_routes_module, "flowmesh_for_token", lambda _t: object())
+    await job_routes_module._merge_terminal_progress(record, cast(Any, object()))
     monkeypatch.setattr(
         job_routes_module, "_dump_output_locations", AsyncMock(return_value=None)
     )
@@ -164,6 +172,9 @@ async def test_finalize_skips_overwrite_when_cancel_won_during_unlocked_gap(
         record.finished_at == cancel_finished_at
     ), "finalize overwrote cancel-set finished_at"
     assert record.error == "cancelled by user"
+    loaded = job_routes_module.record_from_payload(cast(Any, store.load(record.job_id)))
+    assert loaded.status is JobStatus.CANCELLED
+    assert loaded.progress.batch_progress == snapshot.batch_progress
 
 
 @pytest.mark.anyio
