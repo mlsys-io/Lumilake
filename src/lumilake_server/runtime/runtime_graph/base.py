@@ -185,14 +185,15 @@ class _RuntimeGraphBuilderBase:
             and (out := self._op_output(up)).one_item_per_row
             and (p == out.path or p.startswith(out.path + "."))
         )
+        image = self.worker_image_digest
+        if isinstance(spec, PythonData) and spec.image:
+            image = None
         live = workflow_reuse and node.reuse
         decision: memo.MemoFingerprint | memo.ReuseIneligible = (
             memo.ReuseIneligible.DISABLED
         )
         if live:
-            decision = memo.fingerprint(
-                node, self.runtime_version, self.worker_image_digest, proven
-            )
+            decision = memo.fingerprint(node, self.runtime_version, image, proven)
         return node.model_copy(update={"memo": decision})
 
     def _create_runtime_op(

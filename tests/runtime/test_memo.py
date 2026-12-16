@@ -130,6 +130,13 @@ def test_parsed_to_dispatched_matrix() -> None:
     ns = b(y)
     ms = {n.memo for n in ns.values()}
     assert sum(type(m) is memo.MemoFingerprint for m in ms) == 2
+    for tag in ("first", "second"):
+        z = "reuse: true\nops:\n- {id: D, op: DataOp, data: [a]}\n"
+        z += "- {id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a): a',\n"
+        z += f"   image: custom:{tag}}}\n"
+        assert [n.memo for n in b(z).values() if "lambda" in n.node_id] == [
+            R.UNAVAILABLE_VERSION
+        ]
     assert ms >= {R.DISABLED, R.KEYED_SEED, R.UNSUPPORTED_INPUT}
     x = next(n for n in ns.values() if type(n.memo) is memo.MemoFingerprint)
     assert x.model_spec["source"]["revision"] == C
