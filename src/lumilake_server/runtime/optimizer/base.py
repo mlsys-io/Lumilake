@@ -152,15 +152,6 @@ def _logical_ops(
     return {node_id: tuple(sorted(pairs)) for node_id, pairs in owners.items()}
 
 
-def _all_timeouts_omitted(graph: RuntimeGraph, node_ids: Sequence[str]) -> bool:
-    """Whether every original a deduped node represents omitted its timeout."""
-    for node_id in node_ids:
-        spec = graph.nodes[node_id].data_spec
-        if not isinstance(spec, PythonData) or not spec.timeout_omitted:
-            return False
-    return True
-
-
 def _dedupe_ordered(items: list[str]) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
@@ -208,9 +199,11 @@ def _dedupe_runtime_graph(
     if all(node_id == mapped for node_id, mapped in mapping.items()):
         return graph, mapping
 
-    originals_by_canonical: dict[str, list[str]] = {}
+    explicit_timeout: set[str] = set()
     for node_id in graph.node_order:
-        originals_by_canonical.setdefault(mapping[node_id], []).append(node_id)
+        spec = graph.nodes[node_id].data_spec
+        if isinstance(spec, PythonData) and not spec.timeout_omitted:
+            explicit_timeout.add(mapping[node_id])
 
     new_nodes: dict[str, RuntimeOp] = {}
     new_order: list[str] = []
@@ -221,15 +214,8 @@ def _dedupe_runtime_graph(
         op = graph.nodes[canonical]
         remapped_deps = [mapping.get(dep, dep) for dep in op.dependencies]
         data_spec = remap_model(op.data_spec, mapping)
-        if isinstance(data_spec, PythonData):
-            data_spec = data_spec.model_copy(
-                update={
-                    "timeout_omitted": _all_timeouts_omitted(
-                        graph,
-                        originals_by_canonical[canonical],
-                    )
-                }
-            )
+        if isinstance(data_spec, PythonData) and canonical in explicit_timeout:
+            data_spec = data_spec.model_copy(update={"timeout_omitted": False})
         new_nodes[canonical] = op.model_copy(
             update=dict(
                 node_id=canonical,

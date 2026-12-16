@@ -748,33 +748,6 @@ class FlowmeshRuntimeManager:
             reason += f": {error}"
         return reason
 
-    def _cancelled_task_error(
-        self,
-        request_id: str,
-        workflow_id: str,
-        cancelled_tasks: Sequence[str],
-        task_node_map: Mapping[str, str],
-    ) -> Exception:
-        """The error for tasks FlowMesh cancelled.
-
-        An explicit request cancellation or a current cancel marker in the
-        workflow takes the non-retry path; otherwise a worker interruption is a
-        runtime failure naming the task so failure isolation can retry peers.
-        """
-        if (
-            request_id in self._cancelled_requests
-            or workflow_id in self._workflow_cancel_marked
-        ):
-            return RequestCancelledError(request_id)
-        reasons = "; ".join(
-            f"Task {tid} was cancelled{self._task_failure_reason(tid, task_node_map)}"
-            for tid in cancelled_tasks
-        )
-        return RuntimeError(
-            f"{reasons}; aborting workflow"
-            f" ({len(cancelled_tasks)} task(s) cancelled in total)"
-        )
-
     async def _resolve_task_node_maps(
         self,
         workflow_id: str,
@@ -1859,22 +1832,20 @@ class FlowmeshRuntimeManager:
                 self._task_node_map[batch_key] = raw_task_node_map
                 chain_map = dict(request_info.python_chain_map)
                 self._chain_map[batch_key] = chain_map
-                # Attribute each task to the member requests whose pre-dedup
-                # graphs contributed its canonical node; a fused chain's task
-                # belongs to the union of its members' owners.
+                # A fused chain's task belongs to the union of its members' owners.
                 owner_members = request_info.task_owner_members
-                owners_by_tail: dict[str, set[str]] = {}
+                owners: dict[str, set[str]] = {}
                 for interior, tail in chain_map.items():
-                    owners_by_tail.setdefault(tail, set()).update(
-                        owner_members.get(interior, set())
-                    )
+                    owners.setdefault(tail, set()).add(interior)
                 member_task_ids: dict[str, list[str]] = {
                     member_id: [] for member_id in request_info.member_request_ids
                 }
                 for task_id, canonical_node in raw_task_node_map.items():
-                    owners = set(owner_members.get(canonical_node, set()))
-                    owners.update(owners_by_tail.get(canonical_node, set()))
-                    for member_id in owners:
+                    for member_id in set(owner_members.get(canonical_node, set())) | {
+                        o
+                        for node in [canonical_node, *owners.get(canonical_node, ())]
+                        for o in owner_members.get(node, ())
+                    }:
                         if member_id in member_task_ids:
                             member_task_ids[member_id].append(task_id)
                 for member_id, owned_task_ids in member_task_ids.items():
@@ -1905,15 +1876,10 @@ class FlowmeshRuntimeManager:
                 mapping_uri,
             )
             if request_info.python_chain_map:
-                chain_uri = await self._save_json_artifact(
+                await self._save_json_artifact(
                     request_info,
                     "python-chain-map.json",
                     request_info.python_chain_map,
-                )
-                self.logger.info(
-                    "Archived python chain mapping (%d interior nodes) to %s",
-                    len(request_info.python_chain_map),
-                    chain_uri,
                 )
 
             # Poll for completion
@@ -1947,11 +1913,19 @@ class FlowmeshRuntimeManager:
                     if status == "CANCELLED"
                 )
                 if cancelled_tasks:
-                    raise self._cancelled_task_error(
-                        request_info.request_id,
-                        workflow_id,
-                        cancelled_tasks,
-                        task_node_map,
+                    if (
+                        request_info.request_id in self._cancelled_requests
+                        or workflow_id in self._workflow_cancel_marked
+                    ):
+                        raise RequestCancelledError(request_info.request_id)
+                    reasons = "; ".join(
+                        f"Task {tid} was cancelled"
+                        f"{self._task_failure_reason(tid, task_node_map)}"
+                        for tid in cancelled_tasks
+                    )
+                    raise RuntimeError(
+                        f"{reasons}; aborting workflow"
+                        f" ({len(cancelled_tasks)} task(s) cancelled in total)"
                     )
 
                 # Download responses for newly completed tasks

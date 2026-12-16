@@ -371,30 +371,6 @@ def canonical_result_text(value: Any) -> str:
     return text
 
 
-def _stage_items(
-    node: str, envelope: dict[str, Any] | None, stored: dict[str, str] | None
-) -> list[Any]:
-    """One stage's items, from an earlier member's stored text or its mounted file.
-
-    ``stored`` holds the canonical envelope text a fused chain keeps in memory;
-    each read parses it afresh, as a mounted read does.
-    """
-    text = None if stored is None else stored.get(node)
-    if text is not None:
-        envelope = json.loads(text)
-    if envelope is None:
-        raise ValueError(f"upstream {node!r} has no result")
-    result = envelope.get("result", envelope)
-    items = result.get("items")
-    if items is None and isinstance(result.get("value"), dict):
-        items = result["value"].get("items")
-    if items is None and isinstance(result.get("text"), str):
-        items = [{"output": result["text"]}]
-    if not isinstance(items, list):
-        raise ValueError(f"upstream {node!r} produced no items")
-    return items
-
-
 def _column(
     entry: dict[str, Any],
     inputs: dict[str, str],
@@ -412,11 +388,19 @@ def _column(
         else:
             values = entry["values"]
         return [read(v) for v in values]
-    envelope: dict[str, Any] | None = None
-    if stored is None or entry["node"] not in stored:
+    if stored is not None and entry["node"] in stored:
+        envelope = json.loads(stored[entry["node"]])
+    else:
         with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
             envelope = json.load(fh)
-    items = _stage_items(entry["node"], envelope, stored)
+    result = envelope.get("result", envelope)
+    items = result.get("items")
+    if items is None and isinstance(result.get("value"), dict):
+        items = result["value"].get("items")
+    if items is None and isinstance(result.get("text"), str):
+        items = [{"output": result["text"]}]
+    if not isinstance(items, list):
+        raise ValueError(f"upstream {entry['node']!r} produced no items")
     path = entry.get("path")
     if path:
         parts = [part for part in re.split(r"[.\[\]]", path) if part]
