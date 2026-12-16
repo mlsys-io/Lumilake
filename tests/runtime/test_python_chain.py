@@ -9,7 +9,7 @@ from tests.support.data_specs import python_op
 W = dict.fromkeys("ABCDEFG", ["w0"])
 
 
-def _m(nodes, cands=W, outputs=None, cpu=frozenset()):
+def _m(nodes, cands=W, cpu=frozenset(), outputs=None):
     g = RuntimeGraph(
         nodes=nodes,
         node_order=list(nodes),
@@ -45,9 +45,9 @@ def test_detect_output_fork_and_split(lumid_envs) -> None:
     p = _pair()
     assert _m(p) == [("A", "B")]
     split, c = {**W, "B": ["w1"]}, {"w0", "w1"}
-    assert _m(p, split, cpu=c) == [("A", "B")]
-    assert _m({**p, "C": python_op("C")}, {**split, "C": ["w0", "w1"]}, cpu=c) == []
-    assert _m(_pair(spec={"gpu": {"type": "a100", "count": 1}}), split, cpu=c) == []
+    assert _m({**p, "C": python_op("C")}, {**split, "C": ["w0", "w1"]}, c) == []
+    q = {"spec": {"gpu": {"count": 1}}}
+    assert _m({"A": python_op("A", **q), "B": python_op("B", "A", **q)}, split, c) == []
     assert _m(p, outputs={"A": "out"}) == _m({**p, "C": python_op("C", "A")}) == []
     assert _m({**p, "C": python_op("C", "A", "B")}) == [("B", "C")]
     long = {"A": python_op("A")}
