@@ -2258,9 +2258,7 @@ async def test_process_batch_runtime_failure_reruns_each_request_alone(
     handlers, batch = _two_request_process_batch_setup(
         server, monkeypatch, runtime_manager
     )
-    batch.workflows[0].config = batch.workflows[0].config.model_copy(
-        update={"fuse_python_steps": True}
-    )
+    batch.workflows[0].config.fuse_python_steps = True
 
     await server._run_batch(["worker-1"], batch)
 

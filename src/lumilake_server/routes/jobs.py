@@ -2883,6 +2883,7 @@ async def _run_job(
             await _persist_terminal_usage(
                 record, flowmesh_for_token(runtime_token), logger
             )
+            await _merge_terminal_progress(record, server)
         await asyncio.to_thread(_job_storage.save, record)
         prefix = f"request::{job_id}::"
         stale_keys = [key for key in data_profile_registry if key.startswith(prefix)]
@@ -4506,6 +4507,24 @@ async def _compute_job_usage(
             return None
         usages.append(usage)
     return _sum_usage(usages)
+
+
+async def _merge_terminal_progress(record: JobRecord, server: LumilakeServer) -> None:
+    """Merge the last runtime snapshot onto a terminal job's progress."""
+    try:
+        status = await server.get_request_status(record.job_id)
+    except Exception:
+        logger.exception(
+            "Failed to read runtime progress for terminal job %s", record.job_id
+        )
+        return
+    if status is None:
+        return
+    async with jobs_lock:
+        updated = record.progress.model_copy(deep=True)
+        updated.apply_status(status)
+        if updated != record.progress:
+            record.progress = updated
 
 
 async def _persist_terminal_usage(
