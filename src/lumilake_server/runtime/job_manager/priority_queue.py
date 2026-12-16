@@ -47,6 +47,16 @@ omit the override co-batch with each other.
 PartitionKey = (
     tuple[str, str | None, str | None, str | None, str, HardwareSignature]
     | tuple[str, str | None, str | None, str | None, str, HardwareSignature, bool]
+    | tuple[
+        str,
+        str | None,
+        str | None,
+        str | None,
+        str,
+        HardwareSignature,
+        bool | None,
+        str,
+    ]
 )
 """``(principal_id, dispatch_token, api_credential_digest,
 data_credential_digest, optimizer_type, hardware_signature[, requires_gpu])`` —
@@ -75,6 +85,10 @@ def _partition_requires_gpu(partition: PartitionKey) -> bool:
         partition
     )
     return bool(rest[0]) if rest else False
+
+
+def _item_isolation(item: WorkflowItem) -> str | None:
+    return item.request_id if item.config.isolate_dispatch else None
 
 
 class WorkerHardwareCheck(Protocol):
@@ -249,6 +263,7 @@ class PriorityJobManager(BaseJobManager):
     ) -> (
         tuple[str, str, str, str, str, HardwareSignature]
         | tuple[str, str, str, str, str, HardwareSignature, bool]
+        | tuple[str, str, str, str, str, HardwareSignature, bool | None, str]
     ):
         """Render a partition for logs without leaking the bearer token or the
         credential digests."""
@@ -283,7 +298,10 @@ class PriorityJobManager(BaseJobManager):
             optimizer_type,
             hardware,
         )
-        if rest:
+        if len(rest) > 1 and isinstance(rest[1], str):
+            gpu = rest[0] if isinstance(rest[0], bool) else None
+            return (*redacted, gpu, rest[1])
+        if rest and isinstance(rest[0], bool):
             return (*redacted, rest[0])
         return redacted
 
@@ -297,8 +315,14 @@ class PriorityJobManager(BaseJobManager):
             _hardware_signature(item.config.hardware_requirements),
         )
         if not self._capacity_aware_selection:
-            return base
-        return (*base, item.requires_gpu)
+            key: PartitionKey = base
+        else:
+            key = (*base, item.requires_gpu)
+        if item.config.isolate_dispatch:
+            if len(key) == 6:
+                return (*key, None, item.request_id)
+            return (*key, item.request_id)
+        return key
 
     def _partition_group_sizes(self, partition: PartitionKey) -> tuple[int, int]:
         """``(cpu_group_size, gpu_group_size)`` one dispatch of ``partition`` claims."""
@@ -705,7 +729,7 @@ class PriorityJobManager(BaseJobManager):
                             p[2] or "",
                             p[3],
                             tuple("" if v is None else str(v) for v in p[4]),
-                            p[5] if len(p) > 5 else False,
+                            tuple("" if v is None else str(v) for v in p[5:]),
                         ),
                     ):
                         if partition not in self._rr_partition_members:
@@ -1030,6 +1054,7 @@ class PriorityJobManager(BaseJobManager):
             *rest,
         ) = partition
         requires_gpu = rest[0] if rest else None
+        isolation = rest[1] if len(rest) > 1 else None
         filtered: dict[str, list[WorkflowItem]] = {}
         for user_id in rr_order:
             queue = user_queues.get(user_id)
@@ -1047,6 +1072,7 @@ class PriorityJobManager(BaseJobManager):
                 and _hardware_signature(item.config.hardware_requirements)
                 == hardware_signature
                 and (requires_gpu is None or item.requires_gpu == requires_gpu)
+                and _item_isolation(item) == isolation
                 and (
                     eligible_lanes is None
                     or _lane_of(partition, item) in eligible_lanes

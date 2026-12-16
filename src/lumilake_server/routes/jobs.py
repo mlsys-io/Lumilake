@@ -1730,6 +1730,7 @@ async def _submit_dynamic_child(
     job_seed: int = 0,
     graph_name: str | None = None,
     input_values: dict[str, list[str]] | None = None,
+    isolate_dispatch: bool = False,
 ) -> str | None:
     """Create and dispatch one dynamic round as a child job, returning its id.
 
@@ -1855,6 +1856,7 @@ async def _submit_dynamic_child(
             suppress_hooks=True,
             chain_id=parent_job_id,
             chain_round=round_index,
+            isolate_dispatch=isolate_dispatch,
         )
     )
     try:
@@ -2730,6 +2732,7 @@ async def _run_job(
     suppress_hooks: bool = False,
     chain_id: str | None = None,
     chain_round: int = 0,
+    isolate_dispatch: bool = False,
 ) -> None:
     set_trace_id(trace_id)
     server = LumilakeServer.get_started_instance()
@@ -2793,6 +2796,7 @@ async def _run_job(
                 hardware_requirements=hardware_requirements,
                 chain_id=chain_id,
                 chain_round=chain_round,
+                isolate_dispatch=isolate_dispatch,
             ),
             workflow_slices=workflow_slices,
         )
@@ -5073,6 +5077,7 @@ async def _convergent_child(
         job_seed=plan.seed,
         graph_name=public_name,
         input_values=input_values,
+        isolate_dispatch=True,
     )
     if child_job_id is None:
         return None
