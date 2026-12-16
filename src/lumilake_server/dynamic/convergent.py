@@ -28,10 +28,9 @@ def convergent_payload_spec(payload: Any) -> dict[str, Any] | None:
     """The single annotated repeat entry of a YAML payload, or None."""
     if not isinstance(payload, dict) or not isinstance(payload.get("ops"), list):
         return None
-    ops = payload["ops"]
     repeats = [
         e
-        for e in ops
+        for e in payload["ops"]
         if isinstance(e, dict) and e.get("op") == "RepeatOp" and e.get("until_settled")
     ]
     if len(repeats) > 1:
@@ -48,21 +47,13 @@ class ConvergentPlan:
     tail: tuple[DocumentOp, ...]
     outputs: tuple[Any, ...]
     inputs: dict[str, list[str]]
-    prefix_exports: tuple[str, ...] = ()
+    prefix_exports: tuple[str, ...]
     seed: int = 0
 
     @property
     def until(self) -> UntilSettled:
         assert self.repeat.until_settled is not None
         return self.repeat.until_settled
-
-    @property
-    def repeat_id(self) -> str:
-        return self.repeat.id
-
-    @property
-    def times(self) -> int:
-        return self.repeat.times
 
 
 class _StageScope(Scoped):
@@ -71,11 +62,11 @@ class _StageScope(Scoped):
         ids: Mapping[str, str],
         where: str,
         names: dict[str, str],
-        forbidden: Mapping[str, str],
+        forbid: Mapping[str, str],
         used: set[str],
     ) -> None:
         super().__init__(ids, where, {}, names, None)
-        self._forbidden = forbidden
+        self._forbid = forbid
         self._used = used
 
     def target(self, ref: Any) -> Any:
@@ -86,10 +77,8 @@ class _StageScope(Scoped):
             return self._names[ref]
         if ref == INPUT_REF:
             raise ValueError(f"{self._where} may not read '{INPUT_REF}'")
-        if ref in self._forbidden:
-            raise ValueError(
-                f"{self._where} reads '{ref}' of the {self._forbidden[ref]}"
-            )
+        if ref in self._forbid:
+            raise ValueError(f"{self._where} reads '{ref}' of the {self._forbid[ref]}")
         return ref
 
 
@@ -98,18 +87,17 @@ def _lower(
     inputs: dict[str, list[str]],
     outputs: Sequence[Any],
     scope: str,
-    *,
     names: Mapping[str, str],
-    forbidden: Mapping[str, str],
+    forbid: Mapping[str, str],
+    *,
     job_seed: int = 0,
     copies: dict[str, CopyIdentity] | None = None,
     used: set[str] | None = None,
 ) -> ParsedGraph:
-    resolved = dict(names)
-    reads = set() if used is None else used
+    resolved, reads = dict(names), (set() if used is None else used)
 
     def bind(ids: Mapping[str, str], where: str, referrer: str) -> Scoped:
-        return _StageScope(ids, where, resolved, forbidden, reads)
+        return _StageScope(ids, where, resolved, forbid, reads)
 
     return lower_workflow(
         ops, inputs, outputs, scope, job_seed=job_seed, copies=copies, bind=bind
@@ -127,50 +115,54 @@ def validate_convergent(
     if not any(e.until_settled for e in repeats):
         return None
     if len(repeats) != 1:
-        raise ValueError("a convergent workflow takes exactly one top-level RepeatOp")
+        raise ValueError("a convergent workflow takes one top-level RepeatOp")
     repeat = repeats[0]
-    pos = list(ops).index(repeat)
-    prefix, tail = tuple(ops[:pos]), tuple(ops[pos + 1 :])
+    at = list(ops).index(repeat)
+    prefix, tail = tuple(ops[:at]), tuple(ops[at + 1 :])
     body_ids = {e.id for e in repeat.body}
-    prefix_ids = {e.id for e in prefix}
-    tail_ids = {e.id for e in tail}
+    prefix_ids, tail_ids = {e.id for e in prefix}, {e.id for e in tail}
     if repeat.output not in body_ids:
         raise ValueError(f"RepeatOp '{repeat.id}' output '{repeat.output}' is not body")
     if repeat.input not in prefix_ids | set(inputs):
         raise ValueError(f"RepeatOp '{repeat.id}' input '{repeat.input}' is unknown")
     if body_ids & (prefix_ids | tail_ids):
         raise ValueError(f"RepeatOp '{repeat.id}' body id collides with an outer id")
-    for name in repeat.exports:
-        if name not in body_ids:
-            raise ValueError(f"RepeatOp '{repeat.id}' export '{name}' is not body")
+    if any(name not in body_ids for name in repeat.exports):
+        raise ValueError(f"RepeatOp '{repeat.id}' exports a non-body id")
     ins = {i: i for i in inputs}
-    prefix_names = {**ins, **{p: p for p in prefix_ids}}
-    body_names = {
-        **ins,
-        INPUT_REF: repeat.input,
-        **{b: f"{repeat.id}.1.{b}" for b in body_ids},
+    names = {
+        "prefix": {**ins, **{p: p for p in prefix_ids}},
+        "body": {
+            **ins,
+            INPUT_REF: repeat.input,
+            **{b: f"{repeat.id}.1.{b}" for b in body_ids},
+        },
+        "tail": {
+            **ins,
+            **{p: p for p in prefix_ids},
+            **{t: t for t in tail_ids},
+            repeat.id: repeat.id,
+        },
     }
-    tail_names = {
-        **ins,
-        **{p: p for p in prefix_ids},
-        **{t: t for t in tail_ids},
-        repeat.id: repeat.id,
+    forbid = {
+        "prefix": {**{b: "repeat body" for b in body_ids}, repeat.id: "repeat"},
+        "body": {
+            **{p: "prefix" for p in prefix_ids if p != repeat.input},
+            **{t: "tail" for t in tail_ids},
+            repeat.id: "repeat",
+        },
+        "tail": {b: "repeat body" for b in body_ids},
     }
+    body_copies, _ = iteration_copies(repeat, 1, repeat.input)
     copies = {f"{repeat.id}.1.{b}": CopyIdentity(repeat.id, 1, b) for b in body_ids}
     placeholders = {**{i: ["x"] for i in inputs}, repeat.input: ["x"]}
-    body_copies, _ = iteration_copies(repeat, 1, repeat.input)
-    body_forbid = {
-        **{p: "prefix" for p in prefix_ids if p != repeat.input},
-        **{t: "tail" for t in tail_ids},
-        repeat.id: "repeat",
-    }
     _lower(
         prefix,
         inputs,
         [],
         "preflight",
-        names=prefix_names,
-        forbidden={**{b: "repeat body" for b in body_ids}, repeat.id: "repeat"},
+        names["prefix"],
+        forbid["prefix"],
         job_seed=seed,
     )
     used: set[str] = set()
@@ -179,8 +171,8 @@ def validate_convergent(
         placeholders,
         [],
         "preflight",
-        names=body_names,
-        forbidden=body_forbid,
+        names["body"],
+        forbid["body"],
         job_seed=seed,
         copies=copies,
         used=used,
@@ -190,8 +182,8 @@ def validate_convergent(
         {**placeholders, **{p: ["x"] for p in prefix_ids}, repeat.id: ["{}"]},
         outputs,
         repeat.id,
-        names=tail_names,
-        forbidden={b: "repeat body" for b in body_ids},
+        names["tail"],
+        forbid["tail"],
         job_seed=seed,
         used=used,
     )
@@ -199,28 +191,33 @@ def validate_convergent(
     return ConvergentPlan(repeat, prefix, tail, tuple(outputs), inputs, exports, seed)
 
 
+def _decode(values: Sequence[Any]) -> list[Any]:
+    rows: list[Any] = []
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("archived value must be a string")
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            decoded = value
+        rows.extend(decoded if isinstance(decoded, list) else [decoded])
+    return rows
+
+
 def _prefix_values(entry: DocumentOp, archived: list[str]) -> list[str]:
     if isinstance(entry, LambdaOpEntry) and entry.mode in {"list", "expand", "reduce"}:
-        rows: list[Any] = []
-        for value in archived:
-            try:
-                decoded = json.loads(value)
-            except ValueError:
-                decoded = value
-            rows.extend(decoded if isinstance(decoded, list) else [decoded])
-        return [v if isinstance(v, str) else json.dumps(v) for v in rows]
+        return [v if isinstance(v, str) else json.dumps(v) for v in _decode(archived)]
     return list(archived)
 
 
-def _rows(rows: Sequence[Any]) -> list[str]:
-    return [r if isinstance(r, str) else json.dumps(r) for r in rows]
+def _rows(values: Sequence[Any]) -> list[str]:
+    return [v if isinstance(v, str) else json.dumps(v) for v in values]
 
 
-def _graph_with_exports(
+def _export_graph(
     graph: ParsedGraph, name: str, exported: Sequence[tuple[str, str, str]]
 ) -> tuple[ParsedGraph, dict[str, str]]:
-    ops = dict(graph.ops)
-    outputs: dict[str, str] = {}
+    ops, outputs = dict(graph.ops), {}
     for public_id, user_id, op_type in exported:
         internal = make_id(name, op_id_prefix(op_type), user_id)
         if internal not in ops:
@@ -262,32 +259,32 @@ def build_convergent_graph(
             if entry.id in plan.prefix_exports:
                 inputs_map[entry.id] = _prefix_values(entry, carried_prefix[entry.id])
     names = {**{i: i for i in inputs_map}, **{p: p for p in prefix_ids}, **rename}
-    forbidden = {
+    forbid = {
         **{p: "prefix" for p in prefix_ids if p not in inputs_map},
         **{t.id: "tail" for t in plan.tail},
         repeat.id: "repeat",
     }
-    forbidden.pop(repeat.input, None)
+    forbid.pop(repeat.input, None)
     graph = _lower(
         ops,
         inputs_map,
         [],
         graph_name,
-        names=names,
-        forbidden=forbidden,
+        names,
+        forbid,
         job_seed=job_seed,
         copies={
             rename[e.id]: CopyIdentity(repeat.id, iteration, e.id) for e in repeat.body
         },
     )
-    body_types = {e.id: e.op for e in repeat.body}
-    exported: list[tuple[str, str, str]] = []
-    if iteration == 1:
-        exported.extend(
-            (e.id, e.id, e.op) for e in plan.prefix if e.id in plan.prefix_exports
-        )
-    exported.append((repeat.id, rename[repeat.output], body_types[repeat.output]))
-    return _graph_with_exports(graph, graph_name, exported)
+    types = {e.id: e.op for e in repeat.body}
+    exported = [
+        (e.id, e.id, e.op)
+        for e in plan.prefix
+        if iteration == 1 and e.id in plan.prefix_exports
+    ]
+    exported.append((repeat.id, rename[repeat.output], types[repeat.output]))
+    return _export_graph(graph, graph_name, exported)
 
 
 def build_convergent_tail_graph(
@@ -300,6 +297,7 @@ def build_convergent_tail_graph(
     outputs: Sequence[Any],
     job_seed: int = 0,
 ) -> tuple[ParsedGraph, dict[str, list[str]]]:
+    """The final tail graph reading frozen prefix values and the exact carry."""
     repeat = plan.repeat
     bound = {k: list(v) for k, v in inputs.items()}
     for entry in plan.prefix:
@@ -319,8 +317,8 @@ def build_convergent_tail_graph(
         bound,
         outputs,
         graph_name,
-        names=names,
-        forbidden={e.id: "repeat body" for e in repeat.body},
+        names,
+        {e.id: "repeat body" for e in repeat.body},
         job_seed=job_seed,
     )
     return graph, bound
@@ -329,15 +327,7 @@ def build_convergent_tail_graph(
 def parse_carry(
     archived: Sequence[str], until: UntilSettled, *, where: str
 ) -> list[dict[str, Any]]:
-    rows: list[Any] = []
-    for value in archived:
-        if not isinstance(value, str):
-            raise ValueError(f"{where}: archived value must be a string")
-        try:
-            decoded = json.loads(value)
-        except ValueError:
-            decoded = value
-        rows.extend(decoded if isinstance(decoded, list) else [decoded])
+    rows = _decode(archived)
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             raise ValueError(
@@ -387,7 +377,7 @@ def pending_keys(
     rows: Sequence[Mapping[str, Any]], until: UntilSettled, *, where: str
 ) -> list[Any]:
     return [
-        row[until.row_key]
-        for row in rows
-        if row.get(until.active) is not False and row.get(until.settled) is not True
+        r[until.row_key]
+        for r in rows
+        if r.get(until.active) is not False and r.get(until.settled) is not True
     ]

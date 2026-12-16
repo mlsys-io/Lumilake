@@ -5100,7 +5100,7 @@ async def _run_convergent_job(
         await asyncio.to_thread(_job_storage.save, record)
         iteration_done = 0
         pending: list[Any] = []
-        for iteration in range(1, plan.times + 1):
+        for iteration in range(1, plan.repeat.times + 1):
             if record.status in TERMINAL_JOB_STATUSES:
                 return
             graph, exports = build_convergent_graph(
@@ -5122,7 +5122,7 @@ async def _run_convergent_job(
             )
             by_public = {key: exported[name] for key, name in exports.items()}
             rows = parse_carry(
-                by_public[plan.repeat_id], plan.until, where=f"round {iteration}"
+                by_public[plan.repeat.id], plan.until, where=f"round {iteration}"
             )
             check_carry(
                 rows,
@@ -5138,7 +5138,7 @@ async def _run_convergent_job(
                 }
             pending = pending_keys(rows, plan.until, where=f"round {iteration}")
             prefix_values.update(
-                {k: v for k, v in by_public.items() if k != plan.repeat_id}
+                {k: v for k, v in by_public.items() if k != plan.repeat.id}
             )
             carry_rows, iteration_done = rows, iteration
             settled = not pending
@@ -5146,7 +5146,7 @@ async def _run_convergent_job(
                 record.convergent_checkpoint = ConvergentCheckpoint(
                     child_job_id=child_id,
                     iteration=iteration,
-                    export_name=exports[plan.repeat_id],
+                    export_name=exports[plan.repeat.id],
                     settled=settled,
                     pending=pending,
                 )
@@ -5164,7 +5164,7 @@ async def _run_convergent_job(
                 break
         else:
             raise RuntimeError(
-                f"convergent repeat '{plan.repeat_id}' unresolved at"
+                f"convergent repeat '{plan.repeat.id}' unresolved at"
                 f" {iteration_done}: {pending}"
             )
         tail_graph, tail_inputs = build_convergent_tail_graph(
