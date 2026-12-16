@@ -74,17 +74,27 @@ def test_admission_and_fingerprints() -> None:
         memo.encode({"x": float("nan")})
     with pytest.raises(ValidationError):
         memo.MemoFingerprint.model_validate(fp.model_dump() | {"image_digest": "x"})
-    first = memo.fingerprint(M(CHAT, inf={"temperature": 0.5, "seed": 1}), V, IMG, P)
-    ren = M(
-        CHAT | {"columns": [COL | {"node": "up2"}]},
-        inf={"temperature": 0.5, "seed": 1},
-        deps=("up2",),
-    )
+    seeded = {"temperature": 0.5, "seed": 1}
+    first = memo.fingerprint(M(CHAT, inf=seeded), V, IMG, P)
+    ren = M(CHAT | {"columns": [COL | {"node": "up2"}]}, inf=seeded, deps=("up2",))
     assert first == memo.fingerprint(ren, V, IMG, (("up2", "value.items.value"),))
-    ch = [M(CHAT, rev="c" * 40), M(CHAT, ident="o"), M(COMP), M(GT)]
-    ch += [M(CHAT, eng=8192), M(CHAT, inf={"temperature": 0.7}), M(CHAT, inf={"n": 2})]
-    ch += [M(CHAT | {"columns": [COL | {"path": "x"}]})]
-    assert all(memo.fingerprint(x, V, IMG, P) != first for x in ch)
+    msg = [{"role": "user", "content": "y"}]
+    ch = [
+        M(CHAT, rev="c" * 40, inf=seeded),
+        M(CHAT, ident="o", inf=seeded),
+        M(CHAT, eng=8192, inf=seeded),
+        M(CHAT, inf={"temperature": 0.7, "seed": 1}),
+        M(CHAT, inf={"temperature": 0.5, "seed": 1, "n": 2}),
+        M(CHAT | {"messages": msg}, inf=seeded),
+        M(COMP, inf={"temperature": 0.5, "seed": 1}),
+    ]
+    fps = [memo.fingerprint(x, V, IMG, P) for x in ch]
+    assert all(isinstance(x, memo.MemoFingerprint) for x in fps)
+    assert all(x != first for x in fps)
+    moved = M(CHAT | {"columns": [COL | {"path": "x"}]}, inf=seeded)
+    moved_fp = memo.fingerprint(moved, V, IMG, (("up", "x"),))
+    assert isinstance(moved_fp, memo.MemoFingerprint) and moved_fp != first
+    assert memo.fingerprint(M(GT, inf=seeded), V, IMG, P) is R.AGGREGATE
     d: dict[str, Any] = {"fn_name": "f", "code": "x", "mode": "row"}
     d |= {
         "parse": {"format": "json"},
@@ -97,6 +107,7 @@ def test_admission_and_fingerprints() -> None:
         {"mode": "list"},
         {"code": "y"},
         {"fn_name": "g"},
+        {"parse": {"format": "regex", "pattern": "(?P<x>x)"}},
         {"plan": []},
     ]
     for c in bad:
