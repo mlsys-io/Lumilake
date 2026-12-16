@@ -6,9 +6,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from lumilake_server.parser.native import read_native_payload as N
 from lumilake_server.runtime import memo
 from lumilake_server.runtime.memo import ReuseIneligible as R
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder as B
 from tests.support.data_specs import runtime_op as ro
+from tests.support.workflows import compile_yaml as Y
 
 V, IMG, C = "1.0", "sha256:" + "a" * 64, "b" * 40
 P = (("up", "value.items.value"),)
@@ -112,3 +115,29 @@ def test_admission_and_fingerprints() -> None:
     ]
     for c in bad:
         assert memo.fingerprint(Pn(d | c), V, IMG) != pf
+
+
+def test_parsed_to_dispatched_matrix() -> None:
+    b = lambda w, i=IMG: B(worker_image_digest=i).build(Y(w)).nodes  # noqa: E731
+    c = "config: &c {model: m, temperature: 0}, revision: &r " + C
+    y = "reuse: true\nops:\n- {id: D, op: DataOp, data: [a]}\n"
+    y += "- {id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a,s):pass',\n"
+    y += "   seed: {key: {node: D, path: items.output}}}\n"
+    y += f"- {{id: G, op: LLMCompletionOp, prompt: D, {c}}}\n"
+    y += "- {id: U, op: LLMCompletionOp, prompt: L, config: *c, revision: *r}\n"
+    y += "- {id: O, op: LambdaOp, inputs: [D], fn_name: g, code: 'def g(a): a',\n"
+    y += "   reuse: false}\n"
+    ns = b(y)
+    ms = {n.memo for n in ns.values()}
+    assert sum(type(m) is memo.MemoFingerprint for m in ms) == 2
+    assert ms >= {R.DISABLED, R.KEYED_SEED, R.UNSUPPORTED_INPUT}
+    x = next(n for n in ns.values() if type(n.memo) is memo.MemoFingerprint)
+    assert x.model_spec["source"]["revision"] == C
+    assert "revision" not in x.inference_spec
+    assert b(y, None)[x.node_id].memo is R.UNAVAILABLE_VERSION
+    assert b(y.replace("true", "false"))[x.node_id].memo is R.DISABLED
+    assert b(y.replace("model: m", "model: q"))[x.node_id].memo != x.memo
+    s = Y(y).graph.serialize()
+    assert sum(v.get("reuse") is False for v in s.values()) == 1
+    assert N({"graph": s, "reuse": True}, "w").reuse and not N({"graph": s}, "w").reuse
+    assert list(N({"reuse": {"_id": "reuse", "_op": "DataOp"}}, "w").graph) == ["reuse"]
