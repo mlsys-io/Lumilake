@@ -176,6 +176,7 @@ class _FakeRuntimeServer:
         }
         self.workflow_slices_calls: list[dict[str, Any]] = []
         self.hanging_requests: set[str] = set()
+        self.outputs_plan: Callable[[int, dict[str, Any]], dict[str, Any]] | None = None
         self._traces: dict[str, list[str]] = {}
         self.runtime_manager = _FakeRuntimeManager()
         self._runtime_builder = RuntimeGraphBuilder()
@@ -198,6 +199,8 @@ class _FakeRuntimeServer:
         if request_id:
             self._traces[request_id] = [f"trace-{request_id}"]
         round_index = len(self.execute_calls) - 1
+        if self.outputs_plan is not None:
+            return LumilakeResponse(outputs=self.outputs_plan(round_index, graphs))
         if round_index in self.hang_rounds:
             if request_id:
                 self.hanging_requests.add(request_id)

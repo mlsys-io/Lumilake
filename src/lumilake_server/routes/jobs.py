@@ -5081,7 +5081,7 @@ async def _run_convergent_job(
             list(exports.values()),
             "export_",
         )
-        return {key: out[value] for key, value in exports.items()}
+        return {key: out[key] for key in exports}
 
     try:
         async with jobs_lock:
