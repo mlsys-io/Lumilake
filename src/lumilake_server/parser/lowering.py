@@ -105,6 +105,7 @@ def lower_workflow(
     *,
     job_seed: int = 0,
     round_number: int | None = None,
+    copies: dict[str, CopyIdentity] | None = None,
 ) -> ParsedGraph:
     """One document's ops as a graph of entries, routers and repeats rewritten.
 
@@ -131,7 +132,12 @@ def lower_workflow(
         user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
 
     lowering = _Lowering(
-        scope, user_id_to_internal, graph_ops, job_seed, round_number, unrolled.copies
+        scope,
+        user_id_to_internal,
+        graph_ops,
+        job_seed,
+        round_number,
+        {**unrolled.copies, **(copies or {})},
     )
     pending = {entry.id: entry for entry in expanded}
     while pending:

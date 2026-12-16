@@ -104,6 +104,7 @@ class JobRecord(BaseModel):
     parent_job_id: str | None = None
     child_job_ids: list[str] = Field(default_factory=list)
     lumid_job_id: str | None = None
+    convergent_checkpoint: dict[str, Any] | None = None
 
 
 def record_from_payload(loaded: dict[str, Any]) -> JobRecord:
