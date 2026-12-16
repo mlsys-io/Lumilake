@@ -1,7 +1,7 @@
 """Server-owned convergence for an opt-in convergent ``RepeatOp``."""
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,8 +10,6 @@ from lumilake_server.parser import constructs
 from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.lowering import lower_workflow
 from lumilake_server.parser.repeat import CopyIdentity, Scoped, iteration_copies
-
-_BATCH = frozenset({"list", "expand", "reduce"})
 
 
 def convergent_payload_spec(payload: Any) -> dict[str, Any] | None:
@@ -41,42 +39,41 @@ class ConvergentPlan:
         return self.repeat.until_settled
 
 
-def _lower(
-    ops: Sequence[Any],
-    ins: dict[str, list[str]],
-    outs: Sequence[Any],
-    scope: str,
-    names: dict[str, str],
-    forbid: Mapping[str, str],
-    seed: int = 0,
-    copies: dict[str, CopyIdentity] | None = None,
-    used: set[str] | None = None,
-) -> ParsedGraph:
+class _Refs(Scoped):
+    def __init__(
+        self,
+        ids: Mapping[str, str],
+        where: str,
+        names: dict[str, str],
+        forbid: Mapping[str, str],
+        used: set[str],
+    ) -> None:
+        super().__init__(ids, where, {}, names, None)
+        self._forbid, self._used = forbid, used
+
+    def target(self, ref: Any) -> Any:
+        if isinstance(ref, str) and ref in self._forbid:
+            raise ValueError(f"{self._where} reads '{ref}' of {self._forbid[ref]}")
+        if isinstance(ref, str) and ref in self._names:
+            self._used.add(ref)
+            return self._names[ref]
+        return super().target(ref)
+
+
+def _lower(ops, ins, outs, scope, names, forbid, seed=0, copies=None, used=None):
     reads = set() if used is None else used
-
-    class Refs(Scoped):
-        def target(self, ref: Any) -> Any:
-            if isinstance(ref, str) and ref in forbid:
-                raise ValueError(f"{self._where} reads '{ref}' of {forbid[ref]}")
-            if isinstance(ref, str) and ref in names:
-                reads.add(ref)
-                return names[ref]
-            return super().target(ref)
-
-    def bind(ids: Mapping[str, str], where: str, _: str) -> Scoped:
-        return Refs(ids, where, {}, names, None)
-
     return lower_workflow(
-        ops, ins, outs, scope, job_seed=seed, copies=copies, bind=bind
+        ops,
+        ins,
+        outs,
+        scope,
+        job_seed=seed,
+        copies=copies,
+        bind=lambda ids, where, _: _Refs(ids, where, names, forbid, reads),
     )
 
 
-def validate_convergent(
-    ops: Sequence[constructs.DocumentOp],
-    inputs: dict[str, list[str]],
-    outputs: Sequence[Any],
-    seed: int = 0,
-) -> ConvergentPlan | None:
+def validate_convergent(ops, inputs, outputs, seed=0):
     reps = [e for e in ops if isinstance(e, constructs.RepeatOp)]
     if not any(e.until_settled for e in reps):
         return None
@@ -94,45 +91,54 @@ def validate_convergent(
         or any(n not in body for n in rep.exports)
     ):
         raise ValueError(f"RepeatOp '{rid}' has an unsupported shape")
-    ins: dict[str, str] = {i: i for i in keys}
-    reads: set[str] = set()
+    ins, reads = {i: i for i in keys}, set()
     owned = {b: "repeat body" for b in body}
-    outside = {**ins, **{p: p for p in pre_ids}, **{t: t for t in post}}
+    out = {**ins, **{p: p for p in pre_ids}, **{t: t for t in post}}
     ph = {**{i: ["x"] for i in keys}, rep.input: ["x"]}
     copies, _ = iteration_copies(rep, 1, rep.input)
-    pre_names = {**ins, **{p: p for p in pre_ids}}
-    body_names = {
-        **ins,
-        constructs.INPUT_REF: rep.input,
-        **{b: f"{rid}.1.{b}" for b in body},
-    }
-    body_forbid = {
-        **{p: "prefix" for p in pre_ids if p != rep.input},
-        **{t: "tail" for t in post},
-        rid: "repeat",
-    }
-    tail_names = {**outside, rid: rid}
-    tail_in = {**ph, **{p: ["x"] for p in pre_ids}, rid: ["{}"]}
-    cp_map = {f"{rid}.1.{b}": CopyIdentity(rid, 1, b) for b in body}
     _lower(
         pre,
         inputs,
         [],
         "preflight",
-        pre_names,
+        {**ins, **{p: p for p in pre_ids}},
         {**owned, rid: "repeat"},
         seed,
         None,
         reads,
     )
-    _lower(copies, ph, [], "preflight", body_names, body_forbid, seed, cp_map, reads)
-    _lower(tail, tail_in, outputs, "preflight", tail_names, owned, seed, None, reads)
+    _lower(
+        copies,
+        ph,
+        [],
+        "preflight",
+        {**ins, constructs.INPUT_REF: rep.input, **{b: f"{rid}.1.{b}" for b in body}},
+        {
+            **{p: "prefix" for p in pre_ids if p != rep.input},
+            **{t: "tail" for t in post},
+            rid: "repeat",
+        },
+        seed,
+        {f"{rid}.1.{b}": CopyIdentity(rid, 1, b) for b in body},
+        reads,
+    )
+    _lower(
+        tail,
+        {**ph, **{p: ["x"] for p in pre_ids}, rid: ["{}"]},
+        outputs,
+        "preflight",
+        {**out, rid: rid},
+        owned,
+        seed,
+        None,
+        reads,
+    )
     exports = tuple(e.id for e in pre if e.id in reads or e.id == rep.input)
     return ConvergentPlan(rep, pre, tail, tuple(outputs), exports, seed)
 
 
-def _decode(values: Sequence[Any]) -> list[Any]:
-    rows: list[Any] = []
+def _decode(values):
+    rows = []
     for value in values:
         if not isinstance(value, str):
             raise ValueError("archived value must be a string")
@@ -144,33 +150,28 @@ def _decode(values: Sequence[Any]) -> list[Any]:
     return rows
 
 
-def _rows(values: Sequence[Any]) -> list[str]:
+def _rows(values):
     return [v if isinstance(v, str) else json.dumps(v) for v in values]
 
 
-def _bound(
-    plan: ConvergentPlan,
-    inputs: dict[str, list[str]],
-    carried: Mapping[str, list[str]],
-    where: str,
-) -> dict[str, list[str]]:
+def _bound(plan, inputs, carried, where):
     bound = {k: list(v) for k, v in inputs.items()}
     for e in plan.prefix:
         if e.id not in plan.prefix_exports:
             continue
         if e.id not in carried:
             raise ValueError(f"{where} missing carried prefix '{e.id}'")
-        archived = carried[e.id]
-        if isinstance(e, entries.LambdaOpEntry) and e.mode in _BATCH:
-            bound[e.id] = _rows(_decode(archived))
-        else:
-            bound[e.id] = list(archived)
+        raw = carried[e.id]
+        batch = isinstance(e, entries.LambdaOpEntry) and e.mode in {
+            "list",
+            "expand",
+            "reduce",
+        }
+        bound[e.id] = _rows(_decode(raw)) if batch else list(raw)
     return bound
 
 
-def _export(
-    graph: ParsedGraph, name: str, exported: Sequence[tuple[str, str, str]]
-) -> tuple[ParsedGraph, dict[str, str]]:
+def _export(graph, name, exported):
     ops, outputs = dict(graph.ops), {}
     for public, user, op in exported:
         internal = make_id(name, entries.op_id_prefix(op), user)
@@ -186,15 +187,9 @@ def _export(
 
 
 def build_convergent_graph(
-    plan: ConvergentPlan,
-    *,
-    iteration: int | None,
-    graph_name: str,
-    inputs: dict[str, list[str]],
-    carried_prefix: Mapping[str, list[str]] | None = None,
-    carry_rows: Sequence[Mapping[str, Any]] | None = None,
-) -> tuple[ParsedGraph, dict[str, Any]]:
-    """One round's graph and export map; iteration None builds the tail."""
+    plan, *, iteration, graph_name, inputs, carried_prefix=None, carry_rows=None
+):
+    """One round's graph and export map; ``iteration`` None builds the tail."""
     rep, rid = plan.repeat, plan.repeat.id
     pre_ids = {e.id for e in plan.prefix}
     if iteration is None:
@@ -252,18 +247,11 @@ def build_convergent_graph(
     return _export(graph, graph_name, exported)
 
 
-def read_carry(
-    archived: Sequence[str],
-    until: constructs.UntilSettled,
-    *,
-    where: str,
-    expected_keys: set[Any] | None = None,
-    expected_active: Mapping[Any, bool | None] | None = None,
-) -> tuple[list[dict[str, Any]], set[Any]]:
+def read_carry(archived, until, *, where, expected_keys=None, expected_active=None):
     rows, keys = _decode(archived), set()
-    for index, row in enumerate(rows):
+    for i, row in enumerate(rows):
         if not isinstance(row, dict) or until.row_key not in row:
-            raise ValueError(f"{where}: carry row {index} needs '{until.row_key}'")
+            raise ValueError(f"{where}: carry row {i} needs '{until.row_key}'")
         key = row[until.row_key]
         if isinstance(key, bool) or not isinstance(key, (str, int)):
             raise ValueError(f"{where}: carry key must be string or integer: {key!r}")
@@ -272,7 +260,7 @@ def read_carry(
         keys.add(key)
         for flag in (until.active, until.settled):
             if flag in row and not isinstance(row[flag], bool):
-                raise ValueError(f"{where}: key {key!r} '{flag}' must be a boolean")
+                raise ValueError(f"{where}: key {key!r} '{flag}' not boolean")
         if expected_active is not None and row.get(until.active) != expected_active.get(
             key
         ):
@@ -282,9 +270,7 @@ def read_carry(
     return rows, keys
 
 
-def pending_keys(
-    rows: Sequence[Mapping[str, Any]], until: constructs.UntilSettled
-) -> list[Any]:
+def pending_keys(rows, until):
     return [
         r[until.row_key]
         for r in rows
