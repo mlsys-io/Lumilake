@@ -193,6 +193,16 @@ class FormatDoc(FormatOpEntry):
     format_kwargs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
 
 
+class UntilSettled(BaseModel):
+    """The carry columns an opt-in convergent repeat settles on."""
+
+    model_config = _OPEN_YAML
+
+    row_key: StrictStr
+    active: StrictStr
+    settled: StrictStr
+
+
 class RepeatOp(BaseModel):
     """A fixed-count repeat over the op union, holding a router but no nested repeat."""
 
@@ -206,6 +216,7 @@ class RepeatOp(BaseModel):
     input: StrictStr
     output: StrictStr
     body: list["DocumentOpKindField"]
+    until_settled: UntilSettled | None = None
 
     @field_validator("times", mode="before")
     @classmethod
@@ -240,6 +251,12 @@ class RepeatOp(BaseModel):
             if "." in entry.id:
                 raise ValueError(f"id '{entry.id}' may not contain '.'")
         return body
+
+    @model_validator(mode="after")
+    def _until_settled_bounds(self) -> Self:
+        if self.until_settled is not None and self.times > 16:
+            raise ValueError("until_settled repeats allow at most 16 rounds")
+        return self
 
     @property
     def body_ids(self) -> list[str]:
