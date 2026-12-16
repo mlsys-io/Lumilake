@@ -41,6 +41,10 @@ def test_detect_output_fork_and_split(lumid_envs) -> None:
     assert _m({"A": python_op("A", **q), "B": python_op("B", "A", **q)}, split, c) == []
     assert _m(p, outputs={"A": "out"}) == _m({**p, "C": python_op("C", "A")}) == []
     assert _m({**p, "C": python_op("C", "A", "B")}) == [("B", "C")]
+    off = {"timeout_omitted": False}
+    m = {"X": python_op("X"), "Y": python_op("Y", "X", spec=off)}
+    m.update(A=python_op("A", "Y"), B=python_op("B", "A", "X"))
+    assert _m(m, outputs={"B": "b"}) == [("A", "B")]
     nodes = {"A": python_op("A")}
     for prev, n in zip("ABCDEF", "BCDEFG"):
         nodes[n] = python_op(n, prev)

@@ -70,10 +70,10 @@ def detect_python_chains(
         )
 
     members = {n for n in graph.node_order if is_member(n)}
-    reads = {node_id: _reads(graph, node_id) for node_id in members}
+    reads = {node_id: _reads(graph, node_id) for node_id in graph.node_order}
     consumers: dict[str, set[str]] = {node_id: set() for node_id in graph.node_order}
     for consumer in graph.node_order:
-        for ref in _reads(graph, consumer):
+        for ref in reads[consumer]:
             consumers[ref].add(consumer)
     protected = set(graph.output_node_map) | {
         op.condition["node"]
