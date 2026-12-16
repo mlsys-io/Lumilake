@@ -77,28 +77,30 @@ def validate_convergent(
     outputs: Sequence[Any],
     seed: int = 0,
 ) -> ConvergentPlan | None:
-    repeats = [e for e in ops if isinstance(e, constructs.RepeatOp)]
-    if not any(e.until_settled for e in repeats):
+    reps = [e for e in ops if isinstance(e, constructs.RepeatOp)]
+    if not any(e.until_settled for e in reps):
         return None
-    if len(repeats) != 1:
+    if len(reps) != 1:
         raise ValueError("a convergent workflow takes one top-level RepeatOp")
-    rep = repeats[0]
+    rep = reps[0]
     rid, at = rep.id, list(ops).index(rep)
     pre, tail = tuple(ops[:at]), tuple(ops[at + 1 :])
-    body = {e.id for e in rep.body}
-    pre_ids, post = {e.id for e in pre}, {e.id for e in tail}
+    body, post = {e.id for e in rep.body}, {e.id for e in tail}
+    pre_ids, keys = {e.id for e in pre}, set(inputs)
     if (
         rep.output not in body
-        or rep.input not in pre_ids | set(inputs)
+        or rep.input not in pre_ids | keys
         or body & (pre_ids | post)
         or any(n not in body for n in rep.exports)
     ):
         raise ValueError(f"RepeatOp '{rid}' has an unsupported shape")
-    ins: dict[str, str] = {i: i for i in inputs}
+    ins: dict[str, str] = {i: i for i in keys}
     reads: set[str] = set()
-    out = {**ins, **{p: p for p in pre_ids}, **{t: t for t in post}}
-    ph = {**{i: ["x"] for i in inputs}, rep.input: ["x"]}
+    owned = {b: "repeat body" for b in body}
+    outside = {**ins, **{p: p for p in pre_ids}, **{t: t for t in post}}
+    ph = {**{i: ["x"] for i in keys}, rep.input: ["x"]}
     copies, _ = iteration_copies(rep, 1, rep.input)
+    pre_names = {**ins, **{p: p for p in pre_ids}}
     body_names = {
         **ins,
         constructs.INPUT_REF: rep.input,
@@ -109,40 +111,22 @@ def validate_convergent(
         **{t: "tail" for t in post},
         rid: "repeat",
     }
-    exports_all = {b: "repeat body" for b in body}
+    tail_names = {**outside, rid: rid}
+    tail_in = {**ph, **{p: ["x"] for p in pre_ids}, rid: ["{}"]}
+    cp_map = {f"{rid}.1.{b}": CopyIdentity(rid, 1, b) for b in body}
     _lower(
         pre,
         inputs,
         [],
         "preflight",
-        {**ins, **{p: p for p in pre_ids}},
-        {**exports_all, rid: "repeat"},
+        pre_names,
+        {**owned, rid: "repeat"},
         seed,
         None,
         reads,
     )
-    _lower(
-        copies,
-        ph,
-        [],
-        "preflight",
-        body_names,
-        body_forbid,
-        seed,
-        {f"{rid}.1.{b}": CopyIdentity(rid, 1, b) for b in body},
-        reads,
-    )
-    _lower(
-        tail,
-        {**ph, **{p: ["x"] for p in pre_ids}, rid: ["{}"]},
-        outputs,
-        "preflight",
-        {**out, rid: rid},
-        exports_all,
-        seed,
-        None,
-        reads,
-    )
+    _lower(copies, ph, [], "preflight", body_names, body_forbid, seed, cp_map, reads)
+    _lower(tail, tail_in, outputs, "preflight", tail_names, owned, seed, None, reads)
     exports = tuple(e.id for e in pre if e.id in reads or e.id == rep.input)
     return ConvergentPlan(rep, pre, tail, tuple(outputs), exports, seed)
 
@@ -164,21 +148,23 @@ def _rows(values: Sequence[Any]) -> list[str]:
     return [v if isinstance(v, str) else json.dumps(v) for v in values]
 
 
-def _carried(
+def _bound(
     plan: ConvergentPlan,
     inputs: dict[str, list[str]],
     carried: Mapping[str, list[str]],
     where: str,
 ) -> dict[str, list[str]]:
     bound = {k: list(v) for k, v in inputs.items()}
-    for entry in plan.prefix:
-        if entry.id not in plan.prefix_exports:
+    for e in plan.prefix:
+        if e.id not in plan.prefix_exports:
             continue
-        if entry.id not in carried:
-            raise ValueError(f"{where} missing carried prefix '{entry.id}'")
-        archived = carried[entry.id]
-        batch = isinstance(entry, entries.LambdaOpEntry) and entry.mode in _BATCH
-        bound[entry.id] = _rows(_decode(archived)) if batch else list(archived)
+        if e.id not in carried:
+            raise ValueError(f"{where} missing carried prefix '{e.id}'")
+        archived = carried[e.id]
+        if isinstance(e, entries.LambdaOpEntry) and e.mode in _BATCH:
+            bound[e.id] = _rows(_decode(archived))
+        else:
+            bound[e.id] = list(archived)
     return bound
 
 
@@ -218,7 +204,7 @@ def build_convergent_graph(
     elif carry_rows is None or carried_prefix is None:
         raise ValueError(f"round {iteration} needs the latest carry and prefix")
     else:
-        bound = _carried(plan, inputs, carried_prefix, f"round {iteration}")
+        bound = _bound(plan, inputs, carried_prefix, f"round {iteration}")
         bound[rid] = _rows(carry_rows)
     names = {**{i: i for i in bound}, **{p: p for p in pre_ids}, **rename}
     forbid = {
@@ -256,14 +242,14 @@ def build_convergent_tail_graph(
     inputs: dict[str, list[str]],
 ) -> tuple[ParsedGraph, dict[str, list[str]]]:
     rid = plan.repeat.id
-    bound = _carried(plan, inputs, carried_prefix, "tail")
+    bound = _bound(plan, inputs, carried_prefix, "tail")
     bound[rid] = _rows(carry_rows)
     names = {
-        **{i: i for i in bound},
+        **{k: k for k in bound},
         **{e.id: e.id for e in plan.prefix},
         **{t.id: t.id for t in plan.tail},
     }
-    stage = _lower(
+    graph = _lower(
         plan.tail,
         bound,
         plan.outputs,
@@ -272,7 +258,7 @@ def build_convergent_tail_graph(
         {e.id: "repeat body" for e in plan.repeat.body},
         plan.seed,
     )
-    return stage, bound
+    return graph, bound
 
 
 def read_carry(
