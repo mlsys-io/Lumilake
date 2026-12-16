@@ -1826,13 +1826,14 @@ def test_fused_chain_matches_members(task_runtime_path: Path, tmp_path: Path) ->
     exp = compare(first, step("s", code, [whole, whole], PythonMode.LIST), {})
     assert exp == {"items": [{"output": "1"}]}
 
-    marker = tmp_path / "ran"
-    code = f"def f(x):\n open({str(marker)!r}, 'w').write('x')\n return []"
+    m = str(tmp_path / "ran")
+    code = f"import pathlib as p\ndef f(x):\n p.Path({m!r}).write_text('x')\n return []"
     tail = step("tail", code, [], PythonMode.LIST)
     bad = step("bad", "def f(x): return [{1, 2}]", [], PythonMode.LIST)
     with pytest.raises(RuntimeError, match="chain member bad failed"):
         run_chain([bad, tail], {})
-    assert not marker.exists()
+    assert not Path(m).exists()
+    assert run(tail, {}) == {"items": []} and Path(m).exists()
     crt = lambda_task_helpers.canonical_result_text
     text = crt({"items": [{"output": {float("nan"): 1, "x": float("nan")}}]})
     assert '"NaN"' in text and '"x": null' in text
