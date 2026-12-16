@@ -47,6 +47,7 @@ class RuntimeOp(BaseModel):
     condition: dict[str, str] | None = None
     skip_when_all_inputs_empty: bool = False
     samples: bool = False
+    reuse: bool = Field(default=True, exclude_if=lambda flag: flag)
 
     @property
     def model_key(self) -> tuple[str, str, str]:

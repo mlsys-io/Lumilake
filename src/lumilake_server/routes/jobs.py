@@ -480,6 +480,7 @@ def _dispatch_workflow_to_graph_specs(
             ops=workflow_payload.ops,
             inputs=batch_inputs,
             seed=workflow_payload.seed,
+            reuse=workflow_payload.reuse,
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
@@ -1723,7 +1724,7 @@ async def _submit_dynamic_child(
             whole_set=one_slice,
         )
         graph_specs[slice_name] = ParsedGraph(
-            ops=graph.ops, inputs=batch_inputs, seed=job_seed
+            ops=graph.ops, inputs=batch_inputs, seed=job_seed, reuse=graph.reuse
         )
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.

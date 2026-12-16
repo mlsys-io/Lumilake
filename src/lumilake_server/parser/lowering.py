@@ -105,6 +105,7 @@ def lower_workflow(
     *,
     job_seed: int = 0,
     round_number: int | None = None,
+    reuse: bool = False,
 ) -> ParsedGraph:
     """One document's ops as a graph of entries, routers and repeats rewritten.
 
@@ -166,7 +167,7 @@ def lower_workflow(
             path=out.path,
         )
 
-    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
+    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed, reuse=reuse)
 
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
@@ -206,6 +207,8 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             prompt=refs[entry.prompt],
             config=entry.config,
             cacheable=entry.cacheable,
+            revision=entry.revision,
+            reuse=entry.reuse,
         )
     if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
@@ -216,6 +219,8 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
+            revision=entry.revision,
+            reuse=entry.reuse,
         )
     if isinstance(entry, EmbeddingDoc):
         if entry.input not in refs:
@@ -230,6 +235,8 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
+            revision=entry.revision,
+            reuse=entry.reuse,
         )
     if isinstance(entry, ClassificationDoc):
         if entry.query not in refs:
@@ -259,6 +266,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             query=query,
             candidates=candidates,
             config=entry.config,
+            reuse=entry.reuse,
         )
     if isinstance(entry, HttpFetchDoc):
         if entry.query not in refs:
@@ -277,6 +285,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             params=entry.params,
             body=entry.body,
             config=entry.config,
+            reuse=entry.reuse,
         )
     if isinstance(entry, FormatDoc):
         return FormatOpEntry(
@@ -289,6 +298,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             format_kwargs={
                 key: refs[value] for key, value in entry.format_kwargs.items()
             },
+            reuse=entry.reuse,
         )
     if isinstance(entry, LambdaDoc):
         seed_read: NodeRead | None = None
@@ -321,6 +331,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
                 "inputs": [*input_ids, seed_read.node] if seed_read else input_ids,
                 "seed": seed_read,
                 "clears_markers": entry.clears_markers,
+                "reuse": entry.reuse,
             }
         )
     if isinstance(entry, LambdaOpEntry):
@@ -534,6 +545,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         messages=messages,
         config=config,
         cacheable=entry.cacheable,
+        revision=entry.revision,
         return_history=entry.return_history,
         structural_outputs=entry.structural_outputs,
         aggregate_table=aggregate,
@@ -543,6 +555,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         rowwise_seed=seed,
         condition=entry.condition,
         system_messages=_system_messages(entry, entry.messages or []),
+        reuse=entry.reuse,
     )
     return chat
 
@@ -637,12 +650,14 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
         messages=messages,
         config=entry.config,
         cacheable=entry.cacheable,
+        revision=entry.revision,
         return_history=entry.return_history,
         rowwise_template=entry.rowwise_template,
         rowwise_columns=rowwise,
         system_messages=_system_messages(entry, entry.messages or []),
         image_source=refs[entry.image_source],
         image_path=entry.image_path,
+        reuse=entry.reuse,
     )
 
 

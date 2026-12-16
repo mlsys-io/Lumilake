@@ -2,7 +2,15 @@
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 CLOSED = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -16,6 +24,7 @@ class OpEntry(BaseModel):
     op: StrictStr
     inputs: list[StrictStr] = Field(default_factory=list)
     max_iter: StrictInt | None = None
+    reuse: StrictBool = Field(default=True, exclude_if=lambda flag: flag)
 
     @field_validator("id", "op")
     @classmethod

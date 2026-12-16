@@ -52,6 +52,7 @@ class Op(ABC):
         self.id = unique_id()
         self.inputs = [] if inputs is None else inputs
         self._max_iter: int | None = None
+        self.reuse: bool = True
 
     @property
     def looping(self) -> bool:

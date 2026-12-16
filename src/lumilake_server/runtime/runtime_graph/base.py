@@ -181,8 +181,11 @@ class _RuntimeGraphBuilderBase:
         skip_when_all_inputs_empty: bool = False,
         output_enforcement: dict[str, Any] | None = None,
         source_op: Op | None = None,
+        reuse: bool | None = None,
     ) -> RuntimeOp:
         data_spec = self._attach_lumid_cfg(data_spec)
+        if reuse is None:
+            reuse = source_op.reuse if source_op is not None else True
         return RuntimeOp(
             node_id=name,
             task_type=task_type,
@@ -198,6 +201,7 @@ class _RuntimeGraphBuilderBase:
             condition=condition,
             skip_when_all_inputs_empty=skip_when_all_inputs_empty,
             samples=source_op.samples if source_op is not None else False,
+            reuse=reuse,
         )
 
     def _build_model_spec(
@@ -205,12 +209,13 @@ class _RuntimeGraphBuilderBase:
         config: Any,
         backend: str = "vllm",
         backend_config: dict[str, Any] | None = None,
+        revision: str | None = None,
     ) -> dict[str, Any]:
         spec = {
             "source": {
                 "type": "huggingface",
                 "identifier": config.model,
-                "revision": "main",
+                "revision": "main" if revision is None else revision,
             }
         }
         overlay = config.engine_overlay()

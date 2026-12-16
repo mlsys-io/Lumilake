@@ -43,10 +43,12 @@ class EmbeddingOp(LLMOp):
         return self.inputs[0]
 
     def _serialize(self) -> dict[str, Any]:
-        return dict(
-            content=self.content.id,
-            config=self.spec.config.model_dump(),
-            cacheable=self.spec.cacheable,
+        return self.spec.with_revision(
+            dict(
+                content=self.content.id,
+                config=self.spec.config.model_dump(),
+                cacheable=self.spec.cacheable,
+            )
         )
 
 
@@ -54,7 +56,12 @@ def embedding(
     content: str | list[str] | Op,
     config: GenerationConfig | None = None,
     cacheable: bool = False,
+    revision: str | None = None,
 ) -> EmbeddingOp:
     """Embed text through a FlowMesh embedding model."""
-    spec = LLMSpec(config=config or GenerationConfig.from_env(), cacheable=cacheable)
+    spec = LLMSpec(
+        config=config or GenerationConfig.from_env(),
+        cacheable=cacheable,
+        revision=revision,
+    )
     return EmbeddingOp(content, spec)

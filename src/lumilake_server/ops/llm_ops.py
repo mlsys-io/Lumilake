@@ -2,7 +2,7 @@
 
 from typing import Any, ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, StrictStr, field_validator, model_validator
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -52,6 +52,12 @@ class LLMSpec(BaseModel):
 
     config: GenerationConfig
     cacheable: bool = False
+    revision: StrictStr | None = None
+
+    def with_revision(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.revision is not None:
+            payload["revision"] = self.revision
+        return payload
 
     @property
     def column_tables(self) -> list[ColumnTable]:
@@ -334,7 +340,7 @@ class LLMChatOp(RowwiseChatOp):
             payload["system_messages"] = spec.system_messages
         if spec.condition is not None:
             payload["condition"] = spec.condition
-        return payload
+        return spec.with_revision(payload)
 
 
 def llm_chat(
@@ -352,11 +358,13 @@ def llm_chat(
     condition: dict[str, str] | None = None,
     rowwise_seed: NodeRead | None = None,
     rowwise_seed_op: Op | None = None,
+    revision: str | None = None,
 ) -> LLMChatOp:
     """Build a chat op from its settings."""
     spec = LLMChatSpec(
         config=config or GenerationConfig.from_env(),
         cacheable=cacheable,
+        revision=revision,
         return_history=return_history,
         structural_outputs=structural_outputs,
         aggregate_table=aggregate_table,
@@ -392,11 +400,13 @@ class LLMCompletionOp(LLMOp):
         return self.inputs[0]
 
     def _serialize(self) -> dict[str, Any]:
-        return {
-            "prompt": self.prompt.id,
-            "config": self.spec.config.model_dump(),
-            "cacheable": self.spec.cacheable,
-        }
+        return self.spec.with_revision(
+            {
+                "prompt": self.prompt.id,
+                "config": self.spec.config.model_dump(),
+                "cacheable": self.spec.cacheable,
+            }
+        )
 
 
 def _as_prompt_list(prompt: str | list[str]) -> list[str]:
@@ -410,10 +420,13 @@ def llm_completion(
     prompt: str | list[str] | Op,
     config: GenerationConfig | None = None,
     cacheable: bool = False,
+    revision: str | None = None,
 ) -> LLMCompletionOp:
     """Run rendered string prompts through raw local generation."""
     spec = LLMCompletionSpec(
-        config=config or GenerationConfig.from_env(), cacheable=cacheable
+        config=config or GenerationConfig.from_env(),
+        cacheable=cacheable,
+        revision=revision,
     )
     return LLMCompletionOp(prompt, spec)
 
@@ -454,7 +467,7 @@ class LLMVisionOp(RowwiseChatOp):
             ]
         if spec.system_messages is not None:
             payload["system_messages"] = spec.system_messages
-        return payload
+        return spec.with_revision(payload)
 
 
 def llm_vision(
@@ -468,6 +481,7 @@ def llm_vision(
     rowwise_columns: ColumnTable | None = None,
     system_messages: list[str] | None = None,
     cacheable: bool = False,
+    revision: str | None = None,
 ) -> LLMVisionOp:
     """Build a vision chat op from its settings."""
     spec = LLMVisionSpec(
@@ -479,6 +493,7 @@ def llm_vision(
         system_messages=system_messages,
         image_source=image_source,
         image_path=image_path,
+        revision=revision,
     )
     return LLMVisionOp(messages, spec, image_source_op)
 
@@ -504,10 +519,12 @@ class ImageGenerationOp(LLMOp):
         return self.inputs[0]
 
     def _serialize(self) -> dict[str, Any]:
-        return dict(
-            content=self.content.id,
-            config=self.spec.config.model_dump(),
-            cacheable=self.spec.cacheable,
+        return self.spec.with_revision(
+            dict(
+                content=self.content.id,
+                config=self.spec.config.model_dump(),
+                cacheable=self.spec.cacheable,
+            )
         )
 
 

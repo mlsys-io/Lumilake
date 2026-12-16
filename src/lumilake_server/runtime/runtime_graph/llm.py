@@ -247,7 +247,9 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type="omni_text2image",
                 data_spec=content_data_spec,
-                model_spec=self._build_model_spec(llm_op.spec.config, "omni"),
+                model_spec=self._build_model_spec(
+                    llm_op.spec.config, "omni", revision=llm_op.spec.revision
+                ),
                 inference_spec=inference_spec,
                 backend="omni",
                 model=llm_op.spec.config.model,
@@ -319,7 +321,9 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=data_spec,
-                model_spec=self._build_model_spec(llm_op.spec.config, backend),
+                model_spec=self._build_model_spec(
+                    llm_op.spec.config, backend, revision=llm_op.spec.revision
+                ),
                 inference_spec={**inference_spec, "apply_chat_template": False},
                 output_enforcement=output_enforcement,
                 backend=backend,
@@ -354,7 +358,9 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=rowwise_spec,
-                model_spec=self._build_model_spec(llm_op.spec.config, backend),
+                model_spec=self._build_model_spec(
+                    llm_op.spec.config, backend, revision=llm_op.spec.revision
+                ),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
                 backend=backend,
@@ -386,7 +392,9 @@ class _LLMBuilder(_EmbeddingBuilder):
                 name=llm_op_id,
                 task_type=task_type,
                 data_spec=aggregate_spec,
-                model_spec=self._build_model_spec(llm_op.spec.config, backend),
+                model_spec=self._build_model_spec(
+                    llm_op.spec.config, backend, revision=llm_op.spec.revision
+                ),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
                 backend=backend,
@@ -422,7 +430,9 @@ class _LLMBuilder(_EmbeddingBuilder):
             data_spec=GraphTemplateData(
                 type=DataType.GRAPH_TEMPLATE, template=template_spec
             ),
-            model_spec=self._build_model_spec(llm_op.spec.config, backend),
+            model_spec=self._build_model_spec(
+                llm_op.spec.config, backend, revision=llm_op.spec.revision
+            ),
             inference_spec=inference_spec,
             output_enforcement=output_enforcement,
             backend=backend,

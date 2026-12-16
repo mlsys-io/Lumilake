@@ -14,8 +14,9 @@ type Compiled = CompiledGraph
 
 
 class Graph:
-    def __init__(self, graph: dict[str, Op]) -> None:
+    def __init__(self, graph: dict[str, Op], reuse: bool = False) -> None:
         self._graph = graph
+        self.reuse = reuse
 
         # Build input and output op mappings.
         self._input_ops: dict[str, InputOp] = {}
@@ -103,9 +104,10 @@ class Graph:
         for entry in _in_dependency_order(parsed.ops):
             op = build_op(entry, graph)
             op.id = entry.id
+            op.reuse = entry.reuse
             op.set_looping(entry.max_iter is not None, entry.max_iter)
             graph[op.id] = op
-        return cls(graph)
+        return cls(graph, reuse=parsed.reuse)
 
     def copy(self, new_ids: bool = True) -> Self:
         node_map = {op: op.copy(new_ids) for op in self.iter_ops()}
@@ -117,7 +119,9 @@ class Graph:
             if isinstance(new_op, OutputOp):
                 output_ops.append(new_op)
 
-        return type(self).from_ops(output_ops)
+        copied = type(self).from_ops(output_ops)
+        copied.reuse = self.reuse
+        return copied
 
     def dependencies(self) -> dict[Op, set[Op]]:
         """Returns a dependency mapping from op to a set of dependent ops"""
