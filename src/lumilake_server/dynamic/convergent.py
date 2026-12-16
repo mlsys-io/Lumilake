@@ -260,13 +260,15 @@ def read_carry(archived, until, *, where, expected_keys=None, expected_active=No
         keys.add(key)
         for flag in (until.active, until.settled):
             if flag in row and not isinstance(row[flag], bool):
-                raise ValueError(f"{where}: key {key!r} '{flag}' not boolean")
+                raise ValueError(f"{where}: key {key!r} '{flag}' must be a boolean")
+    if expected_keys is not None and keys != expected_keys:
+        raise ValueError(f"{where}: carry keys changed")
+    for row in rows:
+        key = row[until.row_key]
         if expected_active is not None and row.get(until.active) != expected_active.get(
             key
         ):
             raise ValueError(f"{where}: carry key {key!r} changed active flag")
-    if expected_keys is not None and keys != expected_keys:
-        raise ValueError(f"{where}: carry keys changed")
     return rows, keys
 
 

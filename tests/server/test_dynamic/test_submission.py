@@ -32,7 +32,12 @@ from lumilake_server.ops.entries import (
     RetrievalOpEntry,
 )
 from lumilake_server.parser.common import ParsedGraph
-from lumilake_server.records import JobStatus
+from lumilake_server.records import (
+    ConvergentCheckpoint,
+    JobRecord,
+    JobStatus,
+    record_from_payload,
+)
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -1831,3 +1836,317 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
     assert isinstance(retrieval_round, RetrievalOpEntry)
     assert retrieval_round.data_spec.params[0].node is not None
     assert retrieval_round.data_spec.params[0].node.startswith("data_round_1_syms_")
+
+
+_CONVERGENT_YAML = """
+name: demo
+inputs:
+  State: ["seed"]
+ops:
+  - id: Prep
+    op: LambdaOp
+    mode: list
+    inputs: [State]
+    fn_name: prep
+    code: 'def prep(x): return x'
+  - id: R
+    op: RepeatOp
+    times: {times}
+    input: Prep
+    output: Step
+    until_settled: {{row_key: node_id, active: touched, settled: accepted}}
+    body:
+      - id: Step
+        op: LambdaOp
+        inputs: [$in]
+        fn_name: step
+        code: 'def step(x): return x'
+  - id: Tail
+    op: LambdaOp
+    inputs: [R]
+    fn_name: tail
+    code: 'def tail(x): return x'
+outputs:
+  - name: result
+    ref: Tail
+"""
+
+
+def _conv_body(times: int = 3, workflow: str | None = None) -> dict[str, Any]:
+    body = _submit_body(workflow or _CONVERGENT_YAML.format(times=times))
+    body["data"][0]["inputs"] = {"State": ["seed"]}
+    return body
+
+
+def _conv_rows(*rows: tuple[str, object, object]) -> list[dict[str, Any]]:
+    return [{"node_id": n, "touched": t, "accepted": s} for n, t, s in rows]
+
+
+def _conv_plan(rounds: list[list[dict[str, Any]]]):
+    state = {"i": 0}
+
+    def plan(index: int, graphs: dict[str, Any]) -> dict[str, Any]:
+        i, graph_name = state["i"], next(iter(graphs))
+        state["i"] += 1
+        names = {op.spec.name for g in graphs.values() for op in g.iter_ops(OutputOp)}
+        if "result" in names:
+            return {graph_name: {"result": [json.dumps({"done": True})]}}
+        rows = rounds[min(i, len(rounds) - 1)]
+        out = {"export_R": [json.dumps(row) for row in rows]}
+        if "export_Prep" in names:
+            out["export_Prep"] = [json.dumps(["p"])]
+        return {graph_name: out}
+
+    return plan
+
+
+async def _conv_run(
+    app: FastAPI,
+    job_routes: Any,
+    rounds: list[list[dict[str, Any]]],
+    times: int = 3,
+) -> Any:
+    job_routes._fake_runtime_server.outputs_plan = _conv_plan(rounds)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.post(
+            "/jobs",
+            json=_conv_body(times),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    await _run_background(app)
+    return job_routes.jobs[resp.json()["data"]["job_id"]]
+
+
+@pytest.mark.anyio
+async def test_convergent_runs_changed_carries_and_tail(
+    app: FastAPI, job_routes: Any
+) -> None:
+    rounds = [
+        _conv_rows(("a", True, False), ("b", True, False)),
+        _conv_rows(("a", True, True), ("b", True, False)),
+        _conv_rows(("a", True, True), ("b", True, True)),
+    ]
+    record = await _conv_run(app, job_routes, rounds)
+    fake = job_routes._fake_runtime_server
+    assert record.status == "completed", record.error
+    assert len(record.child_job_ids) == 4 == len(fake.executed_graphs)
+    for i, graphs in enumerate(fake.executed_graphs):
+        (graph,) = graphs.values()
+        assert list(graphs) == ["demo"]
+        assert fake.configs[i].isolate_dispatch is True
+        assert fake.configs[i].chain_id == record.job_id
+        assert fake.configs[i].chain_round == i + 1
+        meta = next(iter(fake.workflow_slices_calls[i].values()))
+        assert meta.public_graph_name == "demo"
+        lambdas = [
+            op.spec.id for op in graph.iter_ops() if op.spec.id.startswith("lambda_")
+        ]
+        assert sum("_Prep_" in x for x in lambdas) == (1 if i == 0 else 0)
+        assert sum("_Step_" in x for x in lambdas) == (1 if i < 3 else 0)
+        assert sum("_Tail_" in x for x in lambdas) == (1 if i == 3 else 0)
+    r2 = next(iter(fake.executed_graphs[1].values()))
+    r3 = next(iter(fake.executed_graphs[2].values()))
+    assert json.loads(r3.inputs["R"][0])["accepted"] is True
+    assert json.loads(r2.inputs["R"][1])["accepted"] is False
+    assert len(r3.inputs["Prep"]) == 1
+    assert len(next(iter(fake.executed_graphs[3].values())).inputs["R"]) == 2
+    assert record.seed == 0
+    cp = record.convergent_checkpoint
+    assert cp is not None and (cp.iteration, cp.settled) == (3, True)
+    assert cp.child_job_id == record.child_job_ids[2]
+    assert record.result.outputs == {"demo": {"result": ['{"done": true}']}}
+
+
+@pytest.mark.anyio
+async def test_convergent_zero_active_rows_and_early_settlement(
+    app: FastAPI, job_routes: Any
+) -> None:
+    record = await _conv_run(app, job_routes, [_conv_rows(("a", False, True))])
+    assert record.status == "completed", record.error
+    assert len(record.child_job_ids) == 2
+    assert job_routes._fake_runtime_server.configs[-1].chain_round == 2
+
+
+@pytest.mark.anyio
+async def test_convergent_settles_on_round_sixteen_and_tails(
+    app: FastAPI, job_routes: Any
+) -> None:
+    pending = _conv_rows(("a", True, False))
+    settled = _conv_rows(("a", True, True))
+    record = await _conv_run(app, job_routes, [pending] * 15 + [settled], times=16)
+    assert record.status == "completed", record.error
+    assert len(record.child_job_ids) == 17
+    assert record.convergent_checkpoint is not None
+    assert record.convergent_checkpoint.iteration == 16
+
+
+@pytest.mark.anyio
+async def test_convergent_unresolved_at_sixteen_fails_before_tail(
+    app: FastAPI, job_routes: Any
+) -> None:
+    record = await _conv_run(
+        app, job_routes, [_conv_rows(("a", True, False))], times=16
+    )
+    assert record.status == "failed"
+    assert "unresolved at 16" in (record.error or "")
+    assert len(record.child_job_ids) == 16
+    assert len(job_routes._fake_runtime_server.executed_graphs) == 16
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("first", "later", "message"),
+    [
+        (_conv_rows(("a", True, False)), [], "carry keys changed"),
+        (
+            _conv_rows(("a", True, False), ("a", True, False)),
+            None,
+            "duplicate carry key",
+        ),
+        (
+            _conv_rows(("a", True, False)),
+            [{"node_id": "b", "touched": True, "accepted": True}],
+            "carry keys changed",
+        ),
+        (
+            _conv_rows(("a", True, False)),
+            [{"node_id": "a", "touched": False, "accepted": True}],
+            "changed active flag",
+        ),
+        (
+            [{"node_id": "a", "touched": "yes", "accepted": False}],
+            None,
+            "must be a boolean",
+        ),
+        (
+            [{"node_id": True, "touched": True, "accepted": False}],
+            None,
+            "string or integer",
+        ),
+    ],
+)
+async def test_convergent_rejects_bad_carry(
+    app: FastAPI,
+    job_routes: Any,
+    first: list[dict[str, Any]],
+    later: list[dict[str, Any]] | None,
+    message: str,
+) -> None:
+    rounds = [first] + ([later] if later is not None else [])
+    record = await _conv_run(app, job_routes, rounds)
+    assert record.status == "failed"
+    assert message in (record.error or "")
+
+
+@pytest.mark.anyio
+async def test_convergent_missing_or_malformed_export_fails(
+    app: FastAPI, job_routes: Any
+) -> None:
+    def plan(index: int, graphs: dict[str, Any]) -> dict[str, Any]:
+        name = next(iter(graphs))
+        if index == 0:
+            return {
+                name: {
+                    "export_Prep": [json.dumps(["p"])],
+                    "export_R": [json.dumps(_conv_rows(("a", True, False))[0])],
+                }
+            }
+        return {name: {"export_R": [json.dumps(["not-an-object"])]}}
+
+    job_routes._fake_runtime_server.outputs_plan = plan
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.post(
+            "/jobs",
+            json=_conv_body(),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    await _run_background(app)
+    record = job_routes.jobs[resp.json()["data"]["job_id"]]
+    assert record.status == "failed"
+    assert "carry row 0 needs 'node_id'" in (record.error or "")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("inputs: [$in]", "inputs: [Tail]", "reads 'Tail'"),
+        ("ref: Tail", "ref: Nope", "unknown id"),
+    ],
+)
+async def test_convergent_rejects_unsupported_shapes_at_submit(
+    app: FastAPI, old: str, new: str, message: str
+) -> None:
+    workflow = _CONVERGENT_YAML.format(times=3).replace(old, new)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.post(
+            "/jobs",
+            json=_conv_body(workflow=workflow),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 422, resp.text
+    assert message in resp.text
+
+
+@pytest.mark.anyio
+async def test_convergent_cancel_during_child(
+    app: FastAPI, job_routes: Any, wait_for_inflight_child: Any
+) -> None:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.post(
+            "/jobs",
+            json=_conv_body(),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    job_id = resp.json()["data"]["job_id"]
+    job_routes._fake_runtime_server.hang_rounds = {0}
+    task = asyncio.create_task(_run_background(app))
+    child_id = await wait_for_inflight_child(job_routes, job_id)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        cancel = await c.post(
+            f"/jobs/{job_id}/cancel", headers={"Authorization": "Bearer token"}
+        )
+    assert cancel.status_code == 200, cancel.text
+    await task
+    assert job_routes.jobs[job_id].status == "cancelled"
+    assert job_routes.jobs[child_id].status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_convergent_restart_fails_without_replay(
+    job_routes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = InMemoryJobStorage()
+    monkeypatch.setattr(job_routes, "_job_storage", storage)
+    job_storage_module._job_storage = storage
+    cp = ConvergentCheckpoint(
+        child_job_id="child-1",
+        iteration=1,
+        export_name="export_R",
+        settled=False,
+        pending=["a"],
+    )
+    storage.save(
+        JobRecord(
+            job_id="conv-restart",
+            status=JobStatus.RUNNING,
+            submitted_at="2026-12-17T00:00:00+00:00",
+            inputs={"demo": {"State": ["seed"]}},
+            output_location={
+                "demo": S3Location(type=LocationType.S3, prefix="dynamic/data-free/")
+            },
+            convergent_checkpoint=cp,
+        )
+    )
+    monkeypatch.setattr(job_routes, "jobs", {})
+    assert await job_routes.recover_in_flight_jobs(reason="restart") == 1
+    raw = storage.load("conv-restart")
+    assert raw is not None
+    loaded = record_from_payload(raw)
+    assert loaded.status == JobStatus.FAILED
+    assert loaded.convergent_checkpoint == cp
