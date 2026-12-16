@@ -60,6 +60,7 @@ def _build_job(
     hardware_requirements: HardwareRequirements | None = None,
     requires_gpu: dict[str, bool] | None = None,
     data_credential_digest: str | None = None,
+    isolate_dispatch: bool = False,
 ) -> Job:
     runtime_graph = build_dummy_runtime_graph(graph_name)
     owner = request_id if user_id is None else user_id
@@ -76,6 +77,7 @@ def _build_job(
             principal_id=principal_id,
             optimizer_type=optimizer_type,
             hardware_requirements=hardware_requirements,
+            isolate_dispatch=isolate_dispatch,
         ),
         dispatch_token=dispatch_token,
         api_credential_digest=api_credential_digest,
@@ -157,6 +159,48 @@ async def test_select_batch_round_robin_fairness_across_users() -> None:
     assert batch is not None
     assert len(batch.workflows) == 2
     assert {item.config.user_id for item in batch.workflows} == {"user-a", "user-b"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity_aware", [True, False])
+async def test_isolated_request_never_shares_batch(capacity_aware: bool) -> None:
+    manager = PriorityJobManager(
+        optimizer=MagicMock(spec=BaseOptimizer),
+        quantums=_priority_quantums(8),
+        default_optimizer_type="halo",
+        capacity_aware_selection=capacity_aware,
+        cpu_worker_group_size=1,
+        gpu_worker_group_size=1,
+    )
+    for request_id, isolated in (("req-iso", True), ("req-a", False), ("req-b", False)):
+        await manager.enqueue(
+            _build_job(
+                request_id,
+                f"graph-{request_id}",
+                principal_id="p-shared",
+                dispatch_token="tok-shared",
+                optimizer_type="halo",
+                isolate_dispatch=isolated,
+            )
+        )
+
+    iso = _item_by_request_id(manager, "req-iso")
+    a = _item_by_request_id(manager, "req-a")
+    b = _item_by_request_id(manager, "req-b")
+    assert manager._partition_of(iso) != manager._partition_of(a)
+    assert manager._partition_of(a) == manager._partition_of(b)
+
+    capacity = _free_capacity(cpu=("cpu-0",)) if capacity_aware else None
+    seen: list[set[str]] = []
+    for _ in range(2):
+        reservation = await manager.reserve_batch(2, capacity=capacity)
+        assert reservation is not None
+        seen.append({item.request_id for item in reservation.selection.workflows})
+        await manager.commit_reservation(reservation)
+    assert {frozenset(batch) for batch in seen} == {
+        frozenset({"req-a", "req-b"}),
+        frozenset({"req-iso"}),
+    }
 
 
 @pytest.mark.asyncio
