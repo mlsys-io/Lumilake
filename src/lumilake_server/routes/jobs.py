@@ -5184,6 +5184,15 @@ async def _run_convergent_job(
                 return
             record.status = JobStatus.COMPLETED
             record.finished_at = _now()
+            record.progress.execution = ProgressStep(
+                completed=True,
+                details=ProgressDetails(
+                    succeeded=iteration_done,
+                    failed=0,
+                    pending=0,
+                    dispatched=0,
+                ),
+            )
             record.result = LumilakeResponse(outputs={public_name: final})
         await save()
     except Exception as exc:
