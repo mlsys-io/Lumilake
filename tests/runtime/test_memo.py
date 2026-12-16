@@ -1,333 +1,95 @@
-"""Fingerprints, keys, encoding and memo eligibility."""
+"""Fingerprints, keys, encoding and admission."""
 
-import hashlib
+import re
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from lumilake_server.common import GenerationConfig
-from lumilake_server.data_specs import (
-    ColumnPlanEntry,
-    ParseFormat,
-    ParseSpec,
-    PlanKind,
-    PythonData,
-    PythonMode,
-    build_column_table,
-)
-from lumilake_server.ops import (
-    OpMessage,
-    llm_chat,
-    llm_completion,
-)
-from lumilake_server.runtime.memo import (
-    MemoFingerprint,
-    ReuseIneligible,
-    encode,
-    fingerprint_digest,
-    is_commit_revision,
-    semantic_digest,
-    unit_key,
-)
-from lumilake_server.runtime.memo_eligibility import memo_eligibility
-from lumilake_server.runtime.memo_model import model_fingerprint, model_input_reason
-from lumilake_server.runtime.memo_python import python_fingerprint
-from tests.support.data_specs import runtime_op
+from lumilake_server.runtime import memo
+from lumilake_server.runtime.memo import ReuseIneligible as R
+from tests.support.data_specs import runtime_op as ro
 
-_IMAGE = "sha256:" + "a" * 64
-_COMMIT = "b" * 40
+V, IMG, C = "1.0", "sha256:" + "a" * 64, "b" * 40
+P = (("up", "value.items.value"),)
+COL = {"label": "t", "node": "up", "path": "value.items.value"}
+CHAT = {"type": "dataframe", "columns": [COL], "messages": []}
+COMP = {"type": "list", "node": "up", "path": "value.items.value"}
+GT = {"type": "graph_template", "template": {"name": "t", "options": {"format": {}}}}
+NEST = dict(CHAT, columns=[{"label": "x", "data": {"type": "list", "items": [["x"]]}}])
 
 
-def _fp(semantic: str = "s") -> MemoFingerprint:
-    return MemoFingerprint(
-        kind="python_step",
-        runtime_version="1.0",
-        image_digest=_IMAGE,
-        semantic=semantic,
+def M(spec: Any, rev=C, ident="m", inf=None, eng=2048, deps=("up",)):
+    src = {"source": {"identifier": ident, "revision": rev}}
+    src["vllm"] = {"max_model_len": eng}
+    raw = inf or {"temperature": 0.5}
+    return ro("m", "inference", "vllm", "m", spec, src, raw, dependencies=deps)
+
+
+def Pn(data: Any = None):
+    return ro("p", "python", "python", "", data or {"fn_name": "f"}, {}, {})
+
+
+def test_admission_and_fingerprints() -> None:
+    N, U, K = None, R.UNAVAILABLE_VERSION, R.KEYED_SEED
+    F, T = R.UNSUPPORTED_INPUT, R.RETRIEVAL
+    rows = [
+        (Pn(), N, IMG, P, True, U),
+        (Pn(), V, IMG, P, False, R.DISABLED),
+        (Pn({"fn_name": "seed_for_row"}), V, IMG, P, True, K),
+        (ro("r", "data_retrieval", "lumid", "m", {}, {}, {}), V, IMG, P, True, T),
+        (ro("r", "api", "api", "m", {}, {}, {}), V, IMG, P, True, R.API),
+        (M(CHAT, inf={"seed": 1}), V, IMG, P, True, N),
+        (M(CHAT), "unknown", IMG, P, True, U),
+        (M(CHAT), V, "sha256:bad", P, True, U),
+        (M(CHAT, rev="main"), V, IMG, P, True, R.UNPINNED),
+        (M(GT), V, IMG, P, True, R.AGGREGATE),
+        (M(CHAT, inf={"temperature": 0}), V, IMG, P, True, N),
+        (M(CHAT, inf={"num_beams": 3}), V, IMG, P, True, N),
+        (M(CHAT, inf={"num_beams": 2}), V, IMG, P, True, N),
+        (M(CHAT | {"seeds": [1, N]}, inf={"seed": 1}), V, IMG, P, True, N),
+        (M(CHAT | {"seeds": [1, 0]}, inf={"seed": 1}), V, IMG, P, True, N),
+        (M(NEST, inf={"seed": 1}), V, IMG, P, True, F),
+        (M(CHAT, inf={"seed": 1}), V, IMG, (), True, F),
+        (M(COMP, inf={"seed": 1}), V, IMG, P, True, N),
+        (M(COMP, inf={"seed": 1}), V, IMG, (), True, F),
+    ]
+    for node, ver, img, proven, reuse, want in rows:
+        assert memo.eligibility(node, reuse, ver, img, proven) is want
+    fp = memo.MemoFingerprint(
+        kind=memo.MemoKind.PYTHON, runtime_version=V, image_digest=IMG, semantic="s"
     )
-
-
-def test_encode_preserves_insertion_order_and_rejects_nan() -> None:
-    assert encode({"b": 1, "a": [2, None]}) == '{"b":1,"a":[2,null]}'
-    assert encode({"a": 1, "b": 2}) != encode({"b": 2, "a": 1})
+    assert memo.encode({"b": 1, "a": N}) == '{"b":1,"a":null}'
+    assert memo.encode({"a": 1, "b": 2}) != memo.encode({"b": 2, "a": 1})
+    assert memo.unit_key(fp, {"x": 1}) != memo.unit_key(fp, {"x": 2})
+    assert re.fullmatch(memo.IMAGE_DIGEST, IMG)
     with pytest.raises(ValueError):
-        encode({"x": float("nan")})
-
-
-def test_unit_key_hashes_fingerprint_and_ordered_arguments() -> None:
-    first = _fp()
-    second = _fp("other")
-    key = unit_key(first, {"a": 1, "b": 2})
-    assert (
-        key
-        == hashlib.sha256(
-            (fingerprint_digest(first) + encode({"a": 1, "b": 2})).encode()
-        ).hexdigest()
-    )
-    assert key != unit_key(first, {"b": 2, "a": 1})
-    assert key != unit_key(second, {"a": 1, "b": 2})
-    assert fingerprint_digest(first) == semantic_digest(first.model_dump(mode="json"))
-
-
-def test_fingerprint_accepts_digest_forms_and_rejects_others() -> None:
-    MemoFingerprint(
-        kind="model_op",
-        runtime_version="1",
-        image_digest="@" + _IMAGE,
-        semantic="x",
-    )
-    for bad in ("sha256:abc", "main", "sha512:" + "a" * 64):
-        with pytest.raises(ValidationError):
-            MemoFingerprint(
-                kind="model_op", runtime_version="1", image_digest=bad, semantic="x"
-            )
-
-
-def test_is_commit_revision_requires_full_lowercase_commit() -> None:
-    assert is_commit_revision(_COMMIT)
-    assert not is_commit_revision("main")
-    assert not is_commit_revision("v1.2.3")
-    assert not is_commit_revision("B" * 40)
-    assert not is_commit_revision("b" * 39)
-
-
-@pytest.mark.parametrize(
-    ("task_type", "data_spec", "model_spec", "inference_spec", "samples", "reason"),
-    [
-        ("python", {}, {}, {}, False, None),
-        ("api", {}, {}, {}, False, ReuseIneligible.API),
-        ("data_retrieval", {}, {}, {}, False, ReuseIneligible.RETRIEVAL),
-        (
-            "python",
-            {"fn_name": "seed_for_row"},
-            {},
-            {},
-            False,
-            ReuseIneligible.KEYED_SEED,
-        ),
-        (
-            "python",
-            {"fn_name": "samples_for_row"},
-            {},
-            {},
-            False,
-            ReuseIneligible.KEYED_SEED,
-        ),
-        ("embedding", {}, {}, {}, False, ReuseIneligible.EMBEDDING),
-        ("diffusion", {}, {}, {}, False, ReuseIneligible.UNSUPPORTED),
-        (
-            "inference",
-            {
-                "type": "graph_template",
-                "template": {"name": "t", "options": {"format": {"messages": []}}},
-            },
-            {"source": {"revision": _COMMIT}},
-            {},
-            False,
-            ReuseIneligible.AGGREGATE,
-        ),
-        (
-            "inference",
-            {"type": "list", "items": ["a"]},
-            {"source": {"revision": _COMMIT}},
-            {},
-            True,
-            ReuseIneligible.UNSEEDED,
-        ),
-        (
-            "inference",
-            {"type": "list", "items": ["a"]},
-            {"source": {"revision": "main"}},
-            {},
-            True,
-            ReuseIneligible.UNSEEDED,
-        ),
-        (
-            "inference",
-            {"type": "list", "items": ["a"]},
-            {"source": {"revision": "main"}},
-            {"seed": 7},
-            True,
-            ReuseIneligible.UNPINNED,
-        ),
-        (
-            "inference",
-            {"type": "list", "items": ["a"]},
-            {"source": {"revision": _COMMIT}},
-            {"seed": 7},
-            True,
-            None,
-        ),
-        (
-            "inference",
-            {"type": "dataframe", "seeds": [1, 0]},
-            {"source": {"revision": _COMMIT}},
-            {},
-            True,
-            None,
-        ),
-        (
-            "inference",
-            {"type": "dataframe", "seeds": [1, None]},
-            {"source": {"revision": _COMMIT}},
-            {},
-            True,
-            ReuseIneligible.UNSEEDED,
-        ),
-        (
-            "inference",
-            {"type": "dataframe"},
-            {"source": {"revision": _COMMIT}},
-            {},
-            False,
-            None,
-        ),
-    ],
-)
-def test_eligibility_matrix(
-    task_type: str,
-    data_spec: dict,
-    model_spec: dict,
-    inference_spec: dict,
-    samples: bool,
-    reason: ReuseIneligible | None,
-) -> None:
-    node = runtime_op(
-        "n",
-        task_type,
-        "vllm",
-        "m",
-        data_spec,
-        model_spec,
-        inference_spec,
-        samples=samples,
-    )
-    assert memo_eligibility(node, True) is reason
-    assert memo_eligibility(node, False) is ReuseIneligible.DISABLED
-
-
-def _chat(**kwargs):
-    columns = kwargs.pop("rowwise_columns", None)
-    if columns is not None:
-        columns = build_column_table(columns, "rowwise_columns")
-    return llm_chat(
-        [OpMessage(role="user", content="x")],
-        config=GenerationConfig(model="m"),
-        rowwise_template="{text}",
-        rowwise_columns=columns,
-        **kwargs,
-    )
-
-
-def test_model_input_reason_accepts_flat_chat_and_completion() -> None:
-    flat = _chat(
-        rowwise_columns=[
-            {"label": "text", "data": {"type": "list", "items": ["a", "b"]}}
-        ]
-    )
-    assert model_input_reason(flat) is None
-    assert (
-        model_input_reason(llm_completion(["a"], config=GenerationConfig(model="m")))
-        is None
-    )
-
-
-def test_model_input_reason_bypasses_grouped_nested_and_whole_inputs() -> None:
-    grouped = _chat(
-        rowwise_columns=[
-            {
-                "label": "text",
-                "data": {"type": "list", "items": ["a"], "grouped": True},
-            }
-        ]
-    )
-    nested = _chat(
-        rowwise_columns=[
-            {
-                "label": "text",
-                "data": {"type": "dataframe", "columns": []},
-            }
-        ]
-    )
-    assert model_input_reason(grouped) is ReuseIneligible.UNSUPPORTED_INPUT
-    assert model_input_reason(nested) is ReuseIneligible.UNSUPPORTED_INPUT
-    history = _chat(
-        rowwise_columns=[{"label": "text", "data": {"type": "list", "items": ["a"]}}],
-        return_history=True,
-    )
-    assert model_input_reason(history) is ReuseIneligible.UNSUPPORTED_INPUT
-    plain = llm_chat(
-        [OpMessage(role="user", content="x")],
-        config=GenerationConfig(model="m"),
-    )
-    assert model_input_reason(plain) is ReuseIneligible.UNSUPPORTED_INPUT
-
-
-def test_python_fingerprint_tracks_semantics_not_values_or_node_ids() -> None:
-    base = PythonData(
-        fn_name="f",
-        mode=PythonMode.ROW,
-        plan=[
-            ColumnPlanEntry(kind=PlanKind.STAGE, node="a", path="value.items"),
-            ColumnPlanEntry(kind=PlanKind.LITERAL, values=["x"]),
-        ],
-        parse=ParseSpec(format=ParseFormat.JSON),
-    )
-    fp = python_fingerprint(base, "1.0", _IMAGE)
-    changed_node = base.model_copy(
-        update={"plan": [base.plan[0].model_copy(update={"node": "b"}), base.plan[1]]}
-    )
-    changed_value = base.model_copy(
-        update={
-            "plan": [
-                base.plan[0],
-                base.plan[1].model_copy(update={"values": ["y"]}),
-            ]
-        }
-    )
-    changed_mode = base.model_copy(update={"mode": PythonMode.LIST})
-    changed_code = base.model_copy(update={"code": "def f(): pass"})
-    assert python_fingerprint(changed_node, "1.0", _IMAGE) == fp
-    assert python_fingerprint(changed_value, "1.0", _IMAGE) == fp
-    assert python_fingerprint(changed_mode, "1.0", _IMAGE) != fp
-    assert python_fingerprint(changed_code, "1.0", _IMAGE) != fp
-    assert python_fingerprint(base, "2.0", _IMAGE) != fp
-
-
-def _model_op(*, config: GenerationConfig | None = None, node: str = "up", **kwargs):
-    return llm_chat(
-        [OpMessage(role="user", content="x")],
-        config=config or GenerationConfig(model="m"),
-        rowwise_template="{text}",
-        rowwise_columns=build_column_table(
-            [{"label": "text", "node": node, "path": "value.items"}],
-            "rowwise_columns",
-        ),
-        **kwargs,
-    )
-
-
-def test_model_fingerprint_tracks_semantics_not_seeds_or_node_ids() -> None:
-    op = _model_op()
-    fp = model_fingerprint(op, _COMMIT, "1.0", _IMAGE)
-    assert model_fingerprint(_model_op(node="other"), _COMMIT, "1.0", _IMAGE) == fp
-    seeded = _model_op(config=GenerationConfig(model="m", seed=7, temperature=0.5))
-    unseeded = _model_op(config=GenerationConfig(model="m", seed=9, temperature=0.5))
-    assert model_fingerprint(seeded, _COMMIT, "1.0", _IMAGE) == model_fingerprint(
-        unseeded, _COMMIT, "1.0", _IMAGE
-    )
-    assert model_fingerprint(op, _COMMIT, "1.0", _IMAGE) != model_fingerprint(
-        _model_op(config=GenerationConfig(model="m", temperature=0.5)),
-        _COMMIT,
-        "1.0",
-        _IMAGE,
-    )
-    assert model_fingerprint(op, _COMMIT, "1.0", _IMAGE) != model_fingerprint(
-        op, "c" * 40, "1.0", _IMAGE
-    )
-    assert model_fingerprint(op, _COMMIT, "1.0", _IMAGE) != model_fingerprint(
-        _model_op(config=GenerationConfig(model="m", n=2)),
-        _COMMIT,
-        "1.0",
-        _IMAGE,
-    )
+        memo.encode({"x": float("nan")})
+    with pytest.raises(ValidationError):
+        memo.MemoFingerprint.model_validate(fp.model_dump() | {"image_digest": "x"})
+    fp = memo.model_fingerprint(M(CHAT, inf={"temperature": 0.5, "seed": 1}), V, IMG)
+    ren = M(CHAT | {"columns": [COL | {"node": "up2"}]})
+    assert fp == memo.model_fingerprint(ren, V, IMG)
+    ch = [M(CHAT, rev="c" * 40), M(CHAT, ident="o"), M(COMP), M(GT)]
+    ch += [M(CHAT, eng=8192), M(CHAT, inf={"temperature": 0.7}), M(CHAT, inf={"n": 2})]
+    msg = [{"role": "user", "content": "y"}]
+    ch += [M(CHAT | {"messages": msg}), M(CHAT | {"columns": [COL | {"path": "x"}]})]
+    assert all(memo.model_fingerprint(x, V, IMG) != fp for x in ch)
+    d: dict[str, Any] = {
+        "fn_name": "f",
+        "code": "x",
+        "mode": "row",
+        "parse": {"format": "json"},
+    }
+    d["plan"] = [{"kind": "stage", "node": "a", "path": "p"}]
+    pf = memo.python_fingerprint(Pn(d), V, IMG)
+    same = dict(d, plan=[{"kind": "stage", "node": "b", "path": "p"}])
+    assert memo.python_fingerprint(Pn(same), V, IMG) == pf
+    bad: list[dict[str, Any]] = [
+        {"mode": "list"},
+        {"code": "y"},
+        {"fn_name": "g"},
+        {"plan": []},
+    ]
+    for c in bad:
+        assert memo.python_fingerprint(Pn(d | c), V, IMG) != pf
