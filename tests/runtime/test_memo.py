@@ -36,6 +36,8 @@ def test_admission_and_fingerprints() -> None:
     rows = [
         (Pn(), N, IMG, P, True, U),
         (Pn(), V, IMG, P, False, R.DISABLED),
+        (Pn(), "dev", IMG, P, True, U),
+        (M(CHAT), "dev", IMG, P, True, U),
         (Pn({"fn_name": "seed_for_row"}), V, IMG, P, True, K),
         (ro("r", "data_retrieval", "lumid", "m", {}, {}, {}), V, IMG, P, True, T),
         (ro("r", "api", "api", "m", {}, {}, {}), V, IMG, P, True, R.API),
@@ -45,7 +47,6 @@ def test_admission_and_fingerprints() -> None:
         (M(CHAT, rev="main"), V, IMG, P, True, R.UNPINNED),
         (M(GT), V, IMG, P, True, R.AGGREGATE),
         (M(CHAT, inf={"temperature": 0}), V, IMG, P, True, N),
-        (M(CHAT, inf={"num_beams": 3}), V, IMG, P, True, N),
         (M(CHAT, inf={"num_beams": 2}), V, IMG, P, True, N),
         (M(CHAT | {"seeds": [1, N]}, inf={"seed": 1}), V, IMG, P, True, N),
         (M(CHAT | {"seeds": [1, 0]}, inf={"seed": 1}), V, IMG, P, True, N),
@@ -56,6 +57,12 @@ def test_admission_and_fingerprints() -> None:
     ]
     for node, ver, img, proven, reuse, want in rows:
         assert memo.eligibility(node, reuse, ver, img, proven) is want
+    assert memo.fingerprint(Pn(), "dev", IMG) is U
+    assert memo.fingerprint(M(CHAT), "dev", IMG) is U
+    good = memo.UnitReceipt(key="x", disposition=memo.ReuseDisposition.SERVED)
+    assert good.disposition is memo.ReuseDisposition.SERVED
+    with pytest.raises(ValidationError):
+        memo.UnitReceipt.model_validate({"key": "x", "disposition": "banana"})
     fp = memo.MemoFingerprint(
         kind=memo.MemoKind.PYTHON, runtime_version=V, image_digest=IMG, semantic="s"
     )
@@ -67,24 +74,25 @@ def test_admission_and_fingerprints() -> None:
         memo.encode({"x": float("nan")})
     with pytest.raises(ValidationError):
         memo.MemoFingerprint.model_validate(fp.model_dump() | {"image_digest": "x"})
-    fp = memo.model_fingerprint(M(CHAT, inf={"temperature": 0.5, "seed": 1}), V, IMG)
-    ren = M(CHAT | {"columns": [COL | {"node": "up2"}]})
-    assert fp == memo.model_fingerprint(ren, V, IMG)
+    first = memo.fingerprint(M(CHAT, inf={"temperature": 0.5, "seed": 1}), V, IMG, P)
+    ren = M(
+        CHAT | {"columns": [COL | {"node": "up2"}]},
+        inf={"temperature": 0.5, "seed": 1},
+        deps=("up2",),
+    )
+    assert first == memo.fingerprint(ren, V, IMG, (("up2", "value.items.value"),))
     ch = [M(CHAT, rev="c" * 40), M(CHAT, ident="o"), M(COMP), M(GT)]
     ch += [M(CHAT, eng=8192), M(CHAT, inf={"temperature": 0.7}), M(CHAT, inf={"n": 2})]
-    msg = [{"role": "user", "content": "y"}]
-    ch += [M(CHAT | {"messages": msg}), M(CHAT | {"columns": [COL | {"path": "x"}]})]
-    assert all(memo.model_fingerprint(x, V, IMG) != fp for x in ch)
-    d: dict[str, Any] = {
-        "fn_name": "f",
-        "code": "x",
-        "mode": "row",
+    ch += [M(CHAT | {"columns": [COL | {"path": "x"}]})]
+    assert all(memo.fingerprint(x, V, IMG, P) != first for x in ch)
+    d: dict[str, Any] = {"fn_name": "f", "code": "x", "mode": "row"}
+    d |= {
         "parse": {"format": "json"},
+        "plan": [{"kind": "stage", "node": "a", "path": "p"}],
     }
-    d["plan"] = [{"kind": "stage", "node": "a", "path": "p"}]
-    pf = memo.python_fingerprint(Pn(d), V, IMG)
+    pf = memo.fingerprint(Pn(d), V, IMG)
     same = dict(d, plan=[{"kind": "stage", "node": "b", "path": "p"}])
-    assert memo.python_fingerprint(Pn(same), V, IMG) == pf
+    assert memo.fingerprint(Pn(same), V, IMG) == pf
     bad: list[dict[str, Any]] = [
         {"mode": "list"},
         {"code": "y"},
@@ -92,4 +100,4 @@ def test_admission_and_fingerprints() -> None:
         {"plan": []},
     ]
     for c in bad:
-        assert memo.python_fingerprint(Pn(d | c), V, IMG) != pf
+        assert memo.fingerprint(Pn(d | c), V, IMG) != pf

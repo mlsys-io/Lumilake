@@ -15,16 +15,19 @@ from lumilake_server.runtime.runtime_ops import RuntimeOp
 MEMO_MOUNT_ENV = "LUMILAKE_MEMO_MOUNT"
 IMAGE_DIGEST = r"^(?:@)?sha256:[0-9a-f]{64}$"
 COMMIT = r"^[0-9a-f]{40}$"
-_J: dict[str, Any] = {
-    "ensure_ascii": False,
-    "separators": (",", ":"),
-    "allow_nan": False,
-}
+RUNTIME_VERSION = r"^[0-9][0-9A-Za-z._+-]*$"
+_J: Any = {"ensure_ascii": False, "separators": (",", ":"), "allow_nan": False}
+_SEEDS = frozenset({keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME})
 
 
 class MemoKind(StrEnum):
     PYTHON = "python_step"
     MODEL = "model_op"
+
+
+class ReuseDisposition(StrEnum):
+    SERVED = "served"
+    COMPUTED = "computed"
 
 
 class ReuseIneligible(StrEnum):
@@ -41,6 +44,13 @@ class ReuseIneligible(StrEnum):
     UNAVAILABLE_VERSION = "unavailable_version"
 
 
+_BLOCKED = {
+    "api": ReuseIneligible.API,
+    ds.RETRIEVAL_TASK_TYPE: ReuseIneligible.RETRIEVAL,
+    "embedding": ReuseIneligible.EMBEDDING,
+}
+
+
 class _M(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -48,14 +58,14 @@ class _M(BaseModel):
 class MemoFingerprint(_M):
     model_config = ConfigDict(extra="forbid", frozen=True)
     kind: MemoKind
-    runtime_version: str = Field(pattern=r"^[0-9][0-9A-Za-z._+-]*$")
+    runtime_version: str = Field(pattern=RUNTIME_VERSION)
     image_digest: str = Field(pattern=IMAGE_DIGEST)
     semantic: str
 
 
 class UnitReceipt(_M):
     key: str
-    disposition: str
+    disposition: ReuseDisposition
 
 
 class Origin(_M):
@@ -81,9 +91,6 @@ class JobReuse(_M):
     ops: list[OpReuse] = []
 
 
-R = ReuseIneligible
-
-
 def encode(value: object) -> str:
     return json.dumps(value, **_J)
 
@@ -98,67 +105,27 @@ def unit_key(fp: MemoFingerprint, unit_input: object) -> str:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def _py_fields(spec: ds.PythonData) -> list[object]:
-    inc = {"mode", "by", "on_fail", "on_empty", "parse", "template", "join"}
-    policy = spec.model_dump(mode="json", include=inc)
-    policy["mode"] = (spec.mode or ds.PythonMode.ROW).value
-    if spec.join is not None:
-        policy["join"] = spec.join.model_dump(mode="json", exclude={"node"})
-    slot = {"kind", "path", "role", "flatten", "grouped", "whole"}
-    slots = [e.model_dump(mode="json", include=slot) for e in spec.plan]
-    code = hashlib.sha256((spec.code or "").encode()).hexdigest()
-    return [spec.fn_name, code, policy, slots]
+def _flat_input(spec: object, deps: tuple[str, ...], proof: set) -> bool:
+    def flat(items: list[Any]) -> bool:
+        return not any(isinstance(x, (list, dict)) for x in items)
 
-
-def _model_fields(node: RuntimeOp) -> list[object]:
-    spec = node.data_spec
-    inf = {k: v for k, v in node.inference_spec.items() if k != "seed"}
-    flat = isinstance(spec, ds.DataFrame)
-    multi = (inf.get("n") or 1) > 1
-    shape = ("rowwise_samples" if multi else "rowwise") if flat else "completion"
-    slots: dict[str, int] = {}
-    bindings = []
-    for col in (spec.columns if isinstance(spec, ds.DataFrame) else []):
-        slot = None if col.node is None else slots.setdefault(col.node, len(slots))
-        bindings.append([col.label, slot, col.path])
-    msgs = spec.messages if isinstance(spec, ds.DataFrame) else None
-    template = [m.model_dump(mode="json") for m in msgs] if msgs else None
-    return [node.model_spec, inf, template, bindings, shape, node.output_enforcement]
-
-
-def python_fingerprint(node: RuntimeOp, v: str, image: str) -> MemoFingerprint:
-    spec = node.data_spec
-    if not isinstance(spec, ds.PythonData):
-        raise ValueError("python fingerprint needs PythonData")
-    semantic = semantic_digest(_py_fields(spec))
-    return MemoFingerprint(
-        kind=MemoKind.PYTHON, runtime_version=v, image_digest=image, semantic=semantic
-    )
-
-
-def model_fingerprint(node: RuntimeOp, v: str, image: str) -> MemoFingerprint:
-    semantic = semantic_digest(_model_fields(node))
-    return MemoFingerprint(
-        kind=MemoKind.MODEL, runtime_version=v, image_digest=image, semantic=semantic
-    )
-
-
-_SEEDS = frozenset({keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME})
-_BLOCKED = {"api": R.API, ds.RETRIEVAL_TASK_TYPE: R.RETRIEVAL, "embedding": R.EMBEDDING}
-
-
-def _flat(items: object) -> bool:
-    return isinstance(items, list) and not any(
-        isinstance(x, (list, dict)) for x in items
-    )
-
-
-def _col(col: Any, deps: tuple[str, ...], proof: set) -> bool:
-    data = col.data
-    if data is None:
-        return col.node in deps and (col.node, col.path) in proof
-    flat = isinstance(data, ds.ListData) and not (data.grouped or data.node)
-    return flat and _flat(data.items)
+    if isinstance(spec, ds.DataFrame):
+        ok = bool(spec.columns)
+        for col in spec.columns:
+            data = col.data
+            if data is None:
+                ok = ok and col.node in deps and (col.node, col.path) in proof
+            elif isinstance(data, ds.ListData) and not (data.grouped or data.node):
+                items = data.items
+                ok = ok and isinstance(items, list) and flat(items)
+            else:
+                ok = False
+        return ok
+    if isinstance(spec, ds.ListData) and not spec.grouped:
+        if spec.node is not None:
+            return (spec.node, spec.path) in proof
+        return isinstance(spec.items, list) and flat(spec.items)
+    return False
 
 
 def eligibility(
@@ -167,46 +134,98 @@ def eligibility(
     ver: str | None,
     image: str | None,
     proven: tuple[tuple[str | None, str | None], ...] = (),
-) -> R | None:
+) -> ReuseIneligible | None:
     """Why ``node`` is not memoized, or ``None`` when it may be."""
     if not reuse:
-        return R.DISABLED
-    if not (ver and ver != "unknown" and image):
-        return R.UNAVAILABLE_VERSION
+        return ReuseIneligible.DISABLED
+    if not (ver and image and re.fullmatch(RUNTIME_VERSION, ver)):
+        return ReuseIneligible.UNAVAILABLE_VERSION
     if re.fullmatch(IMAGE_DIGEST, image) is None:
-        return R.UNAVAILABLE_VERSION
+        return ReuseIneligible.UNAVAILABLE_VERSION
     if node.task_type in _BLOCKED:
         return _BLOCKED[node.task_type]
     spec, proof = node.data_spec, set(proven)
     if node.task_type == ds.PYTHON_TASK_TYPE:
         if not isinstance(spec, ds.PythonData):
-            return R.UNSUPPORTED
-        return R.KEYED_SEED if spec.fn_name in _SEEDS else None
+            return ReuseIneligible.UNSUPPORTED
+        return ReuseIneligible.KEYED_SEED if spec.fn_name in _SEEDS else None
     if node.task_type != "inference":
-        return R.UNSUPPORTED
+        return ReuseIneligible.UNSUPPORTED
     if node.backend == "api":
-        return R.API
+        return ReuseIneligible.API
     if isinstance(spec, ds.GraphTemplateData):
-        return R.AGGREGATE
+        return ReuseIneligible.AGGREGATE
     src = node.model_spec.get("source", {})
     if re.fullmatch(COMMIT, str(src.get("revision", ""))) is None:
-        return R.UNPINNED
-    if isinstance(spec, ds.DataFrame):
-        cols = spec.columns
-        ok = bool(cols) and all(_col(c, node.dependencies, proof) for c in cols)
-    elif isinstance(spec, ds.ListData) and not spec.grouped:
-        ok = _flat(spec.items) if spec.node is None else (spec.node, spec.path) in proof
-    else:
-        ok = False
-    if not ok:
-        return R.UNSUPPORTED_INPUT
+        return ReuseIneligible.UNPINNED
+    if not _flat_input(spec, node.dependencies, proof):
+        return ReuseIneligible.UNSUPPORTED_INPUT
+    beams = node.inference_spec.get("num_beams")
+    temp = node.inference_spec.get("temperature")
+    draws = (beams is None or beams <= 1) and temp != 0
     seeds = spec.seeds if isinstance(spec, ds.DataFrame) else None
     seed = node.inference_spec.get("seed")
     seeded = isinstance(seed, int) and not isinstance(seed, bool)
     seeded = seeded or isinstance(seeds, ds.NodeRead)
     seeded = seeded or (isinstance(seeds, list) and any(s is not None for s in seeds))
-    beams = node.inference_spec.get("num_beams")
-    temp = node.inference_spec.get("temperature")
-    if (beams is None or beams <= 1) and temp != 0 and not seeded:
-        return R.UNSEEDED
-    return None
+    return ReuseIneligible.UNSEEDED if draws and not seeded else None
+
+
+def fingerprint(
+    node: RuntimeOp,
+    ver: str | None,
+    image: str | None,
+    proven: tuple[tuple[str | None, str | None], ...] = (),
+) -> MemoFingerprint | ReuseIneligible:
+    """The admitted fingerprint of ``node``, or why it is not memoized."""
+    reason = eligibility(node, True, ver, image, proven)
+    if reason is not None:
+        return reason
+    if ver is None or image is None:
+        raise ValueError("admitted fingerprint needs a version and image")
+    spec = node.data_spec
+    if isinstance(spec, ds.PythonData):
+        kind = MemoKind.PYTHON
+        inc = {"mode", "by", "on_fail", "on_empty", "parse", "template", "join"}
+        policy = spec.model_dump(mode="json", include=inc)
+        policy["mode"] = (spec.mode or ds.PythonMode.ROW).value
+        if spec.join is not None:
+            policy["join"] = spec.join.model_dump(mode="json", exclude={"node"})
+        slot = {"kind", "path", "role", "flatten", "grouped", "whole"}
+        slots = [e.model_dump(mode="json", include=slot) for e in spec.plan]
+        code = hashlib.sha256((spec.code or "").encode()).hexdigest()
+        fields: list[Any] = [spec.fn_name, code, policy, slots]
+    elif isinstance(spec, (ds.DataFrame, ds.ListData)):
+        kind = MemoKind.MODEL
+        inf = {k: val for k, val in node.inference_spec.items() if k != "seed"}
+        if isinstance(spec, ds.DataFrame):
+            shape = "rowwise_samples" if (inf.get("n") or 1) > 1 else "rowwise"
+            slots_map: dict[str, int] = {}
+            bindings = []
+            for col in spec.columns:
+                col_slot = (
+                    None
+                    if col.node is None
+                    else slots_map.setdefault(col.node, len(slots_map))
+                )
+                bindings.append([col.label, col_slot, col.path])
+            msgs = spec.messages
+            template = [m.model_dump(mode="json") for m in msgs] if msgs else None
+        else:
+            shape, bindings, template = "completion", [], None
+        fields = [
+            node.model_spec,
+            inf,
+            template,
+            bindings,
+            shape,
+            node.output_enforcement,
+        ]
+    else:
+        raise ValueError("admitted op carries an unsupported data_spec")
+    return MemoFingerprint(
+        kind=kind,
+        runtime_version=ver,
+        image_digest=image,
+        semantic=semantic_digest(fields),
+    )
