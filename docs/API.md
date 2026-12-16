@@ -19,7 +19,7 @@ Versioned API routes live under `/api/v1`.
 | `GET /api/v1/jobs` | List jobs visible to the caller. |
 | `GET /api/v1/jobs/{job_id}` | Fetch one job. The response includes `workflow_dispatches`: one raw row per actual scheduler dispatch of a workflow, with `workflow_id`, `graph_name`, `public_graph_name`, `slice_index`, `slice_start`, `slice_length`, `total_length`, `enqueued_at`, `dispatched_at`, `miss_count`, `batch_id`, `execution_request_id`, `batch_workflow_ids`, `workers`, and `flowmesh_workflow_id` (set once the FlowMesh workflow id is known). Rows are raw facts; no durations or counts are computed server-side. |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel a job and its runtime request. |
-| `GET /api/v1/jobs/{job_id}/progress` | Fetch job progress details. |
+| `GET /api/v1/jobs/{job_id}/progress` | Fetch job progress details. `batch_progress.chains` lists each fused python chain as one grouped observation (`members`, head first; `status` of its single physical task; optional `member_reached`, the member a failed task reached); `overall_progress.percentage` uses the physical task ratio while any chain is present and falls back to the logical node counters otherwise. |
 | `GET /api/v1/jobs/{job_id}/result` | Fetch the stored result for a completed job. |
 | `GET /api/v1/jobs/{job_id}/inputs` | Fetch the resolved job inputs. |
 | `GET /api/v1/jobs/{job_id}/artifact?path=...` | Download a stored artifact referenced by the job result. |
