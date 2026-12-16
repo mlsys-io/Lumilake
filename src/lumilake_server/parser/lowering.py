@@ -55,7 +55,12 @@ from lumilake_server.parser.constructs import (
     LambdaDoc,
     VisionDoc,
 )
-from lumilake_server.parser.repeat import CopyIdentity, Scoped, unroll_repeats
+from lumilake_server.parser.repeat import (
+    CopyIdentity,
+    References,
+    Scoped,
+    unroll_repeats,
+)
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.parser.yaml_workflow import YamlOutput
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
@@ -106,6 +111,7 @@ def lower_workflow(
     job_seed: int = 0,
     round_number: int | None = None,
     copies: dict[str, CopyIdentity] | None = None,
+    bind: References | None = None,
 ) -> ParsedGraph:
     """One document's ops as a graph of entries, routers and repeats rewritten.
 
@@ -115,6 +121,7 @@ def lower_workflow(
     """
     unrolled = unroll_repeats(ops, set(inputs))
     expanded = expand_routers(unrolled.ops, unrolled.copied_routers)
+    binder = bind or unrolled.bind
 
     graph_ops: dict[str, OpEntry] = {}
     user_id_to_internal: dict[str, str] = {}
@@ -143,7 +150,7 @@ def lower_workflow(
     while pending:
         progress = False
         for user_id, entry in list(pending.items()):
-            refs = unrolled.bind(user_id_to_internal, f"op '{user_id}'", user_id)
+            refs = binder(user_id_to_internal, f"op '{user_id}'", user_id)
             missing = [ref for ref in entry.inputs if ref not in refs]
             if missing:
                 raise ValueError(f"op '{user_id}' references unknown id(s): {missing}")
@@ -158,7 +165,7 @@ def lower_workflow(
 
     for out in outputs:
         where = f"output '{out.name}'"
-        refs = unrolled.bind(user_id_to_internal, where, where)
+        refs = binder(user_id_to_internal, where, where)
         if out.ref not in refs:
             raise ValueError(f"output '{out.name}' references unknown id '{out.ref}'")
         op_id = make_id(scope, "output", out.name)

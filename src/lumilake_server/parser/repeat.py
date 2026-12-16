@@ -260,9 +260,10 @@ def iteration_copies(
     A body entry's literal seed is redrawn under its one-based iteration, so a
     copy draws exactly as its slot in the fixed unroll does.
     """
-    rename = {INPUT_REF: source}
-    for body in entry.body:
-        rename[body.id] = f"{entry.id}.{iteration}.{body.id}"
+    rename = {
+        INPUT_REF: source,
+        **{body.id: f"{entry.id}.{iteration}.{body.id}" for body in entry.body},
+    }
     copies = [_iteration_copy(body, rename[body.id], iteration) for body in entry.body]
     return copies, rename
 
