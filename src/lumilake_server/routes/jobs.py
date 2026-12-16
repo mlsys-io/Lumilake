@@ -5112,21 +5112,32 @@ async def _run_convergent_job(
                 return
             cid, result = submitted
             pub = archived(result, exports)
-            rows, keys = read_carry(
+            if it == 1:
+                base = pub.get(plan.repeat.input)
+                if base is None:
+                    if plan.repeat.input not in inputs:
+                        raise ValueError(
+                            f"round 1 missing repeat input '{plan.repeat.input}'"
+                        )
+                    base = list(inputs[plan.repeat.input])
+                base_rows, base_keys = read_carry(
+                    base, plan.until, where="original carry"
+                )
+                frozen = (
+                    base_keys,
+                    {
+                        row[plan.until.row_key]: row.get(plan.until.active)
+                        for row in base_rows
+                    },
+                )
+            assert frozen is not None
+            rows, _ = read_carry(
                 pub[plan.repeat.id],
                 plan.until,
                 where=f"round {it}",
-                expected_keys=frozen[0] if frozen else None,
-                expected_active=frozen[1] if frozen else None,
+                expected_keys=frozen[0],
+                expected_active=frozen[1],
             )
-            if frozen is None:
-                frozen = (
-                    keys,
-                    {
-                        row[plan.until.row_key]: row.get(plan.until.active)
-                        for row in rows
-                    },
-                )
             pending = pending_keys(rows, plan.until)
             prefixes.update({k: v for k, v in pub.items() if k != plan.repeat.id})
             carry, done = rows, it
