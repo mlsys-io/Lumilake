@@ -5036,15 +5036,10 @@ async def _run_convergent_job(
 ) -> None:
     """Run the opt-in convergent rounds as one child job each, then the tail."""
     set_trace_id(trace_id)
-    public_name = next(iter(record.output_location))
+    name = next(iter(record.output_location))
 
-    async def save() -> None:
-        await asyncio.to_thread(_job_storage.save, record)
-
-    async def child(
-        iteration: int, graph: ParsedGraph, input_values: dict[str, list[str]]
-    ) -> tuple[str, Any] | None:
-        child_id = await _submit_dynamic_child(
+    async def child(iteration: int, graph: ParsedGraph, values: dict[str, list[str]]):
+        cid = await _submit_dynamic_child(
             parent_job_id=parent_job_id,
             graph=graph,
             symbols=[],
@@ -5061,62 +5056,60 @@ async def _run_convergent_job(
             hardware_requirements=hardware_requirements,
             one_slice=True,
             job_seed=plan.seed,
-            graph_name=public_name,
-            input_values=input_values,
+            graph_name=name,
+            input_values=values,
             isolate_dispatch=True,
         )
-        if child_id is None:
+        if cid is None:
             return None
         async with jobs_lock:
-            child_record = jobs[child_id]
+            child_record = jobs[cid]
             status, result = child_record.status, child_record.result
         if status is JobStatus.CANCELLED:
             async with jobs_lock:
                 if record.status not in TERMINAL_JOB_STATUSES:
-                    record.status = JobStatus.CANCELLED
-                    record.finished_at = _now()
-            await save()
+                    record.status, record.finished_at = JobStatus.CANCELLED, _now()
+            await asyncio.to_thread(_job_storage.save, record)
             return None
         if status is not JobStatus.COMPLETED or result is None:
-            raise RuntimeError(f"convergent child {child_id} status {status.value!r}")
-        return child_id, result
+            raise RuntimeError(f"convergent child {cid} status {status.value!r}")
+        return cid, result
 
     try:
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
-                record.status = JobStatus.RUNNING
-                record.started_at = _now()
-        await save()
-        prefix_values: dict[str, list[str]] = {}
-        carry_rows: list[dict[str, Any]] = []
+                record.status, record.started_at = JobStatus.RUNNING, _now()
+        await asyncio.to_thread(_job_storage.save, record)
+        prefixes: dict[str, list[str]] = {}
+        carry: list[dict[str, Any]] = []
         frozen: tuple[set[Any], dict[Any, bool | None]] | None = None
-        iteration_done = 0
-        while iteration_done < plan.repeat.times:
+        done, pending = 0, []
+        while done < plan.repeat.times:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            iteration = iteration_done + 1
+            it = done + 1
             graph, exports = build_convergent_graph(
                 plan,
-                iteration=iteration,
-                graph_name=public_name,
+                iteration=it,
+                graph_name=name,
                 inputs=inputs,
-                carried_prefix=prefix_values or None,
-                carry_rows=carry_rows or None,
+                carried_prefix=prefixes or None,
+                carry_rows=carry or None,
             )
-            submitted = await child(iteration, graph, graph.inputs)
+            submitted = await child(it, graph, graph.inputs)
             if submitted is None:
                 return
-            child_id, result = submitted
-            exported = _extract_archived_outputs(
+            cid, result = submitted
+            out = _extract_archived_outputs(
                 result_outputs({"result": {"outputs": result.outputs}}),
                 list(exports.values()),
                 "export_",
             )
-            by_public = {key: exported[name] for key, name in exports.items()}
+            pub = {key: out[value] for key, value in exports.items()}
             rows, keys = read_carry(
-                by_public[plan.repeat.id],
+                pub[plan.repeat.id],
                 plan.until,
-                where=f"round {iteration}",
+                where=f"round {it}",
                 expected_keys=frozen[0] if frozen else None,
                 expected_active=frozen[1] if frozen else None,
             )
@@ -5129,15 +5122,13 @@ async def _run_convergent_job(
                     },
                 )
             pending = pending_keys(rows, plan.until)
-            prefix_values.update(
-                {k: v for k, v in by_public.items() if k != plan.repeat.id}
-            )
-            carry_rows, iteration_done = rows, iteration
+            prefixes.update({k: v for k, v in pub.items() if k != plan.repeat.id})
+            carry, done = rows, it
             settled = not pending
             async with jobs_lock:
                 record.convergent_checkpoint = ConvergentCheckpoint(
-                    child_job_id=child_id,
-                    iteration=iteration,
+                    child_job_id=cid,
+                    iteration=it,
                     export_name=exports[plan.repeat.id],
                     settled=settled,
                     pending=pending,
@@ -5145,28 +5136,27 @@ async def _run_convergent_job(
                 record.progress.execution = ProgressStep(
                     completed=False,
                     details=ProgressDetails(
-                        succeeded=iteration,
+                        succeeded=it,
                         failed=0,
                         pending=len(pending),
                         dispatched=0,
                     ),
                 )
-            await save()
+            await asyncio.to_thread(_job_storage.save, record)
             if settled:
                 break
         else:
             raise RuntimeError(
-                f"convergent repeat '{plan.repeat.id}' unresolved at"
-                f" {iteration_done}: {pending}"
+                f"convergent repeat '{plan.repeat.id}' unresolved at {done}: {pending}"
             )
-        tail_graph, tail_inputs = build_convergent_tail_graph(
+        tail, tail_in = build_convergent_tail_graph(
             plan,
-            graph_name=public_name,
-            carried_prefix=prefix_values,
-            carry_rows=carry_rows,
+            graph_name=name,
+            carried_prefix=prefixes,
+            carry_rows=carry,
             inputs=inputs,
         )
-        submitted = await child(iteration_done + 1, tail_graph, tail_inputs)
+        submitted = await child(done + 1, tail, tail_in)
         if submitted is None:
             return
         final = next(
@@ -5175,26 +5165,24 @@ async def _run_convergent_job(
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
-            record.status = JobStatus.COMPLETED
-            record.finished_at = _now()
+            record.status, record.finished_at = JobStatus.COMPLETED, _now()
             record.progress.execution = ProgressStep(
                 completed=True,
                 details=ProgressDetails(
-                    succeeded=iteration_done,
+                    succeeded=done,
                     failed=0,
                     pending=0,
                     dispatched=0,
                 ),
             )
-            record.result = LumilakeResponse(outputs={public_name: final})
-        await save()
+            record.result = LumilakeResponse(outputs={name: final})
+        await asyncio.to_thread(_job_storage.save, record)
     except Exception as exc:
         async with jobs_lock:
             if record.status not in TERMINAL_JOB_STATUSES:
-                record.status = JobStatus.FAILED
-                record.error = str(exc)
+                record.status, record.error = JobStatus.FAILED, str(exc)
                 record.finished_at = _now()
-        await save()
+        await asyncio.to_thread(_job_storage.save, record)
     finally:
         _release_parent_credentials(parent_job_id)
         await _fire_parent_terminal_hooks(
