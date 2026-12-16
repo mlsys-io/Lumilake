@@ -4,13 +4,13 @@ back to ``HARDWARE_*`` env defaults when the override field is unset.
 Mixed overrides (e.g. only ``cpu`` set) must merge field-by-field so a
 partial override doesn't silently drop the other knobs back to env."""
 
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements
+from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from tests.support.data_specs import runtime_op
 
@@ -58,15 +58,7 @@ async def test_task_spec_uses_full_hardware_override(
     )
 
     hardware = HardwareRequirements(cpu=32, memory="128Gi", gpu=2, gpu_memory="48Gi")
-    request_info = cast(
-        Any,
-        SimpleNamespace(
-            request_id="req-1",
-            hardware_requirements=hardware,
-            gpu_worker_ids=set(),
-            fuse_python_steps=False,
-        ),
-    )
+    request_info = RequestInfo("req-1", {}, {}, hardware_requirements=hardware)
 
     spec, _, _ = await flowmesh_manager._build_task_spec(
         request_info=request_info,
@@ -110,15 +102,7 @@ async def test_task_spec_partial_override_falls_back_to_env_per_field(
     )
 
     hardware = HardwareRequirements(memory="64Gi")
-    request_info = cast(
-        Any,
-        SimpleNamespace(
-            request_id="req-2",
-            hardware_requirements=hardware,
-            gpu_worker_ids=set(),
-            fuse_python_steps=False,
-        ),
-    )
+    request_info = RequestInfo("req-2", {}, {}, hardware_requirements=hardware)
 
     spec, _, _ = await flowmesh_manager._build_task_spec(
         request_info=request_info,
@@ -149,15 +133,7 @@ async def test_task_spec_no_override_uses_env_defaults(
         "24Gi",
     )
 
-    request_info = cast(
-        Any,
-        SimpleNamespace(
-            request_id="req-3",
-            hardware_requirements=None,
-            gpu_worker_ids=set(),
-            fuse_python_steps=False,
-        ),
-    )
+    request_info = RequestInfo("req-3", {}, {})
 
     spec, _, _ = await flowmesh_manager._build_task_spec(
         request_info=request_info,
@@ -174,14 +150,8 @@ async def test_task_spec_rejects_gpu_zero_against_gpu_op(
     """Defense-in-depth: even when an internal caller bypasses the HTTP route
     guard and passes ``HardwareRequirements(gpu=0)`` with a GPU workflow,
     the runtime layer must refuse to silently upgrade gpu_count to 1."""
-    request_info = cast(
-        Any,
-        SimpleNamespace(
-            request_id="req-no-gpu",
-            hardware_requirements=HardwareRequirements(gpu=0),
-            gpu_worker_ids=set(),
-            fuse_python_steps=False,
-        ),
+    request_info = RequestInfo(
+        "req-no-gpu", {}, {}, hardware_requirements=HardwareRequirements(gpu=0)
     )
 
     with pytest.raises(ValueError, match="requires a GPU worker"):

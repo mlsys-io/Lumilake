@@ -85,6 +85,7 @@ def serve(
     statuses: dict[str, str],
     nodes: dict[str, str] | None = None,
     errors: dict[str, str | None] | None = None,
+    on_poll: Any = None,
     last_errors: dict[str, str | None] | None = None,
     by_workflow: dict[str, dict[str, str]] | None = None,
     cursors: list[str | None] | None = None,
@@ -102,6 +103,8 @@ def serve(
         cursor: str | None = None,
     ) -> TaskStatusPage:
         polled.append(workflow_id)
+        if on_poll is not None:
+            await on_poll(self, workflow_id)
         if cursors is not None:
             cursors.append(cursor)
         if expired is not None and cursor in expired:

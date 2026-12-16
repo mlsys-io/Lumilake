@@ -1,9 +1,7 @@
-from types import SimpleNamespace
-from typing import Any
-
 import pytest
 
 from lumilake_server.runtime.optimizer.base import Schedule
+from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import python_op, runtime_op
@@ -31,13 +29,7 @@ async def test_build_task_spec_pins_planned_gpu_nodes_and_offers_cpu_pool(
             "gpu-1": [],
         }
     )
-    gpu_ids = {"gpu-0", "gpu-1"}
-    request_info: Any = SimpleNamespace(
-        request_id="req-1",
-        hardware_requirements=None,
-        gpu_worker_ids=gpu_ids,
-        fuse_python_steps=False,
-    )
+    request_info = RequestInfo("r", {}, {}, gpu_worker_ids={"gpu-0", "gpu-1"})
 
     spec, _, _ = await flowmesh_manager._build_task_spec(
         request_info=request_info,
@@ -66,27 +58,16 @@ async def test_build_task_spec_pins_planned_gpu_nodes_and_offers_cpu_pool(
 async def test_build_task_spec_keeps_separate_placements_unfused(
     flowmesh_manager, g, f
 ) -> None:
-    graph = RuntimeGraph(
-        nodes={"A": python_op("A"), "B": python_op("B", "A")},
-        node_order=["A", "B"],
-        output_node_map={"B": "b"},
-        dsl_to_runtime={},
-    )
-    info: Any = SimpleNamespace(
-        request_id="req-1",
-        hardware_requirements=None,
-        gpu_worker_ids=g,
-        fuse_python_steps=True,
-    )
+    nodes = {"A": python_op("A"), "B": python_op("B", "A")}
+    graph = RuntimeGraph(nodes=nodes, node_order=list(nodes))
+    info = RequestInfo("r", {"g": graph}, {}, gpu_worker_ids=g, fuse_python_steps=True)
     spec, _, _ = await flowmesh_manager._build_task_spec(
-        request_info=info,
-        runtime_graph=graph,
-        schedule=Schedule(worker_assignment={"a": ["A"], "b": ["B"]}),
+        info, graph, Schedule(worker_assignment={"a": ["A"], "b": ["B"]})
     )
     order = ["B"] if f else ["A", "B"]
+    hint = spec["metadata"]["annotations"]["schedule_hint"]
     assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == order
     assert info.python_chain_map == ({"A": "B"} if f else {})
-    hint = spec["metadata"]["annotations"]["schedule_hint"]
     assert (hint["node_execution_order"], hint["selected_worker"]["selected"]) == (
         order,
         {"B": ["a", "b"]} if f else {"A": ["a"], "B": ["b"]},
