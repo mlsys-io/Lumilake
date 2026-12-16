@@ -52,12 +52,6 @@ class LLMSpec(BaseModel):
 
     config: GenerationConfig
     cacheable: bool = False
-    revision: StrictStr | None = None
-
-    def with_revision(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self.revision is not None:
-            payload["revision"] = self.revision
-        return payload
 
     @property
     def column_tables(self) -> list[ColumnTable]:
@@ -68,6 +62,12 @@ class LLMSpec(BaseModel):
     def reads_whole_conversations(self) -> bool:
         """Whether the spec reads each row's whole conversation from a column."""
         return False
+
+
+class TextModelSpec(LLMSpec):
+    """The only model family record reuse admits: local chat and completion."""
+
+    revision: StrictStr | None = None
 
 
 class RowwiseChatSpec(LLMSpec):
@@ -84,7 +84,7 @@ class RowwiseChatSpec(LLMSpec):
         return [self.rowwise_columns] if self.rowwise_columns is not None else []
 
 
-class LLMChatSpec(RowwiseChatSpec):
+class LLMChatSpec(RowwiseChatSpec, TextModelSpec):
     """A text chat's declared settings."""
 
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
@@ -143,7 +143,7 @@ class LLMChatSpec(RowwiseChatSpec):
         return self.rowwise_messages is not None
 
 
-class LLMCompletionSpec(LLMSpec):
+class LLMCompletionSpec(TextModelSpec):
     """A completion op's declared settings."""
 
     @model_validator(mode="after")
@@ -214,6 +214,7 @@ class LLMOp(Op):
     def __init__(self, inputs: list[Op] | None, spec: LLMSpec) -> None:
         super().__init__(inputs)
         self.spec = spec
+        self.revision = spec.revision if isinstance(spec, TextModelSpec) else None
         if spec.config.output_enforcement is not None and not self.validates_output:
             raise ValueError(
                 f"{type(self).__name__} does not support config.output_enforcement;"
@@ -340,7 +341,7 @@ class LLMChatOp(RowwiseChatOp):
             payload["system_messages"] = spec.system_messages
         if spec.condition is not None:
             payload["condition"] = spec.condition
-        return spec.with_revision(payload)
+        return payload
 
 
 def llm_chat(
@@ -400,13 +401,11 @@ class LLMCompletionOp(LLMOp):
         return self.inputs[0]
 
     def _serialize(self) -> dict[str, Any]:
-        return self.spec.with_revision(
-            {
-                "prompt": self.prompt.id,
-                "config": self.spec.config.model_dump(),
-                "cacheable": self.spec.cacheable,
-            }
-        )
+        return {
+            "prompt": self.prompt.id,
+            "config": self.spec.config.model_dump(),
+            "cacheable": self.spec.cacheable,
+        }
 
 
 def _as_prompt_list(prompt: str | list[str]) -> list[str]:
@@ -467,7 +466,7 @@ class LLMVisionOp(RowwiseChatOp):
             ]
         if spec.system_messages is not None:
             payload["system_messages"] = spec.system_messages
-        return spec.with_revision(payload)
+        return payload
 
 
 def llm_vision(
@@ -481,7 +480,6 @@ def llm_vision(
     rowwise_columns: ColumnTable | None = None,
     system_messages: list[str] | None = None,
     cacheable: bool = False,
-    revision: str | None = None,
 ) -> LLMVisionOp:
     """Build a vision chat op from its settings."""
     spec = LLMVisionSpec(
@@ -493,7 +491,6 @@ def llm_vision(
         system_messages=system_messages,
         image_source=image_source,
         image_path=image_path,
-        revision=revision,
     )
     return LLMVisionOp(messages, spec, image_source_op)
 
@@ -519,12 +516,10 @@ class ImageGenerationOp(LLMOp):
         return self.inputs[0]
 
     def _serialize(self) -> dict[str, Any]:
-        return self.spec.with_revision(
-            dict(
-                content=self.content.id,
-                config=self.spec.config.model_dump(),
-                cacheable=self.spec.cacheable,
-            )
+        return dict(
+            content=self.content.id,
+            config=self.spec.config.model_dump(),
+            cacheable=self.spec.cacheable,
         )
 
 

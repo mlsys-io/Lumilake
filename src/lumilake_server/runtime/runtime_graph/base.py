@@ -4,7 +4,7 @@ from typing import Any
 
 from lumilake import envs
 from lumilake.log import Logger, LogLevel, init_child_logger
-from lumilake_server import paths
+from lumilake_server import __version__, paths
 from lumilake_server.common import project_input_keys
 from lumilake_server.data_specs import (
     Column,
@@ -32,6 +32,7 @@ from lumilake_server.ops import (
     Op,
     ParseOp,
 )
+from lumilake_server.runtime import memo
 from lumilake_server.runtime.lambda_task_helpers import (
     FAIL_KEY,
     ParseOnFail,
@@ -154,8 +155,11 @@ class _RuntimeGraphBuilderBase:
         self,
         logger: Logger | None = None,
         log_level: LogLevel | None = None,
+        worker_image_digest: str | None = None,
     ) -> None:
         self.logger = init_child_logger("RuntimeGraphBuilder", logger, log_level)
+        self.worker_image_digest = worker_image_digest
+        self.runtime_version = __version__
         # Per-row VLMs over a retrieval, flattened to one embedding + one
         # inference + a regroup step; readers bind to the regrouped output.
         self._flattened_vlm_ids: set[str] = set()
@@ -164,6 +168,32 @@ class _RuntimeGraphBuilderBase:
         self._graph_dict: dict[str, Op] = {}
         # Marker answers for one build, so a shared ancestor is walked once.
         self._marker_cache: dict[str, bool] = {}
+
+    def _memo_decision(self, node: RuntimeOp, workflow_reuse: bool) -> RuntimeOp:
+        """Record the shared reuse decision for one lowered node."""
+        spec = node.data_spec
+        reads = (
+            [(c.node, c.path) for c in spec.columns if c.node is not None]
+            if isinstance(spec, DataFrame)
+            else [(spec.node, spec.path)] if isinstance(spec, ListData) else []
+        )
+        proven = tuple(
+            (n, p)
+            for n, p in reads
+            if p is not None
+            and (up := self._graph_dict.get(n or "")) is not None
+            and (out := self._op_output(up)).one_item_per_row
+            and (p == out.path or p.startswith(out.path + "."))
+        )
+        live = workflow_reuse and node.reuse
+        decision: memo.MemoFingerprint | memo.ReuseIneligible = (
+            memo.ReuseIneligible.DISABLED
+        )
+        if live:
+            decision = memo.fingerprint(
+                node, self.runtime_version, self.worker_image_digest, proven
+            )
+        return node.model_copy(update={"memo": decision})
 
     def _create_runtime_op(
         self,
@@ -184,8 +214,7 @@ class _RuntimeGraphBuilderBase:
         reuse: bool | None = None,
     ) -> RuntimeOp:
         data_spec = self._attach_lumid_cfg(data_spec)
-        if reuse is None:
-            reuse = source_op.reuse if source_op is not None else True
+        reuse = reuse if reuse is not None else (source_op.reuse if source_op else True)
         return RuntimeOp(
             node_id=name,
             task_type=task_type,

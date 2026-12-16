@@ -343,6 +343,7 @@ class LumilakeServerConfig(BaseModel):
     poll_interval_seconds: float = envs.LUMILAKE_POLL_INTERVAL_SECONDS
     capacity_aware_selection: bool = envs.LUMILAKE_CAPACITY_AWARE_SELECTION
     dispatch_queue_depth: int = envs.LUMILAKE_DISPATCH_QUEUE_DEPTH
+    worker_image_digest: str | None = None
 
     @model_validator(mode="after")
     def _needs_a_worker_group(self) -> Self:
@@ -427,7 +428,10 @@ class LumilakeServer:
         self.runtime_manager: FlowmeshRuntimeManager = FlowmeshRuntimeManager(
             logger=self.logger,
         )
-        self._runtime_builder = RuntimeGraphBuilder(logger=self.logger)
+        self._runtime_builder = RuntimeGraphBuilder(
+            logger=self.logger,
+            worker_image_digest=self.config.worker_image_digest,
+        )
 
         self._event_loop: AsyncEventLoop[RequestHandler, None, None] | None = None
         self._scheduler_task: asyncio.Task[Any] | None = None

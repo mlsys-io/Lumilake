@@ -54,6 +54,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             nodes=nodes,
             dsl_to_runtime=dsl_to_runtime,
             visited=visited,
+            workflow_reuse=compiled_graph.graph.reuse,
         )
         node_order = self._lower_ops(ctx, output_node_map, output_paths)
 
@@ -138,6 +139,8 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
                 for node in result.nodes:
                     if node.node_id in ctx.nodes:
                         continue
+                    if node.memo is None:
+                        node = self._memo_decision(node, ctx.workflow_reuse)
                     ctx.nodes[node.node_id] = node
                     node_order.append(node.node_id)
                 ctx.dsl_to_runtime.update(result.built)

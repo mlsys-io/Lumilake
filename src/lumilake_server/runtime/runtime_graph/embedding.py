@@ -67,10 +67,7 @@ class _EmbeddingBuilder(_LambdaBuilder):
         # ``model.vllm`` presence routes to the vLLM embedding executor; the
         # executor sets ``runner`` internally, so it is intentionally omitted.
         model_spec = self._build_model_spec(
-            llm_op.spec.config,
-            "vllm",
-            {"convert": "embed"},
-            revision=llm_op.spec.revision,
+            llm_op.spec.config, "vllm", {"convert": "embed"}
         )
         return self._create_runtime_op(
             name=llm_op_id,

@@ -1,16 +1,20 @@
 """Record-reuse identity, projections, admission and job report."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import re
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from lumilake_server import data_specs as ds
 from lumilake_server.parser import keyed_seed
-from lumilake_server.runtime.runtime_ops import RuntimeOp
+
+if TYPE_CHECKING:
+    from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 MEMO_MOUNT_ENV = "LUMILAKE_MEMO_MOUNT"
 IMAGE_DIGEST = r"^(?:@)?sha256:[0-9a-f]{64}$"

@@ -145,6 +145,8 @@ def lower_workflow(
             if [ref for ref in entry.inputs if refs.target(ref) in pending]:
                 continue
             lowered = _lower(entry, refs, lowering)
+            if isinstance(entry, OpEntry):
+                lowered = lowered.model_copy(update={"reuse": entry.reuse})
             lowering.queue(lowered)
             pending.pop(user_id)
             progress = True
@@ -208,7 +210,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             config=entry.config,
             cacheable=entry.cacheable,
             revision=entry.revision,
-            reuse=entry.reuse,
         )
     if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
@@ -219,8 +220,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
-            revision=entry.revision,
-            reuse=entry.reuse,
         )
     if isinstance(entry, EmbeddingDoc):
         if entry.input not in refs:
@@ -235,8 +234,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
-            revision=entry.revision,
-            reuse=entry.reuse,
         )
     if isinstance(entry, ClassificationDoc):
         if entry.query not in refs:
@@ -266,7 +263,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             query=query,
             candidates=candidates,
             config=entry.config,
-            reuse=entry.reuse,
         )
     if isinstance(entry, HttpFetchDoc):
         if entry.query not in refs:
@@ -285,7 +281,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             params=entry.params,
             body=entry.body,
             config=entry.config,
-            reuse=entry.reuse,
         )
     if isinstance(entry, FormatDoc):
         return FormatOpEntry(
@@ -298,7 +293,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             format_kwargs={
                 key: refs[value] for key, value in entry.format_kwargs.items()
             },
-            reuse=entry.reuse,
         )
     if isinstance(entry, LambdaDoc):
         seed_read: NodeRead | None = None
@@ -331,7 +325,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
                 "inputs": [*input_ids, seed_read.node] if seed_read else input_ids,
                 "seed": seed_read,
                 "clears_markers": entry.clears_markers,
-                "reuse": entry.reuse,
             }
         )
     if isinstance(entry, LambdaOpEntry):
@@ -555,7 +548,6 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         rowwise_seed=seed,
         condition=entry.condition,
         system_messages=_system_messages(entry, entry.messages or []),
-        reuse=entry.reuse,
     )
     return chat
 
@@ -650,14 +642,12 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
         messages=messages,
         config=entry.config,
         cacheable=entry.cacheable,
-        revision=entry.revision,
         return_history=entry.return_history,
         rowwise_template=entry.rowwise_template,
         rowwise_columns=rowwise,
         system_messages=_system_messages(entry, entry.messages or []),
         image_source=refs[entry.image_source],
         image_path=entry.image_path,
-        reuse=entry.reuse,
     )
 
 

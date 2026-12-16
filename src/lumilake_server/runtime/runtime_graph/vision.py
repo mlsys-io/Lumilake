@@ -150,9 +150,7 @@ class _VisionBuilder(_RetrievalBuilder):
         )
 
         embedding_node_id = f"{llm_op_id}_embedding"
-        model_spec = self._build_model_spec(
-            llm_op.spec.config, "transformers", revision=llm_op.spec.revision
-        )
+        model_spec = self._build_model_spec(llm_op.spec.config, "transformers")
         embedding_node = self._create_runtime_op(
             name=embedding_node_id,
             task_type="embedding",
@@ -198,10 +196,7 @@ class _VisionBuilder(_RetrievalBuilder):
                     ),
                 ),
                 model_spec=self._build_model_spec(
-                    llm_op.spec.config,
-                    "vllm",
-                    backend_config,
-                    revision=llm_op.spec.revision,
+                    llm_op.spec.config, "vllm", backend_config
                 ),
                 inference_spec=inference_spec,
                 backend="vllm",
@@ -335,10 +330,7 @@ class _VisionBuilder(_RetrievalBuilder):
                 image_embedding=NodeRead(node=embedding_node_id, path="embedding_file"),
             ),
             model_spec=self._build_model_spec(
-                llm_op.spec.config,
-                "vllm",
-                backend_config,
-                revision=llm_op.spec.revision,
+                llm_op.spec.config, "vllm", backend_config
             ),
             inference_spec=inference_spec,
             backend="vllm",
