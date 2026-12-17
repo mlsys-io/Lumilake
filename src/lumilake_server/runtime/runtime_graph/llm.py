@@ -1035,10 +1035,16 @@ class _LLMBuilder(_EmbeddingBuilder):
             )
             node = self._memo_decision(node, ctx.workflow_reuse)
             reusable = isinstance(op, LLMCompletionOp) or (
-                isinstance(op, RowwiseChatOp) and op.spec.rowwise_template is not None
+                isinstance(op, RowwiseChatOp)
+                and op.spec.rowwise_template is not None
+                and not op.spec.return_history
             )
-            if reusable and isinstance(node.memo, memo.MemoFingerprint):
-                return self._memo_trio(op, node, ctx)
+            if isinstance(node.memo, memo.MemoFingerprint):
+                if reusable:
+                    return self._memo_trio(op, node, ctx)
+                node = node.model_copy(
+                    update={"memo": memo.ReuseIneligible.MODEL_SHAPE}
+                )
             runtime_ops = [node]
         return LoweringResult(nodes=runtime_ops)
 

@@ -55,6 +55,10 @@ outputs:
 
 Record reuse is opt-in per workflow with top-level `reuse: true` (a wrapped native payload carries the same `reuse` flag in its envelope; bare native payloads reserve only `seed`). Any op may veto reuse with `reuse: false`. Local `LLMChatOp` and `LLMCompletionOp` ops pin their model commit with a 40-hex `revision:` field; it is dispatched with the model source and never enters sampling parameters. Reuse stays off for disabled, API, retrieval, embedding, aggregate, unseeded, unpinned, unsupported or version-unknown ops, and for generated keyed-seed validators; seed and image/runtime version checks apply before a fingerprint is admitted (`docs/OPS.md`). Standalone Python steps reuse whole calls for list, aligned, expand, reduce, join, parse and reshape modes and per row for row mode, keyed by ordered inputs and seeds; failure markers, non-JSON values and credential or redaction-sensitive results are never stored (cache keys are), and receipts ride beside `value.items`, not in output items.
 
+A local template `rowwise_template` chat and a local `LLMCompletionOp` reuse their rows when every input is flat and proven and the model `revision:` is pinned; sampled decoding reuses only when seeded. The op then runs as a lookup, the model node on the misses only, and a merge that keeps the op's ID, so consumers read `items.output` unchanged.
+
+These stay ordinary model nodes with a reported reason: API ops, grouped or nested tables, whole conversations, `return_history` chats and unpinned revisions. A consumer path outside `items.output` on a reusing op is rejected at submit.
+
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
 In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner`, `full` or `many_to_many` `JoinOp`), or broadcast when it holds one value.

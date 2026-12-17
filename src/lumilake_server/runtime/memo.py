@@ -45,6 +45,7 @@ class ReuseIneligible(StrEnum):
     UNPINNED = "unpinned_revision"
     UNSUPPORTED = "unsupported_op"
     UNSUPPORTED_INPUT = "unsupported_input"
+    MODEL_SHAPE = "unsupported_model_shape"
     UNAVAILABLE_VERSION = "unavailable_version"
 
 
