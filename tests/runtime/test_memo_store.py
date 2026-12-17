@@ -16,12 +16,7 @@ from tests.support.memo_graph import HEAD, PLAIN, build, trio, worker
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
 ME = ("org", "alice")
-FIELDS = (
-    "positions_served",
-    "positions_computed",
-    "unique_keys_computed",
-    "engine_calls",
-)
+FIELDS = "positions_served positions_computed unique_keys_computed engine_calls".split()
 
 
 def flip(items):
@@ -29,15 +24,10 @@ def flip(items):
 
 
 @pytest.fixture
-def routes(monkeypatch):
+def volume(tmp_path, monkeypatch):
     monkeypatch.setattr(js, "_job_storage", js.InMemoryJobStorage())
-    import lumilake_server.routes.jobs as module  # reads the storage on import
+    import lumilake_server.routes.jobs as routes  # reads the storage on import
 
-    return module
-
-
-@pytest.fixture
-def volume(routes, tmp_path, monkeypatch):
     blobs = MemBlobStore()
     monkeypatch.setattr(js.envs, "S3_ARCHIVE_PREFIX", "arc")
     for name in ("put_blob", "get_blob"):
@@ -50,7 +40,7 @@ def volume(routes, tmp_path, monkeypatch):
         monkeypatch.setattr(routes, "_job_storage", store)
         return store
 
-    return SimpleNamespace(reopen=reopen, blobs=blobs.store)
+    return SimpleNamespace(reopen=reopen, blobs=blobs.store, routes=routes)
 
 
 def run(volume, pipe, graph, job, scope=ME, reply=None, publish=True):
@@ -62,16 +52,12 @@ def run(volume, pipe, graph, job, scope=ME, reply=None, publish=True):
     spec, _, _ = asyncio.run(manager._build_task_spec(info, graph))
     if not any(node.endswith("__memo") for node in graph.nodes):
         return state
-    node = next(
-        n["spec"]
-        for n in spec["spec"]["graph"]["nodes"]
-        if n["name"].endswith("__memo")
-    )
+    nodes = spec["spec"]["graph"]["nodes"]
+    node = next(n["spec"] for n in nodes if n["name"].endswith("__memo"))
     path = node.get("env", {}).get(memo.MEMO_MOUNT_ENV)
-    url = next((b["url"] for b in node.get("blobs", []) if b["mountPath"] == path), "")
-    entries = (
-        url and json.loads(volume.blobs[unquote(url.split("/blobs/")[1])][0])["entries"]
-    )
+    url = next((b["url"] for b in node["blobs"] if b["mountPath"] == path), None)
+    key = url and unquote(url.split("/blobs/")[1])
+    entries = key and json.loads(volume.blobs[key][0])["entries"]
     look, merged = worker(graph, pipe)(entries, **({"reply": reply} if reply else {}))
     _, infer, public = trio(graph)
     state.collect(graph, infer.node_id, job + "i", "wf", {"items": look["items"]})
@@ -152,15 +138,15 @@ def test_a_view_mounts_or_the_op_computes_normally(volume, pipe, monkeypatch, ho
 
 @pytest.mark.parametrize("status", list(JobStatus)[2:])
 def test_only_a_completed_job_publishes_and_a_failed_commit_leaves_a_warning(
-    volume, routes, pipe, status
+    volume, pipe, status
 ):
     store, graph = volume.reopen(), build(PLAIN)
     state = run(volume, pipe, graph, "j1", publish=False)
     record = job_record("j1", status=status)
-    asyncio.run(routes._publish_reuse(record, state))
+    asyncio.run(volume.routes._publish_reuse(record, state))
     assert bool(rows(store, graph)) is (status is JobStatus.COMPLETED)
     volume.reopen(js.InMemoryJobStorage())
-    asyncio.run(routes._publish_reuse(record, state))
+    asyncio.run(volume.routes._publish_reuse(record, state))
     assert bool(record.reuse and record.reuse.warning) is (
         status is JobStatus.COMPLETED
     )

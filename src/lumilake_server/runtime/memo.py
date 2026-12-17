@@ -111,11 +111,6 @@ def semantic_digest(fields: object) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def unit_key(fp: MemoFingerprint, unit_input: object) -> str:
-    body = semantic_digest(fp.model_dump(mode="json")) + encode(unit_input)
-    return hashlib.sha256(body.encode()).hexdigest()
-
-
 def _flat_input(spec: object, deps: tuple[str, ...], proof: set) -> bool:
     def flat(items: list[Any]) -> bool:
         return not any(isinstance(x, (list, dict)) for x in items)
@@ -141,14 +136,11 @@ def _flat_input(spec: object, deps: tuple[str, ...], proof: set) -> bool:
 
 def eligibility(
     node: RuntimeOp,
-    reuse: bool,
     ver: str | None,
     image: str | None,
     proven: tuple[tuple[str | None, str | None], ...] = (),
 ) -> ReuseIneligible | None:
     """Why ``node`` is not memoized, or ``None`` when it may be."""
-    if not reuse:
-        return ReuseIneligible.DISABLED
     if not (ver and image and re.fullmatch(RUNTIME_VERSION, ver)):
         return ReuseIneligible.UNAVAILABLE_VERSION
     if re.fullmatch(IMAGE_DIGEST, image) is None:
@@ -189,11 +181,9 @@ def fingerprint(
     proven: tuple[tuple[str | None, str | None], ...] = (),
 ) -> MemoFingerprint | ReuseIneligible:
     """The admitted fingerprint of ``node``, or why it is not memoized."""
-    reason = eligibility(node, True, ver, image, proven)
-    if reason is not None:
-        return reason
-    if ver is None or image is None:
-        raise ValueError("admitted fingerprint needs a version and image")
+    reason = eligibility(node, ver, image, proven)
+    if reason is not None or ver is None or image is None:
+        return reason or ReuseIneligible.UNAVAILABLE_VERSION
     spec = node.data_spec
     if isinstance(spec, ds.PythonData):
         kind = MemoKind.PYTHON
@@ -329,7 +319,8 @@ class ReuseState:
                 raise ValueError("receipt count")
             parsed = [UnitReceipt.model_validate(r) if r else None for r in receipts]
         except ValueError:
-            return self.off(graph, node_id, "invalid receipts")
+            self.off(graph, node_id, "invalid receipts")
+            return
         fid, held = fingerprint_id(fp), self.view.get(fingerprint_id(fp), {})
         base = {"job_id": self.job_id, "workflow_id": workflow_id, "task_id": task_id}
         for at, receipt in zip(units, parsed):

@@ -16,7 +16,7 @@ from typing import Any
 
 _SLOT = re.compile(r"(['\"])(__[A-Z_]+__)\1")
 _PREAMBLE_IMPORT = re.compile(
-    r"^from \.preamble import (?:\([^)]*\)|\w+)\n", re.MULTILINE
+    r"^from \.preamble import (?:\([^)]*\)|\w+(?:, \w+)*)\n", re.MULTILINE
 )
 _LOCAL_IMPORT = re.compile(
     r"^from \.(\w+) import (?:\([^)]*\)|\w+(?:, \w+)*)\n", re.MULTILINE

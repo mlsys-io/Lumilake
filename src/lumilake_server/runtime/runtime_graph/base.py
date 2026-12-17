@@ -172,6 +172,8 @@ class _RuntimeGraphBuilderBase:
 
     def _memo_decision(self, node: RuntimeOp, workflow_reuse: bool) -> RuntimeOp:
         """Record the shared reuse decision for one lowered node."""
+        if not (workflow_reuse and node.reuse):
+            return node.model_copy(update={"memo": memo.ReuseIneligible.DISABLED})
         spec = node.data_spec
         reads = (
             [(c.node, c.path) for c in spec.columns if c.node is not None]
@@ -189,12 +191,7 @@ class _RuntimeGraphBuilderBase:
         image = self.worker_image_digest
         if isinstance(spec, PythonData) and spec.image:
             image = None
-        live = workflow_reuse and node.reuse
-        decision: memo.MemoFingerprint | memo.ReuseIneligible = (
-            memo.ReuseIneligible.DISABLED
-        )
-        if live:
-            decision = memo.fingerprint(node, self.runtime_version, image, proven)
+        decision = memo.fingerprint(node, self.runtime_version, image, proven)
         return node.model_copy(update={"memo": decision})
 
     def _create_runtime_op(
@@ -213,10 +210,8 @@ class _RuntimeGraphBuilderBase:
         skip_when_all_inputs_empty: bool = False,
         output_enforcement: dict[str, Any] | None = None,
         source_op: Op | None = None,
-        reuse: bool | None = None,
     ) -> RuntimeOp:
         data_spec = self._attach_lumid_cfg(data_spec)
-        reuse = reuse if reuse is not None else (source_op.reuse if source_op else True)
         return RuntimeOp(
             node_id=name,
             task_type=task_type,
@@ -232,7 +227,7 @@ class _RuntimeGraphBuilderBase:
             condition=condition,
             skip_when_all_inputs_empty=skip_when_all_inputs_empty,
             samples=source_op.samples if source_op is not None else False,
-            reuse=reuse,
+            reuse=source_op.reuse if source_op else True,
         )
 
     def _build_model_spec(

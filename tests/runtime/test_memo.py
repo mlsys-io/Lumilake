@@ -37,29 +37,28 @@ def test_admission_and_fingerprints() -> None:
     N, U, K = None, R.UNAVAILABLE_VERSION, R.KEYED_SEED
     F, T = R.UNSUPPORTED_INPUT, R.RETRIEVAL
     rows = [
-        (Pn(), N, IMG, P, True, U),
-        (Pn(), V, IMG, P, False, R.DISABLED),
-        (Pn(), "dev", IMG, P, True, U),
-        (M(CHAT), "dev", IMG, P, True, U),
-        (Pn({"fn_name": "seed_for_row"}), V, IMG, P, True, K),
-        (ro("r", "data_retrieval", "lumid", "m", {}, {}, {}), V, IMG, P, True, T),
-        (ro("r", "api", "api", "m", {}, {}, {}), V, IMG, P, True, R.API),
-        (M(CHAT, inf={"seed": 1}), V, IMG, P, True, N),
-        (M(CHAT), "unknown", IMG, P, True, U),
-        (M(CHAT), V, "sha256:bad", P, True, U),
-        (M(CHAT, rev="main"), V, IMG, P, True, R.UNPINNED),
-        (M(GT), V, IMG, P, True, R.AGGREGATE),
-        (M(CHAT, inf={"temperature": 0}), V, IMG, P, True, N),
-        (M(CHAT, inf={"num_beams": 2}), V, IMG, P, True, N),
-        (M(CHAT | {"seeds": [1, N]}, inf={"seed": 1}), V, IMG, P, True, N),
-        (M(CHAT | {"seeds": [1, 0]}, inf={"seed": 1}), V, IMG, P, True, N),
-        (M(NEST, inf={"seed": 1}), V, IMG, P, True, F),
-        (M(CHAT, inf={"seed": 1}), V, IMG, (), True, F),
-        (M(COMP, inf={"seed": 1}), V, IMG, P, True, N),
-        (M(COMP, inf={"seed": 1}), V, IMG, (), True, F),
+        (Pn(), N, IMG, P, U),
+        (Pn(), "dev", IMG, P, U),
+        (M(CHAT), "dev", IMG, P, U),
+        (Pn({"fn_name": "seed_for_row"}), V, IMG, P, K),
+        (ro("r", "data_retrieval", "lumid", "m", {}, {}, {}), V, IMG, P, T),
+        (ro("r", "api", "api", "m", {}, {}, {}), V, IMG, P, R.API),
+        (M(CHAT, inf={"seed": 1}), V, IMG, P, N),
+        (M(CHAT), "unknown", IMG, P, U),
+        (M(CHAT), V, "sha256:bad", P, U),
+        (M(CHAT, rev="main"), V, IMG, P, R.UNPINNED),
+        (M(GT), V, IMG, P, R.AGGREGATE),
+        (M(CHAT, inf={"temperature": 0}), V, IMG, P, N),
+        (M(CHAT, inf={"num_beams": 2}), V, IMG, P, N),
+        (M(CHAT | {"seeds": [1, N]}, inf={"seed": 1}), V, IMG, P, N),
+        (M(CHAT | {"seeds": [1, 0]}, inf={"seed": 1}), V, IMG, P, N),
+        (M(NEST, inf={"seed": 1}), V, IMG, P, F),
+        (M(CHAT, inf={"seed": 1}), V, IMG, (), F),
+        (M(COMP, inf={"seed": 1}), V, IMG, P, N),
+        (M(COMP, inf={"seed": 1}), V, IMG, (), F),
     ]
-    for node, ver, img, proven, reuse, want in rows:
-        assert memo.eligibility(node, reuse, ver, img, proven) is want
+    for node, ver, img, proven, want in rows:
+        assert memo.eligibility(node, ver, img, proven) is want
     assert memo.fingerprint(Pn(), "dev", IMG) is U
     assert memo.fingerprint(M(CHAT), "dev", IMG) is U
     good = memo.UnitReceipt(key="x", disposition=memo.ReuseDisposition.SERVED)
@@ -71,7 +70,6 @@ def test_admission_and_fingerprints() -> None:
     )
     assert memo.encode({"b": 1, "a": N}) == '{"b":1,"a":null}'
     assert memo.encode({"a": 1, "b": 2}) != memo.encode({"b": 2, "a": 1})
-    assert memo.unit_key(fp, {"x": 1}) != memo.unit_key(fp, {"x": 2})
     assert re.fullmatch(memo.IMAGE_DIGEST, IMG)
     with pytest.raises(ValueError):
         memo.encode({"x": float("nan")})

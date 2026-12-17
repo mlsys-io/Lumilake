@@ -4,12 +4,7 @@
 import json
 from typing import Any
 
-from .preamble import (
-    Memo,
-    _column,
-    _rows,
-    failure_of,
-)
+from .preamble import Memo, _column, _rows, failure_of
 
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
@@ -38,7 +33,7 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
         for r, s in zip(rows, seeds)
     ]
     units: list[dict[str, Any]] = []
-    first: dict[str, dict[str, Any]] = {}
+    first: dict[str | None, dict[str, Any]] = {}
     misses: list[dict[str, Any]] = []
     groups = [list(range(n))] if _WHOLE else [[i] for i in range(n)]
     for at, group in enumerate(groups):
@@ -50,9 +45,8 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
         if unit is None:
             unit = {"key": key, "at": [], "hit": False}
             units.append(unit)
-            if key is not None:
-                first[key] = unit
-            if key is not None and key in memo.entries:
+            first[key] = unit
+            if key in memo.entries:
                 unit.update(hit=True, value=memo.entries[key])
             else:
                 misses += [items[i] for i in group]
