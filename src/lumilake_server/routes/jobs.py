@@ -176,6 +176,7 @@ from lumilake_server.utils.lumid_data_client import (
     put_blob,
 )
 from lumilake_server.utils.parsing import split_bucket_prefix
+from lumilake_server.utils.spans import span
 from lumilake_server.utils.utils import unique_id
 
 _SLICE_REMEDY = (
@@ -2130,24 +2131,29 @@ async def _run_dynamic_job(
                 await asyncio.to_thread(_job_storage.save, record)
                 return
             try:
-                child_job_id = await _submit_dynamic_child(
-                    parent_job_id=parent_job_id,
-                    graph=round_build.graph,
-                    symbols=symbols,
-                    forwarded_inputs=round_build.forwarded_inputs,
-                    output_location=round_output_location(
-                        output_location, run_namespace, round_index
-                    ),
-                    priority=priority,
-                    principal=principal,
-                    runtime_token=runtime_token,
-                    trace_id=trace_id,
-                    round_index=round_index,
-                    optimizer_type=optimizer_type,
-                    hardware_requirements=hardware_requirements,
-                    job_timeout=spec.driver.job_timeout,
-                    job_seed=spec.seed,
-                )
+                with span(
+                    "next_child_submit",
+                    logger=logger,
+                    round=str(round_index),
+                ):
+                    child_job_id = await _submit_dynamic_child(
+                        parent_job_id=parent_job_id,
+                        graph=round_build.graph,
+                        symbols=symbols,
+                        forwarded_inputs=round_build.forwarded_inputs,
+                        output_location=round_output_location(
+                            output_location, run_namespace, round_index
+                        ),
+                        priority=priority,
+                        principal=principal,
+                        runtime_token=runtime_token,
+                        trace_id=trace_id,
+                        round_index=round_index,
+                        optimizer_type=optimizer_type,
+                        hardware_requirements=hardware_requirements,
+                        job_timeout=spec.driver.job_timeout,
+                        job_seed=spec.seed,
+                    )
             except TimeoutError as exc:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
@@ -2452,25 +2458,30 @@ async def _run_template_job(
                 await asyncio.to_thread(_job_storage.save, record)
                 return
             try:
-                child_job_id = await _submit_dynamic_child(
-                    parent_job_id=parent_job_id,
-                    graph=round_build.graph,
-                    symbols=symbols,
-                    forwarded_inputs=round_build.forwarded_inputs,
-                    output_location=round_output_location(
-                        output_location, run_namespace, round_index
-                    ),
-                    priority=priority,
-                    principal=principal,
-                    runtime_token=runtime_token,
-                    trace_id=trace_id,
-                    round_index=round_index,
-                    optimizer_type=optimizer_type,
-                    hardware_requirements=hardware_requirements,
-                    job_timeout=spec.driver.job_timeout,
-                    one_slice=True,
-                    job_seed=spec.seed,
-                )
+                with span(
+                    "next_child_submit",
+                    logger=logger,
+                    round=str(round_index),
+                ):
+                    child_job_id = await _submit_dynamic_child(
+                        parent_job_id=parent_job_id,
+                        graph=round_build.graph,
+                        symbols=symbols,
+                        forwarded_inputs=round_build.forwarded_inputs,
+                        output_location=round_output_location(
+                            output_location, run_namespace, round_index
+                        ),
+                        priority=priority,
+                        principal=principal,
+                        runtime_token=runtime_token,
+                        trace_id=trace_id,
+                        round_index=round_index,
+                        optimizer_type=optimizer_type,
+                        hardware_requirements=hardware_requirements,
+                        job_timeout=spec.driver.job_timeout,
+                        one_slice=True,
+                        job_seed=spec.seed,
+                    )
             except TimeoutError as exc:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
@@ -2827,10 +2838,11 @@ async def _run_job(
         if do_dump:
             try:
                 result_outputs = record.result.outputs if record.result else {}
-                await _dump_output_locations(
-                    output_locations=record.output_location,
-                    response_outputs=result_outputs,
-                )
+                with span("output_dump", logger=logger, job=job_id):
+                    await _dump_output_locations(
+                        output_locations=record.output_location,
+                        response_outputs=result_outputs,
+                    )
             except Exception:
                 logger.exception(
                     "Failed to write outputs for job %s",
@@ -4436,7 +4448,8 @@ async def _fetch_task_results(
                 ) from exc
             return task_id, result
 
-    return await asyncio.gather(*(_fetch(t) for t in task_ids))
+    with span("result_fetch", logger=logger, tasks=str(len(task_ids))):
+        return await asyncio.gather(*(_fetch(t) for t in task_ids))
 
 
 def _sum_usage(usages: list[WorkflowUsage]) -> WorkflowUsage:
@@ -4504,27 +4517,28 @@ async def _persist_terminal_usage(
     """Persist the summed usage onto a terminal job's progress; ``None`` when
     it cannot be read, never a partial sum. A record a progress read already
     finalized keeps that usage if this read fails."""
-    try:
-        computed = await _compute_job_usage(
-            fm,
-            _job_workflow_ids(record),
-            logger,
-            task_ids_by_workflow=record.job_task_ids or None,
-        )
-    except HTTPException:
-        logger.exception(
-            "Failed to read workflow usage at terminal time; storing null job usage"
-        )
-        computed = None
-    async with jobs_lock:
-        if (
-            computed is None
-            and record.terminal_usage_finalized
-            and record.progress.usage is not None
-        ):
-            return
-        record.progress.usage = computed
-        record.terminal_usage_finalized = True
+    with span("terminal_accounting", logger=logger, job=record.job_id):
+        try:
+            computed = await _compute_job_usage(
+                fm,
+                _job_workflow_ids(record),
+                logger,
+                task_ids_by_workflow=record.job_task_ids or None,
+            )
+        except HTTPException:
+            logger.exception(
+                "Failed to read workflow usage at terminal time; storing null job usage"
+            )
+            computed = None
+        async with jobs_lock:
+            if (
+                computed is None
+                and record.terminal_usage_finalized
+                and record.progress.usage is not None
+            ):
+                return
+            record.progress.usage = computed
+            record.terminal_usage_finalized = True
 
 
 @router.get(
