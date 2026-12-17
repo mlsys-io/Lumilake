@@ -71,12 +71,20 @@ async def test_warm_worker_preferred_and_invalidated(server_factory: Any) -> Non
         clock["t"] = now
         assert await claim() == [want]
     clock["t"] = 920.0
-    for bad in (_row(attempts=2), _row(started_ts=None), _row(status="FAILED")):
-        rm._record_engine_evidence(bad, eng)
+    other = _with({**_VLLM, "source": {**_SRC, "identifier": "m2"}})
+    for bad, ident in (
+        (_row(attempts=2), eng),
+        (_row(started_ts=None), eng),
+        (_row(status="FAILED"), eng),
+        (_row(status="RUNNING"), engine_identity(other)),
+    ):
+        rm._record_engine_evidence(_row(), eng)
+        rm._record_engine_evidence(bad, ident)
         assert await claim() == ["gpu-a"]
     rm._record_engine_evidence(_row(), eng)
+    rm._record_engine_evidence(_row(status="RUNNING"), eng)
+    assert await claim() == ["gpu-b"]
     assert await claim(_free("gpu-b")) == ["gpu-b"]
-    other = _with({**_VLLM, "source": {**_SRC, "identifier": "m2"}})
     assert await claim(op=other) == ["gpu-a"]
     rm.note_worker_instances({"gpu-b": ("new", 1)})
     assert await claim() == ["gpu-a"]
