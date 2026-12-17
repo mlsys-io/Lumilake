@@ -25,7 +25,11 @@ class ScheduleRequest(BaseModel):
     @field_serializer("graph")
     def _redact_graph(self, graph: RuntimeGraph) -> dict[str, Any]:
         """The remote optimizer withholds credentials the placement never reads."""
-        return redact_sensitive(graph.model_dump(mode="json"))
+        payload = graph.model_dump(mode="json")
+        for node in payload["nodes"].values():
+            if node["task_type"] == "python":
+                node["data_spec"].pop("timeout_omitted", None)
+        return redact_sensitive(payload)
 
 
 class ScheduleResponse(BaseModel):

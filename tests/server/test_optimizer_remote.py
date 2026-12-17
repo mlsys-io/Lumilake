@@ -1,6 +1,7 @@
 """Tests for RemoteOptimizer: bearer forwarding, URL-unset error, response mapping."""
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from lumilake_hook import (
     WorkerProfile,
 )
 from lumilake_hook.optimizer import RemoteOptimizer as HookRemoteOptimizer
+from lumilake_server.data_specs import PythonData
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
@@ -492,3 +494,61 @@ def test_hook_remote_optimizer_posts_profile_rows_as_json(
             }
         ]
     }
+
+
+@respx.mock
+def test_remote_optimizer_omits_internal_timeout_marker_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
+    )
+    captured: dict = {}
+
+    def _capture(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200, json={"worker_assignment": {"w1": ["omitted", "explicit", "custom"]}}
+        )
+
+    respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").mock(
+        side_effect=_capture
+    )
+
+    def _step(node_id: str, **spec: object) -> Any:
+        return runtime_op(
+            node_id=node_id,
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec={"code": "print(1)", "mode": "row", **spec},
+            model_spec={},
+            inference_spec={},
+        )
+
+    graph = RuntimeGraph(
+        nodes={
+            "omitted": _step("omitted", timeout_omitted=True),
+            "explicit": _step("explicit"),
+            "custom": _step("custom", timeout_s=900),
+        },
+        node_order=["omitted", "explicit", "custom"],
+    )
+    RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
+        graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
+    )
+
+    nodes = captured["graph"]["nodes"]
+    for node in nodes.values():
+        assert "timeout_omitted" not in node["data_spec"]
+    assert [nodes[k]["data_spec"]["timeout_s"] for k in nodes] == [600, 600, 900]
+    omitted_spec = graph.nodes["omitted"].data_spec
+    explicit_spec = graph.nodes["explicit"].data_spec
+    assert isinstance(omitted_spec, PythonData) and isinstance(
+        explicit_spec, PythonData
+    )
+    assert omitted_spec.timeout_omitted is True
+    assert explicit_spec.timeout_omitted is False
+    dumped = graph.model_dump(mode="json")["nodes"]
+    assert dumped["omitted"]["data_spec"]["timeout_omitted"] is True
+    assert "timeout_omitted" not in dumped["explicit"]["data_spec"]
