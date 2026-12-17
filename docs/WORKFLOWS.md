@@ -86,7 +86,7 @@ A body may route its rows with a `RouterOp`, and a later body op reads a branch 
 
 `$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a nested `RepeatOp`, a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
 
-Add `until_settled: {row_key: node_id, active: touched, settled: accepted}` to a top-level `RepeatOp` to stop early. `times` is then a cap of at most 16 rounds, and the workflow takes one entry and one slice.
+Add `until_settled: {row_key: node_id, active: touched, settled: accepted}` to a top-level `RepeatOp` to stop early. `times` is then a cap of at most 1000000 rounds, and the workflow takes one entry and one slice.
 The server runs each round as one child job with its own isolated dispatch, reads the round's `output` rows, and stops when every row whose `active` flag is not `false` has `settled: true`. The tail ops after the repeat then run once as a final child job on the last carry.
 Every carry row needs a unique string or integer `row_key`, and boolean `active` and `settled` flags when present. The set of keys and each row's `active` flag must match the repeat's original input in every round, or the job fails.
 A repeat still unsettled after `times` rounds fails the job. Cancelling the job cancels the running child. A server restart fails the job and keeps the last `convergent_checkpoint`; it does not resume.

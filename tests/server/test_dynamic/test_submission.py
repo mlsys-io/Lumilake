@@ -2005,7 +2005,7 @@ async def test_convergent_rejects_bad_carry(
 
 
 def _direct_body(drop_prep: bool = False) -> dict[str, Any]:
-    text = _CONVERGENT_YAML.format(times=3, extra="").replace(
+    text = _CONVERGENT_YAML.format(times=1_000_000, extra="").replace(
         "input: Prep", "input: State"
     )
     if drop_prep:
@@ -2031,20 +2031,19 @@ async def test_convergent_direct_input_without_prefix_runs_second_round_and_tail
     app, job_routes
 ) -> None:
     first = _conv_rows(("a", True, True), _B0)
-    second = _conv_rows(("a", True, True), ("b", True, True))
-    record = await _conv_run(app, job_routes, [first, second], body=_direct_body(True))
+    rounds = [first] * 16 + [_conv_rows(("a", True, True), ("b", True, True))]
+    record = await _conv_run(app, job_routes, rounds, body=_direct_body(True))
     fake = job_routes._fake_runtime_server
     assert record.status == "completed", record.error
-    assert len(record.child_job_ids) == 3 == len(fake.executed_graphs)
+    assert len(record.child_job_ids) == 18 == len(fake.executed_graphs)
     graphs = [next(iter(g.values())) for g in fake.executed_graphs]
     assert "export_Prep" not in {
         op.spec.name for g in graphs for op in g.iter_ops(OutputOp)
     }
-    carries = [[json.loads(r) for r in g.inputs["R"]] for g in graphs[1:]]
-    assert carries == [first, second]
+    assert [[json.loads(r) for r in g.inputs["R"]] for g in graphs[1:]] == rounds
     assert graphs[0].inputs["State"] == [json.dumps(r) for r in _AB]
     cp = record.convergent_checkpoint
-    assert cp is not None and (cp.iteration, cp.settled) == (2, True)
+    assert cp is not None and (cp.iteration, cp.settled) == (17, True)
 
 
 @pytest.mark.anyio

@@ -255,8 +255,8 @@ class RepeatOp(BaseModel):
 
     @model_validator(mode="after")
     def _until_settled_bounds(self) -> Self:
-        if self.until_settled is not None and self.times > 16:
-            raise ValueError("until_settled repeats allow at most 16 rounds")
+        if self.until_settled is not None and self.times > 1_000_000:
+            raise ValueError("until_settled repeats allow at most 1000000 rounds")
         return self
 
     @property
