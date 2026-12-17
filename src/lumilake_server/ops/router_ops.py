@@ -252,6 +252,6 @@ def partition_lambda_code(router: RouterSpec) -> str:
     lines += [
         "        else:",
         f"            out[{router.default_branch!r}].append(row)",
-        "    return [out]",
+        '    return {"branches": out}',
     ]
     return "\n".join(lines) + "\n"

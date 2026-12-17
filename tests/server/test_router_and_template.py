@@ -455,12 +455,12 @@ def test_partition_lambda_splits_rows_into_every_branch() -> None:
     code = partition_lambda_code(router)
     namespace: dict[str, Any] = {}
     exec(compile(code, "<partition>", "exec"), {"json": json}, namespace)
-    (partitions,) = namespace["route_partition"](
+    result = namespace["route_partition"](
         ([list(_ROWS) + [{"_fail": {"op": "P", "reason": "bad"}}]],)
     )
     assert {
         branch: [row.get("case_id") for row in rows]
-        for branch, rows in partitions.items()
+        for branch, rows in result["branches"].items()
     } == {
         "patient": ["a"],
         "diagnose": ["b"],
