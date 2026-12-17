@@ -4,7 +4,12 @@ import re
 from collections.abc import Sequence
 
 from lumilake_server.data_specs import PythonMode
-from lumilake_server.ops.router_ops import ERROR_BRANCH, RouterSpec, branch_lambda_code
+from lumilake_server.ops.router_ops import (
+    ERROR_BRANCH,
+    RouterSpec,
+    branch_lambda_code,
+    partition_lambda_code,
+)
 
 from .constructs import DocumentOp, LambdaDoc, RouterOp
 
@@ -41,6 +46,7 @@ def expand_routers(
             expanded.append(entry)
             continue
         _check_name(entry, copied)
+        partition_code = partition_lambda_code(entry)
         for branch in entry.branches:
             expanded.append(
                 LambdaDoc(
@@ -51,6 +57,9 @@ def expand_routers(
                     fn_name=f"route_{branch}",
                     code=branch_lambda_code(entry, branch),
                     clears_markers=branch != ERROR_BRANCH,
+                    partition_of=entry.id,
+                    partition_branch=branch,
+                    partition_code=partition_code,
                 )
             )
     return expanded

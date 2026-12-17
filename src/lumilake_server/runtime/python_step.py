@@ -35,9 +35,7 @@ TASK_RUNTIME_MODULE = "lumilake_runtime"
 LITERAL_INLINE_MAX_BYTES = 1024
 LITERAL_MOUNT_ROOT = "/mnt/blobs/literals"
 
-WHOLE_RESULT_MODES = frozenset(
-    {PythonMode.LIST, PythonMode.EXPAND, PythonMode.REDUCE, PythonMode.PARTITION}
-)
+WHOLE_RESULT_MODES = frozenset({PythonMode.LIST, PythonMode.EXPAND, PythonMode.REDUCE})
 WHOLE_RESULT_LAMBDA_WORDS = "a list, expand or reduce Lambda"
 BACKEND = "python"
 DEFAULT_TIMEOUT_SECONDS = 600
@@ -46,7 +44,6 @@ MAX_BLOBS_PER_TASK = 16
 _WRAPPER_PROGRAMS = {
     PythonMode.ROW: "wrapper_row",
     PythonMode.LIST: "wrapper_list",
-    PythonMode.PARTITION: "wrapper_list",
     PythonMode.ALIGNED: "wrapper_aligned",
     PythonMode.EXPAND: "wrapper_expand",
     PythonMode.REDUCE: "wrapper_reduce",

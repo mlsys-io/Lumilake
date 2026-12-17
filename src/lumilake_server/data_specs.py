@@ -64,7 +64,6 @@ class PythonMode(StrEnum):
 
     ROW = "row"
     LIST = "list"
-    PARTITION = "partition"
     ALIGNED = "aligned"
     FLATTEN = "flatten"
     REGROUP = "regroup"

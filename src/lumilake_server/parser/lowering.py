@@ -321,8 +321,13 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
                 "inputs": [*input_ids, seed_read.node] if seed_read else input_ids,
                 "seed": seed_read,
                 "clears_markers": entry.clears_markers,
-                "partition_of": entry.partition_of,
+                "partition_of": (
+                    make_id(lowering.scope, "lambda", entry.partition_of)
+                    if entry.partition_of is not None
+                    else None
+                ),
                 "partition_branch": entry.partition_branch,
+                "partition_code": entry.partition_code,
             }
         )
     if isinstance(entry, LambdaOpEntry):

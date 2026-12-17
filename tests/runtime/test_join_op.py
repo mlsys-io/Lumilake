@@ -87,12 +87,23 @@ def _run(
     plan = node.data_spec.plan
     stages: dict[str, str] = {}
     for index, items in upstream.items():
-        stage = tmp_path / name / f"{plan[index].node or 'literal'}-{index}"
+        entry = plan[index]
+        node_id = entry.node or "literal"
+        stage = tmp_path / name / node_id
         stage.mkdir(parents=True, exist_ok=True)
-        (stage / "results.json").write_text(
-            json.dumps({"task_id": "t", "result": {"items": items}})
-        )
-        stages[plan[index].node or "literal"] = str(stage)
+        result_path = stage / "results.json"
+        result: dict[str, Any]
+        if entry.branch is not None:
+            branches: dict[str, Any] = {}
+            if result_path.exists():
+                prior = json.loads(result_path.read_text())
+                branches = prior["result"]["value"]["branches"]
+            branches[entry.branch] = items[0]["output"]
+            result = {"value": {"branches": branches}}
+        else:
+            result = {"items": items}
+        result_path.write_text(json.dumps({"task_id": "t", "result": result}))
+        stages[node_id] = str(stage)
     code = join_step.join_source(
         node.node_id, node.data_spec.join, plan, python_step.TASK_RUNTIME_MOUNT
     ).replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path))

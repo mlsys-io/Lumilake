@@ -190,6 +190,12 @@ class LambdaSpec(LambdaEntry):
         serialization_alias="_partition_branch",
         exclude_if=lambda ref: ref is None,
     )
+    partition_code: StrictStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("_partition_code", "partition_code"),
+        serialization_alias="_partition_code",
+        exclude_if=lambda code: code is None,
+    )
     undecoded_columns: list[StrictStr] | None = Field(
         default=None,
         validation_alias=UNDECODED_COLUMN_KEY,

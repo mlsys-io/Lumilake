@@ -112,6 +112,7 @@ class LambdaDoc(LambdaEntry, OpEntry):
     partition_of: StrictStr | None = Field(default=None, exclude=True)
     """The id of the router partition this document projects a branch of."""
     partition_branch: StrictStr | None = Field(default=None, exclude=True)
+    partition_code: StrictStr | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def _uses_without_lambda(self) -> Self:

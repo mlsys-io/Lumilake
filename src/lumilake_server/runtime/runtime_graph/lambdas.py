@@ -232,6 +232,9 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         or on its own."""
         if not op.takes_whole_columns:
             return None
+        projection = self._branch_projections.get(op.id)
+        if projection is not None:
+            return self._lower_branch(op, projection, ctx)
         op_id = op.id
         inputs_dict = ctx.inputs_dict
         plan: list[ColumnPlanEntry] = []
@@ -326,6 +329,80 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         ctx.visited.update(input_op.id for input_op in op.inputs)
         return LoweringResult(nodes=[node])
 
+    def _lower_branch(
+        self, op: LambdaOp, projection: tuple[str, str], ctx: LoweringContext
+    ) -> LoweringResult:
+        """Lower a router branch to a projection of its router's partition node."""
+        partition_id, _ = projection
+        ctx.dsl_to_runtime[partition_id] = [partition_id]
+        if partition_id in ctx.nodes:
+            ctx.visited.update(inp.id for inp in op.inputs)
+            return LoweringResult(built={op.id: [partition_id]})
+        plan: list[ColumnPlanEntry] = []
+        dependencies: list[str] = []
+        row_counts: list[tuple[str, int | None]] = []
+        for inp in op.inputs:
+            if isinstance(inp, InputOp):
+                values = ctx.inputs_dict.get(inp.spec.name)
+                if values is None:
+                    raise ValueError(
+                        f"RouterOp partition '{partition_id}' input '{inp.id}' has no"
+                        " values supplied."
+                    )
+                plan.append(ColumnPlanEntry(kind=PlanKind.LITERAL, values=values))
+                row_counts.append((inp.id, len(values)))
+                ctx.visited.add(inp.id)
+            elif isinstance(inp, DataOp):
+                plan.append(
+                    ColumnPlanEntry(kind=PlanKind.LITERAL, values=inp.spec.data)
+                )
+                row_counts.append((inp.id, len(inp.spec.data)))
+                ctx.visited.add(inp.id)
+            elif isinstance(inp, (LambdaOp, LLMOp, DataRetrievalOp)) or has_lowering(
+                inp
+            ):
+                runtime_ids = ctx.dsl_to_runtime.get(inp.id, [])
+                node_id = runtime_ids[-1] if runtime_ids else inp.id
+                output = self._op_output(inp)
+                plan.append(
+                    ColumnPlanEntry(
+                        kind=PlanKind.STAGE,
+                        node=node_id,
+                        branch=output.branch,
+                        flatten=True if output.needs_flatten else None,
+                    )
+                )
+                dependencies.append(node_id)
+                row_counts.append((inp.id, output.row_count))
+                ctx.visited.add(inp.id)
+            else:
+                raise ValueError(
+                    f"RouterOp partition '{partition_id}' input must be an op the"
+                    f" graph lowers, a list-mode LambdaOp, InputOp, or DataOp (got"
+                    f" {type(inp).__name__})"
+                )
+        row_count = self._python_step_row_count(partition_id, row_counts, False)
+        data_spec = PythonData(
+            code=op.spec.partition_code,
+            fn_name="route_partition",
+            plan=plan,
+            mode=PythonMode.LIST,
+            timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
+            row_count=row_count if op.spec.expected_runtime_s is not None else None,
+            cache=op.spec.cache,
+        )
+        node = self._create_runtime_op(
+            name=partition_id,
+            task_type=PYTHON_TASK_TYPE,
+            data_spec=data_spec,
+            model_spec={},
+            inference_spec={},
+            backend=python_step.BACKEND,
+            model="",
+            dependencies=dependencies or None,
+        )
+        return LoweringResult(nodes=[node], built={op.id: [partition_id]})
+
     @register(LambdaOp, Phase.ROW_LAMBDA)
     def _lower_row_lambda(
         self, op: LambdaOp, ctx: LoweringContext
@@ -334,7 +411,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         one that is an output, that nothing reached, that asks for an image or
         GPUs, or that a runtime node references. The last one lowers checks that
         no runtime node reads an inlined Lambda."""
-        if op.takes_whole_columns:
+        if op.takes_whole_columns or op.id in ctx.nodes:
             return None
         referenced = self._referenced_row_lambdas(ctx)
         if (

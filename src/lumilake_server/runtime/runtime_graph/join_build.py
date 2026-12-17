@@ -187,6 +187,8 @@ def _planned(
     output = builder._op_output(column)
     if output.needs_flatten:
         entry.flatten = True
+    elif output.branch is not None:
+        entry.branch = output.branch
     elif output.kind is OutputKind.ROW_LAMBDA:
         # A row step writes the typed value under ``value``.
         entry.path = paths.VALUE_FIELD.name

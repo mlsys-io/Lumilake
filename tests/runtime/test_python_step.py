@@ -804,7 +804,7 @@ def test_wrapper_list_mode_reads_retrieval_stage(
     assert out == {"items": [{"output": "t0"}, {"output": "t1"}]}
 
 
-def test_wrapper_partition_mode_returns_every_branch_list(
+def test_wrapper_list_mode_returns_every_router_branch_list(
     task_runtime_path: Path,
 ) -> None:
     code = (
@@ -817,7 +817,7 @@ def test_wrapper_partition_mode_returns_every_branch_list(
         [{"kind": "literal", "values": ["x", "y", "z"]}],
         {},
         fn_name="split",
-        mode=PythonMode.PARTITION,
+        mode=PythonMode.LIST,
     )
     assert out == {"branches": {"a": ["x"], "b": ["y", "z"]}}
 
