@@ -51,10 +51,8 @@ async def _run_polls(
                         "index": 0,
                         "url": API_URL,
                         "status_code": 200,
-                        "json": {
-                            "choices": [{"message": {"content": "assistant reply"}}]
-                        },
-                        "text": "assistant reply",
+                        "json": {"choices": [{"message": {"content": "ok"}}]},
+                        "text": "ok",
                         "prompt": "{{prompt}}",
                     }
                 ]
@@ -82,15 +80,16 @@ async def _run_polls(
     return delays, row_id
 
 
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        (["PENDING", "PENDING", "DONE"], [0.4, 0.8]),
+        (["PENDING", "DISPATCHED", "PENDING", "DONE"], [0.4, 0.2, 0.2]),
+    ],
+)
 @pytest.mark.asyncio
-async def test_poll_backs_off_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
-    delays, _ = await _run_polls(monkeypatch, ["PENDING", "PENDING", "DONE"])
-    assert delays == [0.4, 0.8]
-
-
-@pytest.mark.asyncio
-async def test_a_changed_poll_resets_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    delays, _ = await _run_polls(
-        monkeypatch, ["PENDING", "DISPATCHED", "PENDING", "DONE"]
-    )
-    assert delays == [0.4, 0.2, 0.2]
+async def test_poll_wakes_on_change_and_backs_off_when_idle(
+    monkeypatch: pytest.MonkeyPatch, statuses: list[str], expected: list[float]
+) -> None:
+    delays, _ = await _run_polls(monkeypatch, statuses)
+    assert delays == expected

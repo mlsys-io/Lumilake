@@ -1,9 +1,5 @@
-"""Per-task usage accounting shared by the runtime manager and the job routes.
-
-A task's usage is read from the executor result the runtime manager already
-retrieved to archive it, keyed by workflow, task and attempt, so the terminal
-usage can sum collected entries without re-fetching results.
-"""
+"""Per-task usage collected from archived executor results, keyed by workflow,
+task and attempt."""
 
 from flowmesh.models.result import (
     AnyExecutorResult,
@@ -206,10 +202,6 @@ class TaskUsageRegistry:
             if record.usage is not None:
                 contributions.append(record.usage)
         return sum_usage(contributions)
-
-    def clear(self) -> None:
-        self._records.clear()
-        self._observed_attempts.clear()
 
 
 _usage_registry = TaskUsageRegistry()
