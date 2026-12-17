@@ -7,6 +7,7 @@ from typing import Any
 from .preamble import (
     Memo,
     _column,
+    _rows,
     failure_of,
 )
 
@@ -23,11 +24,8 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
     data = [e for e in _PLAN if e.get("role") != _SEED_ROLE]
     seed_plan = [e for e in _PLAN if e.get("role") == _SEED_ROLE]
     cols = [_column(e, inputs, lambda v: v) for e in data]
-    sizes = {len(c) for c in cols} - {1}
-    if len(sizes) > 1:
-        raise ValueError(f"{_NODE}: input columns have rows {sorted(sizes)}")
-    n = sizes.pop() if sizes else 1
-    rows = list(zip(*[c * n if len(c) == 1 else c for c in cols]))
+    rows = [] if any(not c for c in cols) else _rows(cols, data, _NODE)
+    n = len(rows)
     cells = _column(seed_plan[0], inputs, lambda v: v) if seed_plan else [None] * n
     if len(cells) != n:
         raise ValueError(f"{_NODE}: seed column has {len(cells)} rows; expected {n}")
@@ -59,4 +57,4 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
             else:
                 misses += [items[i] for i in group]
         unit["at"].append(at)
-    return {"items": misses, "units": units}
+    return {"items": misses, "units": units, "enabled": memo.id is not None}

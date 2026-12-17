@@ -11,10 +11,6 @@ def lit(label, values, **more):
     return {"kind": "literal", "label": label, "values": values, **more}
 
 
-def engine(items):
-    return [{"output": [f"s{n}" + json.dumps(i) for n in (0, 1)]} for i in items]
-
-
 @pytest.fixture
 def pipe(task_runtime_path, tmp_path, monkeypatch):
     def build(name, **slots):
@@ -23,6 +19,9 @@ def pipe(task_runtime_path, tmp_path, monkeypatch):
         ns = {}
         exec(render.render(render.program(name), base | slots), ns)
         return ns["main"]
+
+    def engine(items):
+        return [{"output": [f"s{n}" + json.dumps(i) for n in (0, 1)]} for i in items]
 
     def run(plan, entries=None, reply=engine, whole=False, seed=None, sampled=False):
         monkeypatch.delenv(ENV, raising=False)
@@ -64,7 +63,7 @@ def test_rows(pipe):
     assert len(look["items"]) == 1 and states == ["served"] * 3 + ["computed"]
     look, hot = pipe(plan, entries | {keys[3]: ""})
     assert look["items"] == [] and hot["items"][3] == {"index": 3, "output": ""}
-    assert {r["disposition"] for r in hot["receipts"]} == {"served"}
+    assert hot["receipts"] == [{"key": k, "disposition": "served"} for k in keys]
 
 
 def test_exclusion_and_missing_reply(pipe):
@@ -75,7 +74,7 @@ def test_exclusion_and_missing_reply(pipe):
     assert [i["output"] for i in out["items"]] == ["x", '{"_fail": 1}', None, ""]
     states = [r and r["disposition"] for r in out["receipts"]]
     assert states == [None, None, "computed", "computed"]
-    with pytest.raises(ValueError, match="3 replies for 4 misses"):
+    with pytest.raises(ValueError, match="3 replies for 4 inputs"):
         pipe(plan, {}, lambda items: bad[:3])
 
 
@@ -87,22 +86,19 @@ def test_shapes(pipe):
     for other in (lit("t", [1, 2, 3]), lit("s", [1], role="seed")):
         with pytest.raises(ValueError, match="rows"):
             pipe([lit("q", ["a", "b"]), other], {})
+    for entries, sampled, rec in (({}, True, [None, None]), (None, False, None)):
+        look, out = pipe([lit("q", ["a", "a"])], entries, sampled=sampled)
+        assert len(look["items"]) == 2 and out.get("receipts") == rec
 
 
 def test_whole(pipe):
     plan = [lit("p", ["p1", "p2"])]
     look, cold = pipe(plan, {}, whole=True, seed=7)
-    key = cold["receipts"][0]["key"]
+    (receipt,) = cold["receipts"]
     assert [i["output"] for i in look["items"]] == ["p1", "p2"]
-    assert len(cold["receipts"]) == 1
-    look, warm = pipe(plan, {key: cold["items"]}, whole=True, seed=7)
+    look, warm = pipe(plan, {receipt["key"]: cold["items"]}, whole=True, seed=7)
     assert look["items"] == [] and warm["items"] == cold["items"]
-    assert warm["receipts"] == [{"key": key, "disposition": "served"}]
+    assert warm["receipts"] == [receipt | {"disposition": "served"}]
     assert pipe([lit("p", [])], {}, whole=True)[1]["items"] == []
-
-
-@pytest.mark.parametrize("entries,sampled", [({}, True), (None, False)])
-def test_independent_units(pipe, entries, sampled):
-    look, out = pipe([lit("q", ["a", "a"])], entries, sampled=sampled)
-    assert len(look["items"]) == 2
-    assert out.get("receipts") == ([None, None] if sampled else None)
+    with pytest.raises(ValueError, match="replies"):
+        pipe(plan, {}, lambda items: items[:1], whole=True)

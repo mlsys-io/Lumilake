@@ -27,8 +27,10 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
     plan = _result(inputs, _PLAN[0]["node"])
     misses = [u for u in plan["units"] if not u["hit"]]
     fresh = _result(inputs, _PLAN[1]["node"])["items"] if plan["items"] else []
-    if plan["items"] and (not fresh if _WHOLE else len(fresh) != len(misses)):
-        raise ValueError(f"{_NODE}: {len(fresh)} replies for {len(misses)} misses")
+    if plan["items"] and len(fresh) != len(plan["items"]):
+        raise ValueError(
+            f"{_NODE}: {len(fresh)} replies for {len(plan['items'])} inputs"
+        )
     replies = iter(fresh)
     for unit in misses:
         group = fresh if _WHOLE else [next(replies)]
@@ -49,4 +51,6 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
         if _WHOLE
         else [{"index": i, "output": v} for i, v in enumerate(values)]
     )
-    return {"items": items, "receipts": receipts} if memo.id else {"items": items}
+    return (
+        {"items": items, "receipts": receipts} if plan["enabled"] else {"items": items}
+    )
