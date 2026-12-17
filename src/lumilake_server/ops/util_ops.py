@@ -177,6 +177,19 @@ class LambdaSpec(LambdaEntry):
         exclude_if=lambda flag: not flag,
     )
     seed: SeedForm | None = None
+    partition_of: StrictStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("_partition_of", "partition_of"),
+        serialization_alias="_partition_of",
+        exclude_if=lambda ref: ref is None,
+    )
+    """The id of the router partition whose branch this Lambda projects."""
+    partition_branch: StrictStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("_partition_branch", "partition_branch"),
+        serialization_alias="_partition_branch",
+        exclude_if=lambda ref: ref is None,
+    )
     undecoded_columns: list[StrictStr] | None = Field(
         default=None,
         validation_alias=UNDECODED_COLUMN_KEY,

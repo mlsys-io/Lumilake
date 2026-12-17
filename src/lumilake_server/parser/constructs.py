@@ -109,6 +109,9 @@ class LambdaDoc(LambdaEntry, OpEntry):
     uses: list[StrictStr] = Field(default_factory=list)
     sample_value: Any = None
     clears_markers: StrictBool = Field(default=False, exclude=True)
+    partition_of: StrictStr | None = Field(default=None, exclude=True)
+    """The id of the router partition this document projects a branch of."""
+    partition_branch: StrictStr | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def _uses_without_lambda(self) -> Self:

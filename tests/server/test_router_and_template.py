@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from lumilake_server.parser.constructs import (
 )
 from lumilake_server.parser.routers import branch_outputs_of, expand_routers
 from lumilake_server.runtime import python_step
+from lumilake_server.runtime.runtime_graph.outputs import OpOutput, OutputKind
 
 _ROWS = [
     {"case_id": "a", "text": "hello"},
@@ -478,3 +480,24 @@ def test_a_router_reports_the_branches_named_as_its_outputs() -> None:
     assert branch_outputs_of(router, ["route.test"]) == {"test"}
     assert branch_outputs_of(router, ["other.route.test", "route.nope"]) == frozenset()
     assert branch_outputs_of(router, []) == frozenset()
+
+
+def test_a_branch_projection_reads_its_branch_of_the_partition_result() -> None:
+    output = OpOutput(
+        node="route",
+        path="value.items.output",
+        row_count=None,
+        default_output_path="items.output",
+        kind=OutputKind.LIST_LAMBDA,
+        one_item_per_row=False,
+        needs_flatten=False,
+        branch="patient",
+    )
+    consumer = "Column 'text' of consumer 'role'"
+    assert output.read("items.output.text", consumer) == ("value.branches.patient.text")
+    assert output.read_value("items.output", consumer) == "value.branches.patient"
+    with pytest.raises(ValueError, match="only 'items.output'"):
+        output.read("items.other", consumer)
+    assert replace(output, branch=None).read("items.output.text", consumer) == (
+        "value.items.output.text"
+    )
