@@ -186,8 +186,11 @@ def test_unchanged_result_and_inputs_are_written_once(
         outputs={"round": {"plan": [], "results": [{"x": "y" * (4 << 20)}]}}
     )
     puts: list[str] = []
+    fail_result = [False]
 
     def _counting_put(key: str, body: bytes, ct: str) -> None:
+        if fail_result[0] and key.endswith("result.json"):
+            raise RuntimeError("upload failed")
         puts.append(key)
         backend.put_blob(key, body, ct)
 
@@ -204,5 +207,9 @@ def test_unchanged_result_and_inputs_are_written_once(
     assert loaded["result"] == rec.result.model_dump(mode="json")
 
     rec.result = LumilakeResponse(outputs={"g1": {"out": ["changed"]}})
+    fail_result[0] = True
+    with pytest.raises(RuntimeError, match="upload failed"):
+        storage.save(rec)
+    fail_result[0] = False
     storage.save(rec)
     assert puts.count("arc/job-1/result.json") == 2

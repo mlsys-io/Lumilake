@@ -1842,6 +1842,7 @@ class FlowmeshRuntimeManager:
             poll_timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
             poll_interval = envs.LUMILAKE_POLL_INTERVAL_SECONDS
             downloaded_tasks: set[str] = set()
+            archived_outputs: dict[str, AnyExecutorResult] = {}
             output_terminal = False
             output_task_status: dict[str, str] = {}
             start_time = time.time()
@@ -1879,6 +1880,8 @@ class FlowmeshRuntimeManager:
                         self._assert_retrieval_key(
                             request_info.runtime_graph, node_id, task_result
                         )
+                        if tid in self._execution_output_tasks[batch_key]:
+                            archived_outputs[tid] = task_result
                         downloaded_tasks.add(tid)
 
                 # Count statuses for all nodes and output nodes
@@ -1977,14 +1980,16 @@ class FlowmeshRuntimeManager:
                     f"node={output_op_id}. Known nodes={sorted(node_task_map.keys())}"
                 )
 
-            try:
-                with span("result_fetch", logger=self.logger, task=output_task_id):
-                    output_result = await _retry_transient_read(
-                        lambda: self.fm.results.retrieve(output_task_id),
-                        f"task {output_task_id}",
-                    )
-            except APIError as e:
-                raise _sanitize_flowmesh_api_error(e) from None
+            output_result = archived_outputs.get(output_task_id)
+            if output_result is None:
+                try:
+                    with span("result_fetch", logger=self.logger, task=output_task_id):
+                        output_result = await _retry_transient_read(
+                            lambda: self.fm.results.retrieve(output_task_id),
+                            f"task {output_task_id}",
+                        )
+                except APIError as e:
+                    raise _sanitize_flowmesh_api_error(e) from None
             output_node = request_info.runtime_graph.nodes.get(output_op_id)
             items = self._resolve_output_items(output_result, output_op_id)
 
@@ -3448,7 +3453,13 @@ class FlowmeshRuntimeManager:
         """
         for key in self._batch_workflow_id.copy():
             if key[0] in execution_ids:
-                self._batch_workflow_id.pop(key, None)
+                workflow_id = self._batch_workflow_id.pop(key, None)
+                if workflow_id is not None:
+                    task_usage_registry().forget(workflow_id)
+                    for (_, wf_id), task_ids in self._request_task_ids.items():
+                        if wf_id == workflow_id:
+                            for tid in task_ids:
+                                self._execution_task_attempts.pop(tid, None)
 
     def release_request_task_ids(self, request_id: str) -> None:
         """Drop the member request's owned task ids; other members of a shared

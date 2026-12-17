@@ -15,7 +15,7 @@ from flowmesh.models.result import (
     ServeResult,
     SSHResult,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from lumilake import WorkflowUsage
 
@@ -36,20 +36,12 @@ class UnknownTaskUsage:
 UNKNOWN_USAGE = UnknownTaskUsage()
 
 
-class TaskUsageKey(BaseModel):
-    """Identifies one task attempt whose usage was collected."""
-
-    model_config = ConfigDict(frozen=True)
-
-    workflow_id: str
-    task_id: str
-    attempt: int = 1
-
-
 class TaskUsageRecord(BaseModel):
     """The usage one task attempt reported, or that it is unavailable."""
 
-    key: TaskUsageKey
+    workflow_id: str
+    task_id: str
+    attempt: int
     usage: WorkflowUsage | None = None
     unknown: bool = False
 
@@ -153,7 +145,7 @@ class TaskUsageRegistry:
     """Collected per-task usage keyed by workflow, task and attempt."""
 
     def __init__(self) -> None:
-        self._records: dict[TaskUsageKey, TaskUsageRecord] = {}
+        self._records: dict[tuple[str, str, int], TaskUsageRecord] = {}
         self._observed_attempts: dict[tuple[str, str], int] = {}
 
     def record(
@@ -163,14 +155,15 @@ class TaskUsageRegistry:
         attempt: int,
         result: AnyExecutorResult,
     ) -> TaskUsageRecord:
-        key = TaskUsageKey(workflow_id=workflow_id, task_id=task_id, attempt=attempt)
         contribution = task_usage_from_result(result)
         record = TaskUsageRecord(
-            key=key,
+            workflow_id=workflow_id,
+            task_id=task_id,
+            attempt=attempt,
             usage=contribution if isinstance(contribution, WorkflowUsage) else None,
             unknown=isinstance(contribution, UnknownTaskUsage),
         )
-        self._records[key] = record
+        self._records[(workflow_id, task_id, attempt)] = record
         observed = self._observed_attempts.get((workflow_id, task_id), 1)
         self._observed_attempts[(workflow_id, task_id)] = max(observed, attempt)
         return record
@@ -181,13 +174,6 @@ class TaskUsageRegistry:
         observed = self._observed_attempts.get(key, 1)
         self._observed_attempts[key] = max(observed, attempt)
 
-    def get(
-        self, workflow_id: str, task_id: str, attempt: int
-    ) -> TaskUsageRecord | None:
-        return self._records.get(
-            TaskUsageKey(workflow_id=workflow_id, task_id=task_id, attempt=attempt)
-        )
-
     def workflow_usage(
         self, workflow_id: str, task_ids: list[str]
     ) -> WorkflowUsage | None:
@@ -196,12 +182,19 @@ class TaskUsageRegistry:
         contributions: list[WorkflowUsage] = []
         for task_id in task_ids:
             attempt = self._observed_attempts.get((workflow_id, task_id), 1)
-            record = self.get(workflow_id, task_id, attempt)
+            record = self._records.get((workflow_id, task_id, attempt))
             if record is None or record.unknown:
                 return None
             if record.usage is not None:
                 contributions.append(record.usage)
         return sum_usage(contributions)
+
+    def forget(self, workflow_id: str) -> None:
+        """Drop a released workflow's records and observed attempts."""
+        for key in [k for k in self._records if k[0] == workflow_id]:
+            del self._records[key]
+        for akey in [k for k in self._observed_attempts if k[0] == workflow_id]:
+            del self._observed_attempts[akey]
 
 
 _usage_registry = TaskUsageRegistry()

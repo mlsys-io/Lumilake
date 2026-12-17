@@ -24,12 +24,7 @@ from lumilake_server.runtime.runtime_manager import (
     FlowmeshRuntimeManager,
     _sanitize_flowmesh_api_error,
 )
-from tests.runtime.runtime_manager.conftest import (
-    API_URL,
-    RESULT_ADAPTER,
-    api_result,
-    serve,
-)
+from tests.runtime.runtime_manager.conftest import RESULT_ADAPTER, serve
 from tests.support.lumid_envs import set_runtime_token
 from tests.support.runtime_graphs import single_row_api_request
 
@@ -222,26 +217,7 @@ async def test_output_result_retrieval_sanitizes_api_error_before_reraising(
             pass
 
     class _FakeResults:
-        def __init__(self) -> None:
-            self.calls = 0
-
         async def retrieve(self, task_id: str) -> Any:
-            self.calls += 1
-            if self.calls == 1:
-                return api_result(
-                    items=[
-                        {
-                            "index": 0,
-                            "url": API_URL,
-                            "status_code": 200,
-                            "json": {
-                                "choices": [{"message": {"content": "assistant reply"}}]
-                            },
-                            "text": "assistant reply",
-                            "prompt": "{{prompt}}",
-                        }
-                    ]
-                )
             raise APIError(
                 "task spec invalid",
                 status_code=422,

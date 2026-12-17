@@ -1,5 +1,3 @@
-"""The completion poll wakes promptly after a status change and backs off when idle."""
-
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,7 +7,7 @@ from flowmesh.models.tasks import TaskStatusPage
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.utils.job_storage import InMemoryJobStorage
-from tests.runtime.runtime_manager.conftest import API_URL, api_result, serve
+from tests.runtime.runtime_manager.conftest import api_result, serve
 from tests.support.lumid_envs import set_runtime_token
 from tests.support.retry import record_sleep
 from tests.support.runtime_graphs import single_row_api_request
@@ -28,55 +26,46 @@ async def test_poll_wakes_on_change_and_backs_off_when_idle(
 ) -> None:
     set_runtime_token(monkeypatch)
     monkeypatch.setenv("LUMILAKE_POLL_INTERVAL_SECONDS", "5")
-    manager = FlowmeshRuntimeManager()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
         lambda: InMemoryJobStorage(),
     )
     request_info, row_id = single_row_api_request()
+    reads: list[str] = []
 
     async def _submit(_: str) -> Any:
-        return SimpleNamespace(
-            tasks=[SimpleNamespace(task_id="task-row0")], workflow_id="wf-1"
-        )
+        return SimpleNamespace(tasks=[SimpleNamespace(task_id="t0")], workflow_id="w")
 
-    async def _cancel(_: str) -> None:
-        pass
-
-    async def _retrieve(_: str) -> Any:
+    async def _retrieve(task_id: str) -> Any:
+        reads.append(task_id)
+        body = {"choices": [{"message": {"content": "ok"}}]}
         item = {
             "index": 0,
-            "url": API_URL,
+            "url": "http://x",
             "status_code": 200,
-            "json": {"choices": [{"message": {"content": "ok"}}]},
+            "json": body,
             "text": "ok",
             "prompt": "{{prompt}}",
         }
         return api_result(items=[item])
 
-    fake_fm = SimpleNamespace(
-        workflows=SimpleNamespace(submit=_submit, cancel=_cancel),
+    fake = SimpleNamespace(
+        workflows=SimpleNamespace(submit=_submit, cancel=lambda _w: None),
         results=SimpleNamespace(retrieve=_retrieve),
     )
-    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fake_fm))
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda _s: fake))
     pages = [
         TaskStatusPage(
-            rows=[{"task_id": "task-row0", "graph_node_name": row_id}],
-            next_cursor="node",
-        ),
-        *(
-            TaskStatusPage(
-                rows=[{"task_id": "task-row0", "status": status}],
-                next_cursor=f"c-{status}",
-            )
-            for status in statuses
-        ),
+            rows=[{"task_id": "t0", "graph_node_name": row_id}], next_cursor="n"
+        )
     ]
-    serve(monkeypatch, {}, {"task-row0": row_id}, pages=pages)
+    pages += [
+        TaskStatusPage(rows=[{"task_id": "t0", "status": s}], next_cursor=s)
+        for s in statuses
+    ]
+    serve(monkeypatch, {}, {"t0": row_id}, pages=pages)
     delays = record_sleep(monkeypatch)
-    await manager.process_request(
-        request_info,
-        Schedule(worker_assignment={"worker-1": [row_id]}),
-        worker_ids=["worker-1"],
+    await FlowmeshRuntimeManager().process_request(
+        request_info, Schedule(worker_assignment={"w": [row_id]}), worker_ids=["w"]
     )
-    assert delays == expected
+    assert delays == expected and reads == ["t0"]
