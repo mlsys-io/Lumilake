@@ -47,7 +47,7 @@ def _python_graph() -> RuntimeGraph:
         task_type="python",
         backend="python",
         model="",
-        data_spec={"code": "print(1)", "mode": "row"},
+        data_spec={"code": "print(1)", "mode": "row", "timeout_omitted": True},
         model_spec={},
         inference_spec={},
     )
@@ -124,8 +124,9 @@ def test_remote_optimizer_posts_each_node_spec(
 
     posted = captured_body["graph"]["nodes"]["n1"]
     assert posted["data_spec"] == graph.nodes["n1"].data_spec.model_dump(
-        mode="json", exclude_none=True
+        mode="json", exclude_none=True, exclude={"timeout_omitted"}
     )
+    assert graph.serialize()["nodes"]["n1"]["data_spec"]["timeout_omitted"] is True
     assert "node_id" not in posted
 
 
