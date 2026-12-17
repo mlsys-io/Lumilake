@@ -15,16 +15,9 @@ from tests.support.retry import record_sleep
 from tests.support.runtime_graphs import single_row_api_request
 
 
-def _page(status: str) -> TaskStatusPage:
-    return TaskStatusPage(
-        rows=[{"task_id": "task-row0", "status": status}],
-        next_cursor=f"c-{status}",
-    )
-
-
 async def _run_polls(
     monkeypatch: pytest.MonkeyPatch, statuses: list[str]
-) -> tuple[list[float], str]:
+) -> list[float]:
     set_runtime_token(monkeypatch)
     monkeypatch.setenv("LUMILAKE_POLL_INTERVAL_SECONDS", "5")
     manager = FlowmeshRuntimeManager()
@@ -34,50 +27,54 @@ async def _run_polls(
     )
     request_info, row_id = single_row_api_request()
 
-    class _FakeWorkflows:
-        async def submit(self, task_yaml: str) -> Any:
-            return SimpleNamespace(
-                tasks=[SimpleNamespace(task_id="task-row0")], workflow_id="wf-1"
-            )
+    async def _submit(task_yaml: str) -> Any:
+        return SimpleNamespace(
+            tasks=[SimpleNamespace(task_id="task-row0")], workflow_id="wf-1"
+        )
 
-        async def cancel(self, workflow_id: str) -> None:
-            pass
+    async def _cancel(workflow_id: str) -> None:
+        pass
 
-    class _FakeResults:
-        async def retrieve(self, task_id: str) -> Any:
-            return api_result(
-                items=[
-                    {
-                        "index": 0,
-                        "url": API_URL,
-                        "status_code": 200,
-                        "json": {"choices": [{"message": {"content": "ok"}}]},
-                        "text": "ok",
-                        "prompt": "{{prompt}}",
-                    }
-                ]
-            )
+    async def _retrieve(task_id: str) -> Any:
+        return api_result(
+            items=[
+                {
+                    "index": 0,
+                    "url": API_URL,
+                    "status_code": 200,
+                    "json": {"choices": [{"message": {"content": "ok"}}]},
+                    "text": "ok",
+                    "prompt": "{{prompt}}",
+                }
+            ]
+        )
 
-    class _FakeFm:
-        def __init__(self) -> None:
-            self.workflows = _FakeWorkflows()
-            self.results = _FakeResults()
-
-    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: _FakeFm()))
-    node_page = TaskStatusPage(
-        rows=[{"task_id": "task-row0", "graph_node_name": row_id}],
-        next_cursor="node",
+    fake_fm = SimpleNamespace(
+        workflows=SimpleNamespace(submit=_submit, cancel=_cancel),
+        results=SimpleNamespace(retrieve=_retrieve),
     )
-    pages = [node_page, *(_page(status) for status in statuses)]
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fake_fm))
+    pages = [
+        TaskStatusPage(
+            rows=[{"task_id": "task-row0", "graph_node_name": row_id}],
+            next_cursor="node",
+        ),
+        *(
+            TaskStatusPage(
+                rows=[{"task_id": "task-row0", "status": status}],
+                next_cursor=f"c-{status}",
+            )
+            for status in statuses
+        ),
+    ]
     serve(monkeypatch, {}, {"task-row0": row_id}, pages=pages)
     delays = record_sleep(monkeypatch)
-
     await manager.process_request(
         request_info,
         Schedule(worker_assignment={"worker-1": [row_id]}),
         worker_ids=["worker-1"],
     )
-    return delays, row_id
+    return delays
 
 
 @pytest.mark.parametrize(
@@ -91,5 +88,4 @@ async def _run_polls(
 async def test_poll_wakes_on_change_and_backs_off_when_idle(
     monkeypatch: pytest.MonkeyPatch, statuses: list[str], expected: list[float]
 ) -> None:
-    delays, _ = await _run_polls(monkeypatch, statuses)
-    assert delays == expected
+    assert await _run_polls(monkeypatch, statuses) == expected
