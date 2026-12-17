@@ -7,7 +7,7 @@ import yaml
 
 from lumilake_server.data_specs import NodeColumn
 from lumilake_server.dynamic.convergent import (
-    build_convergent_graph,
+    build_round_graph,
     validate_convergent,
 )
 from lumilake_server.graphs import Graph
@@ -280,7 +280,7 @@ def test_convergent_body_literals_stay_text_while_references_bind() -> None:
     wf = read_workflow({**payload, "inputs": {"State": ["seed"]}})
     plan = validate_convergent(wf.ops, wf.inputs, wf.outputs, wf.seed)
     assert plan is not None
-    graph, _ = build_convergent_graph(
+    graph, _ = build_round_graph(
         plan, iteration=1, graph_name="demo", inputs={"State": ["seed"]}
     )
     ops = graph.ops.values()

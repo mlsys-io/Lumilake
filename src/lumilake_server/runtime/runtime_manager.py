@@ -9,7 +9,6 @@ import asyncio
 import copy
 import heapq
 import json
-import math
 import mimetypes
 import re
 import tempfile
@@ -562,22 +561,21 @@ class FlowmeshRuntimeManager:
                 if (
                     engine is not None
                     and row.attempts == 1
-                    and isinstance(started, (int, float))
-                    and isinstance(finished, (int, float))
-                    and math.isfinite(finished)
+                    and started is not None
+                    and finished is not None
                     and finished >= started > 0
                 ):
                     self._engine_last_use[worker] = EngineLastUse(
                         engine=engine,
-                        finished_ts=float(finished),
+                        finished_ts=finished,
                         instance=self._worker_instances.get(worker, ()),
                     )
                 else:
                     self._engine_last_use.pop(worker, None)
-            elif row.status in {"FAILED", "CANCELLED", "DISPATCHED"}:
+            else:
                 record = self._engine_last_use.get(worker)
                 if (
-                    row.status != "DISPATCHED"
+                    row.status in {"FAILED", "CANCELLED"}
                     or record is None
                     or record.engine != engine
                 ):
@@ -968,6 +966,8 @@ class FlowmeshRuntimeManager:
             for row in page.rows:
                 if row.task_id in self._task_engines:
                     self._record_engine_evidence(row, self._task_engines[row.task_id])
+                    if row.status in {"DONE", "FAILED", "CANCELLED"}:
+                        self._task_engines.pop(row.task_id, None)
                 if row.task_id not in pending_task_ids or row.status is None:
                     continue
                 task_status[row.task_id] = row.status

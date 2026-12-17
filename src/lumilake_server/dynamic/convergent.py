@@ -3,7 +3,7 @@
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, overload
+from typing import Any
 
 from lumilake_server.ops import entries
 from lumilake_server.parser import constructs
@@ -209,20 +209,7 @@ def _export(
     return ParsedGraph(ops=ops, inputs=graph.inputs, seed=graph.seed), outputs
 
 
-@overload
-def build_convergent_graph(
-    plan: ConvergentPlan,
-    *,
-    iteration: None,
-    graph_name: str,
-    inputs: dict[str, list[str]],
-    carried_prefix: Mapping[str, list[str]] | None = None,
-    carry_rows: Sequence[Any] | None = None,
-) -> tuple[ParsedGraph, dict[str, list[str]]]: ...
-
-
-@overload
-def build_convergent_graph(
+def build_round_graph(
     plan: ConvergentPlan,
     *,
     iteration: int,
@@ -230,39 +217,10 @@ def build_convergent_graph(
     inputs: dict[str, list[str]],
     carried_prefix: Mapping[str, list[str]] | None = None,
     carry_rows: Sequence[Any] | None = None,
-) -> tuple[ParsedGraph, dict[str, str]]: ...
-
-
-def build_convergent_graph(
-    plan: ConvergentPlan,
-    *,
-    iteration: int | None,
-    graph_name: str,
-    inputs: dict[str, list[str]],
-    carried_prefix: Mapping[str, list[str]] | None = None,
-    carry_rows: Sequence[Any] | None = None,
-) -> tuple[ParsedGraph, dict[str, str] | dict[str, list[str]]]:
-    """One round's graph and export map; ``iteration`` None builds the tail."""
+) -> tuple[ParsedGraph, dict[str, str]]:
+    """One round's graph and export map."""
     rep, rid = plan.repeat, plan.repeat.id
     pre_ids = {e.id for e in plan.prefix}
-    if iteration is None:
-        bound = _bound(plan, inputs, carried_prefix or {}, "tail")
-        bound[rid] = _rows(carry_rows or [])
-        names = {
-            **{k: k for k in bound},
-            **{e.id: e.id for e in plan.prefix},
-            **{t.id: t.id for t in plan.tail},
-        }
-        graph = _lower(
-            plan.tail,
-            bound,
-            plan.outputs,
-            graph_name,
-            names,
-            {e.id: "repeat body" for e in rep.body},
-            plan.seed,
-        )
-        return graph, bound
     copies, rename = iteration_copies(
         rep, iteration, rep.input if iteration == 1 else rid
     )
@@ -298,6 +256,35 @@ def build_convergent_graph(
     ]
     exported.append((rid, rename[rep.output], types[rep.output]))
     return _export(graph, graph_name, exported)
+
+
+def build_tail_graph(
+    plan: ConvergentPlan,
+    *,
+    graph_name: str,
+    inputs: dict[str, list[str]],
+    carried_prefix: Mapping[str, list[str]] | None = None,
+    carry_rows: Sequence[Any] | None = None,
+) -> tuple[ParsedGraph, dict[str, list[str]]]:
+    """The final tail graph and bound input map."""
+    rep, rid = plan.repeat, plan.repeat.id
+    bound = _bound(plan, inputs, carried_prefix or {}, "tail")
+    bound[rid] = _rows(carry_rows or [])
+    names = {
+        **{k: k for k in bound},
+        **{e.id: e.id for e in plan.prefix},
+        **{t.id: t.id for t in plan.tail},
+    }
+    graph = _lower(
+        plan.tail,
+        bound,
+        plan.outputs,
+        graph_name,
+        names,
+        {e.id: "repeat body" for e in rep.body},
+        plan.seed,
+    )
+    return graph, bound
 
 
 def read_carry(

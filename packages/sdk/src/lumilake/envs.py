@@ -136,6 +136,11 @@ LUMILAKE_DISPATCH_QUEUE_DEPTH: int = int(
 LUMILAKE_CAPACITY_AWARE_SELECTION: bool = os.environ.get(
     "LUMILAKE_CAPACITY_AWARE_SELECTION", "1"
 ).strip().lower() in {"1", "true", "yes", "on"}
+# Maximum idle age in seconds of a worker's last successful compatible local
+# vLLM run for the scheduler to prefer it at claim. 0 disables the preference.
+LUMILAKE_WARM_ENGINE_MAX_AGE_SECONDS: float = float(
+    os.environ.get("LUMILAKE_WARM_ENGINE_MAX_AGE_SECONDS") or "45"
+)
 
 # Scheduling policy: "default" (per-user round-robin with affinity clustering),
 # "fifo", "spt", "lpt", "plas", or "cohort_pack".

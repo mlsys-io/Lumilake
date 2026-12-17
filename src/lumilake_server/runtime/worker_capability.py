@@ -5,10 +5,12 @@ A worker profile lists the task types its executors advertise under
 fraction of a card its engine reserves. An optimizer compares the two.
 """
 
+from __future__ import annotations
+
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, NamedTuple, Self
+from typing import TYPE_CHECKING, Annotated, Any, NamedTuple, Self
 
 from flowmesh.models.workers import GpuInfo, Worker
 from pydantic import BaseModel, Field, ValidationError
@@ -20,6 +22,9 @@ from lumilake_server.data_specs import (
     GpuRequest,
     PythonData,
 )
+
+if TYPE_CHECKING:
+    from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 CAPABILITY_GATED_TASK_TYPES = frozenset({PYTHON_TASK_TYPE})
 
@@ -178,7 +183,7 @@ class EngineIdentity:
     vllm: str
 
 
-def engine_identity(op: Any) -> EngineIdentity | None:
+def engine_identity(op: RuntimeOp | None) -> EngineIdentity | None:
     """The engine identity of a compatible local vLLM inference op, else None."""
     if (
         op is None

@@ -72,7 +72,8 @@ from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData, PythonMode
 from lumilake_server.dynamic.blocks import INPUT_NODE_ID
 from lumilake_server.dynamic.convergent import (
     ConvergentPlan,
-    build_convergent_graph,
+    build_round_graph,
+    build_tail_graph,
     convergent_payload_spec,
     pending_keys,
     read_carry,
@@ -3689,6 +3690,21 @@ async def submit_job(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="convergent workflow takes one entry and one slice",
                 )
+            placeholder = {key: ["x"] for key in inputs}
+            round1, _ = build_round_graph(
+                convergent_plan,
+                iteration=1,
+                graph_name=name,
+                inputs=placeholder,
+            )
+            tail_graph, _ = build_tail_graph(
+                convergent_plan,
+                graph_name=name,
+                inputs=placeholder,
+                carried_prefix={p: ["x"] for p in convergent_plan.prefix_exports},
+                carry_rows=[],
+            )
+            graph_specs["round_1"], graph_specs["tail"] = round1, tail_graph
             continue
 
         if workflow_payload is not None:
@@ -3753,7 +3769,6 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Graph compilation failed: {exc}",
             ) from exc
-        runtime_graphs = _build_runtime_graphs(server, graphs, workflow_slices)
         if (
             hardware is not None
             and hardware.gpu == 0
@@ -3763,50 +3778,19 @@ async def submit_job(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=_GPU_ZERO_CONFLICT,
             )
-        _validate_row_count_slice_span(
-            runtime_graphs,
-            {
-                name: [
-                    meta
-                    for slice_name, meta in workflow_slices.items()
-                    if meta.public_graph_name == workflow_slices[name].public_graph_name
-                ]
-                for name in graphs
-            },
-        )
-    elif convergent_plan is not None:
-        graph_name = next(iter(resolved_inputs))
-        placeholder = {key: ["x"] for key in resolved_inputs[graph_name]}
-        carried = {p: ["x"] for p in convergent_plan.prefix_exports}
-        try:
-            round1, _ = build_convergent_graph(
-                convergent_plan,
-                iteration=1,
-                graph_name=graph_name,
-                inputs=placeholder,
-            )
-            tail_graph, _ = build_convergent_graph(
-                convergent_plan,
-                iteration=None,
-                graph_name=graph_name,
-                inputs=placeholder,
-                carried_prefix=carried,
-                carry_rows=[],
-            )
-            graphs = server.parse_query({"round_1": round1, "tail": tail_graph})
-        except (ValueError, KeyError, RuntimeError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Graph compilation failed: {exc}",
-            ) from exc
-        if (
-            hardware is not None
-            and hardware.gpu == 0
-            and _any_graph_requires_gpu(server, graphs)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=_GPU_ZERO_CONFLICT,
+        if convergent_plan is None:
+            runtime_graphs = _build_runtime_graphs(server, graphs, workflow_slices)
+            _validate_row_count_slice_span(
+                runtime_graphs,
+                {
+                    name: [
+                        meta
+                        for slice_name, meta in workflow_slices.items()
+                        if meta.public_graph_name
+                        == workflow_slices[name].public_graph_name
+                    ]
+                    for name in graphs
+                },
             )
 
     if is_dynamic and dynamic_spec is not None:
@@ -5136,7 +5120,7 @@ async def _run_convergent_job(
             if record.status in TERMINAL_JOB_STATUSES:
                 return
             it = done + 1
-            graph, exports = build_convergent_graph(
+            graph, exports = build_round_graph(
                 plan,
                 iteration=it,
                 graph_name=name,
@@ -5193,9 +5177,8 @@ async def _run_convergent_job(
             raise RuntimeError(
                 f"convergent repeat '{plan.repeat.id}' unresolved at {done}: {pending}"
             )
-        tail, tail_in = build_convergent_graph(
+        tail, tail_in = build_tail_graph(
             plan,
-            iteration=None,
             graph_name=name,
             carried_prefix=prefixes,
             carry_rows=carry,
