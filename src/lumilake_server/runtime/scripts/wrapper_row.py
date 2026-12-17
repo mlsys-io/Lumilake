@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from .preamble import (
+    Memo,
     _column,
     decode,
     failure_of,
@@ -49,7 +50,9 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 f"{_NODE}: seed column has {len(seeds)} rows; expected one per row, so"
                 f" {n}"
             )
+    memo = Memo(_FN_NAME)
     items = []
+    receipts: list[Any] = []
     for i, row in enumerate(rows):
         marked = next(
             (value for value in map(failure_of, row) if value is not None), None
@@ -59,8 +62,16 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         if marked is not None:
             # A marked row keeps its position and passes the marker on.
             items.append({"output": marked, "value": marked})
+            if memo.id is not None:
+                receipts.append(None)
             continue
-        value = fn(row) if seeds is None else fn(row, seeds[i])
+        unit: Any = [list(row)] if seeds is None else [list(row), seeds[i]]
+        args = (row,) if seeds is None else (row, seeds[i])
+        value, receipt = memo.one(unit, lambda: fn(*args))
         reject_reserved_key(value, _NODE)
+        if memo.id is not None:
+            receipts.append(receipt)
         items.append({"output": text(value), "value": value})
+    if memo.id is not None:
+        return {"items": items, "receipts": receipts}
     return {"items": items}
