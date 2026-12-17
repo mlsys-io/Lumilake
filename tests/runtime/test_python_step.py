@@ -804,6 +804,59 @@ def test_wrapper_list_mode_reads_retrieval_stage(
     assert out == {"items": [{"output": "t0"}, {"output": "t1"}]}
 
 
+def test_wrapper_partition_mode_returns_every_branch_list(
+    task_runtime_path: Path,
+) -> None:
+    code = (
+        "def split(items):\n"
+        "    return {'branches': {'a': items[0][:1], 'b': items[0][1:]}}\n"
+    )
+    out = _run_wrapper(
+        task_runtime_path,
+        code,
+        [{"kind": "literal", "values": ["x", "y", "z"]}],
+        {},
+        fn_name="split",
+        mode=PythonMode.PARTITION,
+    )
+    assert out == {"branches": {"a": ["x"], "b": ["y", "z"]}}
+
+
+def test_wrapper_reads_one_branch_of_a_router_partition(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    part_dir = _stage(
+        tmp_path,
+        "part",
+        {"value": {"branches": {"a": ["x"], "b": ["y", "z"]}}},
+    )
+    plan: list[dict[str, Any]] = [{"kind": "stage", "node": "part", "branch": "b"}]
+    out = _run_wrapper(
+        task_runtime_path,
+        "lambda inputs: inputs[0]",
+        plan,
+        {"part": part_dir},
+        mode=PythonMode.LIST,
+    )
+    assert out == {"items": [{"output": "y"}, {"output": "z"}]}
+    empty = _run_wrapper(
+        task_runtime_path,
+        "lambda inputs: inputs[0]",
+        [{**plan[0], "branch": "c"}],
+        {"part": _stage(tmp_path, "part2", {"value": {"branches": {"c": []}}})},
+        mode=PythonMode.LIST,
+    )
+    assert empty == {"items": []}
+    with pytest.raises(ValueError, match="has no branch 'd'"):
+        _run_wrapper(
+            task_runtime_path,
+            "lambda inputs: inputs[0]",
+            [{**plan[0], "branch": "d"}],
+            {"part": part_dir},
+            mode=PythonMode.LIST,
+        )
+
+
 def test_wrapper_rejects_misaligned_rows(
     task_runtime_path: Path, tmp_path: Path
 ) -> None:

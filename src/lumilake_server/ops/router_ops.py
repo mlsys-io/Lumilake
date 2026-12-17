@@ -215,7 +215,11 @@ def branch_lambda_code(router: RouterSpec, branch: str) -> str:
 
 
 def partition_lambda_code(router: RouterSpec) -> str:
-    """The list-mode LambdaOp source that partitions rows into every branch."""
+    """The list-mode LambdaOp source that partitions rows into every branch.
+
+    It returns ``{"branches": {branch: [rows...]}}``; each consumer of a
+    branch projects that branch list through the partition's result.
+    """
     names = router.branches
     lines = [
         "def route_partition(items):",

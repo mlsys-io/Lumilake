@@ -64,6 +64,7 @@ class PythonMode(StrEnum):
 
     ROW = "row"
     LIST = "list"
+    PARTITION = "partition"
     ALIGNED = "aligned"
     FLATTEN = "flatten"
     REGROUP = "regroup"
@@ -439,6 +440,8 @@ class ColumnPlanEntry(DataSpecModel):
     path: str | None = None
     role: SeedRole | None = None
     """Set only on the entry a seeded step reads its per-row seed from."""
+    branch: str | None = None
+    """Set only on a stage entry reading one branch of a router partition."""
     flatten: bool | None = None
     """Set only when the entry's grouped column is expanded; never ``False``."""
 

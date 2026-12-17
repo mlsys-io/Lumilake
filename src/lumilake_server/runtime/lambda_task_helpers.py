@@ -353,6 +353,15 @@ def _column(
     with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
         envelope = json.load(fh)
     result = envelope.get("result", envelope)
+    branch = entry.get("branch")
+    if branch is not None:
+        value = result.get("value")
+        if not isinstance(value, dict) or not isinstance(value.get("branches"), dict):
+            raise ValueError(f"upstream {entry['node']!r} is not a router partition")
+        rows = value["branches"].get(branch)
+        if not isinstance(rows, list):
+            raise ValueError(f"upstream {entry['node']!r} has no branch {branch!r}")
+        return [read(row) if failure_of(row) is None else row for row in rows]
     items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):
         items = result["value"].get("items")
