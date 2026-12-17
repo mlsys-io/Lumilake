@@ -5,129 +5,117 @@ import pytest
 from lumilake_server import data_specs as ds
 from lumilake_server.runtime import join_step, python_step
 
-PM, RM = ds.PythonMode, python_step.TASK_RUNTIME_MOUNT
-RF, EO = ds.ReduceOnFail.FAIL_GROUP, ds.ExpandOnEmpty.DROP
-FP = {"fingerprint": {"kind": "python_step", "semantic": "s"}, "entries": {}}
-MK = '{"_fail": {"op": "x"}}'
-EL, EV = '{"fingerprint":{},"entries":[]}', '{"fingerprint":{},"entries":{}}'
-C0, C1 = "def f(c):return list(c[0])", "def f(r):return [r[0]]"
-C2 = "def f(rows):return len(rows)"
-JD = ds.JoinDescription.model_validate(
-    {"node": "J", "by": ["k"], "inputs": [0, 1], "attach": []}
-)
+MOUNT, ENV, PM = python_step.TASK_RUNTIME_MOUNT, "LUMILAKE_MEMO_MOUNT", ds.PythonMode
+VIEW = '{"fingerprint": {}, "entries": %s}'
+MARKER = {"_fail": {"op": "x"}}
+COLUMNS_FN = "def f(c):return list(c[0])"
+ROWS_FN = "def f(rows):return len(rows)"
+FAIL, DROP = ds.ReduceOnFail.FAIL_GROUP, ds.ExpandOnEmpty.DROP
+JOIN = ds.JoinDescription(node="J", by=["k"], inputs=[0, 1], attach=[])
 
 
-def L(v):
-    return [{"kind": "literal", "values": v}]
+def lit(*cols, seed=None):
+    es = [{"kind": "literal", "values": c} for c in cols]
+    return es + ([{"kind": "literal", "values": seed, "role": "seed"}] if seed else [])
 
 
-def _run(path, plan, kind="", code=None, mode=PM.ROW, by=None, fn="f"):
-    es = [ds.ColumnPlanEntry.model_validate(e) for e in plan]
-    if code:
-        s = python_step.wrapper_source("op", fn, code, es, RF, EO, mode, by)
-    elif kind == "parse":
-        s = python_step.parse_source("P", es, ds.ParseSpec())
-    elif kind == "join":
-        s = join_step.join_source("J", JD, es, RM)
-    else:
-        s = python_step.pairs_source("R", es)
-    ns = {}
-    exec(s.replace(RM, str(path)), ns)
-    return ns["main"]
+@pytest.fixture
+def build(task_runtime_path):
+    def run(plan, kind="", code=None, mode=PM.ROW, by=None):
+        es = [ds.ColumnPlanEntry.model_validate(e) for e in plan]
+        if code:
+            fn = code[4 : code.index("(")]
+            src = python_step.wrapper_source("op", fn, code, es, FAIL, DROP, mode, by)
+        else:
+            src = {
+                "parse": lambda: python_step.parse_source("P", es, ds.ParseSpec()),
+                "join": lambda: join_step.join_source("J", JOIN, es, MOUNT),
+                "pairs": lambda: python_step.pairs_source("R", es),
+            }[kind]()
+        ns = {}
+        exec(src.replace(MOUNT, str(task_runtime_path)), ns)
+        return ns["main"]
+
+    return run
 
 
-def _mount(tmp_path, monkeypatch, entries):
-    v = tmp_path / "v.json"
-    v.write_text(json.dumps(FP | {"entries": entries}))
-    monkeypatch.setenv("LUMILAKE_MEMO_MOUNT", str(v))
+@pytest.fixture
+def mount(tmp_path, monkeypatch):
+    def put(view):
+        monkeypatch.delenv(ENV, raising=False)
+        if view is not None:
+            p = tmp_path / "v.json"
+            if view is not False:
+                p.write_text(view if isinstance(view, str) else VIEW % json.dumps(view))
+            monkeypatch.setenv(ENV, str(p))
+
+    return put
 
 
-def _key(m):
-    return m({})["receipts"][0]["key"]
+def key_of(main):
+    return main({})["receipts"][0]["key"]
 
 
-def _seeded(v):
-    return L(["a"]) + [{"kind": "literal", "values": [v], "role": "seed"}]
-
-
-J1 = L([{"k": "a", "x": 1}]) + L([{"k": "a", "y": 2}])
-J2 = L([{"k": "a", "x": 9}]) + L([{"k": "a", "y": 2}])
-P1 = L(["q"]) + L(["c"])
+AB, Z = lit(["a", "b"]), lit(["z"])
+JOIN_A = lit([{"k": "a", "x": 1}], [{"k": "a", "y": 2}])
+JOIN_B = lit([{"k": "a", "x": 9}], [{"k": "a", "y": 2}])
 CASES = [
-    ("list", PM.LIST, None, L(["a", "b"]), L(["z"]), C0),
-    ("aligned", PM.ALIGNED, None, L(["a", "b"]), L(["z"]), C0),
-    ("expand", PM.EXPAND, None, L(["a", "b"]), L(["z"]), C1),
-    ("reduce", PM.REDUCE, "k", L([{"k": "a"}]), L([{"k": "z"}]), C2),
-    ("parse", None, None, L([{"a": 1}]), L([{"a": 2}]), None),
-    ("join", None, None, J1, J2, None),
-    ("pairs", None, None, P1, L(["q2"]) + L(["c"]), None),
+    ("list", PM.LIST, None, AB, Z, COLUMNS_FN),
+    ("aligned", PM.ALIGNED, None, AB, Z, COLUMNS_FN),
+    ("expand", PM.EXPAND, None, AB, Z, "def f(r):return [r[0]]"),
+    ("reduce", PM.REDUCE, "k", lit([{"k": "a"}]), lit([{"k": "z"}]), ROWS_FN),
+    ("parse", None, None, lit([{"a": 1}]), lit([{"a": 2}]), None),
+    ("join", None, None, JOIN_A, JOIN_B, None),
+    ("pairs", None, None, lit(["q"], ["c"]), lit(["q2"], ["c"]), None),
 ]
 
 
-@pytest.mark.parametrize("kind,mode,by,p,alt,code", CASES)
-def test_calls(task_runtime_path, tmp_path, monkeypatch, kind, mode, by, p, alt, code):
-    monkeypatch.delenv("LUMILAKE_MEMO_MOUNT", raising=False)
-    m = _run(task_runtime_path, p, kind, code, mode, by)
-    assert "receipts" not in m({})
-    _mount(tmp_path, monkeypatch, {})
-    k = _key(m)
-    assert m({})["receipts"] == [{"key": k, "disposition": "computed"}]
-    _mount(tmp_path, monkeypatch, {k: [{"output": "S"}]})
-    assert m({}) == {
-        "items": [{"output": "S"}],
-        "receipts": [{"key": k, "disposition": "served"}],
-    }
-    assert _key(_run(task_runtime_path, alt, kind, code, mode, by)) != k
-    seed = _run(
-        task_runtime_path,
-        L(["a"]),
-        code="def seed_for_row(r):return 1",
-        fn="seed_for_row",
-    )
-    assert "receipts" not in seed({})
+@pytest.mark.parametrize("kind,mode,by,plan,alt,code", CASES)
+def test_calls(build, mount, kind, mode, by, plan, alt, code):
+    mount(None)
+    main = build(plan, kind, code, mode, by)
+    assert "receipts" not in main({})
+    mount({})
+    cold = main({})["receipts"]
+    key = cold[0]["key"]
+    assert cold == [{"key": key, "disposition": "computed"}]
+    mount({key: [{"output": "S"}]})
+    served = [{"key": key, "disposition": "served"}]
+    assert main({}) == {"items": [{"output": "S"}], "receipts": served}
+    miss = build(alt, kind, code, mode, by)({})["receipts"][0]
+    assert miss["key"] != key and miss["disposition"] == "computed"
 
 
-@pytest.mark.parametrize("kind", ["unset", "missing", "bad", "arr", "el", "empty"])
-def test_fallback(task_runtime_path, tmp_path, monkeypatch, kind):
-    monkeypatch.delenv("LUMILAKE_MEMO_MOUNT", raising=False)
-    m = _run(task_runtime_path, L(["a"]), code="def f(r):return r[0]")
-    base = m({})
-    body = {"bad": "{", "arr": "[]", "el": EL, "empty": EV}.get(kind)
-    if kind == "missing":
-        monkeypatch.setenv("LUMILAKE_MEMO_MOUNT", str(tmp_path / "gone"))
-    elif body:
-        p = tmp_path / "r.json"
-        p.write_text(body)
-        monkeypatch.setenv("LUMILAKE_MEMO_MOUNT", str(p))
-    out = m({})
+@pytest.mark.parametrize("view", [None, False, "{", "[]", VIEW % "[]", {}])
+def test_fallback(build, mount, view):
+    mount(None)
+    main = build(lit(["a"]), code="def f(r):return r[0]")
+    base = main({})
+    mount(view)
+    out = main({})
     assert out["items"] == base["items"]
-    assert len(out.get("receipts", [])) == (kind == "empty")
+    assert ("receipts" in out) == (view == {})
 
 
-def test_edges(task_runtime_path, tmp_path, monkeypatch):
-    c = "def d(r,s):return None if r[0] is None else '%s:%s' % (r[0], s)\n"
-    s = [{"kind": "literal", "values": ["1", "2", "3", "4"], "role": "seed"}]
-    m = _run(task_runtime_path, L(["a", None, "", MK]) + s, code=c, fn="d")
-    _mount(tmp_path, monkeypatch, {})
-    ks = [r["key"] for r in m({})["receipts"][:3]]
-    _mount(tmp_path, monkeypatch, {ks[0]: "S", ks[1]: None, ks[2]: ""})
-    w = m({})
-    assert [i["value"] for i in w["items"]] == ["S", None, "", json.loads(MK)]
-    assert w["receipts"] == [{"key": k, "disposition": "served"} for k in ks] + [None]
-    assert (
-        _key(_run(task_runtime_path, L(["z", None, "", MK]) + [s[0]], code=c, fn="d"))
-        != ks[0]
-    )
-    assert _key(
-        _run(task_runtime_path, _seeded(0), code="def f(r,s):return r[0]")
-    ) != _key(_run(task_runtime_path, _seeded(1), code="def f(r,s):return r[0]"))
-    fc = "def f(r):return r[0]"
-    assert _key(_run(task_runtime_path, L([{"a": 1, "b": 2}]), code=fc)) != _key(
-        _run(task_runtime_path, L([{"b": 2, "a": 1}]), code=fc)
-    )
-    sur = _run(task_runtime_path, L(["\ud800"]), code="def f(r):return 'ok'")
-    monkeypatch.delenv("LUMILAKE_MEMO_MOUNT", raising=False)
-    base = {"items": [{"output": "ok", "value": "ok"}]}
-    assert sur({}) == base
-    _mount(tmp_path, monkeypatch, {})
-    assert sur({}) == base | {"receipts": [None]}
+def test_rows(build, mount):
+    code = "def f(r,s):return None if r[0] is None else '%s:%s' % (r[0], s)"
+    rows = ["a", None, "", json.dumps(MARKER)]
+    main = build(lit(rows, seed=list("1234")), code=code)
+    mount({})
+    keys = [r["key"] for r in main({})["receipts"][:3]]
+    mount(dict(zip(keys, ["S", None, ""])))
+    warm = main({})
+    assert [i["value"] for i in warm["items"]] == ["S", None, "", MARKER]
+    served = [{"key": k, "disposition": "served"} for k in keys]
+    assert warm["receipts"] == served + [None]
+    other = build(lit(["z", *rows[1:]], seed=list("1234")), code=code)
+    assert key_of(other) != keys[0]
+    seeded = "def f(r,s):return r[0]"
+    assert len({key_of(build(lit(["a"], seed=[s]), code=seeded)) for s in (0, 1)}) == 2
+    ordered = [{"a": 1, "b": 2}, {"b": 2, "a": 1}]
+    assert len({key_of(build(lit([d]), code=COLUMNS_FN)) for d in ordered}) == 2
+    assert "receipts" not in build(lit(["a"]), code="def seed_for_row(r):return 1")({})
+    sur = build(lit(["\ud800"]), code="def f(r):return 'ok'")
+    for view, extra in ((None, {}), ({}, {"receipts": [None]})):
+        mount(view)
+        assert sur({}) == {"items": [{"output": "ok", "value": "ok"}]} | extra

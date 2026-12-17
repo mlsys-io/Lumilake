@@ -31,7 +31,6 @@ OnMissing = _RUNTIME.OnMissing
 ParseFormat = _RUNTIME.ParseFormat
 ParseOnFail = _RUNTIME.ParseOnFail
 FAIL_KEY = _RUNTIME.FAIL_KEY
-
 _D: Any = {"ensure_ascii": False, "separators": (",", ":"), "allow_nan": False}
 _B = ("bearer ", "authorization", "lumid_data_token", "_fail")
 
@@ -43,7 +42,8 @@ class Memo:
         p = os.environ.get("LUMILAKE_MEMO_MOUNT")
         if p and fn not in ("seed_for_row", "samples_for_row"):
             try:
-                v = json.loads(open(p, encoding="utf-8").read())
+                with open(p, encoding="utf-8") as f:
+                    v = json.load(f)
                 e, fp = v["entries"], v["fingerprint"]
                 if type(e) is dict and type(fp) is dict:
                     d = json.dumps(fp, sort_keys=True, **_D).encode()
