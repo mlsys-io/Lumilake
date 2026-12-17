@@ -1,11 +1,7 @@
 import pytest
 
 from lumilake import WorkflowUsage
-from lumilake_server.runtime.task_usage import (
-    TaskUsageRegistry,
-    UnknownTaskUsage,
-    task_usage_from_result,
-)
+from lumilake_server.runtime import task_usage as tu
 from tests.runtime.runtime_manager.conftest import api_result
 
 _USAGE = dict(
@@ -20,10 +16,10 @@ _USAGE = dict(
 
 
 def test_usage_mapping_and_registry() -> None:
-    mapped = task_usage_from_result(api_result(usage_summary=_USAGE))
+    mapped = tu.task_usage_from_result(api_result(usage_summary=_USAGE))
     assert isinstance(mapped, WorkflowUsage) and mapped.prompt_tokens == 4
-    assert isinstance(task_usage_from_result(api_result()), UnknownTaskUsage)
-    registry = TaskUsageRegistry()
+    assert isinstance(tu.task_usage_from_result(api_result()), tu.UnknownTaskUsage)
+    registry = tu.TaskUsageRegistry()
     registry.record("wf-1", "t1", 1, api_result(usage_summary=_USAGE))
     registry.record("wf-1", "t2", 1, api_result(usage_summary=_USAGE))
     total = registry.workflow_usage("wf-1", ["t1", "t2"])
@@ -32,7 +28,7 @@ def test_usage_mapping_and_registry() -> None:
 
 @pytest.mark.parametrize("case", ["missing", "unknown", "stale"])
 def test_registry_falls_back_on_missing_unknown_or_stale(case: str) -> None:
-    registry = TaskUsageRegistry()
+    registry = tu.TaskUsageRegistry()
     if case == "unknown":
         registry.record("wf-1", "t1", 1, api_result())
     elif case == "stale":

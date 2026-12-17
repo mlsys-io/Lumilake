@@ -2282,14 +2282,13 @@ async def test_terminal_usage_reads_collected_entries_without_fetch(
     """Collected entries supply terminal usage without a FlowMesh read."""
     from lumilake_server.runtime.task_usage import task_usage_registry
 
-    registry, workflow = task_usage_registry(), _FakeWorkflow(
-        "wf-9", "COMPLETED", completed_tasks=["tsk-9"]
-    )
+    registry = task_usage_registry()
+    workflow = _FakeWorkflow("wf-9", "COMPLETED", completed_tasks=["tsk-9"])
+    result = ResultEnvelope.model_validate(
+        {"task_id": "tsk-9", "result": _api_result("tsk-9", _api_usage(4, 2))}
+    ).result
+    registry.record("wf-9", "tsk-9", 1, result)
     try:
-        result = ResultEnvelope.model_validate(
-            {"task_id": "tsk-9", "result": _api_result("tsk-9", _api_usage(4, 2))}
-        ).result
-        registry.record("wf-9", "tsk-9", 1, result)
         fake_fm = _FakeFlowMesh(
             _FakeWorkflows({"wf-9": workflow}, _FakeLogQueryResponse([], None)),
             task_result_errors={"tsk-9": AssertionError("no read")},
