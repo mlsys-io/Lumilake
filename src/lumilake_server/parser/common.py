@@ -36,6 +36,7 @@ class ParsedGraph:
     inputs: dict[str, list[str]]
     seed: int = 0
     fuse_python_steps: bool = False
+    batch_python_steps: bool = False
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:

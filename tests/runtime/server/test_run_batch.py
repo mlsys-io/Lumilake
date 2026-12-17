@@ -2202,6 +2202,8 @@ class _OutputRuntimeManager(RecordingRuntimeManager):
         self.collapse = collapse
         self.submissions: list[set[str]] = []
         self.consents: list[bool] = []
+        self.batch_consents: list[bool] = []
+        self.groups: list[int] = []
 
     async def process_request(
         self,
@@ -2212,6 +2214,8 @@ class _OutputRuntimeManager(RecordingRuntimeManager):
         members = set(request_info.member_request_ids)
         self.submissions.append(members)
         self.consents.append(request_info.fuse_python_steps)
+        self.batch_consents.append(request_info.batch_python_steps)
+        self.groups.append(len(request_info.structural_groups))
         if self.fail_for is not None and self.fail_for in members:
             raise RuntimeError(f"Task for {self.fail_for} failed; aborting workflow")
         values = ["collapsed"] if self.collapse else ["ok"] * 3
@@ -2259,6 +2263,7 @@ async def test_process_batch_runtime_failure_reruns_each_request_alone(
         server, monkeypatch, runtime_manager
     )
     batch.workflows[0].config.fuse_python_steps = True
+    batch.workflows[0].config.batch_python_steps = True
 
     await server._run_batch(["worker-1"], batch)
 
@@ -2268,6 +2273,7 @@ async def test_process_batch_runtime_failure_reruns_each_request_alone(
         {"req-bad"},
     ]
     assert runtime_manager.consents == [False, True, False]
+    assert runtime_manager.batch_consents == [False, True, False]
     good = handlers["req-good"].results[0]
     assert good.error_info is None
     assert good.outputs["shared"]["output"] == ["ok"] * 3

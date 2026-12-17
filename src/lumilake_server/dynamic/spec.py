@@ -92,6 +92,7 @@ class DynamicSpec(BaseModel):
     name: StrictStr | None = None
     seed: StrictInt = 0
     fuse_python_steps: StrictBool = False
+    batch_python_steps: StrictBool = False
     goal: StrictStr
     driver: DriverSettings
     library: dict[StrictStr, dict[StrictStr, Any]] | None = None

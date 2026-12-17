@@ -113,6 +113,7 @@ def parse_yaml_payload(payload: dict | str) -> dict[str, ParsedGraph]:
         workflow.graph_name,
         job_seed=workflow.seed,
         fuse_python_steps=workflow.fuse_python_steps,
+        batch_python_steps=workflow.batch_python_steps,
     )
     return {workflow.graph_name: graph}
 

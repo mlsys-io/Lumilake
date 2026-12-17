@@ -88,6 +88,8 @@ class LumilakeRequestConfig(BaseModel):
     ``cohort_pack`` scheduling policy groups items by it."""
     fuse_python_steps: bool = False
     """Whether the workflow opted in to fusing chains of python steps into one task."""
+    batch_python_steps: bool = False
+    """Whether the workflow opted in to sharing a python task across its questions."""
 
 
 class LumilakeRequest(BaseModel):

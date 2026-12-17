@@ -74,6 +74,7 @@ class YamlWorkflow(BaseModel):
     name: StrictStr | None = None
     seed: StrictInt = 0
     fuse_python_steps: StrictBool = False
+    batch_python_steps: StrictBool = False
     inputs: dict[StrictStr, list[StrictStr]] = Field(default_factory=dict)
     outputs: list[YamlOutput] = Field(default_factory=list)
     functions: WorkflowFunctions = Field(default_factory=lambda: WorkflowFunctions({}))

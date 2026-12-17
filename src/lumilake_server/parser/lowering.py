@@ -106,6 +106,7 @@ def lower_workflow(
     job_seed: int = 0,
     round_number: int | None = None,
     fuse_python_steps: bool = False,
+    batch_python_steps: bool = False,
 ) -> ParsedGraph:
     """One document's ops as a graph of entries, routers and repeats rewritten.
 
@@ -172,6 +173,7 @@ def lower_workflow(
         inputs=inputs,
         seed=job_seed,
         fuse_python_steps=fuse_python_steps,
+        batch_python_steps=batch_python_steps,
     )
 
 

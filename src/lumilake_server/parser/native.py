@@ -245,6 +245,7 @@ class NativeWorkflowPayload(BaseModel):
     """The ops as written; the typed reader validates each one."""
     seed: StrictInt = 0
     fuse_python_steps: StrictBool = False
+    batch_python_steps: StrictBool = False
 
 
 def read_native_payload(payload: dict[str, Any], where: str) -> NativeWorkflowPayload:
@@ -301,6 +302,7 @@ def read_native_graph(
         inputs=inputs or {},
         seed=payload.seed,
         fuse_python_steps=payload.fuse_python_steps,
+        batch_python_steps=payload.batch_python_steps,
     )
 
 
