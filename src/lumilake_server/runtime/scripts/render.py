@@ -59,14 +59,19 @@ def _body(name: str, program_text: str) -> str:
     return "".join(line for line in lines if line not in repeated)
 
 
-_WRAP = "\n_M = main\n\n\ndef main(inputs: dict[str, str]) -> dict[str, list[Any]]:\n    return Memo().whole(_PLAN, inputs, lambda: _M(inputs))\n"  # noqa: E501
-
-
 def program(name: str) -> str:
     """One program's source, with its local imports spliced in as their text."""
     text = _PREAMBLE_IMPORT.sub(lambda _: _read("preamble") + "\n", _read(name), 1)
     out = _LOCAL_IMPORT.sub(lambda match: _body(match.group(1), text), text, count=1)
-    return out if name in ("wrapper_row", "seed_task", "sample_task") else out + _WRAP
+    if (
+        name
+        in (
+            "wrapper_list wrapper_aligned wrapper_expand wrapper_reduce join_task"
+            " parse_task pairs_task flatten_task flatten_step_task regroup_task"
+        ).split()
+    ):
+        out += "\n" + _body("whole_call", out) + "\nmain = wrap(Memo, _PLAN, main)\n"
+    return out
 
 
 def render(template: str, slots: Mapping[str, Any]) -> str:

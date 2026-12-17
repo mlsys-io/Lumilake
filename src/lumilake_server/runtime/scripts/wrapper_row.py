@@ -62,16 +62,14 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         if marked is not None:
             # A marked row keeps its position and passes the marker on.
             items.append({"output": marked, "value": marked})
-            if memo.id is not None:
-                receipts.append(None)
+            receipts.append(None)
             continue
         unit: Any = [list(row)] if seeds is None else [list(row), seeds[i]]
         args = (row,) if seeds is None else (row, seeds[i])
         value, receipt = memo.one(unit, lambda: fn(*args))
         reject_reserved_key(value, _NODE)
-        if memo.id is not None:
-            receipts.append(receipt)
+        receipts.append(receipt)
         items.append({"output": text(value), "value": value})
-    if memo.id is not None:
-        return {"items": items, "receipts": receipts}
-    return {"items": items}
+    if memo.id is None:
+        return {"items": items}
+    return {"items": items, "receipts": receipts}

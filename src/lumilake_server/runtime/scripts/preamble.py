@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 _SPEC = importlib.util.spec_from_file_location("__MODULE__", "__MOUNT__")
@@ -33,58 +34,50 @@ ParseOnFail = _RUNTIME.ParseOnFail
 FAIL_KEY = _RUNTIME.FAIL_KEY
 
 _D: Any = {"ensure_ascii": False, "separators": (",", ":"), "allow_nan": False}
-_BAD = ("bearer ", "authorization", "lumid_data_token", "_fail")
-
-
-def _bad(v: Any) -> bool:
-    try:
-        body = json.dumps(v, **_D).lower()
-    except (TypeError, ValueError):
-        return True
-    return any(x in body for x in _BAD)
 
 
 class Memo:
     def __init__(self, fn: str | None = None) -> None:
         self.id: str | None = None
         self.entries: dict[str, Any] = {}
-        path = os.environ.get("LUMILAKE_MEMO_MOUNT")
-        if not path or fn in ("seed_for_row", "samples_for_row"):
-            return
-        with open(path, encoding="utf-8") as fh:
-            view = json.load(fh)
-        fp = json.dumps(view["fingerprint"], sort_keys=True, **_D)
-        self.id = hashlib.sha256(fp.encode()).hexdigest()
-        self.entries = view["entries"]
+        p = os.environ.get("LUMILAKE_MEMO_MOUNT")
+        if p and fn not in ("seed_for_row", "samples_for_row"):
+            try:
+                v = json.loads(Path(p).read_text(encoding="utf-8"))
+                e, fp = v["entries"], v["fingerprint"]
+                if type(e) is dict and type(fp) is dict:
+                    d = json.dumps(fp, sort_keys=True, **_D).encode()
+                    self.id = hashlib.sha256(d).hexdigest()
+                    self.entries = e
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
 
-    def key(self, unit: Any) -> str | None:
-        if self.id is None:
-            return None
+    def key(self, u: Any) -> str | None:
         try:
-            body = self.id + json.dumps(unit, **_D)
-        except (TypeError, ValueError):
+            b = (str(self.id) + json.dumps(u, **_D)).encode()
+            return hashlib.sha256(b).hexdigest() if self.id else None
+        except (TypeError, ValueError, UnicodeEncodeError):
             return None
-        return hashlib.sha256(body.encode()).hexdigest()
 
-    def rec(self, key: str | None, served: bool, val: Any = None) -> Any:
-        ok = key is not None and (served or not _bad(val))
-        return (
-            {"key": key, "disposition": "served" if served else "computed"}
-            if ok
-            else None
-        )
+    def rec(self, k: str | None, s: bool, val: Any = None) -> Any:
+        try:
+            b = json.dumps(val, **_D).lower()
+            bad = any(x in b for x in ("bearer ", "authorization", "lumid", "_fail"))
+        except (TypeError, ValueError):
+            bad = True
+        d = {"key": k, "disposition": "served" if s else "computed"}
+        return d if k and (s or not bad) else None
 
-    def one(self, unit: Any, fn: Any) -> tuple[Any, Any]:
-        key = self.key(unit)
-        hit = key is not None and key in self.entries
-        val = self.entries[key] if key is not None and hit else fn()
-        return val, self.rec(key, hit, val)
+    def one(self, u: Any, fn: Any) -> tuple[Any, Any]:
+        k = self.key(u)
+        hit = k is not None and k in self.entries
+        v = self.entries[k] if k is not None and hit else fn()
+        return v, self.rec(k, hit, v)
 
     def whole(self, plan: list[Any], inputs: dict[str, str], run: Any) -> Any:
         if self.id is None:
             return run()
-        key = self.key([_column(e, inputs, lambda v: v) for e in plan])
-        if key is not None and key in self.entries:
-            return {"items": self.entries[key], "receipts": [self.rec(key, True)]}
-        out = run()
-        return {**out, "receipts": [self.rec(key, False, out["items"])]}
+        k = self.key([_column(e, inputs, lambda v: v) for e in plan])
+        hit = k is not None and k in self.entries
+        o = {"items": self.entries[k]} if hit and k is not None else run()
+        return {**o, "receipts": [self.rec(k, hit, o["items"])]}
