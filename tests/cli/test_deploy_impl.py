@@ -1009,13 +1009,17 @@ def test_blank_gpu_devices_create_only_cpu_workers(
     assert [c.kwargs["kind"] for c in create.call_args_list] == ["cpu"]
 
 
-def test_server_up_makes_plugin_data_writable_before_compose(
+def test_server_up_makes_a_missing_plugin_data_writable_and_keeps_an_existing_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[int] = []
-    mode = lambda: (tmp_path / "data/plugin-data").stat().st_mode & 0o777  # noqa: E731
+    path = tmp_path / "data/plugin-data"
     monkeypatch.setattr(setup_mod, "image_exists", lambda _i: True)
-    monkeypatch.setattr(setup_mod, "run", lambda *_a, **_k: seen.append(mode()))
     monkeypatch.setattr(setup_mod, "wait_healthy", lambda _c: None)
+    monkeypatch.setattr(
+        setup_mod, "run", lambda *_a, **_k: seen.append(path.stat().st_mode & 0o7777)
+    )
     setup_mod._start_server(tmp_path, background=True, image_tag="t")
-    assert seen == [0o777]
+    path.chmod(0o755)
+    setup_mod._start_server(tmp_path, background=True, image_tag="t")
+    assert seen == [0o1777, 0o755]

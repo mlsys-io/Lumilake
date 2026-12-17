@@ -178,8 +178,9 @@ def _start_server(
             "`lumilake deploy build` (to build from source) before `up`."
         )
     plugin_data = project_root / "data" / "plugin-data"
-    plugin_data.mkdir(parents=True, exist_ok=True)
-    plugin_data.chmod(0o777)
+    if not plugin_data.exists():
+        plugin_data.mkdir(parents=True)
+        plugin_data.chmod(0o1777)
     run(
         [
             *_compose_prefix(project_root),
