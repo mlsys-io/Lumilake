@@ -59,6 +59,10 @@ A local template `rowwise_template` chat and a local `LLMCompletionOp` reuse the
 
 These stay ordinary model nodes with a reported reason: API ops, grouped or nested tables, whole conversations, `return_history` chats and unpinned revisions. A consumer path outside `items.output` on a reusing op is rejected at submit.
 
+Reuse keeps its records in the SQLite job backend (`LUMILAKE_JOB_INDEX_BACKEND=sqlite`) on a persistent block volume (`docs/ENV.md`): a rebuilt volume or another server starts cold, and a blob-only deployment runs the job normally and reports reuse unavailable.
+
+Records are scoped to the submitting org and principal, and a reusing job batches only with its own slices. A completed job publishes its new results in one transaction after its record is saved, and a failed or cancelled job writes nothing. A key whose results disagree is blocked for good and reported as a clash, and a failed publication leaves the job completed with a warning. `GET /jobs/{id}` returns `reuse`: per op, the served and computed positions, unique keys, engine calls, bypass reasons, clashes, and the origin job of each served position, which the ordinary job endpoints can read.
+
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
 In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner`, `full` or `many_to_many` `JoinOp`), or broadcast when it holds one value.

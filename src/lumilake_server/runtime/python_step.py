@@ -28,6 +28,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
+from lumilake_server.runtime.memo import MEMO_MOUNT_ENV
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.lumid_data_client import encode_blob_key
@@ -142,6 +143,14 @@ def runtime_blob() -> PublishedBlob:
         content_type="text/x-python",
         sha256=digest,
         mount_path=TASK_RUNTIME_MOUNT,
+    )
+
+
+def view_blob(body: bytes) -> PublishedBlob:
+    digest = hashlib.sha256(body).hexdigest()
+    key = f"memo-views/{digest}.json"
+    return PublishedBlob(
+        key, key, body, "application/json", digest, f"/mnt/blobs/{key}"
     )
 
 
@@ -297,6 +306,7 @@ def flowmesh_spec(
     node_id: str,
     data_spec: PythonData,
     published_blobs: Mapping[str, PublishedBlob],
+    view: PublishedBlob | None = None,
 ) -> dict[str, Any]:
     """The FlowMesh ``python`` task spec for a runtime python step."""
     plan, literal_mounts = resolve_plan(data_spec.plan, published_blobs)
@@ -347,6 +357,9 @@ def flowmesh_spec(
     spec["blobs"] = [_blob_entry(runtime)] + [
         _blob_entry(blob) for blob in literal_mounts
     ]
+    if view is not None:
+        spec["blobs"].append(_blob_entry(published_blobs[view.key]))
+        spec["env"] = {MEMO_MOUNT_ENV: view.mount_path}
     stages = list(
         dict.fromkeys(entry.node for entry in plan if entry.kind is PlanKind.STAGE)
     )

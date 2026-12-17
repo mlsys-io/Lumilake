@@ -132,6 +132,7 @@ from lumilake_server.records import (
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
 from lumilake_server.runtime.flowmesh_client import flowmesh_for, flowmesh_for_token
+from lumilake_server.runtime.memo import JobReuse, ReuseState
 from lumilake_server.runtime.optimizer import (
     OPTIMIZER_PROVIDERS,
     OPTIMIZER_TYPES,
@@ -538,6 +539,7 @@ def _native_payload_ops(
 
 
 class JobStatusPayload(JobListItem):
+    reuse: JobReuse | None = None
     parent_job_id: str | None = Field(
         default=None,
         description=(
@@ -2662,6 +2664,18 @@ def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -
         logger.exception("Failed to resolve task ids for job %s", record.job_id)
 
 
+async def _publish_reuse(record: JobRecord, state: ReuseState) -> None:
+    """Commit a completed job's delta; a failed commit only records a warning."""
+    if record.status is not JobStatus.COMPLETED or not (rows := state.delta()):
+        return
+    try:
+        await asyncio.to_thread(_job_storage.reuse_publish, state.scope, rows)
+    except Exception as exc:
+        logger.exception("Failed to publish reuse for job %s", record.job_id)
+        state.warning = f"reuse not recorded: {exc}"
+        record.reuse = state.report()
+
+
 async def _run_job(
     job_id: str,
     graph_specs: dict[str, ParsedGraph],
@@ -2728,10 +2742,14 @@ async def _run_job(
                     len(data_profile_tasks),
                     job_id,
                 )
+        state = ReuseState(job_id, (principal.org_id, principal.principal_id))
+        if reused := any(graph.reuse for graph in graph_specs.values()):
+            server.runtime_manager.set_reuse(job_id, state)
         response = await server.execute(
             graphs,
             job_id,
             LumilakeRequestConfig(
+                reuse=reused,
                 priority=priority,
                 user_id=principal.external_id,
                 org_id=principal.org_id,
@@ -2779,6 +2797,7 @@ async def _run_job(
                 already_terminal = True
             else:
                 record.result = validated_result
+                record.reuse = state.report() if reused else None
                 record.trace_ids = list(trace_ids)
                 if optimization_seconds is not None:
                     record.optimization_seconds = optimization_seconds
@@ -2798,6 +2817,8 @@ async def _run_job(
                     do_dump = True
         if not already_terminal:
             await asyncio.to_thread(_job_storage.save, record)
+        if reused:
+            await _publish_reuse(record, state)
         if not suppress_hooks:
             for trace_id in trace_ids:
                 try:

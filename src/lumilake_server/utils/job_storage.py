@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from lumilake import envs
 from lumilake_server.records import JobRecord, JobSummary
+from lumilake_server.runtime.memo import Rows, Scope
 from lumilake_server.utils import lumid_data_client
 
 
@@ -51,6 +52,12 @@ class JobStorage:
         """
         with self._save_lock(record.job_id):
             self._save_locked(record)
+
+    def reuse_read(self, scope: Scope, fingerprints: list[str], limit: int) -> Rows:
+        raise RuntimeError("record reuse needs the sqlite job storage backend")
+
+    def reuse_publish(self, scope: Scope, rows: list[tuple]) -> None:
+        raise RuntimeError("record reuse needs the sqlite job storage backend")
 
     @abstractmethod
     def _save_locked(self, record: JobRecord) -> None:
@@ -533,6 +540,14 @@ class SqliteJobStorage(PersistentJobStorage):
             job_id       TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS reuse_cache (
+            org_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, unit TEXT NOT NULL,
+            value BLOB, origin TEXT,
+            PRIMARY KEY (org_id, principal_id, fingerprint, unit)
+        ) WITHOUT ROWID
+        """,
     )
 
     def __init__(self, db_path: str | None = None) -> None:
@@ -731,6 +746,30 @@ class SqliteJobStorage(PersistentJobStorage):
                 (location_key, job_id),
             )
             self._conn.commit()
+
+    def reuse_read(self, scope: Scope, fingerprints: list[str], limit: int) -> Rows:
+        """``scope``'s rows for ``fingerprints``, refused past ``limit`` bytes."""
+        rows: Rows = {fp: {} for fp in fingerprints}
+        marks, size = ",".join("?" * len(fingerprints)), 0
+        sql = "SELECT fingerprint, unit, value, origin FROM reuse_cache WHERE"
+        sql += f" org_id=? AND principal_id=? AND fingerprint IN ({marks})"
+        with self._index_lock:
+            cursor = self._conn.execute(sql, (*scope, *fingerprints))
+            for fp, unit, value, origin in cursor:
+                size += len(value or b"")
+                if size > limit:
+                    raise ValueError(f"reuse view exceeds {limit} bytes")
+                rows[fp][unit] = (value, origin)
+        return rows
+
+    def reuse_publish(self, scope: Scope, rows: list[tuple]) -> None:
+        """Upsert atomically; a differing value NULLs the key for good."""
+        sql = "INSERT INTO reuse_cache VALUES (?,?,?,?,?,?) ON CONFLICT"
+        sql += "(org_id, principal_id, fingerprint, unit) DO UPDATE SET"
+        sql += " origin = CASE WHEN value IS excluded.value THEN origin END,"
+        sql += " value = CASE WHEN value IS excluded.value THEN value END"
+        with self._index_lock, self._conn:
+            self._conn.executemany(sql, [(*scope, *row) for row in rows])
 
     # ---- retention -----------------------------------------------------
 

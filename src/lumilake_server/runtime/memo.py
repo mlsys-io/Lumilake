@@ -12,14 +12,19 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lumilake_server import data_specs as ds
 from lumilake_server.parser import keyed_seed
+from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
+from lumilake_server.runtime.sensitive import redact_sensitive
 
 if TYPE_CHECKING:
+    from lumilake_server.runtime.runtime_graph import RuntimeGraph
     from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 MEMO_MOUNT_ENV = "LUMILAKE_MEMO_MOUNT"
 IMAGE_DIGEST = r"^(?:@)?sha256:[0-9a-f]{64}$"
 COMMIT = r"^[0-9a-f]{40}$"
 RUNTIME_VERSION = r"^[0-9][0-9A-Za-z._+-]*$"
+VIEW_MAX_BYTES = 32 << 20
+HELPERS = ("__memo", "__infer")
 _J: Any = {"ensure_ascii": False, "separators": (",", ":"), "allow_nan": False}
 _SEEDS = frozenset({keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME})
 
@@ -88,12 +93,13 @@ class OpReuse(_M):
     engine_calls: int = 0
     ineligible: list[ReuseIneligible] = []
     clashes: list[str] = []
-    served: dict[int, Origin] = {}
+    served: dict[str, Origin] = {}
     reuse_unavailable: str | None = None
 
 
 class JobReuse(_M):
     ops: list[OpReuse] = []
+    warning: str | None = None
 
 
 def encode(value: object) -> str:
@@ -234,3 +240,131 @@ def fingerprint(
         image_digest=image,
         semantic=semantic_digest(fields),
     )
+
+
+Scope = tuple[str, str]
+Rows = dict[str, dict[str, tuple[bytes | None, str | None]]]
+
+
+def fingerprint_id(fp: MemoFingerprint) -> str:
+    return semantic_digest(fp.model_dump(mode="json"))
+
+
+def logical_ops(graph: RuntimeGraph, node_id: str) -> list[str]:
+    base = node_id.removesuffix(HELPERS[0]).removesuffix(HELPERS[1])
+    return [op for op, ids in graph.dsl_to_runtime.items() if base in ids]
+
+
+class ReuseState:
+    def __init__(self, job_id: str, scope: Scope) -> None:
+        self.job_id, self.scope = job_id, scope
+        self.view: Rows = {}
+        self.new: dict[tuple[str, str], tuple[bytes, Origin]] = {}
+        self.blocked: set[tuple[str, str]] = set()
+        self.ops: dict[str, OpReuse] = {}
+        self.warning: str | None = None
+
+    def op(self, name: str) -> OpReuse:
+        return self.ops.setdefault(name, OpReuse(op=name))
+
+    def off(self, graph: RuntimeGraph, node_id: str, why: str) -> None:
+        for name in logical_ops(graph, node_id):
+            self.op(name).reuse_unavailable = why
+
+    def note(self, graph: RuntimeGraph) -> None:
+        for name, ids in graph.dsl_to_runtime.items():
+            why = {
+                m for i in ids if isinstance(m := graph.nodes[i].memo, ReuseIneligible)
+            }
+            if why and not name.endswith(HELPERS):
+                self.op(name).ineligible = sorted(why)
+
+    def mount(self, fp: MemoFingerprint) -> bytes:
+        fid = fingerprint_id(fp)
+        live = {
+            unit: json.loads(raw)
+            for unit, (raw, _) in self.view.get(fid, {}).items()
+            if raw is not None and (fid, unit) not in self.blocked
+        }
+        doc = {"fingerprint": fp.model_dump(mode="json"), "entries": live}
+        return encode(doc).encode()
+
+    def views(
+        self, store: Any, readers: dict[str, MemoFingerprint]
+    ) -> dict[str, bytes]:
+        """Read the readers' rows into the frozen view, then mount one per reader."""
+        ids = sorted({fingerprint_id(fp) for fp in readers.values()})
+        for fid, rows in store.reuse_read(self.scope, ids, VIEW_MAX_BYTES).items():
+            self.view.setdefault(fid, {}).update(rows)
+        return {name: self.mount(fp) for name, fp in readers.items()}
+
+    def collect(
+        self,
+        graph: RuntimeGraph,
+        node_id: str,
+        task_id: str,
+        workflow_id: str,
+        result: dict[str, Any],
+    ) -> None:
+        node = graph.nodes.get(node_id)
+        body = result["value"] if isinstance(result.get("value"), dict) else result
+        items, receipts = body.get("items"), body.get("receipts")
+        if node is None or items is None:
+            return
+        ops = [self.op(name) for name in logical_ops(graph, node_id)]
+        for op in ops:
+            op.engine_calls += len(items) * node_id.endswith(HELPERS[1])
+        spec, fp = node.data_spec, node.memo
+        if receipts is None or not (
+            isinstance(fp, MemoFingerprint) and isinstance(spec, ds.PythonData)
+        ):
+            return
+        whole = (
+            spec.memo.whole if spec.memo else spec.mode not in (None, ds.PythonMode.ROW)
+        )
+        every = list(range(len(items)))
+        units = [every] if whole else [[i] for i in every]
+        try:
+            if len(receipts) != len(units):
+                raise ValueError("receipt count")
+            parsed = [UnitReceipt.model_validate(r) if r else None for r in receipts]
+        except ValueError:
+            return self.off(graph, node_id, "invalid receipts")
+        fid, held = fingerprint_id(fp), self.view.get(fingerprint_id(fp), {})
+        base = {"job_id": self.job_id, "workflow_id": workflow_id, "task_id": task_id}
+        for at, receipt in zip(units, parsed):
+            value = (
+                items if whole else (row := items[at[0]]).get("value", row["output"])
+            )
+            key, raw = receipt.key if receipt else "", encode(value).encode()
+            have, origin = held.get(key, (None, None))
+            slot = (fid, key)
+            known = self.new[slot][0] if slot in self.new else have
+            clash = receipt is not None and known not in (None, raw)
+            served = receipt and receipt.disposition is ReuseDisposition.SERVED
+            hit = Origin.model_validate_json(origin) if served and origin else None
+            ok = redact_sensitive(value) == value and FAIL_KEY not in raw.decode()
+            fresh = bool(receipt and ok and not (served or clash or slot in self.new))
+            if clash:
+                self.blocked.add(slot)
+            if fresh:
+                self.new[slot] = (raw, Origin(**base, unit_index=min(at, default=0)))
+            for op in ops:
+                op.clashes += [key] * clash
+                op.unique_keys_computed += fresh
+                if hit and not clash:
+                    op.served |= {f"{node_id}:{n}": hit for n in at}
+                    op.positions_served += len(at)
+                else:
+                    op.positions_computed += len(at)
+
+    def delta(self) -> list[tuple[str, str, bytes | None, str | None]]:
+        rows = [
+            (*slot, raw, where.model_dump_json())
+            for slot, (raw, where) in self.new.items()
+            if slot not in self.blocked
+        ]
+        return rows + [(*slot, None, None) for slot in self.blocked]
+
+    def report(self) -> JobReuse:
+        return JobReuse(ops=list(self.ops.values()), warning=self.warning)
