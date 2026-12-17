@@ -95,6 +95,9 @@ from lumilake_server.utils.spans import span
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error", "attempts"]
+# After a poll that saw a task status change, return promptly so a completed
+# task wakes the driver instead of waiting out the full poll interval.
+_WAKE_POLL_SECONDS: Final = 0.2
 
 
 @dataclass(frozen=True)
@@ -1842,6 +1845,7 @@ class FlowmeshRuntimeManager:
             output_terminal = False
             output_task_status: dict[str, str] = {}
             start_time = time.time()
+            poll_delay = min(_WAKE_POLL_SECONDS, poll_interval)
 
             while (elapsed := time.time() - start_time) < poll_timeout:
                 if await self.is_request_cancelled(request_info.request_id):
@@ -1850,6 +1854,7 @@ class FlowmeshRuntimeManager:
                         request_info.request_id,
                     )
                     raise RequestCancelledError(request_info.request_id)
+                status_before = dict(self._execution_task_status[batch_key])
                 await self.update_task_status(
                     self._execution_task_status[batch_key],
                     self._execution_workflow_id[batch_key],
@@ -1932,7 +1937,12 @@ class FlowmeshRuntimeManager:
                         f" ({len(failed_tasks)} task(s) failed in total)"
                     )
 
-                await asyncio.sleep(poll_interval)
+                poll_delay = (
+                    min(_WAKE_POLL_SECONDS, poll_interval)
+                    if self._execution_task_status[batch_key] != status_before
+                    else min(poll_delay * 2, poll_interval)
+                )
+                await asyncio.sleep(poll_delay)
         finally:
             self._active_execution_loops.discard(batch_key)
             self._workflow_status_cursors.pop(workflow_id, None)
