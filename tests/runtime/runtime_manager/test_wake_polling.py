@@ -26,6 +26,14 @@ async def _run_polls(
         lambda: InMemoryJobStorage(),
     )
     request_info, row_id = single_row_api_request()
+    item = {
+        "index": 0,
+        "url": API_URL,
+        "status_code": 200,
+        "json": {"choices": [{"message": {"content": "ok"}}]},
+        "text": "ok",
+        "prompt": "{{prompt}}",
+    }
 
     async def _submit(task_yaml: str) -> Any:
         return SimpleNamespace(
@@ -36,18 +44,7 @@ async def _run_polls(
         pass
 
     async def _retrieve(task_id: str) -> Any:
-        return api_result(
-            items=[
-                {
-                    "index": 0,
-                    "url": API_URL,
-                    "status_code": 200,
-                    "json": {"choices": [{"message": {"content": "ok"}}]},
-                    "text": "ok",
-                    "prompt": "{{prompt}}",
-                }
-            ]
-        )
+        return api_result(items=[item])
 
     fake_fm = SimpleNamespace(
         workflows=SimpleNamespace(submit=_submit, cancel=_cancel),
