@@ -9,6 +9,7 @@ import asyncio
 import copy
 import heapq
 import json
+import math
 import mimetypes
 import re
 import tempfile
@@ -77,7 +78,12 @@ from lumilake_server.runtime.runtime_graph import (
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.sensitive import redact_secrets_in_text, redact_sensitive
-from lumilake_server.runtime.worker_capability import worker_profile
+from lumilake_server.runtime.worker_capability import (
+    EngineIdentity,
+    EngineLastUse,
+    engine_identity,
+    worker_profile,
+)
 from lumilake_server.schemas.progress import (
     BatchNodeStats,
     BatchProgress,
@@ -92,7 +98,15 @@ from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
-_STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
+_STATUS_POLL_FIELDS: Final = [
+    "status",
+    "error",
+    "last_error",
+    "assigned_worker",
+    "started_ts",
+    "finished_ts",
+    "attempts",
+]
 
 
 @dataclass(frozen=True)
@@ -494,6 +508,10 @@ class FlowmeshRuntimeManager:
         # (member request id, workflow id) -> owned task ids, for per-job usage.
         self._request_task_ids: dict[tuple[str, str], list[str]] = {}
         self._cancelled_requests: set[str] = set()
+        self._task_engines: dict[str, EngineIdentity | None] = {}
+        self._engine_last_use: dict[str, EngineLastUse] = {}
+        self._worker_instances: dict[str, tuple[Any, ...]] = {}
+        self._engine_lock = threading.Lock()
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -503,6 +521,81 @@ class FlowmeshRuntimeManager:
     @property
     def fm(self):
         return flowmesh_for_context()
+
+    @staticmethod
+    def _now() -> float:
+        return time.time()
+
+    def note_worker_instances(self, instances: Mapping[str, tuple[Any, ...]]) -> None:
+        """Invalidate a worker's last-use record when its instance is replaced."""
+        with self._engine_lock:
+            for worker, instance in instances.items():
+                previous = self._worker_instances.get(worker)
+                if previous is not None and previous != instance:
+                    self._engine_last_use.pop(worker, None)
+                self._worker_instances[worker] = instance
+
+    def engine_last_use(self) -> dict[str, EngineLastUse]:
+        with self._engine_lock:
+            return dict(self._engine_last_use)
+
+    def preferred_gpu_workers(
+        self,
+        identity: EngineIdentity,
+        candidates: Sequence[str],
+        max_age: float,
+        now: float | None = None,
+    ) -> list[str]:
+        """Candidates whose last successful executed engine matches and is fresh."""
+        now = self._now() if now is None else now
+        last_use = self.engine_last_use()
+        fresh: list[tuple[float, int, str]] = []
+        for rank, worker in enumerate(candidates):
+            record = last_use.get(worker)
+            if (
+                record is None
+                or record.engine != identity
+                or record.instance != self._worker_instances.get(worker, ())
+            ):
+                continue
+            age = now - record.finished_ts
+            if 0 <= age <= max_age:
+                fresh.append((-age, rank, worker))
+        return [worker for _, _, worker in sorted(fresh)]
+
+    def _record_engine_evidence(
+        self, row: TaskStatusRow, engine: EngineIdentity | None
+    ) -> None:
+        """Record or invalidate a worker's engine last use from one feed row."""
+        worker = row.assigned_worker
+        if not isinstance(worker, str) or not worker:
+            return
+        with self._engine_lock:
+            if row.status == "DONE":
+                started, finished = row.started_ts, row.finished_ts
+                if (
+                    engine is not None
+                    and row.attempts == 1
+                    and isinstance(started, (int, float))
+                    and isinstance(finished, (int, float))
+                    and math.isfinite(finished)
+                    and finished >= started > 0
+                ):
+                    self._engine_last_use[worker] = EngineLastUse(
+                        engine=engine,
+                        finished_ts=float(finished),
+                        instance=self._worker_instances.get(worker, ()),
+                    )
+                else:
+                    self._engine_last_use.pop(worker, None)
+            elif row.status in {"FAILED", "CANCELLED", "DISPATCHED"}:
+                record = self._engine_last_use.get(worker)
+                if (
+                    row.status != "DISPATCHED"
+                    or record is None
+                    or record.engine != engine
+                ):
+                    self._engine_last_use.pop(worker, None)
 
     def set_dispatch_token(self, request_id: str, token: str | None) -> None:
         with self._dispatch_tokens_lock:
@@ -887,6 +980,8 @@ class FlowmeshRuntimeManager:
         while True:
             page = await self.fetch_workflow_task_statuses(workflow_id, cursor=cursor)
             for row in page.rows:
+                if row.task_id in self._task_engines:
+                    self._record_engine_evidence(row, self._task_engines[row.task_id])
                 if row.task_id not in pending_task_ids or row.status is None:
                     continue
                 task_status[row.task_id] = row.status
@@ -1200,6 +1295,7 @@ class FlowmeshRuntimeManager:
             f"worker {worker_id}",
         )
         assert worker.id == worker_id
+        self.note_worker_instances({worker_id: (worker.started_at, worker.pid)})
         return worker_profile(worker)
 
     async def get_request_status(
@@ -1770,6 +1866,11 @@ class FlowmeshRuntimeManager:
                         )
                     raw_task_node_map[task_id] = flowmesh_to_raw[node_name]
                 self._task_node_map[batch_key] = raw_task_node_map
+                for task_id, raw_node_id in raw_task_node_map.items():
+                    node = request_info.runtime_graph.nodes.get(raw_node_id)
+                    self._task_engines[task_id] = (
+                        engine_identity(node) if node is not None else None
+                    )
                 # Attribute each task to the member requests whose pre-dedup
                 # graphs contributed its canonical node.
                 owner_members = request_info.task_owner_members

@@ -94,6 +94,7 @@ from lumilake_server.runtime.utils.queue import TSQueue
 from lumilake_server.runtime.worker_capability import (
     SessionLane,
     cpu_required_task_types,
+    engine_identity,
     format_memory_bytes,
     gpu_worker_can_run,
     holds_gpu_utilizations,
@@ -343,6 +344,7 @@ class LumilakeServerConfig(BaseModel):
     poll_interval_seconds: float = envs.LUMILAKE_POLL_INTERVAL_SECONDS
     capacity_aware_selection: bool = envs.LUMILAKE_CAPACITY_AWARE_SELECTION
     dispatch_queue_depth: int = envs.LUMILAKE_DISPATCH_QUEUE_DEPTH
+    warm_engine_max_age_seconds: float = Field(default=45.0, ge=0.0)
 
     @model_validator(mode="after")
     def _needs_a_worker_group(self) -> Self:
@@ -1142,6 +1144,8 @@ class LumilakeServer:
             session_lane=python_step_session_lane(nodes),
         )
 
+        gpu_preference = self._warm_gpu_preference(batch, free, gpu_group_size)
+
         def claim(capacity: FreeCapacity) -> tuple[list[str], list[str]] | None:
             return capacity.eligible_workers(
                 cpu_group_size=cpu_group_size,
@@ -1151,6 +1155,7 @@ class LumilakeServer:
                 required_task_types=required_cpu,
                 required_gpu_requests=required_gpu_requests,
                 required_gpu_utilizations=required_gpu_utilizations,
+                gpu_preference=gpu_preference,
             )
 
         selected = claim(free)
@@ -1175,6 +1180,7 @@ class LumilakeServer:
                     gpu_group_size=gpu_group_size,
                     worker_meets_hardware=self._worker_meets_hardware,
                     hardware=hardware,
+                    gpu_preference=gpu_preference,
                 )
         if selected is None:
             return None
@@ -1193,6 +1199,31 @@ class LumilakeServer:
             for worker in selected_workers:
                 self._worker_reservations[worker] += 1
         return selected_workers
+
+    def _warm_gpu_preference(
+        self, batch: BatchSelection, free: FreeCapacity, gpu_group_size: int
+    ) -> list[str]:
+        """Freshest free GPU workers for one compatible local vLLM engine."""
+        max_age = self.config.warm_engine_max_age_seconds
+        if gpu_group_size != 1 or max_age <= 0:
+            return []
+        identity = None
+        for graph in batch.runtime_graphs.values():
+            for op in graph.nodes.values():
+                if not self._requires_gpu(op):
+                    continue
+                current = engine_identity(op)
+                if current is None:
+                    return []
+                if identity is None:
+                    identity = current
+                elif identity != current:
+                    return []
+        if identity is None:
+            return []
+        return self.runtime_manager.preferred_gpu_workers(
+            identity, list(free.gpu_worker_ids), max_age
+        )
 
     async def _release_workers(self, workers: list[str]) -> None:
         """Release one in-flight batch per claimed worker and wake capacity waiters."""

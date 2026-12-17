@@ -5,7 +5,9 @@ A worker profile lists the task types its executors advertise under
 fraction of a card its engine reserves. An optimizer compares the two.
 """
 
+import json
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, NamedTuple, Self
 
 from flowmesh.models.workers import GpuInfo, Worker
@@ -165,6 +167,55 @@ def model_spec_gpu_memory_utilization(model_spec: Mapping[str, Any]) -> float | 
     if spec.vllm is None:
         return None
     return spec.vllm.gpu_memory_utilization
+
+
+@dataclass(frozen=True, slots=True)
+class EngineIdentity:
+    """A conservative local vLLM engine key that predicts worker reuse."""
+
+    model: str
+    revision: str
+    vllm: str
+
+
+def engine_identity(op: Any) -> EngineIdentity | None:
+    """The engine identity of a compatible local vLLM inference op, else None."""
+    if (op.backend or "").strip().lower() != "vllm" or op.task_type != "inference":
+        return None
+    spec = op.model_spec
+    source = spec.get("source")
+    if not isinstance(source, Mapping) or source.get("type") != "huggingface":
+        return None
+    model = source.get("identifier")
+    revision = source.get("revision", "main")
+    vllm = spec.get("vllm")
+    if (
+        not isinstance(model, str)
+        or not model
+        or not isinstance(revision, str)
+        or not isinstance(vllm, Mapping)
+        or "lora" in vllm
+        or "adapter" in vllm
+        or "checkpoint" in vllm
+        or op.inference_spec.get("num_beams", 1) not in (None, 1)
+    ):
+        return None
+    if set(spec) - {"source", "vllm"}:
+        return None
+    return EngineIdentity(
+        model=model,
+        revision=revision,
+        vllm=json.dumps(dict(vllm), sort_keys=True, default=str),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EngineLastUse:
+    """The last execution evidence for one worker: its engine and finish time."""
+
+    engine: EngineIdentity | None
+    finished_ts: float
+    instance: tuple[Any, ...]
 
 
 def fraction_holds_utilization(fraction: float | None, utilization: float) -> bool:

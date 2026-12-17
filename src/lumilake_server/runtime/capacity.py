@@ -161,6 +161,7 @@ class FreeCapacity:
         required_task_types: frozenset[str] = frozenset(),
         required_gpu_requests: Sequence[GpuRequest] = (),
         required_gpu_utilizations: frozenset[float] = frozenset(),
+        gpu_preference: Sequence[str] = (),
     ) -> tuple[list[str], list[str]] | None:
         """Return ``(selected_cpu, selected_gpu)`` workers that meet ``hardware``, or
         ``None`` while the free set cannot serve the batch: too few idle workers, no CPU
@@ -200,6 +201,9 @@ class FreeCapacity:
                 return None
             if not any(w in capable for w in selected_cpu):
                 selected_cpu[-1] = capable[0]
+        preferred = [w for w in gpu_preference if w in eligible_gpu]
+        gpu_order = preferred + [w for w in eligible_gpu if w not in preferred]
+        eligible_gpu = gpu_order
         selected_gpu = eligible_gpu[:gpu_group_size]
         gates = self._gpu_gates(eligible_gpu, required_gpu_requests)
         if gates:
