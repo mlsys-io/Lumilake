@@ -34,3 +34,25 @@ def build_runtime_graph(compiled: CompiledGraph) -> RuntimeGraph:
 def build_runtime_graph_from_yaml(payload: dict | str) -> RuntimeGraph:
     """Build the runtime graph of the single graph a YAML workflow declares."""
     return build_runtime_graph(compile_yaml(payload))
+
+
+CONVERGENT_YAML = """
+name: demo
+inputs: {{State: ["seed"]}}
+ops:
+  - {{id: Prep, op: LambdaOp, mode: list, inputs: [State], fn_name: prep,
+     code: 'def prep(x): return x'}}
+  - {{id: R, op: RepeatOp, times: {times}, input: Prep, output: Step,
+     until_settled: {{row_key: node_id, active: touched, settled: accepted}},
+     body: [{{id: Step, op: LambdaOp, inputs: [$in], fn_name: step,
+       code: 'def step(x): return x'}}{extra}]}}
+  - {{id: Tail, op: LambdaOp, inputs: [R], fn_name: tail,
+     code: 'def tail(x): return x'}}
+outputs: [{{name: result, ref: Tail}}]
+"""
+CONVERGENT_ASK = (
+    ', {id: Ask, op: LLMChatOp, inputs: [Step], config: {model: "Step"},'
+    ' messages: [{role: system, content: "Step"}, {role: user,'
+    ' content: "Step is a literal"}], rowwise_template: "Step",'
+    ' rowwise_columns: [{label: "Step", node: Step, path: items.output}]}'
+)

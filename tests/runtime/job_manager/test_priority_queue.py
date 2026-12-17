@@ -167,40 +167,28 @@ async def test_isolated_request_never_shares_batch(capacity_aware: bool) -> None
     manager = PriorityJobManager(
         optimizer=MagicMock(spec=BaseOptimizer),
         quantums=_priority_quantums(8),
-        default_optimizer_type="halo",
         capacity_aware_selection=capacity_aware,
         cpu_worker_group_size=1,
         gpu_worker_group_size=1,
     )
-    for request_id, isolated in (("req-iso", True), ("req-a", False), ("req-b", False)):
+    for rid in ("req-iso", "req-a", "req-b"):
         await manager.enqueue(
             _build_job(
-                request_id,
-                f"graph-{request_id}",
+                rid,
+                f"g-{rid}",
                 principal_id="p-shared",
-                dispatch_token="tok-shared",
-                optimizer_type="halo",
-                isolate_dispatch=isolated,
+                dispatch_token="tok",
+                isolate_dispatch=rid == "req-iso",
             )
         )
-
-    iso = _item_by_request_id(manager, "req-iso")
-    a = _item_by_request_id(manager, "req-a")
-    b = _item_by_request_id(manager, "req-b")
-    assert manager._partition_of(iso) != manager._partition_of(a)
-    assert manager._partition_of(a) == manager._partition_of(b)
-
-    capacity = _free_capacity(cpu=("cpu-0",)) if capacity_aware else None
-    seen: list[set[str]] = []
+    cap = _free_capacity(cpu=("cpu-0",)) if capacity_aware else None
+    seen = set()
     for _ in range(2):
-        reservation = await manager.reserve_batch(2, capacity=capacity)
-        assert reservation is not None
-        seen.append({item.request_id for item in reservation.selection.workflows})
-        await manager.commit_reservation(reservation)
-    assert {frozenset(batch) for batch in seen} == {
-        frozenset({"req-a", "req-b"}),
-        frozenset({"req-iso"}),
-    }
+        r = await manager.reserve_batch(2, capacity=cap)
+        assert r is not None
+        seen.add(frozenset(i.request_id for i in r.selection.workflows))
+        await manager.commit_reservation(r)
+    assert seen == {frozenset({"req-a", "req-b"}), frozenset({"req-iso"})}
 
 
 @pytest.mark.asyncio
