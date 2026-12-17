@@ -26,11 +26,17 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
     memo = Memo(_NODE)
     plan = _result(inputs, _PLAN[0]["node"])
     misses = [u for u in plan["units"] if not u["hit"]]
-    fresh = _result(inputs, _PLAN[1]["node"])["items"] if plan["items"] else []
-    if plan["items"] and len(fresh) != len(plan["items"]):
-        raise ValueError(
-            f"{_NODE}: {len(fresh)} replies for {len(plan['items'])} inputs"
-        )
+    want = plan["items"]
+    fresh = _result(inputs, _PLAN[1]["node"])["items"] if want else []
+    if not _WHOLE:
+        fresh = [
+            {"output": o, "validation_ok": ok[i] if isinstance(ok, list) else ok}
+            for r in fresh
+            for ok in [r.get("validation_ok")]
+            for i, o in enumerate(r["output"])
+        ]
+    if want and len(fresh) != len(want):
+        raise ValueError(f"{_NODE}: {len(fresh)} replies for {len(want)} inputs")
     replies = iter(fresh)
     for unit in misses:
         group = fresh if _WHOLE else [next(replies)]

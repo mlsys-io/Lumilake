@@ -16,10 +16,13 @@ def pipe(task_runtime_path, tmp_path, monkeypatch):
         exec(render.render(render.program(name), base | slots), ns)
         return ns["main"]
 
-    def engine(items):
-        return [{"output": [f"s{n}" + json.dumps(i) for n in (0, 1)]} for i in items]
+    def engine(items, whole):
+        outs = ["s" + json.dumps(i) for i in items]
+        if whole:
+            return [{"output": [out, out + "+"]} for out in outs]
+        return [{"output": outs, "validation_ok": [True] * len(outs)}]
 
-    def run(plan, entries=None, reply=engine, whole=False, seed=None, sampled=False):
+    def run(plan, entries=None, reply=None, whole=False, seed=None, sampled=False):
         monkeypatch.delenv(ENV, raising=False)
         if entries is not None:
             view = tmp_path / "view"
@@ -30,7 +33,8 @@ def pipe(task_runtime_path, tmp_path, monkeypatch):
         look = build("memo_step", __SAMPLED__=json.dumps(sampled), **slots, **seeds)({})
         results = {"L": {"value": look}}
         if look["items"]:
-            results["M"] = {"items": reply(look["items"])}
+            sent = look["items"]
+            results["M"] = {"items": reply(sent) if reply else engine(sent, whole)}
         root = tmp_path / f"r{len(list(tmp_path.glob('r*')))}"
         for node, result in results.items():
             (root / node).mkdir(parents=True)

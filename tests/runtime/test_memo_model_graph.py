@@ -1,3 +1,4 @@
+import json
 from functools import partial
 
 import pytest
@@ -35,6 +36,10 @@ def test_trio(pipe, op, misses, receipts):
     keys = [r["key"] for r in cold["receipts"]]
     assert (len(look["items"]), len(keys)) == (misses, receipts)
     assert [i["index"] for i in cold["items"]] == list(range(len(cold["items"])))
+    if not shape.whole:
+        sent = ["s" + json.dumps(i) for i in look["items"]]
+        at = {n: k for k, unit in enumerate(look["units"]) for n in unit["at"]}
+        assert [i["output"] for i in cold["items"]] == [sent[at[n]] for n in sorted(at)]
     result = PythonResult.model_validate({"value": cold, "exit_code": 0})
     resolve = FlowmeshRuntimeManager()._resolve_output_items
     assert resolve(result, public.node_id) == cold["items"]

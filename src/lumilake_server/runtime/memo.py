@@ -302,8 +302,10 @@ class ReuseState:
         if node is None or items is None:
             return
         ops = [self.op(name) for name in logical_ops(graph, node_id)]
-        for op in ops:
-            op.engine_calls += len(items) * node_id.endswith(HELPERS[1])
+        if node_id.endswith(HELPERS[1]):
+            row = isinstance(node.data_spec, ds.DataFrame)
+            for op in ops:
+                op.engine_calls += sum(len(i["output"]) if row else 1 for i in items)
         spec, fp = node.data_spec, node.memo
         if receipts is None or not (
             isinstance(fp, MemoFingerprint) and isinstance(spec, ds.PythonData)

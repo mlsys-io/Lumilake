@@ -20,7 +20,7 @@ FIELDS = "positions_served positions_computed unique_keys_computed engine_calls"
 
 
 def flip(items):
-    return [{"output": ["other"]} for _ in items]
+    return [{"output": ["other"] * len(items)}]
 
 
 @pytest.fixture
@@ -60,7 +60,8 @@ def run(volume, pipe, graph, job, scope=ME, reply=None, publish=True):
     entries = key and json.loads(volume.blobs[key][0])["entries"]
     look, merged = worker(graph, pipe)(entries, **({"reply": reply} if reply else {}))
     _, infer, public = trio(graph)
-    state.collect(graph, infer.node_id, job + "i", "wf", {"items": look["items"]})
+    grouped = {"items": [{"output": look["items"]}]}
+    state.collect(graph, infer.node_id, job + "i", "wf", grouped)
     state.collect(graph, public.node_id, job + "m", "wf", {"value": merged})
     if publish:
         rm.get_job_storage().reuse_publish(scope, state.delta())

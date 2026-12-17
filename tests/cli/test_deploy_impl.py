@@ -1007,3 +1007,15 @@ def test_blank_gpu_devices_create_only_cpu_workers(
     env_file.write_text("SERVER_HTTP_PORT=18000\nSERVER_TOKEN=t\n")
     fm.create_workers(env_file, cpu_count=1, gpu_devices="")
     assert [c.kwargs["kind"] for c in create.call_args_list] == ["cpu"]
+
+
+def test_server_up_makes_plugin_data_writable_before_compose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+    mode = lambda: (tmp_path / "data/plugin-data").stat().st_mode & 0o777  # noqa: E731
+    monkeypatch.setattr(setup_mod, "image_exists", lambda _i: True)
+    monkeypatch.setattr(setup_mod, "run", lambda *_a, **_k: seen.append(mode()))
+    monkeypatch.setattr(setup_mod, "wait_healthy", lambda _c: None)
+    setup_mod._start_server(tmp_path, background=True, image_tag="t")
+    assert seen == [0o777]

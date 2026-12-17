@@ -13,7 +13,7 @@ def test_rows(pipe):
     outs = [i["output"] for i in cold["items"]]
     keys = [r["key"] for r in cold["receipts"]]
     assert [i["index"] for i in cold["items"]] == [0, 1, 2, 3]
-    assert outs[0] == outs[2] and len(outs[0]) == 2 and len({*map(str, outs)}) == 3
+    assert outs[0] == outs[2] and len({*outs}) == 3
     assert keys[0] == keys[2] and len(set(keys)) == 3
     entries = {keys[0]: "X", keys[1]: None}
     look, warm = pipe(plan, entries)
@@ -27,14 +27,14 @@ def test_rows(pipe):
 
 def test_exclusion_and_missing_reply(pipe):
     plan = [lit("q", ["a", "b", "c", "d"])]
-    bad = [{"output": "x", "validation_ok": [True, False]}, {"output": '{"_fail": 1}'}]
-    bad += [{"output": None}, {"output": ""}]
+    outs = ["x", '{"_fail": 1}', None, ""]
+    bad = [{"output": outs, "validation_ok": [False, True, None, True]}]
     _, out = pipe(plan, {}, lambda items: bad)
     assert [i["output"] for i in out["items"]] == ["x", '{"_fail": 1}', None, ""]
     states = [r and r["disposition"] for r in out["receipts"]]
     assert states == [None, None, "computed", "computed"]
     with pytest.raises(ValueError, match="3 replies for 4 inputs"):
-        pipe(plan, {}, lambda items: bad[:3])
+        pipe(plan, {}, lambda items: [{"output": outs[:3]}])
 
 
 def test_shapes(pipe):

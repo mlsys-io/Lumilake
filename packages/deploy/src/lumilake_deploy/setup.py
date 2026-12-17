@@ -177,6 +177,9 @@ def _start_server(
             "Run `lumilake deploy pull` (to fetch the published image) or "
             "`lumilake deploy build` (to build from source) before `up`."
         )
+    plugin_data = project_root / "data" / "plugin-data"
+    plugin_data.mkdir(parents=True, exist_ok=True)
+    plugin_data.chmod(0o777)
     run(
         [
             *_compose_prefix(project_root),
