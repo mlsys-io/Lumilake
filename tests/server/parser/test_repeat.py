@@ -317,6 +317,7 @@ outputs:
         for op in graph.ops.values()
         if op.op == "LLMChatOp" and op.id.startswith("llm_demo_R_1_Ask_")
     )
+    assert isinstance(ask, ChatOpEntry)
     message = graph.ops[ask.messages]
     assert isinstance(message, MessageOpEntry)
     contents = [dict(m)["content"] for m in message.messages]

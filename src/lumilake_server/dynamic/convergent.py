@@ -1,15 +1,16 @@
 """Server-owned convergence for an opt-in convergent ``RepeatOp``."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, overload
 
 from lumilake_server.ops import entries
 from lumilake_server.parser import constructs
 from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.lowering import lower_workflow
 from lumilake_server.parser.repeat import CopyIdentity, Scoped, iteration_copies
+from lumilake_server.parser.yaml_workflow import YamlOutput
 
 
 def convergent_payload_spec(payload: Any) -> dict[str, Any] | None:
@@ -44,11 +45,11 @@ class _Refs(Scoped):
         self,
         ids: Mapping[str, str],
         where: str,
-        names: dict[str, str],
+        names: Mapping[str, str],
         forbid: Mapping[str, str],
         used: set[str],
     ) -> None:
-        super().__init__(ids, where, {}, names, None)
+        super().__init__(ids, where, {}, dict(names), None)
         self._forbid, self._used = forbid, used
 
     def target(self, ref: Any) -> Any:
@@ -60,7 +61,17 @@ class _Refs(Scoped):
         return super().target(ref)
 
 
-def _lower(ops, ins, outs, scope, names, forbid, seed=0, copies=None, used=None):
+def _lower(
+    ops: Sequence[constructs.DocumentOp],
+    ins: dict[str, list[str]],
+    outs: Sequence[YamlOutput],
+    scope: str,
+    names: Mapping[str, str],
+    forbid: Mapping[str, str],
+    seed: int = 0,
+    copies: dict[str, CopyIdentity] | None = None,
+    used: set[str] | None = None,
+) -> ParsedGraph:
     reads = set() if used is None else used
     return lower_workflow(
         ops,
@@ -73,7 +84,12 @@ def _lower(ops, ins, outs, scope, names, forbid, seed=0, copies=None, used=None)
     )
 
 
-def validate_convergent(ops, inputs, outputs, seed=0):
+def validate_convergent(
+    ops: Sequence[constructs.DocumentOp],
+    inputs: dict[str, list[str]],
+    outputs: Sequence[YamlOutput],
+    seed: int = 0,
+) -> ConvergentPlan | None:
     reps = [e for e in ops if isinstance(e, constructs.RepeatOp)]
     if not any(e.until_settled for e in reps):
         return None
@@ -91,7 +107,7 @@ def validate_convergent(ops, inputs, outputs, seed=0):
         or any(n not in body for n in rep.exports)
     ):
         raise ValueError(f"RepeatOp '{rid}' has an unsupported shape")
-    ins, reads = {i: i for i in keys}, set()
+    ins, reads = {i: i for i in keys}, set[str]()
     owned = {b: "repeat body" for b in body}
     out = {**ins, **{p: p for p in pre_ids}, **{t: t for t in post}}
     ph = {**{i: ["x"] for i in keys}, rep.input: ["x"]}
@@ -137,8 +153,8 @@ def validate_convergent(ops, inputs, outputs, seed=0):
     return ConvergentPlan(rep, pre, tail, tuple(outputs), exports, seed)
 
 
-def _decode(values):
-    rows = []
+def _decode(values: Sequence[Any]) -> list[Any]:
+    rows: list[Any] = []
     for value in values:
         if not isinstance(value, str):
             raise ValueError("archived value must be a string")
@@ -150,11 +166,16 @@ def _decode(values):
     return rows
 
 
-def _rows(values):
+def _rows(values: Sequence[Any]) -> list[str]:
     return [v if isinstance(v, str) else json.dumps(v) for v in values]
 
 
-def _bound(plan, inputs, carried, where):
+def _bound(
+    plan: ConvergentPlan,
+    inputs: dict[str, list[str]],
+    carried: Mapping[str, list[str]],
+    where: str,
+) -> dict[str, list[str]]:
     bound = {k: list(v) for k, v in inputs.items()}
     for e in plan.prefix:
         if e.id not in plan.prefix_exports:
@@ -171,7 +192,9 @@ def _bound(plan, inputs, carried, where):
     return bound
 
 
-def _export(graph, name, exported):
+def _export(
+    graph: ParsedGraph, name: str, exported: Sequence[tuple[str, str, str]]
+) -> tuple[ParsedGraph, dict[str, str]]:
     ops, outputs = dict(graph.ops), {}
     for public, user, op in exported:
         internal = make_id(name, entries.op_id_prefix(op), user)
@@ -186,9 +209,39 @@ def _export(graph, name, exported):
     return ParsedGraph(ops=ops, inputs=graph.inputs, seed=graph.seed), outputs
 
 
+@overload
 def build_convergent_graph(
-    plan, *, iteration, graph_name, inputs, carried_prefix=None, carry_rows=None
-):
+    plan: ConvergentPlan,
+    *,
+    iteration: None,
+    graph_name: str,
+    inputs: dict[str, list[str]],
+    carried_prefix: Mapping[str, list[str]] | None = None,
+    carry_rows: Sequence[Any] | None = None,
+) -> tuple[ParsedGraph, dict[str, list[str]]]: ...
+
+
+@overload
+def build_convergent_graph(
+    plan: ConvergentPlan,
+    *,
+    iteration: int,
+    graph_name: str,
+    inputs: dict[str, list[str]],
+    carried_prefix: Mapping[str, list[str]] | None = None,
+    carry_rows: Sequence[Any] | None = None,
+) -> tuple[ParsedGraph, dict[str, str]]: ...
+
+
+def build_convergent_graph(
+    plan: ConvergentPlan,
+    *,
+    iteration: int | None,
+    graph_name: str,
+    inputs: dict[str, list[str]],
+    carried_prefix: Mapping[str, list[str]] | None = None,
+    carry_rows: Sequence[Any] | None = None,
+) -> tuple[ParsedGraph, dict[str, str] | dict[str, list[str]]]:
     """One round's graph and export map; ``iteration`` None builds the tail."""
     rep, rid = plan.repeat, plan.repeat.id
     pre_ids = {e.id for e in plan.prefix}
@@ -247,7 +300,14 @@ def build_convergent_graph(
     return _export(graph, graph_name, exported)
 
 
-def read_carry(archived, until, *, where, expected_keys=None, expected_active=None):
+def read_carry(
+    archived: Sequence[str],
+    until: constructs.UntilSettled,
+    *,
+    where: str,
+    expected_keys: set[str | int] | None = None,
+    expected_active: Mapping[str | int, bool | None] | None = None,
+) -> tuple[list[dict[str, Any]], set[str | int]]:
     rows, keys = _decode(archived), set()
     for i, row in enumerate(rows):
         if not isinstance(row, dict) or until.row_key not in row:
@@ -272,7 +332,9 @@ def read_carry(archived, until, *, where, expected_keys=None, expected_active=No
     return rows, keys
 
 
-def pending_keys(rows, until):
+def pending_keys(
+    rows: Sequence[Mapping[str, Any]], until: constructs.UntilSettled
+) -> list[str | int]:
     return [
         r[until.row_key]
         for r in rows

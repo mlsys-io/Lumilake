@@ -1707,7 +1707,7 @@ async def _submit_dynamic_child(
     round_index: int,
     optimizer_type: str | None = None,
     hardware_requirements: HardwareRequirements | None = None,
-    job_timeout: float = 600.0,
+    job_timeout: float | None = 600.0,
     one_slice: bool = False,
     job_seed: int = 0,
     graph_name: str | None = None,
@@ -3774,6 +3774,40 @@ async def submit_job(
                 for name in graphs
             },
         )
+    elif convergent_plan is not None:
+        graph_name = next(iter(resolved_inputs))
+        placeholder = {key: ["x"] for key in resolved_inputs[graph_name]}
+        carried = {p: ["x"] for p in convergent_plan.prefix_exports}
+        try:
+            round1, _ = build_convergent_graph(
+                convergent_plan,
+                iteration=1,
+                graph_name=graph_name,
+                inputs=placeholder,
+            )
+            tail_graph, _ = build_convergent_graph(
+                convergent_plan,
+                iteration=None,
+                graph_name=graph_name,
+                inputs=placeholder,
+                carried_prefix=carried,
+                carry_rows=[],
+            )
+            graphs = server.parse_query({"round_1": round1, "tail": tail_graph})
+        except (ValueError, KeyError, RuntimeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Graph compilation failed: {exc}",
+            ) from exc
+        if (
+            hardware is not None
+            and hardware.gpu == 0
+            and _any_graph_requires_gpu(server, graphs)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=_GPU_ZERO_CONFLICT,
+            )
 
     if is_dynamic and dynamic_spec is not None:
         _validate_dynamic_submission(resolved_inputs)
@@ -5040,7 +5074,9 @@ async def _run_convergent_job(
     async def save() -> None:
         await asyncio.to_thread(_job_storage.save, record)
 
-    async def child(iteration: int, graph: ParsedGraph, values: dict[str, list[str]]):
+    async def child(
+        iteration: int, graph: ParsedGraph, values: dict[str, list[str]]
+    ) -> tuple[str, LumilakeResponse] | None:
         cid = await _submit_dynamic_child(
             parent_job_id=parent_job_id,
             graph=graph,
@@ -5060,6 +5096,7 @@ async def _run_convergent_job(
             job_seed=plan.seed,
             graph_name=name,
             input_values=values,
+            job_timeout=None,
             isolate_dispatch=True,
         )
         if cid is None:
