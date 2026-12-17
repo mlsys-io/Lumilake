@@ -70,6 +70,4 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         reject_reserved_key(value, _NODE)
         receipts.append(receipt)
         items.append({"output": text(value), "value": value})
-    if memo.id is None:
-        return {"items": items}
-    return {"items": items, "receipts": receipts}
+    return {"items": items, "receipts": receipts} if memo.id else {"items": items}
