@@ -178,29 +178,23 @@ def test_concurrent_saves_preserve_all_jobs_in_index(
 def test_unchanged_result_and_inputs_are_written_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Metadata-only saves do not re-upload the same inputs or result bytes."""
+    """Metadata-only saves do not re-upload unchanged inputs or result bytes."""
     storage, backend = _make_storage("arc", monkeypatch)
-    rec = job_record(
-        job_id="job-1",
-        status="running",
-        result=LumilakeResponse(
-            outputs={"round": {"plan": [], "results": [{"x": "y" * 4096}]}}
-        ),
-    )
+    rec = job_record(job_id="job-1", status="running")
     rec.inputs = {"g": {"Sym": ["NVDA"]}}
+    rec.result = LumilakeResponse(
+        outputs={"round": {"plan": [], "results": [{"x": "y" * (4 << 20)}]}}
+    )
     puts: list[str] = []
-    original_put = backend.put_blob
 
-    def _counting_put(key: str, body: bytes, content_type: str) -> None:
+    def _counting_put(key: str, body: bytes, ct: str) -> None:
         puts.append(key)
-        original_put(key, body, content_type)
+        backend.put_blob(key, body, ct)
 
     monkeypatch.setattr(job_storage_module.lumid_data_client, "put_blob", _counting_put)
     storage.save(rec)
     rec.status = JobStatus.COMPLETED
-    rec.progress.execution.completed = True
     storage.save(rec)
-
     assert puts.count("arc/job-1/result.json") == 1
     assert puts.count("arc/job-1/inputs.json") == 1
     assert puts.count("arc/job-1/progress.json") == 2
@@ -209,19 +203,6 @@ def test_unchanged_result_and_inputs_are_written_once(
     assert rec.result is not None
     assert loaded["result"] == rec.result.model_dump(mode="json")
 
-
-def test_changed_result_is_written_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    storage, _ = _make_storage("arc", monkeypatch)
-    rec = job_record(
-        job_id="job-2",
-        status="running",
-        result=LumilakeResponse(outputs={"g1": {"out": ["one"]}}),
-    )
+    rec.result = LumilakeResponse(outputs={"g1": {"out": ["changed"]}})
     storage.save(rec)
-    rec.result = LumilakeResponse(outputs={"g1": {"out": ["two"]}})
-    storage.save(rec)
-
-    loaded = storage.load("job-2")
-    assert loaded is not None
-    assert rec.result is not None
-    assert loaded["result"] == rec.result.model_dump(mode="json")
+    assert puts.count("arc/job-1/result.json") == 2

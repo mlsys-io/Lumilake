@@ -44,18 +44,15 @@ async def test_poll_wakes_on_change_and_backs_off_when_idle(
         pass
 
     async def _retrieve(_: str) -> Any:
-        return api_result(
-            items=[
-                {
-                    "index": 0,
-                    "url": API_URL,
-                    "status_code": 200,
-                    "json": {"choices": [{"message": {"content": "ok"}}]},
-                    "text": "ok",
-                    "prompt": "{{prompt}}",
-                }
-            ]
-        )
+        item = {
+            "index": 0,
+            "url": API_URL,
+            "status_code": 200,
+            "json": {"choices": [{"message": {"content": "ok"}}]},
+            "text": "ok",
+            "prompt": "{{prompt}}",
+        }
+        return api_result(items=[item])
 
     fake_fm = SimpleNamespace(
         workflows=SimpleNamespace(submit=_submit, cancel=_cancel),
