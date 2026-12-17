@@ -34,7 +34,7 @@ from lumilake_server.parser.constructs import (
     LambdaDoc,
     RouterOp,
 )
-from lumilake_server.parser.routers import expand_routers
+from lumilake_server.parser.routers import branch_outputs_of, expand_routers
 from lumilake_server.runtime import python_step
 
 _ROWS = [
@@ -467,3 +467,14 @@ def test_partition_lambda_splits_rows_into_every_branch() -> None:
         "test": ["c", "d"],
         "error": [None],
     }
+
+
+def test_a_router_reports_the_branches_named_as_its_outputs() -> None:
+    router = _document(_router(error_branch=True))
+    assert branch_outputs_of(router, ["route.patient", "route.test"]) == {
+        "patient",
+        "test",
+    }
+    assert branch_outputs_of(router, ["route.test"]) == {"test"}
+    assert branch_outputs_of(router, ["other.route.test", "route.nope"]) == frozenset()
+    assert branch_outputs_of(router, []) == frozenset()

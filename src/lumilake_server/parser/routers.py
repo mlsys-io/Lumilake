@@ -8,9 +8,23 @@ from lumilake_server.ops.router_ops import ERROR_BRANCH, RouterSpec, branch_lamb
 
 from .constructs import DocumentOp, LambdaDoc, RouterOp
 
-__all__ = ["expand_routers"]
+__all__ = ["branch_outputs_of", "expand_routers"]
 
 _PLAIN_ID_RE = re.compile(r"^\w+$")
+
+
+def branch_outputs_of(router: RouterSpec, outputs: Sequence[str]) -> frozenset[str]:
+    """The branches of ``router`` named directly as outputs (``<id>.<branch>``).
+
+    One partition node archives one output name, so a router with more than one
+    such output falls back to per-branch steps.
+    """
+    prefix = f"{router.id}."
+    return frozenset(
+        ref[len(prefix) :]
+        for ref in outputs
+        if ref.startswith(prefix) and ref[len(prefix) :] in router.branches
+    )
 
 
 def expand_routers(
