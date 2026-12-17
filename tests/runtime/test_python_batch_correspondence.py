@@ -1,3 +1,5 @@
+import pytest
+
 from lumilake_server.runtime.python_batch_correspondence import (
     PartOwner,
     build_structural_groups,
@@ -14,29 +16,45 @@ def _groups(nodes, node_owners, owners=None):
     return build_structural_groups(graph, owners or {"a": PART, "b": PART}, node_owners)
 
 
+def _owned(ids):
+    return {
+        node_id: [("a" if node_id.startswith("a") else "b", node_id[1:])]
+        for node_id in ids
+    }
+
+
 def test_same_step_across_questions_shares_a_group() -> None:
     nodes = {"a1": python_op("a1"), "b1": python_op("b1")}
-    groups = _groups(nodes, {"a1": ["a"], "b1": ["b"]})
-    assert [g.members for g in groups] == [("a1", "b1")]
+    assert _groups(nodes, _owned(nodes)) == [("a1", "b1")]
 
 
-def test_shape_differences_stay_apart() -> None:
-    cases = [
-        {"b1": python_op("b1", spec={"code": "def f(x):\n    return [x]"})},
-        {"b1": python_op("b1", spec={"mode": "list"})},
-        {"b1": python_op("b1", spec={"image": "img"})},
-        {
-            "b1": python_op(
-                "b1",
-                "x",
-                spec={"plan": [{"kind": "stage", "node": "x", "path": "out"}]},
-            )
-        },
-    ]
-    for extra in cases:
-        nodes = {"x": python_op("x"), "a1": python_op("a1", "x"), **extra}
-        groups = _groups(nodes, {"x": ["a"], "a1": ["a"], "b1": ["b"]})
-        assert all(len(g.members) == 1 for g in groups), extra
+def test_different_input_rows_stay_grouped() -> None:
+    nodes = {
+        "a1": python_op("a1", spec={"row_count": 2}),
+        "b1": python_op("b1", spec={"row_count": 5}),
+    }
+    assert _groups(nodes, _owned(nodes)) == [("a1", "b1")]
+
+
+def test_different_dsl_position_stays_apart() -> None:
+    nodes = {"a1": python_op("a1"), "b1": python_op("b1")}
+    owned = {"a1": [("a", "Step")], "b1": [("b", "OtherStep")]}
+    assert _groups(nodes, owned) == []
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"code": "def f(x):\n    return [x]"},
+        {"mode": "list"},
+        {"image": "img"},
+        {"plan": [{"kind": "stage", "node": "x", "path": "out"}]},
+    ],
+)
+def test_shape_differences_stay_apart(spec) -> None:
+    nodes = {"x": python_op("x"), "a1": python_op("a1", "x")}
+    nodes["b1"] = python_op("b1", "x", spec=spec)
+    assert _groups(nodes, _owned(nodes)) == []
 
 
 def test_depth_and_ancestor_shape_separate() -> None:
@@ -47,24 +65,22 @@ def test_depth_and_ancestor_shape_separate() -> None:
         "b1": python_op("b1", "b0"),
         "c1": python_op("c1"),
     }
-    groups = _groups(
-        nodes, {"a0": ["a"], "a1": ["a"], "b0": ["b"], "b1": ["b"], "c1": ["c"]}
-    )
-    by_member = {g.members: g for g in groups}
-    assert ("a1", "b1") in by_member
-    assert not any("c1" in g.members and len(g.members) > 1 for g in groups)
+    assert _groups(nodes, _owned(nodes)) == [("a0", "b0"), ("a1", "b1")]
 
 
 def test_repeated_signature_in_one_slice_is_ambiguous() -> None:
     nodes = {"a1": python_op("a1"), "a2": python_op("a2"), "b1": python_op("b1")}
-    groups = _groups(nodes, {"a1": ["a"], "a2": ["a"], "b1": ["b"]})
-    assert all(len(g.members) == 1 for g in groups)
+    owned = {
+        "a1": [("a", "Step")],
+        "a2": [("a", "Step")],
+        "b1": [("b", "Step")],
+    }
+    assert _groups(nodes, owned) == []
 
 
 def test_mixed_request_partition_is_left_out() -> None:
     nodes = {"a1": python_op("a1"), "b1": python_op("b1")}
     owners = {"a": PART, "b": OTHER}
-    groups = _groups(nodes, {"a1": ["a"], "b1": ["b"]}, owners)
-    assert all(len(g.members) == 1 for g in groups)
-    mixed = _groups(nodes, {"a1": ["a", "b"], "b1": ["b"]}, owners)
-    assert [g.members for g in mixed] == [("b1",)]
+    assert _groups(nodes, _owned(nodes), owners) == []
+    mixed = {"a1": [("a", "1"), ("b", "1")], "b1": [("b", "1")]}
+    assert _groups(nodes, mixed, owners) == []

@@ -2878,8 +2878,8 @@ def test_runtime_refs_come_from_typed_reads_not_literal_payload_keys() -> None:
         inference_spec={},
     )
 
-    assert list(RuntimeGraphBuilder._iter_runtime_refs(node)) == [
+    assert list(RuntimeGraphBuilder.iter_runtime_refs(node)) == [
         "upstream",
         "guarded",
     ]
-    assert list(RuntimeGraphBuilder._iter_runtime_refs(retrieval)) == ["sampled"]
+    assert list(RuntimeGraphBuilder.iter_runtime_refs(retrieval)) == ["sampled"]

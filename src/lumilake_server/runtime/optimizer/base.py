@@ -22,7 +22,7 @@ def _stable_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, default=str)
 
 
-def _normalize_label_tokens(value: object) -> object:
+def normalize_label_tokens(value: object) -> object:
     labels: set[str] = set()
 
     def collect(node: object) -> None:
@@ -74,7 +74,7 @@ def _normalize_spec_for_signature(
     spec: dict[str, Any], mapping: dict[str, str]
 ) -> dict[str, Any]:
     remapped = remap_node_dict(spec, mapping)
-    normalized = _normalize_label_tokens(remapped)
+    normalized = normalize_label_tokens(remapped)
     if not isinstance(normalized, dict):
         raise TypeError("Expected dict after normalizing runtime spec")
     return normalized

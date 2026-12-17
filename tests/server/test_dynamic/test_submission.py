@@ -928,6 +928,44 @@ async def test_static_yaml_seed_is_recorded_on_the_job(
 
 
 @pytest.mark.anyio
+async def test_static_yaml_batch_consent_is_unanimous(
+    app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_lumid_env(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    both = "fuse_python_steps: true\nbatch_python_steps: true\n"
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=_submit_body(both + _STATIC_YAML),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    await _run_background(app)
+    (config,) = job_routes._fake_runtime_server.configs
+    assert (config.fuse_python_steps, config.batch_python_steps) == (True, True)
+    body = _submit_body(both + _STATIC_YAML)
+    body["data"].append(
+        {
+            **body["data"][0],
+            "name": "second",
+            "workflow": "fuse_python_steps: true\n" + _STATIC_YAML,
+        }
+    )
+    body["data"][1]["inputs"] = {"Symbols": ["AAPL"]}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    await _run_background(app)
+    assert job_routes._fake_runtime_server.configs[-1].batch_python_steps is False
+
+
+@pytest.mark.anyio
 async def test_two_workflows_with_different_seeds_are_refused(
     app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1609,6 +1647,7 @@ name: dynamic
 type: dynamic
 goal: advance the cases
 fuse_python_steps: true
+batch_python_steps: true
 driver:
   model: Qwen/Qwen3-8B
   max_rounds: 6
@@ -1678,6 +1717,7 @@ async def test_template_rounds_forward_the_export_then_stop_on_an_empty_one(
     assert len(graph.inputs["Live_r0"]) == 1
     (first,) = fake_server.executed_graphs[0].values()
     assert all(c.fuse_python_steps for c in fake_server.configs)
+    assert all(c.batch_python_steps for c in fake_server.configs)
     assert [op.spec.path for op in first.iter_ops(OutputOp)] == ["items"]
     assert [plan["source"] for plan in record.result.outputs["round"]["plan"]] == [
         "template",

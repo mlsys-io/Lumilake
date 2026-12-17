@@ -2971,15 +2971,13 @@ class LumilakeServer:
                 candidate_sources.append(source)
             data_profile_sources[group_key] = candidate_sources
 
-        part_owners: dict[str, PartOwner] = {}
-        for group_key, workflows in grouped_workflows.items():
-            (first_workflow,) = workflows[:1]
-            part_owners[group_key] = PartOwner(
-                request_id=first_workflow.request_id,
-                template_hash=first_workflow.template_hash,
-                chain_id=first_workflow.config.chain_id,
-                chain_round=first_workflow.config.chain_round,
+        part_owners = {
+            group_key: PartOwner(
+                request_id=workflows[0].request_id,
+                template_hash=workflows[0].template_hash,
             )
+            for group_key, workflows in grouped_workflows.items()
+        }
         runtime_graphs_by_name: dict[str, Any] = {}
         data_profile_graphs_by_name: dict[str, Any] = {}
         for group_key, workflows in grouped_workflows.items():
@@ -3048,18 +3046,18 @@ class LumilakeServer:
         # across jobs counts toward each job that requested it; usage sums it
         # once per owning job, which is exactly once per requesting job.
         task_owner_members: dict[str, set[str]] = {}
-        node_owner_groups: dict[str, list[str]] = {}
+        node_owner_groups: dict[str, list[tuple[str, str]]] = {}
         for group_key, graph in runtime_graphs_by_name.items():
             group_request_id = group_key.split("::")[1]
-            for runtime_ids in graph.dsl_to_runtime.values():
+            for dsl_id, runtime_ids in graph.dsl_to_runtime.items():
                 for node_id in runtime_ids:
                     canonical = dedup_mapping.get(node_id, node_id)
                     task_owner_members.setdefault(canonical, set()).add(
                         group_request_id
                     )
-                    owners = node_owner_groups.setdefault(canonical, [])
-                    if group_key not in owners:
-                        owners.append(group_key)
+                    owned = node_owner_groups.setdefault(canonical, [])
+                    if (group_key, dsl_id) not in owned:
+                        owned.append((group_key, dsl_id))
         total_nodes = merged_graph.node_count
         output_nodes = len(merged_graph.output_node_map)
         self.runtime_manager.mark_batch_pending(

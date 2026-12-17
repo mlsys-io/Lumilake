@@ -8,7 +8,6 @@ from lumilake_server.runtime.protocol import (
     LumilakeResponse,
     WorkflowSliceMeta,
 )
-from lumilake_server.runtime.python_batch_correspondence import StructuralGroup
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.utils.queue import TSQueue
 
@@ -48,8 +47,8 @@ class RequestInfo:
     batch_python_steps: bool = False
     """True when every member of the batch opted in to cross-question batching."""
 
-    structural_groups: list[StructuralGroup] = field(default_factory=list)
-    """Cross-question correspondence computed for this dispatch only."""
+    structural_groups: list[tuple[str, ...]] = field(default_factory=list)
+    """Corresponding python node groups computed for this dispatch only."""
 
     python_chain_map: dict[str, str] = field(default_factory=dict)
     """Interior python node id -> its chain's tail node id for this dispatch."""
