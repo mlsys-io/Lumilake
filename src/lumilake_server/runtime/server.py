@@ -1207,20 +1207,16 @@ class LumilakeServer:
         max_age = self.config.warm_engine_max_age_seconds
         if gpu_group_size != 1 or max_age <= 0:
             return []
-        identity = None
-        for graph in batch.runtime_graphs.values():
-            for op in graph.nodes.values():
-                if not self._requires_gpu(op):
-                    continue
-                current = engine_identity(op)
-                if current is None:
-                    return []
-                if identity is None:
-                    identity = current
-                elif identity != current:
-                    return []
-        if identity is None:
+        identities = {
+            engine_identity(op)
+            for graph in batch.runtime_graphs.values()
+            for op in graph.nodes.values()
+            if self._requires_gpu(op)
+        }
+        if len(identities) != 1 or None in identities:
             return []
+        (identity,) = identities
+        assert identity is not None
         return self.runtime_manager.preferred_gpu_workers(
             identity, list(free.gpu_worker_ids), max_age
         )

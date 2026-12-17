@@ -180,7 +180,11 @@ class EngineIdentity:
 
 def engine_identity(op: Any) -> EngineIdentity | None:
     """The engine identity of a compatible local vLLM inference op, else None."""
-    if (op.backend or "").strip().lower() != "vllm" or op.task_type != "inference":
+    if (
+        op is None
+        or (op.backend or "").strip().lower() != "vllm"
+        or op.task_type != "inference"
+    ):
         return None
     spec = op.model_spec
     source = spec.get("source")
@@ -198,14 +202,11 @@ def engine_identity(op: Any) -> EngineIdentity | None:
         or "adapter" in vllm
         or "checkpoint" in vllm
         or op.inference_spec.get("num_beams", 1) not in (None, 1)
+        or set(spec) - {"source", "vllm"}
     ):
         return None
-    if set(spec) - {"source", "vllm"}:
-        return None
     return EngineIdentity(
-        model=model,
-        revision=revision,
-        vllm=json.dumps(dict(vllm), sort_keys=True, default=str),
+        model, revision, json.dumps(dict(vllm), sort_keys=True, default=str)
     )
 
 
@@ -213,7 +214,7 @@ def engine_identity(op: Any) -> EngineIdentity | None:
 class EngineLastUse:
     """The last execution evidence for one worker: its engine and finish time."""
 
-    engine: EngineIdentity | None
+    engine: EngineIdentity
     finished_ts: float
     instance: tuple[Any, ...]
 

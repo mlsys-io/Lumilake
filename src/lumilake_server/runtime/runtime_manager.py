@@ -98,15 +98,9 @@ from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
-_STATUS_POLL_FIELDS: Final = [
-    "status",
-    "error",
-    "last_error",
-    "assigned_worker",
-    "started_ts",
-    "finished_ts",
-    "attempts",
-]
+_STATUS_POLL_FIELDS: Final = (
+    "status error last_error assigned_worker started_ts finished_ts attempts".split()
+)
 
 
 @dataclass(frozen=True)
@@ -535,28 +529,20 @@ class FlowmeshRuntimeManager:
                     self._engine_last_use.pop(worker, None)
                 self._worker_instances[worker] = instance
 
-    def engine_last_use(self) -> dict[str, EngineLastUse]:
-        with self._engine_lock:
-            return dict(self._engine_last_use)
-
     def preferred_gpu_workers(
-        self,
-        identity: EngineIdentity,
-        candidates: Sequence[str],
-        max_age: float,
-        now: float | None = None,
+        self, identity: EngineIdentity, candidates: Sequence[str], max_age: float
     ) -> list[str]:
         """Candidates whose last successful executed engine matches and is fresh."""
-        now = self._now() if now is None else now
-        last_use = self.engine_last_use()
-        fresh: list[tuple[float, int, str]] = []
+        now = self._now()
+        with self._engine_lock:
+            last_use = dict(self._engine_last_use)
+            instances = dict(self._worker_instances)
+        fresh = []
         for rank, worker in enumerate(candidates):
             record = last_use.get(worker)
-            if (
-                record is None
-                or record.engine != identity
-                or record.instance != self._worker_instances.get(worker, ())
-            ):
+            if record is None or record.engine != identity:
+                continue
+            if record.instance != instances.get(worker, ()):
                 continue
             age = now - record.finished_ts
             if 0 <= age <= max_age:
@@ -1867,9 +1853,8 @@ class FlowmeshRuntimeManager:
                     raw_task_node_map[task_id] = flowmesh_to_raw[node_name]
                 self._task_node_map[batch_key] = raw_task_node_map
                 for task_id, raw_node_id in raw_task_node_map.items():
-                    node = request_info.runtime_graph.nodes.get(raw_node_id)
-                    self._task_engines[task_id] = (
-                        engine_identity(node) if node is not None else None
+                    self._task_engines[task_id] = engine_identity(
+                        request_info.runtime_graph.nodes.get(raw_node_id)
                     )
                 # Attribute each task to the member requests whose pre-dedup
                 # graphs contributed its canonical node.
