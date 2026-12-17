@@ -15,9 +15,17 @@ from tests.support.retry import record_sleep
 from tests.support.runtime_graphs import single_row_api_request
 
 
-async def _run_polls(
-    monkeypatch: pytest.MonkeyPatch, statuses: list[str]
-) -> list[float]:
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        (["PENDING", "PENDING", "DONE"], [0.4, 0.8]),
+        (["PENDING", "DISPATCHED", "PENDING", "DONE"], [0.4, 0.2, 0.2]),
+    ],
+)
+async def test_poll_wakes_on_change_and_backs_off_when_idle(
+    monkeypatch: pytest.MonkeyPatch, statuses: list[str], expected: list[float]
+) -> None:
     set_runtime_token(monkeypatch)
     monkeypatch.setenv("LUMILAKE_POLL_INTERVAL_SECONDS", "5")
     manager = FlowmeshRuntimeManager()
@@ -26,25 +34,28 @@ async def _run_polls(
         lambda: InMemoryJobStorage(),
     )
     request_info, row_id = single_row_api_request()
-    item = {
-        "index": 0,
-        "url": API_URL,
-        "status_code": 200,
-        "json": {"choices": [{"message": {"content": "ok"}}]},
-        "text": "ok",
-        "prompt": "{{prompt}}",
-    }
 
-    async def _submit(task_yaml: str) -> Any:
+    async def _submit(_: str) -> Any:
         return SimpleNamespace(
             tasks=[SimpleNamespace(task_id="task-row0")], workflow_id="wf-1"
         )
 
-    async def _cancel(workflow_id: str) -> None:
+    async def _cancel(_: str) -> None:
         pass
 
-    async def _retrieve(task_id: str) -> Any:
-        return api_result(items=[item])
+    async def _retrieve(_: str) -> Any:
+        return api_result(
+            items=[
+                {
+                    "index": 0,
+                    "url": API_URL,
+                    "status_code": 200,
+                    "json": {"choices": [{"message": {"content": "ok"}}]},
+                    "text": "ok",
+                    "prompt": "{{prompt}}",
+                }
+            ]
+        )
 
     fake_fm = SimpleNamespace(
         workflows=SimpleNamespace(submit=_submit, cancel=_cancel),
@@ -71,18 +82,4 @@ async def _run_polls(
         Schedule(worker_assignment={"worker-1": [row_id]}),
         worker_ids=["worker-1"],
     )
-    return delays
-
-
-@pytest.mark.parametrize(
-    ("statuses", "expected"),
-    [
-        (["PENDING", "PENDING", "DONE"], [0.4, 0.8]),
-        (["PENDING", "DISPATCHED", "PENDING", "DONE"], [0.4, 0.2, 0.2]),
-    ],
-)
-@pytest.mark.asyncio
-async def test_poll_wakes_on_change_and_backs_off_when_idle(
-    monkeypatch: pytest.MonkeyPatch, statuses: list[str], expected: list[float]
-) -> None:
-    assert await _run_polls(monkeypatch, statuses) == expected
+    assert delays == expected
