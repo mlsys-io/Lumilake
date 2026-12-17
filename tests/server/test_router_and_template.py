@@ -26,6 +26,7 @@ from lumilake_server.dynamic.template import (
     stop_export,
     validate_template,
 )
+from lumilake_server.ops.router_ops import partition_lambda_code
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.constructs import (
     DocumentOp,
@@ -447,3 +448,22 @@ def test_template_accepts_a_join_as_the_round_export_and_stop_leaf() -> None:
     template.next.export = ["Merged_r{{round}}"]
     template.stop_when_empty = "Merged_r{{prev}}"
     validate_template(template, None, max_nodes_per_round=8)
+
+
+def test_partition_lambda_splits_rows_into_every_branch() -> None:
+    router = _document(_router(error_branch=True))
+    code = partition_lambda_code(router)
+    namespace: dict[str, Any] = {}
+    exec(compile(code, "<partition>", "exec"), {"json": json}, namespace)
+    (partitions,) = namespace["route_partition"](
+        ([list(_ROWS) + [{"_fail": {"op": "P", "reason": "bad"}}]],)
+    )
+    assert {
+        branch: [row.get("case_id") for row in rows]
+        for branch, rows in partitions.items()
+    } == {
+        "patient": ["a"],
+        "diagnose": ["b"],
+        "test": ["c", "d"],
+        "error": [None],
+    }
