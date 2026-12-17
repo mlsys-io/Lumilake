@@ -2053,6 +2053,7 @@ async def test_convergent_direct_input_without_prefix_runs_second_round_and_tail
         ("inputs: [$in]", "inputs: [Tail]", "reads 'Tail'", None),
         ("ref: Tail", "ref: Nope", "unknown id", None),
         (None, _GPU_BODY_OP, "hardware.gpu=0 conflicts", 0),
+        ("times: 3", "times: 1000001", "at most 1000000 rounds", None),
     ],
 )
 async def test_convergent_rejects_unsupported_shapes_at_submit(
