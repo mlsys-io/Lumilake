@@ -343,7 +343,9 @@ class LumilakeServerConfig(BaseModel):
     poll_interval_seconds: float = envs.LUMILAKE_POLL_INTERVAL_SECONDS
     capacity_aware_selection: bool = envs.LUMILAKE_CAPACITY_AWARE_SELECTION
     dispatch_queue_depth: int = envs.LUMILAKE_DISPATCH_QUEUE_DEPTH
-    worker_image_digest: str | None = None
+    worker_image_digest: str | None = Field(
+        default_factory=lambda: envs.LUMILAKE_WORKER_IMAGE_DIGEST or None
+    )
 
     @model_validator(mode="after")
     def _needs_a_worker_group(self) -> Self:
