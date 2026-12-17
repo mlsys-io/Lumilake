@@ -33,20 +33,7 @@ from flowmesh.exceptions import (
     FlowMeshConnectionError,
     NotFoundError,
 )
-from flowmesh.models.result import (
-    AnyExecutorResult,
-    APIResult,
-    BaseExecutorResult,
-    ClassificationResult,
-    DataProfilingResult,
-    DataRetrievalResult,
-    EchoResult,
-    GenerationUsage,
-    InferenceResult,
-    PythonResult,
-    ServeResult,
-    SSHResult,
-)
+from flowmesh.models.result import AnyExecutorResult
 from flowmesh.models.workflows import Workflow
 from lumid_hooks import PrincipalContext
 from pydantic import (
@@ -152,6 +139,12 @@ from lumilake_server.runtime.runtime_graph import (
 from lumilake_server.runtime.runtime_graph.outputs import output_row_count
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.runtime.server import LumilakeServer
+from lumilake_server.runtime.task_usage import (
+    UnknownTaskUsage,
+    sum_usage,
+    task_usage_from_result,
+    task_usage_registry,
+)
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import DBLocation, IOLocation, LocationType, S3Location
 from lumilake_server.schemas.preview import JobPreviewPayload
@@ -4282,106 +4275,6 @@ def _job_workflow_ids(record: JobRecord) -> list[str]:
     return [trace_id for trace_id in record.trace_ids if trace_id]
 
 
-_NO_USAGE_RESULT_TYPES: tuple[type[Any], ...] = (
-    EchoResult,
-    SSHResult,
-    ServeResult,
-    DataProfilingResult,
-    DataRetrievalResult,
-    PythonResult,
-)
-
-
-class _UnknownUsage:
-    pass
-
-
-_UNKNOWN_USAGE = _UnknownUsage()
-
-
-def _task_usage_from_result(
-    result: AnyExecutorResult,
-) -> WorkflowUsage | None | _UnknownUsage:
-    """Map one task result to its usage, ``None`` when it made no model call."""
-    if isinstance(result, APIResult):
-        if result.usage_summary is None:
-            return _UNKNOWN_USAGE
-        return WorkflowUsage(
-            prompt_tokens=result.usage_summary.prompt_tokens,
-            completion_tokens=result.usage_summary.completion_tokens,
-            reasoning_tokens=result.usage_summary.reasoning_tokens,
-            calls=result.usage_summary.calls,
-            retries=result.usage_summary.retries,
-            truncated_calls=result.usage_summary.truncated_calls,
-            wall_sec=result.usage_summary.wall_sec,
-        )
-    if isinstance(result, InferenceResult):
-        if not isinstance(result.usage, GenerationUsage):
-            return _UNKNOWN_USAGE
-        return _inference_usage(result)
-    if isinstance(result, ClassificationResult):
-        return _classification_usage(result)
-    if isinstance(result, _NO_USAGE_RESULT_TYPES):
-        return None
-    if _is_skipped_task(result):
-        return None
-    return _UNKNOWN_USAGE
-
-
-def _classification_usage(
-    result: ClassificationResult,
-) -> WorkflowUsage | _UnknownUsage:
-    """Map a classification result's pooling usage; the pass generates no
-    completion tokens."""
-    usage = result.usage
-    if usage is None:
-        return _UNKNOWN_USAGE
-    return WorkflowUsage(
-        prompt_tokens=usage.prompt_tokens,
-        completion_tokens=0,
-        reasoning_tokens=0,
-        calls=usage.num_requests,
-        retries=0,
-        truncated_calls=0,
-        wall_sec=usage.latency_sec,
-    )
-
-
-def _is_skipped_task(result: AnyExecutorResult) -> bool:
-    """Whether a result is a condition-skipped task's bare executor result,
-    the only skip signal ``GET /results/{id}`` exposes."""
-    return type(result) is BaseExecutorResult and not (result.__pydantic_extra__ or {})
-
-
-def _inference_usage(result: InferenceResult) -> WorkflowUsage:
-    """Map an inference result; a merged parent's usage is the batch total, so
-    subtract the children's shares, which are fetched on their own."""
-    usage = result.usage
-    prompt = usage.prompt_tokens
-    completion = usage.completion_tokens
-    calls = usage.num_requests
-    wall_sec = usage.latency_sec
-    for child in result.children.values():
-        if not isinstance(child, InferenceResult):
-            continue
-        child_usage = child.usage
-        if not isinstance(child_usage, GenerationUsage):
-            continue
-        prompt -= child_usage.prompt_tokens
-        completion -= child_usage.completion_tokens
-        calls -= child_usage.num_requests
-        wall_sec -= child_usage.latency_sec
-    return WorkflowUsage(
-        prompt_tokens=prompt,
-        completion_tokens=completion,
-        reasoning_tokens=0,
-        calls=calls,
-        retries=0,
-        truncated_calls=0,
-        wall_sec=wall_sec,
-    )
-
-
 async def _fetch_workflow_usage(
     fm: AsyncFlowMesh,
     workflow: Workflow,
@@ -4401,11 +4294,16 @@ async def _fetch_workflow_usage(
         completed = [
             task_id for task_id in workflow.completed_tasks if task_id in owned_task_ids
         ]
+        collected = task_usage_registry().workflow_usage(
+            workflow.workflow_id, completed
+        )
+        if collected is not None:
+            return collected
     results = await _fetch_task_results(fm, completed, logger)
     contributions: list[WorkflowUsage] = []
     for task_id, result in results:
-        contribution = _task_usage_from_result(result)
-        if isinstance(contribution, _UnknownUsage):
+        contribution = task_usage_from_result(result)
+        if isinstance(contribution, UnknownTaskUsage):
             logger.warning(
                 "Task %s usage unavailable at job total time; storing null",
                 task_id,
@@ -4413,7 +4311,7 @@ async def _fetch_workflow_usage(
             return None
         if contribution is not None:
             contributions.append(contribution)
-    return _sum_usage(contributions)
+    return sum_usage(contributions)
 
 
 async def _fetch_task_results(
@@ -4450,18 +4348,6 @@ async def _fetch_task_results(
 
     with span("result_fetch", logger=logger, tasks=str(len(task_ids))):
         return await asyncio.gather(*(_fetch(t) for t in task_ids))
-
-
-def _sum_usage(usages: list[WorkflowUsage]) -> WorkflowUsage:
-    return WorkflowUsage(
-        prompt_tokens=sum(u.prompt_tokens for u in usages),
-        completion_tokens=sum(u.completion_tokens for u in usages),
-        reasoning_tokens=sum(u.reasoning_tokens for u in usages),
-        calls=sum(u.calls for u in usages),
-        retries=sum(u.retries for u in usages),
-        truncated_calls=sum(u.truncated_calls for u in usages),
-        wall_sec=sum(u.wall_sec for u in usages),
-    )
 
 
 async def _compute_job_usage(
@@ -4508,7 +4394,7 @@ async def _compute_job_usage(
             )
             return None
         usages.append(usage)
-    return _sum_usage(usages)
+    return sum_usage(usages)
 
 
 async def _persist_terminal_usage(
@@ -4518,18 +4404,21 @@ async def _persist_terminal_usage(
     it cannot be read, never a partial sum. A record a progress read already
     finalized keeps that usage if this read fails."""
     with span("terminal_accounting", logger=logger, job=record.job_id):
-        try:
-            computed = await _compute_job_usage(
-                fm,
-                _job_workflow_ids(record),
-                logger,
-                task_ids_by_workflow=record.job_task_ids or None,
-            )
-        except HTTPException:
-            logger.exception(
-                "Failed to read workflow usage at terminal time; storing null job usage"
-            )
-            computed = None
+        computed = _child_usage_sum(record, logger)
+        if computed is None:
+            try:
+                computed = await _compute_job_usage(
+                    fm,
+                    _job_workflow_ids(record),
+                    logger,
+                    task_ids_by_workflow=record.job_task_ids or None,
+                )
+            except HTTPException:
+                logger.exception(
+                    "Failed to read workflow usage at terminal time; storing null"
+                    " job usage"
+                )
+                computed = None
         async with jobs_lock:
             if (
                 computed is None
@@ -4539,6 +4428,25 @@ async def _persist_terminal_usage(
                 return
             record.progress.usage = computed
             record.terminal_usage_finalized = True
+
+
+def _child_usage_sum(record: JobRecord, logger: Logger) -> WorkflowUsage | None:
+    """Sum the final usage of a dynamic parent's children, or ``None`` to fall
+    back to the FlowMesh read when any child has no final usage."""
+    if not record.child_job_ids:
+        return None
+    usages: list[WorkflowUsage] = []
+    for child_id in record.child_job_ids:
+        child = jobs.get(child_id)
+        if (
+            child is None
+            or child.status not in TERMINAL_JOB_STATUSES
+            or not child.terminal_usage_finalized
+            or child.progress.usage is None
+        ):
+            return None
+        usages.append(child.progress.usage)
+    return sum_usage(usages)
 
 
 @router.get(

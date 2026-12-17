@@ -77,6 +77,7 @@ from lumilake_server.runtime.runtime_graph import (
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.sensitive import redact_secrets_in_text, redact_sensitive
+from lumilake_server.runtime.task_usage import task_usage_registry
 from lumilake_server.runtime.worker_capability import worker_profile
 from lumilake_server.schemas.progress import (
     BatchNodeStats,
@@ -93,7 +94,7 @@ from lumilake_server.utils.retrieval_spec import ROWS_ONE
 from lumilake_server.utils.spans import span
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
-_STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
+_STATUS_POLL_FIELDS: Final = ["status", "error", "last_error", "attempts"]
 
 
 @dataclass(frozen=True)
@@ -473,6 +474,9 @@ class FlowmeshRuntimeManager:
         self._execution_task_errors: dict[str, str] = (
             {}
         )  # task ID -> recorded FlowMesh error for a failed task
+        self._execution_task_attempts: dict[str, int] = (
+            {}
+        )  # task ID -> attempt the status feed last reported
         self._execution_output_tasks: dict[tuple[str, str], set[str]] = (
             {}
         )  # (request_id, batch_id) -> set of output task IDs
@@ -891,6 +895,11 @@ class FlowmeshRuntimeManager:
                 if row.task_id not in pending_task_ids or row.status is None:
                     continue
                 task_status[row.task_id] = row.status
+                if row.attempts is not None:
+                    self._execution_task_attempts[row.task_id] = row.attempts
+                    task_usage_registry().observe_attempt(
+                        workflow_id, row.task_id, row.attempts
+                    )
                 if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
             cursor = page.next_cursor
@@ -1569,7 +1578,22 @@ class FlowmeshRuntimeManager:
             node_id,
             response_uri,
         )
+        self._record_task_usage(request_info, tid, result)
         return result
+
+    def _record_task_usage(
+        self,
+        request_info: RequestInfo,
+        tid: str,
+        result: AnyExecutorResult,
+    ) -> None:
+        """Collect one archived task's usage under its workflow and attempt."""
+        batch_key = (request_info.request_id, request_info.batch_id)
+        workflow_id = self._execution_workflow_id.get(batch_key)
+        if workflow_id is None:
+            return
+        attempt = self._execution_task_attempts.get(tid, 1)
+        task_usage_registry().record(workflow_id, tid, attempt, result)
 
     def _assert_retrieval_key(
         self,
