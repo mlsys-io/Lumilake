@@ -1932,8 +1932,7 @@ async def test_convergent_runs_changed_carries_and_tail(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("rows", "original"),
-    [(_conv_rows(("a", False, True)), None), ([], [])],
+    ("rows", "original"), [(_conv_rows(("a", False, True)), None), ([], [])]
 )
 async def test_convergent_zero_active_rows_and_early_settlement(
     app, job_routes, rows, original

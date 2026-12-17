@@ -162,18 +162,19 @@ async def test_select_batch_round_robin_fairness_across_users() -> None:
 
 
 @pytest.mark.asyncio
-async def test_isolated_request_never_shares_batch() -> None:
+@pytest.mark.parametrize("capacity_aware", [True, False])
+async def test_isolated_request_never_shares_batch(capacity_aware: bool) -> None:
     manager = PriorityJobManager(
         optimizer=MagicMock(spec=BaseOptimizer),
         quantums=_priority_quantums(8),
-        capacity_aware_selection=True,
+        capacity_aware_selection=capacity_aware,
         cpu_worker_group_size=1,
         gpu_worker_group_size=1,
     )
     for rid in ("req-iso", "req-a", "req-b"):
         job = _build_job(rid, f"g-{rid}", isolate_dispatch=rid == "req-iso")
         await manager.enqueue(job)
-    cap = _free_capacity(cpu=("cpu-0",))
+    cap = _free_capacity(cpu=("cpu-0",)) if capacity_aware else None
     seen = set()
     for _ in range(2):
         r = await manager.reserve_batch(2, capacity=cap)
