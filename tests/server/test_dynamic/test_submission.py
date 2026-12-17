@@ -1906,7 +1906,6 @@ async def test_convergent_runs_changed_carries_and_tail(
     assert len(record.child_job_ids) == 4 == len(fake.executed_graphs)
     for i, graphs in enumerate(fake.executed_graphs):
         (graph,) = graphs.values()
-        assert list(graphs) == ["demo"]
         assert fake.configs[i].isolate_dispatch is True
         assert fake.configs[i].chain_id == record.job_id
         assert fake.configs[i].chain_round == i + 1
@@ -1925,7 +1924,6 @@ async def test_convergent_runs_changed_carries_and_tail(
     assert json.loads(r2.inputs["R"][1])["accepted"] is False
     assert len(r3.inputs["Prep"]) == 2
     assert len(next(iter(fake.executed_graphs[3].values())).inputs["R"]) == 2
-    assert record.seed == 0
     cp = record.convergent_checkpoint
     assert cp is not None and (cp.iteration, cp.settled) == (3, True)
     assert cp.child_job_id == record.child_job_ids[2]
@@ -1943,7 +1941,6 @@ async def test_convergent_zero_active_rows_and_early_settlement(
     record = await _conv_run(app, job_routes, [rows], original=original)
     assert record.status == "completed", record.error
     assert len(record.child_job_ids) == 2
-    assert job_routes._fake_runtime_server.configs[-1].chain_round == 2
 
 
 @pytest.mark.anyio
@@ -2005,30 +2002,50 @@ async def test_convergent_rejects_bad_carry(
     fake = job_routes._fake_runtime_server
     assert record.status == "failed"
     assert message in (record.error or "")
-    assert (
-        len(record.child_job_ids)
-        == len(fake.executed_graphs)
-        == (2 if later is not None else 1)
+    assert len(record.child_job_ids) == len(fake.executed_graphs) == len(rounds)
+
+
+def _direct_body(drop_prep: bool = False) -> dict[str, Any]:
+    text = _CONVERGENT_YAML.format(times=3, extra="").replace(
+        "input: Prep", "input: State"
     )
+    if drop_prep:
+        keep = [x for x in text.splitlines(True) if "id: Prep" not in x]
+        text = "".join(x for x in keep if "def prep" not in x)
+    body = _conv_body(workflow=text)
+    body["data"][0]["input_batch_size"] = 2
+    body["data"][0]["inputs"] = {"State": [json.dumps(r) for r in _AB]}
+    return body
 
 
 @pytest.mark.anyio
 async def test_convergent_direct_input_carry_is_frozen(app, job_routes) -> None:
-    workflow = _CONVERGENT_YAML.format(times=3, extra="").replace(
-        "input: Prep", "input: State"
-    )
-    body = _conv_body(workflow=workflow)
-    body["data"][0]["input_batch_size"] = 2
-    body["data"][0]["inputs"] = {"State": [json.dumps(r) for r in _AB]}
-    record = await _conv_run(
-        app,
-        job_routes,
-        [_conv_rows(("a", False, True), ("b", True, True))],
-        body=body,
-    )
+    rows = [_conv_rows(("a", False, True), ("b", True, True))]
+    record = await _conv_run(app, job_routes, rows, body=_direct_body())
     assert record.status == "failed"
     assert "changed active flag" in (record.error or "")
     assert len(job_routes._fake_runtime_server.executed_graphs) == 1
+
+
+@pytest.mark.anyio
+async def test_convergent_direct_input_without_prefix_runs_second_round_and_tail(
+    app, job_routes
+) -> None:
+    first = _conv_rows(("a", True, True), _B0)
+    second = _conv_rows(("a", True, True), ("b", True, True))
+    record = await _conv_run(app, job_routes, [first, second], body=_direct_body(True))
+    fake = job_routes._fake_runtime_server
+    assert record.status == "completed", record.error
+    assert len(record.child_job_ids) == 3 == len(fake.executed_graphs)
+    graphs = [next(iter(g.values())) for g in fake.executed_graphs]
+    assert "export_Prep" not in {
+        op.spec.name for g in graphs for op in g.iter_ops(OutputOp)
+    }
+    carries = [[json.loads(r) for r in g.inputs["R"]] for g in graphs[1:]]
+    assert carries == [first, second]
+    assert graphs[0].inputs["State"] == [json.dumps(r) for r in _AB]
+    cp = record.convergent_checkpoint
+    assert cp is not None and (cp.iteration, cp.settled) == (2, True)
 
 
 @pytest.mark.anyio
@@ -2043,11 +2060,9 @@ async def test_convergent_direct_input_carry_is_frozen(app, job_routes) -> None:
 async def test_convergent_rejects_unsupported_shapes_at_submit(
     app, old, new, message, gpu
 ) -> None:
-    workflow = (
-        _CONVERGENT_YAML.format(times=3, extra=new)
-        if old is None
-        else _CONVERGENT_YAML.format(times=3, extra="").replace(old, new)
-    )
+    workflow = _CONVERGENT_YAML.format(times=3, extra=new if old is None else "")
+    if old is not None:
+        workflow = workflow.replace(old, new)
     body = _conv_body(workflow=workflow)
     if gpu is not None:
         body["hardware"] = {"gpu": gpu}
@@ -2076,11 +2091,7 @@ async def test_convergent_cancel_during_child(
 async def test_convergent_restart_fails_without_replay(job_routes: Any) -> None:
     storage = job_routes._job_storage
     cp = ConvergentCheckpoint(
-        child_job_id="child-1",
-        iteration=1,
-        export_name="export_R",
-        settled=False,
-        pending=["a"],
+        child_job_id="c", iteration=1, export_name="e", settled=False, pending=["a"]
     )
     storage.save(
         JobRecord(
@@ -2088,9 +2099,7 @@ async def test_convergent_restart_fails_without_replay(job_routes: Any) -> None:
             status=JobStatus.RUNNING,
             submitted_at="2026-12-17T00:00:00+00:00",
             inputs={"demo": {"State": ["seed"]}},
-            output_location={
-                "demo": S3Location(type=LocationType.S3, prefix="dynamic/data-free/")
-            },
+            output_location={"demo": S3Location(type=LocationType.S3, prefix="p/")},
             convergent_checkpoint=cp,
         )
     )

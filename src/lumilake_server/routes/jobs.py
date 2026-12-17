@@ -5125,7 +5125,7 @@ async def _run_convergent_job(
                 iteration=it,
                 graph_name=name,
                 inputs=inputs,
-                carried_prefix=prefixes or None,
+                carried_prefix=prefixes,
                 carry_rows=carry or None,
             )
             submitted = await child(it, graph, graph.inputs)

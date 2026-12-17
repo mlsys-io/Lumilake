@@ -42,10 +42,9 @@ def _with(model_spec: dict[str, Any]) -> Any:
 
 
 def test_engine_identity_refuses_unsupported_engines() -> None:
-    lora = {"model_spec": {"source": _SRC, "vllm": {"lora": "x"}}}
     for update in (
         {"backend": "transformers"},
-        lora,
+        {"model_spec": {"source": _SRC, "vllm": {"lora": "x"}}},
         {"inference_spec": {"num_beams": 2}},
     ):
         assert engine_identity(_OP.model_copy(update=update)) is None
