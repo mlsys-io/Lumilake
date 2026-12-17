@@ -1,4 +1,5 @@
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
@@ -26,6 +27,10 @@ class JobStorage:
         self.logger = logging.getLogger("JobStorage")
         self._save_locks: dict[str, threading.Lock] = {}
         self._save_locks_guard = threading.Lock()
+        # Digest of the last written body per per-job immutable key
+        # (``inputs.json`` / ``result.json``), so unchanged bytes are not
+        # uploaded again on metadata-only saves.
+        self._written: dict[str, str] = {}
 
     def _save_lock(self, job_id: str) -> threading.Lock:
         """Return the per-job write lock, creating it on first use.
@@ -305,13 +310,15 @@ class PersistentJobStorage(JobStorage):
         self._put_json(obj_name, record_body)
         inputs_body = json.dumps(inputs, ensure_ascii=False).encode("utf-8")
         progress_body = json.dumps(progress, ensure_ascii=False).encode("utf-8")
-        self._put_json(self._job_object_name(record.job_id, "inputs.json"), inputs_body)
+        self._put_json_once(
+            self._job_object_name(record.job_id, "inputs.json"), inputs_body
+        )
         self._put_json(
             self._job_object_name(record.job_id, "progress.json"), progress_body
         )
         if result is not None:
             result_body = json.dumps(result, ensure_ascii=False).encode("utf-8")
-            self._put_json(
+            self._put_json_once(
                 self._job_object_name(record.job_id, "result.json"), result_body
             )
         return summary_of(record), obj_name
@@ -400,6 +407,14 @@ class PersistentJobStorage(JobStorage):
             bytes=str(len(body)),
         ):
             self._put_blob(object_name, body, "application/json")
+
+    def _put_json_once(self, object_name: str, body: bytes) -> None:
+        """Upload ``body`` unless this storage already wrote ``body`` there."""
+        digest = hashlib.sha256(body).hexdigest()
+        if self._written.get(object_name) == digest:
+            return
+        self._put_json(object_name, body)
+        self._written[object_name] = digest
 
     def _get_json(self, object_name: str) -> dict[str, Any]:
         body, _ = self._get_blob(object_name)
