@@ -17,15 +17,15 @@ _OP = make_runtime_op("n").model_copy(update={"backend": "vllm", "model_spec": _
 _P = {n: worker_profile(devices=(GpuDevice(),)) for n in ("gpu-a", "gpu-b")}
 
 
+def _free(*ids: str) -> FreeCapacity:
+    return FreeCapacity((), ids, {i: _P[i] for i in ids})
+
+
 def _row(**k: Any) -> TaskStatusRow:
-    return TaskStatusRow(
-        task_id="t",
-        assigned_worker="gpu-b",
-        status="DONE",
-        started_ts=900.0,
-        finished_ts=910.0,
-        attempts=1,
-    ).model_copy(update=k)
+    base = TaskStatusRow(task_id="t", assigned_worker="gpu-b", status="DONE")
+    return base.model_copy(
+        update={"started_ts": 900.0, "finished_ts": 910.0, "attempts": 1, **k}
+    )
 
 
 def _batch(op: Any) -> Any:
@@ -37,17 +37,20 @@ def _batch(op: Any) -> Any:
     )
 
 
-def test_engine_identity_is_conservative() -> None:
-    base = engine_identity(_OP)
-    assert base is not None
-    src = {**_SRC, "revision": "dev"}
-    assert (
-        engine_identity(_OP.model_copy(update={"model_spec": {**_VLLM, "source": src}}))
-        != base
-    )
+def _with(model_spec: dict[str, Any]) -> Any:
+    return _OP.model_copy(update={"model_spec": model_spec})
+
+
+def test_engine_identity_refuses_unsupported_engines() -> None:
     lora = {"model_spec": {"source": _SRC, "vllm": {"lora": "x"}}}
-    for u in ({"backend": "transformers"}, lora, {"inference_spec": {"num_beams": 2}}):
-        assert engine_identity(_OP.model_copy(update=u)) is None
+    for update in (
+        {"backend": "transformers"},
+        lora,
+        {"inference_spec": {"num_beams": 2}},
+    ):
+        assert engine_identity(_OP.model_copy(update=update)) is None
+    dev = _with({**_VLLM, "source": {**_SRC, "revision": "dev"}})
+    assert engine_identity(dev) not in (None, engine_identity(_OP))
 
 
 @pytest.mark.asyncio
@@ -56,29 +59,25 @@ async def test_warm_worker_preferred_and_invalidated(server_factory: Any) -> Non
     s.config.gpu_worker_group_size, s.config.cpu_worker_group_size = 1, 0
     clock, rm = {"t": 920.0}, s.runtime_manager
     rm._now, eng = lambda: clock["t"], engine_identity(_OP)
-    both = FreeCapacity((), ("gpu-a", "gpu-b"), _P)
 
-    async def claim(free: Any = both, batch: Any = None) -> list[str]:
-        got = await s._try_claim_workers(batch or _batch(_OP), free)
-        if got:
-            await s._release_workers(got)
+    async def claim(free: Any = _free("gpu-a", "gpu-b"), op: Any = _OP) -> list[str]:
+        got = await s._try_claim_workers(_batch(op), free)
+        await s._release_workers(got)
         return got
 
     rm._record_engine_evidence(_row(), eng)
     assert await claim() == ["gpu-b"]
-    clock["t"] = 955.0
-    assert await claim() == ["gpu-b"]
-    clock["t"] = 955.1
-    assert await claim() == ["gpu-a"]
+    for now, want in ((955.0, "gpu-b"), (955.1, "gpu-a")):
+        clock["t"] = now
+        assert await claim() == [want]
     clock["t"] = 920.0
     for bad in (_row(attempts=2), _row(started_ts=None), _row(status="FAILED")):
         rm._record_engine_evidence(bad, eng)
         assert await claim() == ["gpu-a"]
     rm._record_engine_evidence(_row(), eng)
-    one = FreeCapacity((), ("gpu-b",), {"gpu-b": _P["gpu-b"]})
-    assert await claim(one) == ["gpu-b"]
-    dev = {"model_spec": {**_VLLM, "source": {**_SRC, "identifier": "m2"}}}
-    assert await claim(batch=_batch(_OP.model_copy(update=dev))) == ["gpu-a"]
+    assert await claim(_free("gpu-b")) == ["gpu-b"]
+    other = _with({**_VLLM, "source": {**_SRC, "identifier": "m2"}})
+    assert await claim(op=other) == ["gpu-a"]
     rm.note_worker_instances({"gpu-b": ("new", 1)})
     assert await claim() == ["gpu-a"]
     s.config.gpu_worker_group_size = 2

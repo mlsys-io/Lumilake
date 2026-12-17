@@ -1872,12 +1872,12 @@ def _conv_plan(rounds, original=None):
     return plan
 
 
-async def _conv_post(app, body):
+async def _conv_post(app, body=None, path="/jobs"):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as c:
         return await c.post(
-            "/jobs",
+            path,
             json=body,
             headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
         )
@@ -1915,9 +1915,10 @@ async def test_convergent_runs_changed_carries_and_tail(
         lambdas = [
             op.spec.id for op in graph.iter_ops() if op.spec.id.startswith("lambda_")
         ]
-        assert sum("_Prep_" in x for x in lambdas) == (1 if i == 0 else 0)
-        assert sum("_Step_" in x for x in lambdas) == (1 if i < 3 else 0)
-        assert sum("_Tail_" in x for x in lambdas) == (1 if i == 3 else 0)
+        stages = [
+            s for s in ("Prep", "Step", "Tail") if any(f"_{s}_" in x for x in lambdas)
+        ]
+        assert stages == [["Prep", "Step"], ["Step"], ["Step"], ["Tail"]][i]
     r2 = next(iter(fake.executed_graphs[1].values()))
     r3 = next(iter(fake.executed_graphs[2].values()))
     assert json.loads(r3.inputs["R"][0])["accepted"] is True
@@ -1946,26 +1947,38 @@ async def test_convergent_zero_active_rows_and_early_settlement(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("settled_last", [True, False])
+@pytest.mark.parametrize(
+    ("last", "status", "children"),
+    [
+        (_conv_rows(("a", True, False)), "failed", 16),
+        (_conv_rows(("a", True, True)), "completed", 17),
+    ],
+)
 async def test_convergent_cap_at_round_sixteen(
-    app, job_routes, settled_last: bool
+    app, job_routes, last, status, children
 ) -> None:
     pending = _conv_rows(("a", True, False))
-    last = _conv_rows(("a", True, True)) if settled_last else pending
     record = await _conv_run(app, job_routes, [pending] * 15 + [last], times=16)
-    if not settled_last:
-        assert record.status == "failed"
+    assert record.status == status
+    assert len(record.child_job_ids) == children
+    if status == "failed":
         assert "unresolved at 16" in (record.error or "")
-        assert len(record.child_job_ids) == 16
         assert len(job_routes._fake_runtime_server.executed_graphs) == 16
-        return
-    assert record.status == "completed", record.error
-    assert len(record.child_job_ids) == 17
-    assert record.convergent_checkpoint is not None
-    assert record.convergent_checkpoint.iteration == 16
+    else:
+        assert record.convergent_checkpoint is not None
+        assert record.convergent_checkpoint.iteration == 16
 
 
-_AB = _conv_rows(("a", True, False), ("b", True, False))
+_GPU_BODY_OP = (
+    ', {id: Ask, op: LLMChatOp, inputs: [$in], config: {model: "m"},'
+    ' messages: [{role: user, content: "hi"}]}'
+)
+_A0, _A1, _B0 = ("a", True, False), ("a", False, False), ("b", True, False)
+_AB = _conv_rows(_A0, _B0)
+
+
+def _bad(**row):
+    return [{"node_id": "a", "touched": True, "accepted": False, **row}]
 
 
 @pytest.mark.anyio
@@ -1973,34 +1986,15 @@ _AB = _conv_rows(("a", True, False), ("b", True, False))
     ("first", "later", "message"),
     [
         ([], None, "carry keys changed"),
-        (_conv_rows(("a", True, False)), None, "carry keys changed"),
-        (
-            _conv_rows(("a", False, False), ("b", True, False)),
-            None,
-            "changed active flag",
-        ),
+        (_conv_rows(_A0), None, "carry keys changed"),
+        (_conv_rows(_A1, _B0), None, "changed active flag"),
         (_AB, [], "carry keys changed"),
-        (
-            _conv_rows(("a", True, False), ("a", True, False)),
-            None,
-            "duplicate carry key",
-        ),
-        (
-            _AB,
-            [{"node_id": "b", "touched": True, "accepted": True}],
-            "carry keys changed",
-        ),
+        (_conv_rows(_A0, _A0), None, "duplicate carry key"),
+        (_AB, _conv_rows(_B0)[:1], "carry keys changed"),
         (_AB, _conv_rows(("a", False, True), ("b", True, True)), "changed active flag"),
-        (
-            [{"node_id": "a", "touched": "yes", "accepted": False}],
-            None,
-            "must be a boolean",
-        ),
-        (
-            [{"node_id": True, "touched": True, "accepted": False}],
-            None,
-            "string or integer",
-        ),
+        (_bad(touched="yes"), None, "must be a boolean"),
+        (_bad(node_id=True), None, "string or integer"),
+        (_AB, ["not-an-object"], "needs 'node_id'"),
     ],
 )
 async def test_convergent_rejects_bad_carry(
@@ -2038,39 +2032,26 @@ async def test_convergent_direct_input_carry_is_frozen(app, job_routes) -> None:
 
 
 @pytest.mark.anyio
-async def test_convergent_missing_or_malformed_export_fails(app, job_routes) -> None:
-    def plan(index, graphs):
-        name = next(iter(graphs))
-        if index == 0:
-            return {
-                name: {
-                    "export_Prep": [json.dumps(["p"])],
-                    "export_R": [json.dumps(_conv_rows(("a", True, False))[0])],
-                }
-            }
-        return {name: {"export_R": [json.dumps(["not-an-object"])]}}
-
-    job_routes._fake_runtime_server.outputs_plan = plan
-    resp = await _conv_post(app, _conv_body())
-    await _run_background(app)
-    record = job_routes.jobs[resp.json()["data"]["job_id"]]
-    assert record.status == "failed"
-    assert "carry row 0 needs 'node_id'" in (record.error or "")
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("old", "new", "message"),
+    ("old", "new", "message", "gpu"),
     [
-        ("inputs: [$in]", "inputs: [Tail]", "reads 'Tail'"),
-        ("ref: Tail", "ref: Nope", "unknown id"),
+        ("inputs: [$in]", "inputs: [Tail]", "reads 'Tail'", None),
+        ("ref: Tail", "ref: Nope", "unknown id", None),
+        (None, _GPU_BODY_OP, "hardware.gpu=0 conflicts", 0),
     ],
 )
 async def test_convergent_rejects_unsupported_shapes_at_submit(
-    app, old, new, message
+    app, old, new, message, gpu
 ) -> None:
-    workflow = _CONVERGENT_YAML.format(times=3, extra="").replace(old, new)
-    resp = await _conv_post(app, _conv_body(workflow=workflow))
+    workflow = (
+        _CONVERGENT_YAML.format(times=3, extra=new)
+        if old is None
+        else _CONVERGENT_YAML.format(times=3, extra="").replace(old, new)
+    )
+    body = _conv_body(workflow=workflow)
+    if gpu is not None:
+        body["hardware"] = {"gpu": gpu}
+    resp = await _conv_post(app, body)
     assert resp.status_code == 422, resp.text
     assert message in resp.text
 
@@ -2084,12 +2065,7 @@ async def test_convergent_cancel_during_child(
     job_routes._fake_runtime_server.hang_rounds = {0}
     task = asyncio.create_task(_run_background(app))
     child_id = await wait_for_inflight_child(job_routes, job_id)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as c:
-        cancel = await c.post(
-            f"/jobs/{job_id}/cancel", headers={"Authorization": "Bearer token"}
-        )
+    cancel = await _conv_post(app, path=f"/jobs/{job_id}/cancel")
     assert cancel.status_code == 200, cancel.text
     await task
     assert job_routes.jobs[job_id].status == "cancelled"
@@ -2097,12 +2073,8 @@ async def test_convergent_cancel_during_child(
 
 
 @pytest.mark.asyncio
-async def test_convergent_restart_fails_without_replay(
-    job_routes: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    storage = InMemoryJobStorage()
-    monkeypatch.setattr(job_routes, "_job_storage", storage)
-    job_storage_module._job_storage = storage
+async def test_convergent_restart_fails_without_replay(job_routes: Any) -> None:
+    storage = job_routes._job_storage
     cp = ConvergentCheckpoint(
         child_job_id="child-1",
         iteration=1,
@@ -2122,7 +2094,7 @@ async def test_convergent_restart_fails_without_replay(
             convergent_checkpoint=cp,
         )
     )
-    monkeypatch.setattr(job_routes, "jobs", {})
+    job_routes.jobs.clear()
     assert await job_routes.recover_in_flight_jobs(reason="restart") == 1
     raw = storage.load("conv-restart")
     assert raw is not None
