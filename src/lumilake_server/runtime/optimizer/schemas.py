@@ -27,8 +27,7 @@ class ScheduleRequest(BaseModel):
         """The remote optimizer withholds credentials the placement never reads."""
         payload = graph.model_dump(mode="json")
         for node in payload["nodes"].values():
-            if node["task_type"] == "python":
-                node["data_spec"].pop("timeout_omitted", None)
+            node["data_spec"].pop("timeout_omitted", None)
         return redact_sensitive(payload)
 
 

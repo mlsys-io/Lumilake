@@ -151,9 +151,6 @@ def test_a_native_seed_that_is_not_an_integer_names_the_seed() -> None:
 def test_a_bare_op_named_fuse_python_steps_and_wrapped_option() -> None:
     op = {"_id": "fuse_python_steps", "_op": "DataOp", "_inputs": [], "data": ["a"]}
     bare = read_native_payload({"fuse_python_steps": op}, "workflow")
-    assert set(bare.graph) == {"fuse_python_steps"}
-    assert bare.fuse_python_steps is False
-    wrapped = read_native_payload(
-        {"graph": {"rows": _data()}, "fuse_python_steps": True}, "workflow"
-    )
-    assert wrapped.fuse_python_steps is True
+    assert (set(bare.graph), bare.fuse_python_steps) == ({"fuse_python_steps"}, False)
+    doc = {"graph": {"rows": _data()}, "fuse_python_steps": True}
+    assert read_native_payload(doc, "workflow").fuse_python_steps
