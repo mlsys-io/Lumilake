@@ -9,6 +9,7 @@ import json
 import re
 import tarfile
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Self
@@ -169,7 +170,7 @@ from lumilake_server.utils.lumid_data_client import (
     put_blob,
 )
 from lumilake_server.utils.parsing import split_bucket_prefix
-from lumilake_server.utils.spans import span
+from lumilake_server.utils.spans import span, span_since
 from lumilake_server.utils.utils import unique_id
 
 _SLICE_REMEDY = (
@@ -1680,6 +1681,7 @@ async def _submit_dynamic_child(
     The caller must check the child record's status after this returns,
     because ``_run_job`` swallows failures.
     """
+    submit_started = time.monotonic()
     child_job_id = f"req-{unique_id()}"
     graph_name = f"round_{round_index}"
     inputs = {INPUT_NODE_ID: list(symbols)}
@@ -1796,6 +1798,9 @@ async def _submit_dynamic_child(
             chain_id=parent_job_id,
             chain_round=round_index,
         )
+    )
+    span_since(
+        "next_child_submit", submit_started, logger=logger, round=str(round_index)
     )
     try:
         await asyncio.wait_for(task, timeout=job_timeout)
@@ -2124,29 +2129,24 @@ async def _run_dynamic_job(
                 await asyncio.to_thread(_job_storage.save, record)
                 return
             try:
-                with span(
-                    "next_child_submit",
-                    logger=logger,
-                    round=str(round_index),
-                ):
-                    child_job_id = await _submit_dynamic_child(
-                        parent_job_id=parent_job_id,
-                        graph=round_build.graph,
-                        symbols=symbols,
-                        forwarded_inputs=round_build.forwarded_inputs,
-                        output_location=round_output_location(
-                            output_location, run_namespace, round_index
-                        ),
-                        priority=priority,
-                        principal=principal,
-                        runtime_token=runtime_token,
-                        trace_id=trace_id,
-                        round_index=round_index,
-                        optimizer_type=optimizer_type,
-                        hardware_requirements=hardware_requirements,
-                        job_timeout=spec.driver.job_timeout,
-                        job_seed=spec.seed,
-                    )
+                child_job_id = await _submit_dynamic_child(
+                    parent_job_id=parent_job_id,
+                    graph=round_build.graph,
+                    symbols=symbols,
+                    forwarded_inputs=round_build.forwarded_inputs,
+                    output_location=round_output_location(
+                        output_location, run_namespace, round_index
+                    ),
+                    priority=priority,
+                    principal=principal,
+                    runtime_token=runtime_token,
+                    trace_id=trace_id,
+                    round_index=round_index,
+                    optimizer_type=optimizer_type,
+                    hardware_requirements=hardware_requirements,
+                    job_timeout=spec.driver.job_timeout,
+                    job_seed=spec.seed,
+                )
             except TimeoutError as exc:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
@@ -2451,30 +2451,25 @@ async def _run_template_job(
                 await asyncio.to_thread(_job_storage.save, record)
                 return
             try:
-                with span(
-                    "next_child_submit",
-                    logger=logger,
-                    round=str(round_index),
-                ):
-                    child_job_id = await _submit_dynamic_child(
-                        parent_job_id=parent_job_id,
-                        graph=round_build.graph,
-                        symbols=symbols,
-                        forwarded_inputs=round_build.forwarded_inputs,
-                        output_location=round_output_location(
-                            output_location, run_namespace, round_index
-                        ),
-                        priority=priority,
-                        principal=principal,
-                        runtime_token=runtime_token,
-                        trace_id=trace_id,
-                        round_index=round_index,
-                        optimizer_type=optimizer_type,
-                        hardware_requirements=hardware_requirements,
-                        job_timeout=spec.driver.job_timeout,
-                        one_slice=True,
-                        job_seed=spec.seed,
-                    )
+                child_job_id = await _submit_dynamic_child(
+                    parent_job_id=parent_job_id,
+                    graph=round_build.graph,
+                    symbols=symbols,
+                    forwarded_inputs=round_build.forwarded_inputs,
+                    output_location=round_output_location(
+                        output_location, run_namespace, round_index
+                    ),
+                    priority=priority,
+                    principal=principal,
+                    runtime_token=runtime_token,
+                    trace_id=trace_id,
+                    round_index=round_index,
+                    optimizer_type=optimizer_type,
+                    hardware_requirements=hardware_requirements,
+                    job_timeout=spec.driver.job_timeout,
+                    one_slice=True,
+                    job_seed=spec.seed,
+                )
             except TimeoutError as exc:
                 async with jobs_lock:
                     if record.status in TERMINAL_JOB_STATUSES:
