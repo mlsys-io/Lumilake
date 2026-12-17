@@ -63,6 +63,13 @@ Lumilake is organized as a small control plane around workflow parsing, scheduli
 
 Optimization merges runtime nodes that are identical in every spec, dependency, condition and enforcement, so one FlowMesh task serves every reader of it. A node whose output is a function of its inputs merges across ops: greedy or beam-search text decoding, Python steps, retrievals, embeddings, classifications and non-chat API calls. A node that samples instead merges only with copies of its own workflow op, whether or not they bind a seed.
 
+A convergent `RepeatOp` (`until_settled`) runs as one child job per round plus a final tail job. Each child is dispatched alone and is one ordinary FlowMesh workflow.
+
+At each claim for a batch that asks for one GPU worker and whose GPU ops are all local vLLM inference on one compatible engine (same model, revision and engine settings, with no adapter, checkpoint or beam search), the scheduler offers the freshest free worker that last ran that engine first.
+The evidence is the FlowMesh task feed: a first-attempt task that finished with a start and finish time.
+The hint expires after `LUMILAKE_WARM_ENGINE_MAX_AGE_SECONDS` (45 s, under the worker's 60 s idle cleanup) and is dropped on a failed or cancelled task, a different engine dispatched to the worker, or a replaced worker instance.
+It only orders the free candidates, so hardware, utilization, queue-depth and reservation checks are unchanged; with no match the ordinary order applies.
+
 Standalone `python` tasks receive their shared Lambda runtime through a content-addressed FlowMesh blob instead of embedding it in every task's source. Large literal plan entries are also uploaded once by digest and mounted as JSON files; literals at or below 1 KiB stay inline. FlowMesh verifies each blob by SHA-256 and caches the verified bytes per worker.
 
 ## Storage Model

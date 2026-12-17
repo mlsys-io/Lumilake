@@ -65,6 +65,7 @@ All data access routes through lumid-data-app. All `DataRetrievalOp`s — `sql`,
 | `LUMILAKE_OPTIMIZER_BATCH_SIZE` | Maximum batch size used by the optimizer loop. |
 | `LUMILAKE_BATCH_ACCUMULATION_SECONDS` | Wait window before forming the first optimization batch. Skipped when free capacity already exceeds the queue. |
 | `LUMILAKE_DISPATCH_QUEUE_DEPTH` | In-flight batches a worker may carry before the scheduler stops offering it. Defaults to `1`, which admits a worker again only once the batch it was claimed for finishes. A higher value offers the worker while an earlier batch is still queued or running on it, so the next batch's CPU work overlaps the current batch's GPU work. The trade-off is latency: work admitted later, including a higher-priority job, waits behind up to depth − 1 of the earlier batches already queued on that worker. |
+| `LUMILAKE_WARM_ENGINE_MAX_AGE_SECONDS` | Longest idle age, in seconds, of a worker's last successful local vLLM task for the scheduler to prefer it for the same engine. Defaults to `45`, under the worker's 60 s idle cleanup. `0` turns the preference off. |
 | `LUMILAKE_STARVATION_LIMIT` | Starvation threshold; `0` means immediate override. |
 | `LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS` | Timeout for optimizer subprocess execution. |
 | `LUMILAKE_QUEUE_QUANTUM_HIGH` | High-priority queue quantum. Defaults to `20`. |
