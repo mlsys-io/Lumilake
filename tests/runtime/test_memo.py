@@ -139,11 +139,12 @@ def test_parsed_to_dispatched_matrix() -> None:
         ]
     assert ms >= {R.DISABLED, R.KEYED_SEED, R.UNSUPPORTED_INPUT}
     x = next(n for n in ns.values() if type(n.memo) is memo.MemoFingerprint)
-    assert x.model_spec["source"]["revision"] == C
-    assert "revision" not in x.inference_spec
-    assert b(y, None)[x.node_id].memo is R.UNAVAILABLE_VERSION
-    assert b(y.replace("true", "false"))[x.node_id].memo is R.DISABLED
-    assert b(y.replace("model: m", "model: q"))[x.node_id].memo != x.memo
+    op = x.node_id.removesuffix("__memo")
+    assert ns[op + "__infer"].model_spec["source"]["revision"] == C
+    assert "revision" not in ns[op + "__infer"].inference_spec
+    assert b(y, None)[op].memo is R.UNAVAILABLE_VERSION
+    assert b(y.replace("true", "false"))[op].memo is R.DISABLED
+    assert b(y.replace("model: m", "model: q"))[op].memo != x.memo
     s = Y(y).graph.serialize()
     assert sum(v.get("reuse") is False for v in s.values()) == 1
     assert N({"graph": s, "reuse": True}, "w").reuse and not N({"graph": s}, "w").reuse

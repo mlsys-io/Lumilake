@@ -31,6 +31,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         self._graph_dict = graph_dict
         self._marker_cache = {}
         self._flattened_vlm_ids = self._flattened_vision_ids(graph_dict)
+        self._memoized = set()
 
         visited: set[str] = set()
         output_source_to_outputop = self._collect_outputs(graph_dict, visited)

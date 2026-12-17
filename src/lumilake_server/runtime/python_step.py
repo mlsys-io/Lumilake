@@ -18,6 +18,8 @@ from lumilake_server.data_specs import (
     SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
+    MemoHelper,
+    MemoModel,
     ParseSpec,
     PlanKind,
     PythonData,
@@ -267,6 +269,23 @@ def wrapper_source(
     return render(program(program_name), slots)
 
 
+def memo_source(node_id: str, plan: ColumnPlan, memo: MemoModel) -> str:
+    """The python-task code for a model op's reuse lookup or merge."""
+    slots: dict[str, Any] = {
+        "__OP_ID__": node_id,
+        "__MODULE__": TASK_RUNTIME_MODULE,
+        "__MOUNT__": TASK_RUNTIME_MOUNT,
+        "__PLAN__": plan_json(plan),
+        "__WHOLE__": json.dumps(memo.whole),
+    }
+    if memo.helper is MemoHelper.MERGE:
+        return render(program("memo_merge"), slots)
+    slots["__SEED_ROLE__"] = SEED_ROLE
+    slots["__CONFIG_SEED__"] = json.dumps(memo.seed)
+    slots["__SAMPLED__"] = json.dumps(memo.sampled)
+    return render(program("memo_step"), slots)
+
+
 def _required[T](value: T | None, field: str, mode: PythonMode) -> T:
     """A field a python step of ``mode`` must carry."""
     if value is None:
@@ -282,7 +301,9 @@ def flowmesh_spec(
     """The FlowMesh ``python`` task spec for a runtime python step."""
     plan, literal_mounts = resolve_plan(data_spec.plan, published_blobs)
     mode = data_spec.mode or PythonMode.ROW
-    if mode is PythonMode.JOIN:
+    if data_spec.memo is not None:
+        code = memo_source(node_id, plan, data_spec.memo)
+    elif mode is PythonMode.JOIN:
         code = join_step.join_source(
             node_id,
             _required(data_spec.join, "join", mode),

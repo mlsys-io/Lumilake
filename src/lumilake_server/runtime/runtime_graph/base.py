@@ -163,6 +163,7 @@ class _RuntimeGraphBuilderBase:
         # Per-row VLMs over a retrieval, flattened to one embedding + one
         # inference + a regroup step; readers bind to the regrouped output.
         self._flattened_vlm_ids: set[str] = set()
+        self._memoized: set[str] = set()
         # The workflow being built, so every read site describes the same one.
         self._inputs_dict: dict[str, list[str]] = {}
         self._graph_dict: dict[str, Op] = {}
@@ -488,5 +489,9 @@ class _RuntimeGraphBuilderBase:
     def _op_output(self, op: Op) -> OpOutput:
         """How a consumer reads the op's values."""
         return op_output(
-            op, self._flattened_vlm_ids, self._inputs_dict, self._graph_dict
+            op,
+            self._flattened_vlm_ids,
+            self._memoized,
+            self._inputs_dict,
+            self._graph_dict,
         )

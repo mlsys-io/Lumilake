@@ -6,7 +6,10 @@ from lumilake import envs
 from lumilake_server import paths
 from lumilake_server.common import ApiConfig
 from lumilake_server.data_specs import (
+    PYTHON_TASK_TYPE,
+    SEED_ROLE,
     Column,
+    ColumnPlanEntry,
     DataFrame,
     DataSpecModel,
     DataType,
@@ -18,9 +21,13 @@ from lumilake_server.data_specs import (
     JoinHow,
     ListData,
     LiteralColumn,
+    MemoHelper,
+    MemoModel,
     Message,
     NodeColumn,
     NodeRead,
+    PlanKind,
+    PythonData,
     PythonMode,
     TemplateOptions,
 )
@@ -43,7 +50,7 @@ from lumilake_server.ops.llm_ops import (
     RowwiseChatOp,
 )
 from lumilake_server.ops.util_ops import RowLambdaFn, SubmittedFunction
-from lumilake_server.runtime import lambda_task_helpers
+from lumilake_server.runtime import lambda_task_helpers, memo, python_step
 from lumilake_server.runtime.flowmesh_client import (
     is_api_origin_trusted,
     resolve_api_credential,
@@ -68,6 +75,7 @@ from lumilake_server.runtime.runtime_graph.outputs import (
     column_row_count,
     emits_one_item_per_row,
     is_api_task,
+    item_relative_path,
     output_row_count,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -103,6 +111,18 @@ def _literal_seed(value: Any, llm_op_id: str) -> int | None:
             f"LLMChatOp {llm_op_id} rowwise_seed value {value!r} is not an"
             " integer or null"
         ) from exc
+
+
+def _memo_entry(
+    label: str, node: str | None, path: str | None, **more: Any
+) -> ColumnPlanEntry:
+    """One lookup plan entry, read raw: literal values or an upstream stage."""
+    if node is None:
+        return ColumnPlanEntry(kind=PlanKind.LITERAL, label=label, **more)
+    relative = item_relative_path(path) if path else None
+    return ColumnPlanEntry(
+        kind=PlanKind.STAGE, label=label, node=node, path=relative, **more
+    )
 
 
 class _LLMBuilder(_EmbeddingBuilder):
@@ -1003,19 +1023,105 @@ class _LLMBuilder(_EmbeddingBuilder):
                 visited_node_ids=ctx.visited,
             )
         else:
-            runtime_ops = [
-                self._build_node_from_llm_op(
-                    op.id,
-                    op,
-                    ctx.graph_dict,
-                    ctx.inputs_dict,
-                    ctx.visited,
-                    task_type_override=ctx.task_type_override,
-                    dsl_to_runtime=ctx.dsl_to_runtime,
-                    runtime_nodes=ctx.nodes,
-                )
-            ]
+            node = self._build_node_from_llm_op(
+                op.id,
+                op,
+                ctx.graph_dict,
+                ctx.inputs_dict,
+                ctx.visited,
+                task_type_override=ctx.task_type_override,
+                dsl_to_runtime=ctx.dsl_to_runtime,
+                runtime_nodes=ctx.nodes,
+            )
+            node = self._memo_decision(node, ctx.workflow_reuse)
+            reusable = isinstance(op, LLMCompletionOp) or (
+                isinstance(op, RowwiseChatOp) and op.spec.rowwise_template is not None
+            )
+            if reusable and isinstance(node.memo, memo.MemoFingerprint):
+                return self._memo_trio(op, node, ctx)
+            runtime_ops = [node]
         return LoweringResult(nodes=runtime_ops)
+
+    def _memo_trio(
+        self, op: LLMOp, node: RuntimeOp, ctx: LoweringContext
+    ) -> LoweringResult:
+        """The reuse lookup, the model node on the misses, and the merge that
+        keeps the op's public ID as its one producer."""
+        lookup_id, infer_id = f"{op.id}__memo", f"{op.id}__infer"
+        if {lookup_id, infer_id} & (ctx.graph_dict.keys() | ctx.nodes.keys()):
+            raise ValueError(f"{op.id}: reuse nodes {lookup_id!r}, {infer_id!r} clash")
+        spec, plan = node.data_spec, []
+        gate = [node.condition["node"]] if node.condition else []
+        read = paths.VALUE_WHOLE_OUTPUT.as_dotted()
+        if isinstance(spec, ListData):
+            plan.append(_memo_entry("prompt", spec.node, spec.path, values=spec.items))
+            update: dict[str, Any] = {"items": None, "node": lookup_id, "path": read}
+        elif isinstance(spec, DataFrame):
+            for col in spec.columns:
+                literal = col.data.items if isinstance(col.data, ListData) else None
+                plan.append(
+                    _memo_entry(col.label or "", col.node, col.path, values=literal)
+                )
+            seeds = spec.seeds
+            if isinstance(seeds, NodeRead):
+                plan.append(_memo_entry("seed", seeds.node, seeds.path, role=SEED_ROLE))
+            elif seeds is not None:
+                plan.append(
+                    _memo_entry("seed", None, None, values=seeds, role=SEED_ROLE)
+                )
+            update = {
+                "columns": [
+                    Column(label=c.label, node=lookup_id, path=f"{read}.{c.label}")
+                    for c in spec.columns
+                ],
+                "seeds": seeds
+                and NodeRead(node=lookup_id, path=paths.VALUE_ITEMS.seed.as_dotted()),
+            }
+        else:
+            raise ValueError(f"{op.id}: reuse cannot read a {type(spec).__name__}")
+        whole = isinstance(spec, ListData)
+        shape = MemoModel(
+            helper=MemoHelper.LOOKUP,
+            whole=whole,
+            sampled=node.samples,
+            seed=node.inference_spec.get("seed"),
+        )
+        lookup = self._create_runtime_op(
+            name=lookup_id,
+            task_type=PYTHON_TASK_TYPE,
+            data_spec=PythonData(memo=shape, plan=plan),
+            model_spec={},
+            inference_spec={},
+            backend=python_step.BACKEND,
+            model="",
+            dependencies=list(dict.fromkeys([*node.dependencies, *gate])),
+            condition=node.condition,
+            source_op=op,
+        ).model_copy(update={"memo": node.memo})
+        infer = node.model_copy(
+            update={
+                "node_id": infer_id,
+                "data_spec": spec.model_copy(update=update),
+                "dependencies": (lookup_id, *gate),
+                "skip_when_all_inputs_empty": True,
+                "memo": memo.ReuseIneligible.UNSUPPORTED,
+            }
+        )
+        stages = [
+            ColumnPlanEntry(kind=PlanKind.STAGE, node=n) for n in (lookup_id, infer_id)
+        ]
+        merge = lookup.model_copy(
+            update={
+                "node_id": op.id,
+                "data_spec": PythonData(
+                    memo=MemoModel(helper=MemoHelper.MERGE, whole=whole), plan=stages
+                ),
+                "dependencies": (lookup_id, infer_id, *gate),
+            }
+        )
+        self._memoized.add(op.id)
+        built = {lookup_id: [lookup_id], infer_id: [infer_id]}
+        return LoweringResult(nodes=[lookup, infer, merge], built=built)
 
     def _infer_structural_messages(
         self,

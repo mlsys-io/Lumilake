@@ -550,6 +550,20 @@ class ParseSpec(DataSpecModel):
         return self
 
 
+class MemoHelper(StrEnum):
+    LOOKUP = "lookup"
+    MERGE = "merge"
+
+
+class MemoModel(DataSpecModel):
+    """The reuse lookup or merge generated around one local model op."""
+
+    helper: MemoHelper
+    whole: bool = False
+    sampled: bool = False
+    seed: int | None = None
+
+
 class PythonData(DataSpecModel):
     """A standalone or reshape python step."""
 
@@ -576,6 +590,7 @@ class PythonData(DataSpecModel):
     expected_runtime_s: float | None = None
     row_count: int | None = None
     cache: bool | None = None
+    memo: MemoModel | None = None
 
     @property
     def gpu_request(self) -> GpuRequest | None:
