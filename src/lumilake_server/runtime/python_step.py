@@ -363,7 +363,7 @@ def bind_plan(
             physical, lane = target
             bound.append(
                 _BoundPlanEntry(
-                    **entry.model_dump(exclude={"lane"}),
+                    **entry.model_dump(exclude={"node"}),
                     node=physical,
                     consumer=node_id,
                     lane=lane,
