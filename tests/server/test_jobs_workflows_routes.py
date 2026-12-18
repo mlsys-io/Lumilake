@@ -767,7 +767,7 @@ async def test_progress_merged_inference_parent_not_double_counted(
     _seed_job(job_routes, "j-1", ["wf-1"])
     job_routes.jobs["j-1"].status = JobStatus.RUNNING
     wf1 = _FakeWorkflow(
-        "wf-1", "COMPLETED", completed_tasks=["tsk-parent", "tsk-child"]
+        "wf-1", "COMPLETED", completed_tasks=["tsk-parent", "tsk-child", "tsk-child2"]
     )
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -782,13 +782,21 @@ async def test_progress_merged_inference_parent_not_double_counted(
                 children={
                     "tsk-child": {
                         "task_type": "inference",
-                        "usage": _gen_usage(30, 50, num_requests=1, latency=2.0),
-                    }
+                        "usage": _gen_usage(30, 50, num_requests=1, latency=8.0),
+                    },
+                    "tsk-child2": {
+                        "task_type": "inference",
+                        "usage": _gen_usage(10, 20, num_requests=1, latency=8.0),
+                    },
                 },
             ),
             "tsk-child": _inference_result(
                 "tsk-child",
-                _gen_usage(30, 50, num_requests=1, latency=2.0),
+                _gen_usage(30, 50, num_requests=1, latency=8.0),
+            ),
+            "tsk-child2": _inference_result(
+                "tsk-child2",
+                _gen_usage(10, 20, num_requests=1, latency=8.0),
             ),
         },
     )
@@ -810,7 +818,7 @@ async def test_progress_merged_inference_parent_not_double_counted(
         )
     assert resp.status_code == 200
     usage = resp.json()["data"]["progress"]["usage"]
-    # the batch wall is charged once to the lead; the child adds none
+    # the batch wall is charged once to the lead; embedded children add none
     assert usage == {
         "prompt_tokens": 100,
         "completion_tokens": 200,
@@ -819,57 +827,6 @@ async def test_progress_merged_inference_parent_not_double_counted(
         "retries": 0,
         "truncated_calls": 0,
         "wall_sec": 10.0,
-    }
-
-
-@pytest.mark.anyio
-async def test_progress_merged_inference_latency_charged_once(
-    app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Two nonempty members share one interval: wall is charged once, tokens
-    and calls reconcile."""
-    _seed_job(job_routes, "j-1", ["wf-1"])
-    job_routes.jobs["j-1"].status = JobStatus.RUNNING
-    tsk = ["tsk-parent", "tsk-c1", "tsk-c2"]
-    wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=tsk)
-    child_usage = _gen_usage(10, 20, num_requests=1, latency=5.0)
-    child = {"task_type": "inference", "usage": child_usage}
-    results = {
-        "tsk-parent": _inference_result(
-            "tsk-parent",
-            _gen_usage(30, 60, num_requests=3, latency=5.0),
-            children={"tsk-c1": child, "tsk-c2": child},
-        ),
-        "tsk-c1": _inference_result("tsk-c1", child_usage),
-        "tsk-c2": _inference_result("tsk-c2", child_usage),
-    }
-    fake_fm = _FakeFlowMesh(
-        _FakeWorkflows(
-            workflows={"wf-1": wf1},
-            logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
-        ),
-        task_results=results,
-    )
-    monkeypatch.setattr(job_routes_module, "flowmesh_for", lambda _request: fake_fm)
-    monkeypatch.setattr(
-        job_routes_module.LumilakeServer,
-        "get_started_instance",
-        classmethod(lambda cls: _FakeProgressServer(_completed_status())),
-    )
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get(
-            "/jobs/j-1/progress", headers={"Authorization": "Bearer token"}
-        )
-    assert resp.status_code == 200
-    assert resp.json()["data"]["progress"]["usage"] == {
-        "prompt_tokens": 30,
-        "completion_tokens": 60,
-        "reasoning_tokens": 0,
-        "calls": 3,
-        "retries": 0,
-        "truncated_calls": 0,
-        "wall_sec": 5.0,
     }
 
 
