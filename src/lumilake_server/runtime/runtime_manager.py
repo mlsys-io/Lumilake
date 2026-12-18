@@ -2233,6 +2233,7 @@ class FlowmeshRuntimeManager:
             )
         batch_plan = request_info.python_batch_plan or python_batch.BatchPlan()
         batch_by_rep = {batch.representative: batch for batch in batch_plan.batches}
+        tails = python_batch.tail_map(batch_plan)
         request_info.python_batch_map = python_batch.batch_map(batch_plan)
         if batch_plan.batches and schedule is not None:
             nodes, active_worker_assignment = python_batch.project(
@@ -2289,10 +2290,11 @@ class FlowmeshRuntimeManager:
                 python_step.batch_spec(
                     python_batch.batch_units(runtime_graph, batch),
                     published_blobs,
+                    tails,
                 )
                 if batch is not None
                 else python_step.flowmesh_spec(
-                    node_name, data_spec, published_blobs, members
+                    node_name, data_spec, published_blobs, members, tails
                 )
             )
             node["spec"] = {

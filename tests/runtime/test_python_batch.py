@@ -87,12 +87,23 @@ def test_fit_vetoes_and_readers():
         (g3, {"ch": {"a1": ("a0", "a1")}}, "mixed"),
         ({**B, "l0": L("l0", "a0", skip=False), "l1": L("l1", "a1")}, {}, "reader"),
         ({**B, "u": P("u", "a0", "a1")}, {}, "reader"),
-        ({**B, "u0": P("u0", "a0"), "u1": P("u1", "a1")}, {}, "reader"),
     ]
     for nodes, kw, why in cases:
         gs = [("a0", "a1", "a2")] if "a2" in nodes else [("a0", "a1")]
         plan = go(nodes, gs, **kw)
         assert not plan.batches and any(why in v for v in plan.declined.values())
+    u = {**B, "u0": P("u0", "a0"), "u1": P("u1", "a1")}
+    plan = go(u, [("a0", "a1")])
+    assert len(plan.batches) == 1 and not plan.declined
+    whole = {
+        **B,
+        "u0": P(
+            "u0", "a0", spec={"plan": [{"kind": "stage", "node": "a0", "whole": True}]}
+        ),
+        "u1": P("u1", "a1"),
+    }
+    plan = go(whole, [("a0", "a1")])
+    assert not plan.batches and plan.declined["a0"] == "unsupported reader"
     g = RuntimeGraph(nodes=B, node_order=list(B))
     before, chain = g.serialize(), {"a1": ("a0", "a1")}
     G(

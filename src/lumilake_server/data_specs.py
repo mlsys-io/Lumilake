@@ -457,6 +457,20 @@ class ColumnPlanEntry(DataSpecModel):
         return value
 
 
+class _BoundPlanEntry(ColumnPlanEntry):
+    """A render-time plan entry bound to one lane of a batched producer."""
+
+    lane: StrictStr
+    consumer: StrictStr | None = None
+
+    @field_validator("lane")
+    @classmethod
+    def _lane_key(cls, value: str) -> str:
+        if not re.fullmatch(r"q\d+", value):
+            raise ValueError("must be a batch lane key such as 'q0'")
+        return value
+
+
 class JoinFields(DataSpecModel):
     """The join options a `JoinOp` entry and its lowered description share."""
 

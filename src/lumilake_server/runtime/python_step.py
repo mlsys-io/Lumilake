@@ -23,6 +23,7 @@ from lumilake_server.data_specs import (
     PythonData,
     PythonMode,
     ReduceOnFail,
+    _BoundPlanEntry,
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
@@ -337,6 +338,44 @@ def batch_source(lanes: Sequence[Sequence[tuple[str, str]]]) -> str:
     return render(program("batch_task"), slots)
 
 
+def bind_plan(
+    node_id: str,
+    plan: ColumnPlan,
+    local_ids: set[str],
+    tails: Mapping[str, tuple[str, str]],
+) -> tuple[list[ColumnPlanEntry], list[str]]:
+    """Bind a logical plan's external stage reads to their producer lanes.
+
+    Returns copied entries and the external physical stage ids they read.
+    """
+    bound: list[ColumnPlanEntry] = []
+    external: list[str] = []
+    for entry in plan:
+        if entry.kind is not PlanKind.STAGE or entry.node is None:
+            bound.append(entry)
+            continue
+        if entry.node in local_ids:
+            bound.append(entry)
+            continue
+        physical = entry.node
+        target = tails.get(entry.node)
+        if target is not None:
+            physical, lane = target
+            bound.append(
+                _BoundPlanEntry(
+                    **entry.model_dump(exclude={"lane"}),
+                    node=physical,
+                    consumer=node_id,
+                    lane=lane,
+                )
+            )
+        else:
+            bound.append(entry)
+        if physical not in external:
+            external.append(physical)
+    return bound, external
+
+
 def _task_spec(
     code: str,
     timeout: float,
@@ -373,13 +412,15 @@ def _task_spec(
 def batch_spec(
     units: Sequence[Sequence[tuple[str, PythonData]]],
     blobs: Mapping[str, PublishedBlob],
+    tails: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The FlowMesh ``python`` task spec for one cross-question batch.
 
     ``units`` lists each lane's ``(node_id, step)`` pairs, head first; the task
     takes the first lane's tail profile and every member's summed default
-    timeout. Every member reads its own plan.
+    timeout. Every member reads its own plan, bound to ``tails``.
     """
+    tails = tails or {}
     lanes, mounts, stages = [], {}, []
     timeout = 0.0
     for unit in units:
@@ -387,12 +428,9 @@ def batch_spec(
         lane = []
         for member_id, step in unit:
             plan, resolved = resolve_plan(step.plan, blobs)
+            plan, external = bind_plan(member_id, plan, ids, tails)
             mounts.update({b.key: b for b in resolved})
-            stages += [
-                str(e.node)
-                for e in plan
-                if e.kind is PlanKind.STAGE and e.node not in ids
-            ]
+            stages.extend(external)
             lane.append((member_id, step_code(member_id, step, plan)))
             timeout += step.timeout_s
         lanes.append(lane)
@@ -406,28 +444,27 @@ def flowmesh_spec(
     data_spec: PythonData,
     published_blobs: Mapping[str, PublishedBlob],
     members: Sequence[tuple[str, PythonData]] = (),
+    tails: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """The FlowMesh ``python`` task spec for a runtime python step or a chain.
 
     For a chain, ``members`` are its earlier steps, head first, and ``data_spec``
     is the tail step; the task takes the tail's image, memory, GPU and cache and
-    the sum of member timeouts.
+    the sum of member timeouts. External stage reads bind to ``tails``.
     """
+    tails = tails or {}
     nodes = [*members, (node_id, data_spec)]
-    member_ids = {member_id for member_id, _ in members}
+    member_ids = {member_id for member_id, _ in nodes}
     plans: list[ColumnPlan] = []
     mounts: dict[str, PublishedBlob] = {}
     stages: list[str] = []
     for member_id, step in nodes:
         plan, resolved = resolve_plan(step.plan, published_blobs)
+        plan, external = bind_plan(member_id, plan, member_ids, tails)
         plans.append(plan)
         for blob in resolved:
             mounts.setdefault(blob.key, blob)
-        stages.extend(
-            str(entry.node)
-            for entry in plan
-            if entry.kind is PlanKind.STAGE and entry.node not in member_ids
-        )
+        stages.extend(external)
     if members:
         code = chain_source(
             [

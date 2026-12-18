@@ -12,7 +12,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from lumilake_server.data_specs import PYTHON_TASK_TYPE, ListData, PythonData
+from lumilake_server.data_specs import (
+    PYTHON_TASK_TYPE,
+    ListData,
+    PlanKind,
+    PythonData,
+)
 from lumilake_server.paths import VALUE_WHOLE_OUTPUT
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
@@ -51,6 +56,10 @@ class BatchLane(BaseModel):
     questions: list[str] = []
 
 
+TailMap = dict[str, tuple[str, str]]
+"""Logical python tail -> (physical representative, lane key)."""
+
+
 def eligible_python(op: RuntimeOp) -> bool:
     """Whether one python node may share a task with another question's copy."""
     spec = op.data_spec
@@ -66,8 +75,33 @@ def eligible_python(op: RuntimeOp) -> bool:
     )
 
 
+def _python_reader_supports(reader: RuntimeOp, producer: str) -> bool:
+    spec = reader.data_spec
+    if (
+        reader.task_type != PYTHON_TASK_TYPE
+        or type(spec) is not PythonData
+        or spec.model_extra
+        or reader.condition is not None
+        or reader.skip_when_all_inputs_empty
+        or (spec.join is not None and spec.join.node == producer)
+    ):
+        return False
+    stages = {
+        e.node for e in spec.plan if e.kind is PlanKind.STAGE and e.node is not None
+    }
+    return (
+        set(reader.dependencies) <= stages
+        and set(iter_runtime_refs(reader)) <= stages
+        and not any(
+            e.kind is PlanKind.STAGE and e.node == producer and e.whole
+            for e in spec.plan
+        )
+        and producer in stages
+    )
+
+
 def _reader_supports(reader: RuntimeOp, producer: str) -> bool:
-    """Whether a list reader's read of ``producer`` projects to its own lane."""
+    """Whether a reader's read of ``producer`` can project to its own lane."""
     spec = reader.data_spec
     return (
         reader.task_type == "inference"
@@ -81,7 +115,7 @@ def _reader_supports(reader: RuntimeOp, producer: str) -> bool:
         and reader.condition is None
         and reader.skip_when_all_inputs_empty
         and set(iter_runtime_refs(reader)) == {producer}
-    )
+    ) or _python_reader_supports(reader, producer)
 
 
 def _spec(graph: RuntimeGraph, member: str) -> PythonData:
@@ -91,7 +125,11 @@ def _spec(graph: RuntimeGraph, member: str) -> PythonData:
     return spec
 
 
-def default_fits(units: Sequence[Unit], graph: RuntimeGraph) -> bool:
+def default_fits(
+    units: Sequence[Unit],
+    graph: RuntimeGraph,
+    tails: Mapping[str, tuple[str, str]] | None = None,
+) -> bool:
     """Summed default timeouts, rendered bytes and mounts of a provisional batch."""
     members = [m for u in units for m in u]
     if (
@@ -106,10 +144,12 @@ def default_fits(units: Sequence[Unit], graph: RuntimeGraph) -> bool:
         return False
     lanes = []
     for unit in units:
+        ids = set(unit)
         codes: list[tuple[str, str]] = []
         for member in unit:
             spec = _spec(graph, member)
             plan, _ = python_step.resolve_plan(spec.plan, published)
+            plan, _ = python_step.bind_plan(member, plan, ids, tails or {})
             codes.append((member, python_step.step_code(member, spec, plan)))
         lanes.append(codes)
     return (
@@ -235,7 +275,13 @@ def plan_python_batches(
     if any(len(w) != 1 for w in worker_candidates.values()):
         plan.declined["*"] = "shard intent or ambiguous placement"
         return plan
-    check_fit = (lambda batch: default_fits(batch, graph)) if fits is None else fits
+
+    def check_fit(units: Sequence[Unit], pending: Sequence[PythonBatch]) -> bool:
+        if fits is not None:
+            return fits(units)
+        tails = tail_map(BatchPlan(batches=(*pending, PythonBatch(units=tuple(units)))))
+        return default_fits(units, graph, tails)
+
     reads = {
         n: (set(op.dependencies) | set(iter_runtime_refs(op))) & graph.nodes.keys()
         for n, op in graph.nodes.items()
@@ -277,7 +323,11 @@ def plan_python_batches(
         if problem is not None:
             plan.declined[head] = problem
             continue
-        for chunk in _split_to_fit(units, graph, check_fit):
+
+        def check_group(chunk: Sequence[Unit]) -> bool:
+            return check_fit(chunk, plan.batches)
+
+        for chunk in _split_to_fit(units, graph, check_group):
             candidate = (*plan.batches, PythonBatch(units=chunk))
             if len(chunk) > 1 and _acyclic(graph, candidate):
                 plan.batches = candidate
@@ -303,6 +353,15 @@ def batch_map(plan: BatchPlan) -> dict[str, tuple[str, str]]:
     }
 
 
+def tail_map(plan: BatchPlan) -> TailMap:
+    """Every batched logical tail -> (physical representative, lane key)."""
+    return {
+        u[-1]: (b.representative, f"q{i}")
+        for b in plan.batches
+        for i, u in enumerate(b.units)
+    }
+
+
 def project(
     nodes: list[dict[str, Any]],
     plan: BatchPlan,
@@ -310,11 +369,7 @@ def project(
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """Rewrite physical nodes and placement for a batch plan: one
     representative per batch, merged dependencies, every reader on its lane."""
-    lanes = {
-        u[-1]: (b.representative, f"q{i}")
-        for b in plan.batches
-        for i, u in enumerate(b.units)
-    }
+    lanes = tail_map(plan)
     batches = {b.representative: b for b in plan.batches}
     rep_of = {m: rep for m, (rep, _) in batch_map(plan).items()}
     removed = set(rep_of) - set(batches)
