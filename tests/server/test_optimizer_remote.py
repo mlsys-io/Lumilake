@@ -17,9 +17,8 @@ from lumilake_hook.optimizer import RemoteOptimizer as HookRemoteOptimizer
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
-from lumilake_server.runtime.optimizer.schemas import ScheduleRequest
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
-from tests.support.data_specs import python_op, runtime_op
+from tests.support.data_specs import runtime_op
 from tests.support.worker_profiles import worker_profile
 
 
@@ -493,15 +492,3 @@ def test_hook_remote_optimizer_posts_profile_rows_as_json(
             }
         ]
     }
-
-
-def test_schedule_request_omits_lane_keys_from_wire() -> None:
-    op = python_op("r", spec={"plan": [{"kind": "stage", "node": "p", "lane": "q0"}]})
-    req = ScheduleRequest(
-        graph=RuntimeGraph(nodes={"r": op}, node_order=["r"]),
-        worker_names=["w1"],
-        worker_profiles={"w1": WorkerProfile()},
-    )
-    assert json.loads(req.model_dump_json())["graph"]["nodes"]["r"]["data_spec"][
-        "plan"
-    ] == [{"kind": "stage", "node": "p"}]

@@ -448,8 +448,6 @@ class ColumnPlanEntry(DataSpecModel):
     file: str | None = None
     whole: bool | None = None
     """Set only on a fan-out's cell entry, which hands the value on undecoded."""
-    lane: str | None = None
-    """A batched task's lane key (``q0``..) to read the stage value from."""
 
     @field_validator("flatten")
     @classmethod
