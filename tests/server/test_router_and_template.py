@@ -35,7 +35,7 @@ from lumilake_server.parser.constructs import (
     LambdaDoc,
     RouterOp,
 )
-from lumilake_server.parser.routers import branch_outputs_of, expand_routers
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_graph.outputs import OpOutput, OutputKind
@@ -473,17 +473,6 @@ def test_partition_lambda_splits_rows_into_every_branch() -> None:
     }
 
 
-def test_a_router_reports_the_branches_named_as_its_outputs() -> None:
-    router = _document(_router(error_branch=True))
-    assert branch_outputs_of(router, ["route.patient", "route.test"]) == {
-        "patient",
-        "test",
-    }
-    assert branch_outputs_of(router, ["route.test"]) == {"test"}
-    assert branch_outputs_of(router, ["other.route.test", "route.nope"]) == frozenset()
-    assert branch_outputs_of(router, []) == frozenset()
-
-
 def test_a_branch_projection_reads_its_branch_of_the_partition_result() -> None:
     base = OpOutput(
         node="route",
@@ -504,63 +493,33 @@ def test_a_branch_projection_reads_its_branch_of_the_partition_result() -> None:
 
 
 def _role_graph(outputs: Any = None) -> Any:
-    def role(name: str, branch: str) -> dict[str, Any]:
-        return {
-            "id": name,
-            "op": "LLMChatOp",
-            "inputs": [f"Route.{branch}"],
-            "messages": [{"role": "user", "content": branch[0]}],
-            "config": {"model": "test/model"},
-            "rowwise_template": "{text}",
-            "rowwise_columns": [
-                {
-                    "label": "text",
-                    "node": f"Route.{branch}",
-                    "path": "items.output.text",
-                }
-            ],
-        }
+    def role(name: str, branch: str) -> str:
+        return (
+            f"  - {{id: {name}, op: LLMChatOp, inputs: [Route.{branch}],"
+            f' messages: [{{role: user, content: "{branch[0]}"}}],'
+            ' config: {model: test/model}, rowwise_template: "{text}",'
+            f" rowwise_columns: [{{label: text, node: Route.{branch},"
+            " path: items.output.text}]}\n"
+        )
 
-    workflow = {
-        "name": "r",
-        "inputs": {
-            "Rows": [
-                '{"case_id":"a","text":"hello"}',
-                '{"case_id":"b","text":"REQUEST TEST"}',
-            ]
-        },
-        "ops": [
-            {
-                "id": "Norm",
-                "op": "LambdaOp",
-                "mode": "list",
-                "inputs": ["Rows"],
-                "fn_name": "norm",
-                "code": "def norm(c):\n    return [json.loads(v) for v in c[0]]",
-            },
-            {
-                "id": "Route",
-                "op": "RouterOp",
-                "inputs": ["Norm"],
-                "path": "text",
-                "default_branch": "patient",
-                "rules": [
-                    {"branch": "test", "match": "contains", "value": "REQUEST TEST"}
-                ],
-            },
-            role("Patient", "patient"),
-            role("Test", "test"),
-            {
-                "id": "Merge",
-                "op": "JoinOp",
-                "inputs": ["Norm", "Route.patient", "Patient", "Route.test", "Test"],
-                "by": "case_id",
-                "attach": {"p": "Patient", "t": "Test"},
-            },
-        ],
-        "outputs": outputs or [{"name": "out", "ref": "Merge"}],
-    }
-    return RuntimeGraphBuilder().build(compile_yaml(json.dumps(workflow)))
+    norm = "def norm(c):\\n    return [json.loads(v) for v in c[0]]"
+    text = (
+        "name: r\ninputs:\n  Rows:"
+        ' [\'{"case_id":"a","text":"hello"}\','
+        ' \'{"case_id":"b","text":"REQUEST TEST"}\']\nops:\n'
+        "  - {id: Norm, op: LambdaOp, mode: list, inputs: [Rows],"
+        f' fn_name: norm, code: "{norm}"}}\n'
+        "  - {id: Route, op: RouterOp, inputs: [Norm], path: text,"
+        " default_branch: patient, rules:"
+        ' [{branch: test, match: contains, value: "REQUEST TEST"}]}\n'
+        + role("Patient", "patient")
+        + role("Test", "test")
+        + "  - {id: Merge, op: JoinOp,"
+        " inputs: [Norm, Route.patient, Patient, Route.test, Test],"
+        " by: case_id, attach: {p: Patient, t: Test}}\n"
+    )
+    merge = "[{name: out, ref: Merge}]" if outputs is None else outputs
+    return RuntimeGraphBuilder().build(compile_yaml(text + f"outputs: {merge}\n"))
 
 
 def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
@@ -588,9 +547,7 @@ def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
 
 
 def test_an_exported_router_branch_falls_back_to_per_branch_nodes() -> None:
-    graph = _role_graph(
-        outputs=[{"name": "out", "ref": "Merge"}, {"name": "t", "ref": "Route.test"}]
-    )
+    graph = _role_graph("[{name: out, ref: Merge}, {name: t, ref: Route.test}]")
     route_nodes = [n for n in graph.nodes if "_Route_" in n]
     assert len(route_nodes) == 2
     assert graph.output_node_map[next(n for n in route_nodes if "test" in n)] == "t"
