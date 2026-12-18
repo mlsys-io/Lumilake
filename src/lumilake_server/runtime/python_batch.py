@@ -56,10 +56,6 @@ class BatchLane(BaseModel):
     questions: list[str] = []
 
 
-TailMap = dict[str, tuple[str, str]]
-"""Logical python tail -> (physical representative, lane key)."""
-
-
 def eligible_python(op: RuntimeOp) -> bool:
     """Whether one python node may share a task with another question's copy."""
     spec = op.data_spec
@@ -86,9 +82,7 @@ def _python_reader_supports(reader: RuntimeOp, producer: str) -> bool:
         or (spec.join is not None and spec.join.node == producer)
     ):
         return False
-    stages = {
-        e.node for e in spec.plan if e.kind is PlanKind.STAGE and e.node is not None
-    }
+    stages = {e.node for e in spec.plan if e.kind is PlanKind.STAGE and e.node}
     return (
         set(reader.dependencies) <= stages
         and set(iter_runtime_refs(reader)) <= stages
@@ -334,7 +328,48 @@ def plan_python_batches(
                 plan.batches = candidate
             else:
                 plan.declined[chunk[0][-1]] = "does not fit or cycles"
-    return plan
+    return _final_fit(graph, fitted_chains, plan)
+
+
+def _final_fit(
+    graph: RuntimeGraph, chains: Mapping[str, Unit], plan: BatchPlan
+) -> BatchPlan:
+    tails = tail_map(plan)
+    members = {m for b in plan.batches for u in b.units for m in u}
+    cuts = {m for run in chains.values() for m in run[:-1]}
+    over = not all(default_fits(b.units, graph, tails) for b in plan.batches)
+    for node in () if over else graph.node_order:
+        if node in members or node in cuts:
+            continue
+        run = chains.get(node, (node,))
+        steps = [
+            (m, s) for m in run if isinstance(s := graph.nodes[m].data_spec, PythonData)
+        ]
+        blobs = {python_step.runtime_blob().key: python_step.runtime_blob()}
+        for _, s in steps:
+            blobs.update(python_step.literal_blobs(s.plan))
+        lanes = []
+        for m, s in steps:
+            p, _ = python_step.resolve_plan(s.plan, blobs)
+            p, _ = python_step.bind_plan(m, p, set(run), tails)
+            lanes.append((m, python_step.step_code(m, s, p)))
+        if not lanes:
+            continue
+        code = python_step.chain_source(lanes) if len(lanes) > 1 else lanes[0][1]
+        if (
+            len(code.encode()) > python_step.MAX_CHAIN_CODE_BYTES
+            or len(blobs) > python_step.MAX_BLOBS_PER_TASK
+        ):
+            over = True
+            break
+    if not over:
+        return plan
+    return BatchPlan(
+        declined={
+            **plan.declined,
+            **{b.representative: "does not fit or cycles" for b in plan.batches},
+        }
+    )
 
 
 def batch_units(
@@ -354,7 +389,7 @@ def batch_map(plan: BatchPlan) -> dict[str, tuple[str, str]]:
     }
 
 
-def tail_map(plan: BatchPlan) -> TailMap:
+def tail_map(plan: BatchPlan) -> Mapping[str, tuple[str, str]]:
     """Every batched logical tail -> (physical representative, lane key)."""
     return {
         u[-1]: (b.representative, f"q{i}")

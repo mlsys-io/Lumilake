@@ -351,28 +351,20 @@ def bind_plan(
     bound: list[ColumnPlanEntry] = []
     external: list[str] = []
     for entry in plan:
-        if entry.kind is not PlanKind.STAGE or entry.node is None:
-            bound.append(entry)
-            continue
-        if entry.node in local_ids:
-            bound.append(entry)
-            continue
-        physical = entry.node
-        target = tails.get(entry.node)
-        if target is not None:
-            physical, lane = target
-            bound.append(
-                BoundPlanEntry(
+        physical = entry.node if entry.kind is PlanKind.STAGE else None
+        if physical is not None and physical not in local_ids:
+            target = tails.get(physical)
+            if target is not None:
+                physical, lane = target
+                entry = BoundPlanEntry(
                     **entry.model_dump(exclude={"node"}),
                     node=physical,
                     consumer=node_id,
                     lane=lane,
                 )
-            )
-        else:
-            bound.append(entry)
-        if physical not in external:
-            external.append(physical)
+            if physical not in external:
+                external.append(physical)
+        bound.append(entry)
     return bound, external
 
 

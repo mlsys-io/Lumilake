@@ -460,15 +460,8 @@ class ColumnPlanEntry(DataSpecModel):
 class BoundPlanEntry(ColumnPlanEntry):
     """A render-time plan entry bound to one lane of a batched producer."""
 
-    lane: StrictStr
+    lane: StrictStr = Field(pattern=r"^q\d+$")
     consumer: StrictStr
-
-    @field_validator("lane")
-    @classmethod
-    def _lane_key(cls, value: str) -> str:
-        if not re.fullmatch(r"q\d+", value):
-            raise ValueError("must be a batch lane key such as 'q0'")
-        return value
 
 
 class JoinFields(DataSpecModel):
