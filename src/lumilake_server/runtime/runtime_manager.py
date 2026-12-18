@@ -482,6 +482,8 @@ class FlowmeshRuntimeManager:
         self._chain_map: dict[tuple[str, str], dict[str, str]] = (
             {}
         )  # (request_id, batch_id) -> interior python node id -> tail node id
+        # batch_key -> batched member id -> {representative, lane, questions}
+        self._batch_map: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
 
         # Batch-level tracking
         self._batch_status: dict[tuple[str, str], BatchStatus] = (
@@ -733,18 +735,30 @@ class FlowmeshRuntimeManager:
         return resp.workflow_id, [t.task_id for t in resp.tasks]
 
     def _task_failure_reason(
-        self, task_id: str, task_node_map: Mapping[str, str]
+        self,
+        task_id: str,
+        task_node_map: Mapping[str, str],
+        batch_key: tuple[str, str] | None = None,
     ) -> str:
         """`` (node <id>): <FlowMesh error>`` for a failed task.
 
         The error comes from the status row the poll already retrieved for the
-        failed task. A task with no recorded error yields just the node
-        suffix.
+        failed task. For a batched task the member in the error maps back to
+        its lane and owning questions. A task with no recorded error yields
+        just the node suffix.
         """
         node_id = task_node_map.get(task_id)
         reason = f" (node {node_id})" if node_id else ""
         error = self._execution_task_errors.get(task_id)
         if error:
+            match = re.search(r"batch member (\S+) failed: ", error)
+            meta = (
+                self._batch_map.get(batch_key, {}).get(match.group(1))
+                if match is not None and batch_key is not None
+                else None
+            )
+            if meta is not None and meta["representative"] == node_id:
+                reason += f" [{meta['lane']}: {', '.join(meta['questions'])}]"
             reason += f": {error}"
         return reason
 
@@ -1049,12 +1063,16 @@ class FlowmeshRuntimeManager:
             for task_id, node_id in self._task_node_map.get(batch_key, {}).items()
         }
         status_by_task = self._execution_task_status.get(batch_key, {})
+        rep_of = {
+            m: meta["representative"]
+            for m, meta in self._batch_map.get(batch_key, {}).items()
+        }
         members_by_tail: dict[str, list[str]] = {}
         for interior, tail in chain_map.items():
             members_by_tail.setdefault(tail, []).append(interior)
         statuses: list[ChainStatus] = []
         for tail, interiors in members_by_tail.items():
-            task_id = task_by_node.get(tail)
+            task_id = task_by_node.get(rep_of.get(tail, tail))
             status = status_by_task.get(task_id, "PENDING") if task_id else "PENDING"
             reached: str | None = None
             if status == "DONE":
@@ -1075,7 +1093,8 @@ class FlowmeshRuntimeManager:
         if not error:
             return None
         match = re.match(
-            r"^python task failed: (?:[A-Za-z_][\w.]*: )?chain member (\S+) failed: ",
+            r"^python task failed: (?:[A-Za-z_][\w.]*: )?(?:chain|batch) member"
+            r" (\S+) failed: ",
             error,
         )
         if match is not None and match.group(1) in members:
@@ -1832,11 +1851,23 @@ class FlowmeshRuntimeManager:
                 self._task_node_map[batch_key] = raw_task_node_map
                 chain_map = dict(request_info.python_chain_map)
                 self._chain_map[batch_key] = chain_map
-                # A fused chain's task belongs to the union of its members' owners.
                 owner_members = request_info.task_owner_members
+                batch_members = request_info.python_batch_map
+                self._batch_map[batch_key] = {
+                    m: {
+                        "representative": rep,
+                        "lane": lane,
+                        "questions": sorted(owner_members.get(m, set())),
+                    }
+                    for m, (rep, lane) in batch_members.items()
+                }
+                # A fused chain's or batch's task belongs to the union of its
+                # members' owners.
                 owners: dict[str, set[str]] = {}
                 for interior, tail in chain_map.items():
                     owners.setdefault(tail, set()).add(interior)
+                for member, (rep, _) in batch_members.items():
+                    owners.setdefault(rep, set()).add(member)
                 member_task_ids: dict[str, list[str]] = {
                     member_id: [] for member_id in request_info.member_request_ids
                 }
@@ -1881,6 +1912,12 @@ class FlowmeshRuntimeManager:
                     "python-chain-map.json",
                     request_info.python_chain_map,
                 )
+            if request_info.python_batch_map:
+                await self._save_json_artifact(
+                    request_info,
+                    "python-batch-map.json",
+                    self._batch_map[batch_key],
+                )
 
             # Poll for completion
             poll_timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
@@ -1920,7 +1957,7 @@ class FlowmeshRuntimeManager:
                         raise RequestCancelledError(request_info.request_id)
                     reasons = "; ".join(
                         f"Task {tid} was cancelled"
-                        f"{self._task_failure_reason(tid, task_node_map)}"
+                        f"{self._task_failure_reason(tid, task_node_map, batch_key)}"
                         for tid in cancelled_tasks
                     )
                     raise RuntimeError(
@@ -1997,7 +2034,7 @@ class FlowmeshRuntimeManager:
                     )
                     reasons = "; ".join(
                         f"Task {tid} failed"
-                        f"{self._task_failure_reason(tid, task_node_map)}"
+                        f"{self._task_failure_reason(tid, task_node_map, batch_key)}"
                         for tid in failed_tasks
                     )
                     raise RuntimeError(
@@ -2020,7 +2057,7 @@ class FlowmeshRuntimeManager:
         # Check for failures in output nodes
         for tid, status in output_task_status.items():
             if status == "FAILED":
-                reason = self._task_failure_reason(tid, task_node_map)
+                reason = self._task_failure_reason(tid, task_node_map, batch_key)
                 raise RuntimeError(f"Output task {tid} failed{reason}")
 
         # Aggregate results from output nodes
@@ -2193,6 +2230,7 @@ class FlowmeshRuntimeManager:
             )
         batch_plan = request_info.python_batch_plan or python_batch.BatchPlan()
         batch_by_rep = {batch.representative: batch for batch in batch_plan.batches}
+        request_info.python_batch_map = python_batch.batch_map(batch_plan)
         if batch_plan.batches and schedule is not None:
             nodes, active_worker_assignment = python_batch.project(
                 nodes, batch_plan, active_worker_assignment

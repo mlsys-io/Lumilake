@@ -117,3 +117,49 @@ async def test_chain_failure_and_cancel_cases(monkeypatch) -> None:
         if cancel:
             s = await manager.get_request_status("req-fuse")
             assert _stats(s) == ([(["A", "B"], "CANCELLED", None)], (2, 2))
+
+
+@pytest.mark.asyncio
+async def test_batch_failure_maps_to_lane_question_and_owners(
+    monkeypatch, flowmesh_manager, job_storage
+) -> None:
+    from lumilake_server.runtime.python_batch import BatchPlan, PythonBatch
+
+    graph = RuntimeGraph(
+        nodes={"A": python_op("A"), "C": python_op("C")}, node_order=["A", "C"]
+    )
+    info = RequestInfo("req-batch", {"g": graph}, {})
+    info.member_request_ids = {"req-1", "req-2"}
+    info.task_owner_members = {"A": {"req-1"}, "C": {"req-2"}}
+    info.python_batch_plan = BatchPlan((PythonBatch((("A",), ("C",))),))
+    info.batch_id, info.runtime_graph, info.data_profile_graph = (
+        "batch-1",
+        graph,
+        EMPTY,
+    )
+    err = "python task failed: RuntimeError: batch member C failed: ValueError: boom"
+    node_names = {"t-a": "A", "t-c": "C"}
+    tasks = [NS(task_id="t-a")]
+    submit = AsyncMock(return_value=NS(tasks=tasks, workflow_id="wf-1"))
+    fm = NS(
+        workflows=NS(submit=submit, cancel=AsyncMock()),
+        results=NS(retrieve=AsyncMock(return_value=python_result({"items": []}))),
+    )
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
+    monkeypatch.setattr(rm, "flowmesh_for_server", lambda: fm)
+    serve(monkeypatch, {"t-a": "FAILED"}, node_names, {"t-a": err})
+    with pytest.raises(RuntimeError) as raised:
+        await flowmesh_manager.process_request(
+            info, Schedule(worker_assignment={"worker-1": ["A", "C"]}), WORKERS
+        )
+    text = str(raised.value)
+    assert "[q1: req-2]" in text
+    assert sorted(flowmesh_manager._request_task_ids[("req-2", "wf-1")]) == ["t-a"]
+    stored = job_storage.get_artifact(
+        "req-batch", "runtime/batch-1/python-batch-map.json"
+    )
+    assert json.loads(stored[0])["C"] == {
+        "representative": "A",
+        "lane": "q1",
+        "questions": ["req-2"],
+    }

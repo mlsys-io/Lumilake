@@ -283,6 +283,16 @@ def batch_units(
     return [[(m, _spec(graph, m)) for m in unit] for unit in batch.units]
 
 
+def batch_map(plan: BatchPlan) -> dict[str, tuple[str, str]]:
+    """Every batched member -> its batch representative and lane key."""
+    return {
+        m: (b.representative, f"q{i}")
+        for b in plan.batches
+        for i, u in enumerate(b.units)
+        for m in u
+    }
+
+
 def project(
     nodes: list[dict[str, Any]],
     plan: BatchPlan,
@@ -296,7 +306,7 @@ def project(
         for i, u in enumerate(b.units)
     }
     batches = {b.representative: b for b in plan.batches}
-    rep_of = {m: b.representative for b in plan.batches for u in b.units for m in u}
+    rep_of = {m: rep for m, (rep, _) in batch_map(plan).items()}
     removed = set(rep_of) - set(batches)
     by_name = {n["name"]: n for n in nodes}
     out: list[dict[str, Any]] = []

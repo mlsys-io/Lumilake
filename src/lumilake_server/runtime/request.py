@@ -57,6 +57,9 @@ class RequestInfo:
     python_batch_plan: BatchPlan | None = None
     """Cross-question python grouping planned for this dispatch, if consented."""
 
+    python_batch_map: dict[str, tuple[str, str]] = field(default_factory=dict)
+    """Batched python node id -> (batch representative, lane key)."""
+
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)
     data_profile_graph: RuntimeGraph = field(init=False)
