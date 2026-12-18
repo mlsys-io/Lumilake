@@ -1733,7 +1733,7 @@ async def _submit_dynamic_child(
             seed=job_seed,
             fuse_python_steps=fuse_python_steps,
             batch_python_steps=batch_python_steps,
-            authored_ids={op_id: op_id for op_id in graph.ops},
+            authored_ids=graph.authored_ids or {op_id: op_id for op_id in graph.ops},
         )
         workflow_slices[slice_name].authored_ids = graph_specs[slice_name].authored_ids
         slice_start += slice_length

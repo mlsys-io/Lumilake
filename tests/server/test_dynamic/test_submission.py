@@ -928,28 +928,21 @@ async def test_static_yaml_seed_is_recorded_on_the_job(
 
 
 @pytest.mark.anyio
-async def test_static_yaml_batch_consent_is_unanimous(
-    app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_static_yaml_batch_consent_is_unanimous(app, job_routes, monkeypatch):
     set_lumid_env(monkeypatch)
-    both = "fuse_python_steps: true\nbatch_python_steps: true\n"
-    body = _submit_body(both + _STATIC_YAML)
-    body["data"].append(
-        {
-            **body["data"][0],
-            "name": "second",
-            "workflow": "fuse_python_steps: true\n" + _STATIC_YAML,
-        }
+    y = "fuse_python_steps: true\n"
+    body = _submit_body(y + "batch_python_steps: true\n" + _STATIC_YAML)
+    body["data"].append({**body["data"][0], "name": "s", "workflow": y + _STATIC_YAML})
+    c = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
     )
-    body["data"][1]["inputs"] = {"Symbols": ["AAPL"]}
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
+    async with c:
+        r = await c.post(
             "/jobs",
             json=body,
             headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
         )
-    assert resp.status_code == 200, resp.text
+    assert r.status_code == 200, r.text
     await _run_background(app)
     assert job_routes._fake_runtime_server.configs[-1].batch_python_steps is False
 

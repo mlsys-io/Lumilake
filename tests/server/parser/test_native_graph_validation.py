@@ -157,14 +157,12 @@ def test_a_bare_op_named_fuse_python_steps_and_wrapped_option() -> None:
         {"graph": {"rows": _data()}, "fuse_python_steps": True}, "workflow"
     )
     assert wrapped.fuse_python_steps is True
-    assert wrapped.batch_python_steps is False
-    batched = read_native_payload(
-        {"graph": {"rows": _data()}, "batch_python_steps": True}, "workflow"
+    d, r = _data(), read_native_payload
+    a = r({"graph": {"rows": d}, "batch_python_steps": True}, "workflow")
+    bb = r({"batch_python_steps": {"_id": "batch_python_steps", **d}}, "workflow")
+    assert (
+        a.batch_python_steps
+        and not wrapped.batch_python_steps
+        and not bb.batch_python_steps
     )
-    assert batched.batch_python_steps is True
-    bare_batch = read_native_payload(
-        {"batch_python_steps": {"_id": "batch_python_steps", **_data()}},
-        "workflow",
-    )
-    assert set(bare_batch.graph) == {"batch_python_steps"}
-    assert bare_batch.batch_python_steps is False
+    assert set(bb.graph) == {"batch_python_steps"}

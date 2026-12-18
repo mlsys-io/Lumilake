@@ -24,7 +24,7 @@ from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.server import RuntimeExecutionError
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.lumid_data_client import data_token_var
-from tests.support.data_specs import runtime_op
+from tests.support.data_specs import python_op, runtime_op
 from tests.support.runtime_server import (
     ArtifactRuntimeManager,
     RecordingRuntimeManager,
@@ -2281,6 +2281,35 @@ async def test_process_batch_runtime_failure_reruns_each_request_alone(
     bad = handlers["req-bad"].results[0]
     assert bad.error_info is not None
     assert any("req-bad failed" in str(item) for item in bad.error_info)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleared", (None, "q0", "q1"))
+async def test_process_batch_groups_by_authored_id(
+    server_factory, monkeypatch, cleared
+):
+    server = server_factory()
+    rm = _OutputRuntimeManager()
+    server.runtime_manager = cast(Any, rm)
+    wf = make_workflow_slices_from_inputs(
+        request_id="r", public_graph_name="q", entities=["a", "b"]
+    )
+    for it, q in zip(wf, ("q0", "q1"), strict=True):
+        it.public_graph_name = q
+        it.config.fuse_python_steps = it.config.batch_python_steps = True
+        it.authored_ids = {} if q == cleared else {q: "Step"}
+    attach_request_states(server, wf)
+    _install_fake_build_and_schedule(monkeypatch, server, "output")
+    monkeypatch.setattr(server._runtime_builder, "build", _authored_python_build)
+    await server._run_batch(["worker-1"], make_batch(wf))
+    assert rm.groups == [0 if cleared else 1]
+
+
+def _authored_python_build(compiled_graph, task_type_override=None, node_prefix=None):
+    q = node_prefix.split("::")[2]
+    n = f"{node_prefix}__s"
+    nodes = {} if task_type_override else {n: python_op(n, spec={"row_count": q[1]})}
+    return RuntimeGraph(nodes=nodes, node_order=list(nodes), dsl_to_runtime={q: [n]})
 
 
 @pytest.mark.asyncio
