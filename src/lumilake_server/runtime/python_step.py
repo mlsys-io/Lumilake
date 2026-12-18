@@ -326,6 +326,74 @@ def chain_source(members: Sequence[tuple[str, str]]) -> str:
     )
 
 
+def batch_source(lanes: Sequence[Sequence[tuple[str, str]]]) -> str:
+    """The program text of a cross-question batch from per-lane member pairs."""
+    return render(
+        program("batch_task"),
+        {
+            "__LANES__": [
+                [{"node": node, "code": code} for node, code in lane] for lane in lanes
+            ],
+            "__MODULE__": TASK_RUNTIME_MODULE,
+            "__MOUNT__": TASK_RUNTIME_MOUNT,
+        },
+    )
+
+
+def batch_spec(
+    units: Sequence[Sequence[tuple[str, PythonData]]],
+    published_blobs: Mapping[str, PublishedBlob],
+) -> dict[str, Any]:
+    """The FlowMesh ``python`` task spec for one cross-question batch.
+
+    ``units`` lists each lane's ``(node_id, step)`` pairs, head first; the task
+    takes the first lane's tail step's image, memory, GPU and cache and the
+    summed default timeouts of every member. Every member reads its own plan.
+    """
+    lanes: list[list[tuple[str, str]]] = []
+    mounts: dict[str, PublishedBlob] = {}
+    stages: list[str] = []
+    for unit in units:
+        member_ids = {member_id for member_id, _ in unit}
+        lane: list[tuple[str, str]] = []
+        for member_id, step in unit:
+            plan, resolved = resolve_plan(step.plan, published_blobs)
+            for blob in resolved:
+                mounts.setdefault(blob.key, blob)
+            stages.extend(
+                str(entry.node)
+                for entry in plan
+                if entry.kind is PlanKind.STAGE and entry.node not in member_ids
+            )
+            lane.append((member_id, step_code(member_id, step, plan)))
+        lanes.append(lane)
+    tail = units[0][-1][1]
+    spec: dict[str, Any] = {
+        "taskType": PYTHON_TASK_TYPE,
+        "code": batch_source(lanes),
+        "entrypoint": "main",
+        "timeoutSeconds": sum(step.timeout_s for unit in units for _, step in unit),
+    }
+    if tail.image:
+        spec["image"] = tail.image
+    if tail.cache is not None:
+        spec["cache"] = tail.cache
+    runtime = published_blobs[runtime_blob().key]
+    spec["blobs"] = [_blob_entry(runtime)] + [
+        _blob_entry(blob) for blob in mounts.values()
+    ]
+    if stages:
+        spec["inputs"] = [{"stage": stage} for stage in dict.fromkeys(stages)]
+    hardware: dict[str, Any] = {}
+    if tail.memory_mb is not None:
+        hardware["memory"] = f"{tail.memory_mb}Mi"
+    if tail.gpu is not None:
+        hardware["gpu"] = tail.gpu.model_dump(exclude_none=True)
+    if hardware:
+        spec["resources"] = {"hardware": hardware}
+    return spec
+
+
 def flowmesh_spec(
     node_id: str,
     data_spec: PythonData,

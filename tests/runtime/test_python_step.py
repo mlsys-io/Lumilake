@@ -1848,3 +1848,76 @@ def test_fused_chain_matches_members(task_runtime_path: Path, tmp_path: Path) ->
     st = {"kind": "stage", "node": "s"}
     p3 = step("p3", "def f(x): return [x[0][0]]", [st] * 2, PythonMode.LIST)
     assert run_chain([first, second, p3], {}) == exp
+
+
+def test_batch_spec_runs_lanes_independently(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    def run(code, inputs):
+        ns: dict[str, Any] = {}
+        exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)), ns)
+        return ns["main"](inputs)
+
+    def mk(code, node):
+        plan = [] if not node else [{"kind": "stage", "node": node}]
+        return PythonData(
+            code=code,
+            fn_name="f",
+            mode=PythonMode.LIST,
+            timeout_omitted=True,
+            plan=_entries(plan),
+        )
+
+    def single(n, d, inputs):
+        return run(python_step.step_code(n, d, d.plan), inputs)
+
+    lanes = [
+        [
+            (f"p{i}", mk("def f(x): return [x[0][0]]", f"s{i}")),
+            (f"t{i}", mk("def f(x): return [str(x[0]) + '!']", f"p{i}")),
+        ]
+        for i in (0, 1)
+    ]
+    spec = python_step.batch_spec(lanes, _published_blobs(lanes[0][0][1].plan))
+    assert spec["timeoutSeconds"] == 2400 and len(spec["inputs"]) == 2
+    inputs = {
+        f"s{i}": _sdk_stage(tmp_path, f"s{i}", {"items": [{"output": x}]})
+        for i, x in ((0, "a"), (1, "b"))
+    }
+    out = run(spec["code"], inputs)
+    for i, [(pn, p), (tn, t)] in enumerate(lanes):
+        mid = _sdk_stage(tmp_path, f"p{i}", single(pn, p, inputs))
+        exp = single(tn, t, {**inputs, f"p{i}": mid})
+        assert out["lanes"][f"q{i}"] == exp
+    assert out == {
+        "lanes": {
+            "q0": {"items": [{"output": "['a']!"}]},
+            "q1": {"items": [{"output": "['b']!"}]},
+        }
+    }
+    d = tmp_path / "prod"
+    d.mkdir()
+    body = {
+        "task_id": "t",
+        "result": {
+            "ok": True,
+            "value": {
+                "lanes": {"q0": {"items": [{"output": "x"}]}, "q1": {"items": []}}
+            },
+        },
+    }
+    (d / "results.json").write_text(json.dumps(body))
+    dec = lambda_task_helpers.decode
+    full = {"kind": "stage", "node": "prod", "lane": "q0"}
+    assert lambda_task_helpers._column(full, {"prod": str(d)}, dec) == ["x"]
+    assert (
+        lambda_task_helpers._column({**full, "lane": "q1"}, {"prod": str(d)}, dec) == []
+    )
+    bad = mk("def f(x): raise ValueError('boom')", "")
+    with pytest.raises(RuntimeError, match="batch member bad failed: boom"):
+        run(
+            python_step.batch_spec(
+                [[("bad", bad)], [("t0", lanes[0][1][1])]], _published_blobs(bad.plan)
+            )["code"],
+            inputs,
+        )

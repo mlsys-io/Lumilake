@@ -394,6 +394,13 @@ def _column(
         with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
             envelope = json.load(fh)
     result = envelope.get("result", envelope)
+    lane = entry.get("lane")
+    if lane is not None:
+        value = result.get("value")
+        lanes = value.get("lanes") if isinstance(value, dict) else None
+        if not isinstance(lanes, dict) or lane not in lanes:
+            raise ValueError(f"upstream {entry['node']!r} has no lane {lane!r}")
+        result = {"value": lanes[lane]}
     items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):
         items = result["value"].get("items")
