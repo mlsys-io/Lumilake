@@ -1899,3 +1899,44 @@ def test_batch_spec_runs_lanes_independently(
             )["code"],
             inputs,
         )
+
+
+def test_bound_python_reader_selects_producer_lane(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    def run(code, inputs):
+        ns: dict[str, Any] = {}
+        exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)), ns)
+        return ns["main"](inputs)
+
+    step = PythonData(
+        code="def f(cols): return [str(v) for v in cols[0]]",
+        fn_name="f",
+        mode=PythonMode.LIST,
+        timeout_omitted=True,
+        plan=_entries([{"kind": "stage", "node": "logical_tail"}]),
+    )
+    producer = {
+        "lanes": {
+            "q0": {"items": [{"output": "a"}]},
+            "q1": {"items": [{"output": "b"}]},
+        }
+    }
+    stage = _sdk_stage(tmp_path, "rep", producer)
+    tails = {"logical_tail": ("rep", "q1")}
+    spec = python_step.flowmesh_spec(
+        "consumer", step, _published_blobs(step.plan), tails=tails
+    )
+    assert spec["inputs"] == [{"stage": "rep"}]
+    assert run(spec["code"], {"rep": stage}) == {"items": [{"output": "b"}]}
+    empty: dict[str, Any] = {"lanes": {"q0": {"items": []}, "q1": {"items": []}}}
+    empty_stage = _sdk_stage(tmp_path, "rep_empty", empty)
+    assert run(spec["code"], {"rep": empty_stage}) == {"items": []}
+    missing = python_step.flowmesh_spec(
+        "consumer",
+        step,
+        _published_blobs(step.plan),
+        tails={"logical_tail": ("rep", "q9")},
+    )
+    with pytest.raises(ValueError, match="has no lane 'q9' for 'consumer'"):
+        run(missing["code"], {"rep": stage})
