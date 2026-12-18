@@ -128,7 +128,7 @@ def _spec(graph: RuntimeGraph, member: str) -> PythonData:
 def default_fits(
     units: Sequence[Unit],
     graph: RuntimeGraph,
-    tails: Mapping[str, tuple[str, str]] | None = None,
+    tails: Mapping[str, tuple[str, str]],
 ) -> bool:
     """Summed default timeouts, rendered bytes and mounts of a provisional batch."""
     members = [m for u in units for m in u]
@@ -149,7 +149,7 @@ def default_fits(
         for member in unit:
             spec = _spec(graph, member)
             plan, _ = python_step.resolve_plan(spec.plan, published)
-            plan, _ = python_step.bind_plan(member, plan, ids, tails or {})
+            plan, _ = python_step.bind_plan(member, plan, ids, tails)
             codes.append((member, python_step.step_code(member, spec, plan)))
         lanes.append(codes)
     return (

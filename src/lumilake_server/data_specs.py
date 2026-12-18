@@ -457,11 +457,11 @@ class ColumnPlanEntry(DataSpecModel):
         return value
 
 
-class _BoundPlanEntry(ColumnPlanEntry):
+class BoundPlanEntry(ColumnPlanEntry):
     """A render-time plan entry bound to one lane of a batched producer."""
 
     lane: StrictStr
-    consumer: StrictStr | None = None
+    consumer: StrictStr
 
     @field_validator("lane")
     @classmethod

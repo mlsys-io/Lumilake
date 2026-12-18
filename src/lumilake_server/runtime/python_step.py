@@ -16,6 +16,7 @@ from lumilake import envs
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     SEED_ROLE,
+    BoundPlanEntry,
     ColumnPlanEntry,
     ExpandOnEmpty,
     ParseSpec,
@@ -23,7 +24,6 @@ from lumilake_server.data_specs import (
     PythonData,
     PythonMode,
     ReduceOnFail,
-    _BoundPlanEntry,
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
@@ -362,7 +362,7 @@ def bind_plan(
         if target is not None:
             physical, lane = target
             bound.append(
-                _BoundPlanEntry(
+                BoundPlanEntry(
                     **entry.model_dump(exclude={"node"}),
                     node=physical,
                     consumer=node_id,
