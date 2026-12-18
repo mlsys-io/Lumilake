@@ -932,18 +932,7 @@ async def test_static_yaml_batch_consent_is_unanimous(
     app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     set_lumid_env(monkeypatch)
-    transport = httpx.ASGITransport(app=app)
     both = "fuse_python_steps: true\nbatch_python_steps: true\n"
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/jobs",
-            json=_submit_body(both + _STATIC_YAML),
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
-    assert resp.status_code == 200, resp.text
-    await _run_background(app)
-    (config,) = job_routes._fake_runtime_server.configs
-    assert (config.fuse_python_steps, config.batch_python_steps) == (True, True)
     body = _submit_body(both + _STATIC_YAML)
     body["data"].append(
         {

@@ -37,6 +37,7 @@ class WorkflowItem:
     config: LumilakeRequestConfig
     enqueued_at: float
     whole_set: bool = False
+    authored_ids: dict[str, str] = field(default_factory=dict)
     dispatch_token: str | None = None
     api_credential_digest: str | None = None
     data_credential_digest: str | None = None

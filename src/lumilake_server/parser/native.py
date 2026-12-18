@@ -303,6 +303,7 @@ def read_native_graph(
         seed=payload.seed,
         fuse_python_steps=payload.fuse_python_steps,
         batch_python_steps=payload.batch_python_steps,
+        authored_ids={op_id: op_id for op_id in ops},
     )
 
 

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -16,6 +16,7 @@ class WorkflowSliceMeta:
     total_length: int
     template_hash: str
     varying_input_keys: tuple[str, ...] = ()
+    authored_ids: dict[str, str] = field(default_factory=dict)
     whole_set: bool = False
     """True when this slice holds a template round's whole input set, whose row
     count is its own answer."""

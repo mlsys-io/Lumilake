@@ -3049,15 +3049,19 @@ class LumilakeServer:
         node_owner_groups: dict[str, list[tuple[str, str]]] = {}
         for group_key, graph in runtime_graphs_by_name.items():
             group_request_id = group_key.split("::")[1]
+            authored = {}
+            if group_key in grouped_workflows:
+                authored = grouped_workflows[group_key][0].authored_ids
             for dsl_id, runtime_ids in graph.dsl_to_runtime.items():
+                authored_id = authored.get(dsl_id, dsl_id)
                 for node_id in runtime_ids:
                     canonical = dedup_mapping.get(node_id, node_id)
                     task_owner_members.setdefault(canonical, set()).add(
                         group_request_id
                     )
                     owned = node_owner_groups.setdefault(canonical, [])
-                    if (group_key, dsl_id) not in owned:
-                        owned.append((group_key, dsl_id))
+                    if (group_key, authored_id) not in owned:
+                        owned.append((group_key, authored_id))
         total_nodes = merged_graph.node_count
         output_nodes = len(merged_graph.output_node_map)
         self.runtime_manager.mark_batch_pending(

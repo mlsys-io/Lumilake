@@ -174,6 +174,7 @@ def lower_workflow(
         seed=job_seed,
         fuse_python_steps=fuse_python_steps,
         batch_python_steps=batch_python_steps,
+        authored_ids={built: user for user, built in user_id_to_internal.items()},
     )
 
 

@@ -482,6 +482,7 @@ def _dispatch_workflow_to_graph_specs(
             seed=workflow_payload.seed,
             fuse_python_steps=workflow_payload.fuse_python_steps,
             batch_python_steps=workflow_payload.batch_python_steps,
+            authored_ids=workflow_payload.authored_ids,
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
@@ -1732,7 +1733,9 @@ async def _submit_dynamic_child(
             seed=job_seed,
             fuse_python_steps=fuse_python_steps,
             batch_python_steps=batch_python_steps,
+            authored_ids={op_id: op_id for op_id in graph.ops},
         )
+        workflow_slices[slice_name].authored_ids = graph_specs[slice_name].authored_ids
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
     child_graphs: dict[str, CompiledGraph] | None = None
@@ -3701,6 +3704,9 @@ async def submit_job(
                     idx=idx,
                     parser_scope=name,
                 )
+                workflow_slices[graph_name].authored_ids = graph_specs[
+                    graph_name
+                ].authored_ids
                 slice_start += slice_length
 
             logger.info(

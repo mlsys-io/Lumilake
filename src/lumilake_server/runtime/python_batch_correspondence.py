@@ -83,25 +83,24 @@ def build_structural_groups(
     for node_id in graph.topological_order():
         op = graph.nodes[node_id]
         parents = reads[node_id]
-        shape: tuple[Any, ...] = (
-            op.task_type,
-            op.backend,
-            op.model,
-            normalize_label_tokens(op.model_spec),
-            normalize_label_tokens(op.inference_spec),
-            normalize_label_tokens(op.api_spec),
-            op.condition is not None,
-            normalize_label_tokens(op.output_enforcement),
-            op.skip_when_all_inputs_empty,
-            op.samples,
-        )
         if isinstance(op.data_spec, PythonData):
-            shape = (
-                *shape,
+            identity: Any = (
+                op.task_type,
+                op.backend,
+                op.model,
+                normalize_label_tokens(op.model_spec),
+                normalize_label_tokens(op.inference_spec),
+                normalize_label_tokens(op.api_spec),
+                op.condition is not None,
+                normalize_label_tokens(op.output_enforcement),
+                op.skip_when_all_inputs_empty,
+                op.samples,
                 *_python_shape(op.data_spec, {p: i for i, p in enumerate(parents)}),
             )
+        else:
+            identity = tuple(sorted({dsl for _, dsl in node_owners.get(node_id, ())}))
         signatures[node_id] = hashlib.sha256(
-            repr((shape, tuple(signatures[p] for p in parents))).encode("utf-8")
+            repr((identity, tuple(signatures[p] for p in parents))).encode("utf-8")
         ).hexdigest()
 
     per_key: dict[tuple[PartOwner, str, str], list[str]] = defaultdict(list)

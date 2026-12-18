@@ -37,6 +37,7 @@ class ParsedGraph:
     seed: int = 0
     fuse_python_steps: bool = False
     batch_python_steps: bool = False
+    authored_ids: dict[str, str] = dataclass_field(default_factory=dict)
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:

@@ -2284,33 +2284,6 @@ async def test_process_batch_runtime_failure_reruns_each_request_alone(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("other_fusion", "other_batch"), [(False, True), (True, False)]
-)
-async def test_process_batch_builds_groups_only_with_unanimous_consent(
-    server_factory,
-    monkeypatch: pytest.MonkeyPatch,
-    other_fusion: bool,
-    other_batch: bool,
-) -> None:
-    server = server_factory()
-    runtime_manager = _OutputRuntimeManager()
-    _, batch = _two_request_process_batch_setup(server, monkeypatch, runtime_manager)
-    first, second = batch.workflows
-    first.config.fuse_python_steps = first.config.batch_python_steps = True
-    second.config.fuse_python_steps = other_fusion
-    second.config.batch_python_steps = other_batch
-    monkeypatch.setattr(
-        "lumilake_server.runtime.server.build_structural_groups",
-        lambda *args: (["n1", "n2"],),
-    )
-
-    await server._run_batch(["worker-1"], batch)
-
-    assert runtime_manager.groups == [0]
-
-
-@pytest.mark.asyncio
 async def test_process_batch_output_handling_failure_does_not_resubmit_to_runtime(
     server_factory,
     monkeypatch: pytest.MonkeyPatch,

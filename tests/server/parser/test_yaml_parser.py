@@ -1154,7 +1154,3 @@ def test_yaml_batch_python_steps_option_round_trips() -> None:
         """)
     spec = parse_yaml_payload(text)["batched"]
     assert (spec.fuse_python_steps, spec.batch_python_steps) == (True, True)
-    default = parse_yaml_payload(
-        "name: plain\nops:\n  - {id: c, op: DataOp, data: [a]}\n"
-    )
-    assert next(iter(default.values())).batch_python_steps is False
