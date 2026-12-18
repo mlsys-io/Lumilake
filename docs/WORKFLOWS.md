@@ -55,6 +55,8 @@ outputs:
 
 `fuse_python_steps` is an optional workflow option, off by default; set it to `true` to run eligible chains of standalone python steps as one FlowMesh task with one shared deadline (see [`docs/OPS.md`](OPS.md#fused-python-chains)). A wrapped native graph payload takes the same field beside `graph`, a dynamic parent passes it to every round child, and workflows submitted together fuse only when every one of them opted in.
 
+`batch_python_steps` is a second optional workflow option, off by default; set it together with `fuse_python_steps` to run corresponding python steps of different questions in one FlowMesh task (see [`docs/OPS.md`](OPS.md#cross-question-python-batches)). It propagates the same way and batches only when every workflow in the dispatch opted into both.
+
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
 In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner`, `full` or `many_to_many` `JoinOp`), or broadcast when it holds one value.
