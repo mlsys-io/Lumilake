@@ -1387,8 +1387,6 @@ class FlowmeshRuntimeManager:
             )
             if isinstance(value_items, list):
                 return value_items
-            if isinstance(value, dict) and isinstance(value.get("branches"), dict):
-                return [value]
             raise RuntimeError(f"python step {output_op_id} returned no items")
         if (
             isinstance(result, EmbeddingResult)

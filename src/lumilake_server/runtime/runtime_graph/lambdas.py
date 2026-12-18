@@ -334,7 +334,6 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
     ) -> LoweringResult:
         """Lower a router branch to a projection of its router's partition node."""
         partition_id, _ = projection
-        ctx.dsl_to_runtime[partition_id] = [partition_id]
         if partition_id in ctx.nodes:
             ctx.visited.update(inp.id for inp in op.inputs)
             return LoweringResult(built={op.id: [partition_id]})
@@ -387,6 +386,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             fn_name="route_partition",
             plan=plan,
             mode=PythonMode.LIST,
+            partition=True,
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
             row_count=row_count if op.spec.expected_runtime_s is not None else None,
             cache=op.spec.cache,

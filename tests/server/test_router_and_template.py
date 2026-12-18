@@ -521,6 +521,7 @@ def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
         PythonMode.LIST,
         "route_partition",
     )
+    assert node.data_spec.partition is True
     assert patient.dependencies == test.dependencies == (partition_id,)
     assert [c.path for c in patient.data_spec.columns] == [
         "value.branches.patient.text"
@@ -533,8 +534,9 @@ def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
         "patient",
         "test",
     ]
-    mapped = {k: v for k, v in graph.dsl_to_runtime.items() if "Route_" in k}
-    assert len(mapped) == 3 and all(v == [partition_id] for v in mapped.values())
+    mapped = {k: v for k, v in graph.dsl_to_runtime.items() if "_Route_" in k}
+    assert len(mapped) == 2 and all(v == [partition_id] for v in mapped.values())
+    assert partition_id not in graph.dsl_to_runtime
     spec = {n["name"]: n["spec"] for n in graph.to_flowmesh_nodes()}[patient.node_id]
     assert spec["skipWhenAllInputsEmpty"] is True
     assert spec["data"]["columns"][0]["path"] == "value.branches.patient.text"

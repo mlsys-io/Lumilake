@@ -461,6 +461,7 @@ def _run_wrapper(
     mode: PythonMode = PythonMode.ROW,
     by: str | None = None,
     seeded: bool = False,
+    partition: bool = False,
 ):
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
     declared = fn_name or lambda_runtime.validate_source(code, seeded=seeded)
@@ -476,6 +477,7 @@ def _run_wrapper(
             ExpandOnEmpty.DROP,
             mode,
             by,
+            partition,
         ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),
         namespace,
     )
@@ -810,9 +812,19 @@ def test_wrapper_reads_a_router_partitions_branch_lists(
     code = "def split(c):\n    return {'branches': {'a': c[0][:1], 'b': c[0][1:]}}\n"
     lit = [{"kind": "literal", "values": ["x", "y", "z"]}]
     out = _run_wrapper(
-        task_runtime_path, code, lit, {}, fn_name="split", mode=PythonMode.LIST
+        task_runtime_path,
+        code,
+        lit,
+        {},
+        fn_name="split",
+        mode=PythonMode.LIST,
+        partition=True,
     )
     assert out == {"branches": {"a": ["x"], "b": ["y", "z"]}}
+    user = _run_wrapper(
+        task_runtime_path, code, lit, {}, fn_name="split", mode=PythonMode.LIST
+    )
+    assert user == {"items": [{"output": "branches"}]}
     part = _stage(tmp_path, "part", {"value": {"branches": {"b": ["y", "z"]}}})
     plan = [{"kind": "stage", "node": "part", "branch": "b"}]
     got = _run_wrapper(task_runtime_path, "lambda c: c[0]", plan, {"part": part})

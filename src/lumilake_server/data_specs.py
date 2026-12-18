@@ -578,6 +578,7 @@ class PythonData(DataSpecModel):
     expected_runtime_s: float | None = None
     row_count: int | None = None
     cache: bool | None = None
+    partition: StrictBool | None = None
 
     @property
     def gpu_request(self) -> GpuRequest | None:
