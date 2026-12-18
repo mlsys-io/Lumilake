@@ -4,11 +4,13 @@ Pure planning over the post-dedupe dispatch graph, its structural groups and
 the fitted ordinary chains. Rendering and projection consume the result.
 """
 
+import copy
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
-from lumilake_server.data_specs import PYTHON_TASK_TYPE, ListData, PlanKind, PythonData
+from lumilake_server.data_specs import PYTHON_TASK_TYPE, ListData, PythonData
 from lumilake_server.paths import VALUE_WHOLE_OUTPUT
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
@@ -55,17 +57,8 @@ def eligible_python(op: RuntimeOp) -> bool:
 
 
 def _reader_supports(reader: RuntimeOp, producer: str) -> bool:
-    """Whether a reader's read of ``producer`` projects to its own lane."""
+    """Whether a list reader's read of ``producer`` projects to its own lane."""
     spec = reader.data_spec
-    if reader.task_type == PYTHON_TASK_TYPE:
-        if type(spec) is not PythonData or spec.model_extra or reader.condition:
-            return False
-        stages = {e.node for e in spec.plan if e.kind is PlanKind.STAGE}
-        if any(e.node == producer and e.kind is not PlanKind.STAGE for e in spec.plan):
-            return False
-        if spec.join is not None and spec.join.node == producer:
-            return producer in stages
-        return producer in stages or producer in reader.dependencies
     return (
         reader.task_type == "inference"
         and type(spec) is ListData
@@ -101,16 +94,18 @@ def default_fits(units: Sequence[Unit], graph: RuntimeGraph) -> bool:
         published.update(python_step.literal_blobs(_spec(graph, m).plan))
     if len(published) > python_step.MAX_BLOBS_PER_TASK:
         return False
-    code_bytes = 0
+    lanes = []
     for unit in units:
         codes: list[tuple[str, str]] = []
         for member in unit:
             spec = _spec(graph, member)
             plan, _ = python_step.resolve_plan(spec.plan, published)
             codes.append((member, python_step.step_code(member, spec, plan)))
-        code = python_step.chain_source(codes) if len(codes) > 1 else codes[0][1]
-        code_bytes += len(code.encode("utf-8"))
-    return code_bytes <= python_step.MAX_CHAIN_CODE_BYTES
+        lanes.append(codes)
+    return (
+        len(python_step.batch_source(lanes).encode("utf-8"))
+        <= python_step.MAX_CHAIN_CODE_BYTES
+    )
 
 
 def _split_to_fit(
@@ -279,3 +274,59 @@ def plan_python_batches(
             else:
                 plan.declined[chunk[0][-1]] = "does not fit or cycles"
     return plan
+
+
+def batch_units(
+    graph: RuntimeGraph, batch: PythonBatch
+) -> list[list[tuple[str, PythonData]]]:
+    """A batch's lanes as ``(member_id, step)`` pairs, head first."""
+    return [[(m, _spec(graph, m)) for m in unit] for unit in batch.units]
+
+
+def project(
+    nodes: list[dict[str, Any]],
+    plan: BatchPlan,
+    worker_assignment: Mapping[str, Sequence[str]],
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """Rewrite physical nodes and placement for a batch plan: one
+    representative per batch, merged dependencies, every reader on its lane."""
+    lanes = {
+        u[-1]: (b.representative, f"q{i}")
+        for b in plan.batches
+        for i, u in enumerate(b.units)
+    }
+    batches = {b.representative: b for b in plan.batches}
+    rep_of = {m: b.representative for b in plan.batches for u in b.units for m in u}
+    removed = set(rep_of) - set(batches)
+    by_name = {n["name"]: n for n in nodes}
+    out: list[dict[str, Any]] = []
+    for raw in nodes:
+        name = raw["name"]
+        if name in removed:
+            continue
+        node = copy.deepcopy(raw)
+        deps = node.get("dependsOn", [])
+        if name in batches:
+            deps = [
+                d
+                for u in batches[name].units
+                for d in by_name[u[-1]].get("dependsOn", [])
+            ]
+        merged = [d for d in dict.fromkeys(rep_of.get(d, d) for d in deps) if d != name]
+        if merged:
+            node["dependsOn"] = merged
+        else:
+            node.pop("dependsOn", None)
+        spec = node["spec"]
+        data = spec.get("data")
+        if not isinstance(data, dict):
+            out.append(node)
+            continue
+        if spec["taskType"] == "inference" and data.get("node") in lanes:
+            rep, lane = lanes[data["node"]]
+            data.update(node=rep, path=f"value.lanes.{lane}.items.output")
+        out.append(node)
+    assignment = {
+        w: [n for n in ids if n not in removed] for w, ids in worker_assignment.items()
+    }
+    return out, assignment

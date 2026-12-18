@@ -71,28 +71,71 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
     assert (hint["node_execution_order"], hint["selected_worker"]["selected"]) == exp
 
 
+def _info(g, groups):
+    return RequestInfo(
+        "r",
+        {"g": g},
+        {},
+        fuse_python_steps=True,
+        batch_python_steps=True,
+        structural_groups=groups,
+    )
+
+
 @pytest.mark.asyncio
 async def test_build_task_spec_plans_batches_with_fused_chains(
     flowmesh_manager,
 ) -> None:
     nodes = {
-        k: python_op(k, *([p] if p else []))
-        for k, p in (("a0", None), ("b0", "a0"), ("a1", None), ("b1", "a1"))
+        k: python_op(k, *p)
+        for k, p in (("a0", ()), ("b0", ("a0",)), ("a1", ()), ("b1", ("a1",)))
     }
-    graph = RuntimeGraph(nodes=nodes, node_order=list(nodes))
-    info = RequestInfo(
-        "r",
-        {"g": graph},
-        {},
-        fuse_python_steps=True,
-        batch_python_steps=True,
-        structural_groups=[("b0", "b1")],
-    )
+    g = RuntimeGraph(nodes=nodes, node_order=list(nodes))
+    info = _info(g, [("b0", "b1")])
+    w = {"w0": list(nodes)}
     spec, _, _ = await flowmesh_manager._build_task_spec(
-        info, graph, Schedule(worker_assignment={"w0": ["a0", "b0", "a1", "b1"]})
+        info, g, Schedule(worker_assignment=w)
     )
+    plan = info.python_batch_plan
     assert info.python_chain_map == {"a0": "b0", "a1": "b1"}
-    assert info.python_batch_plan is not None and [
-        b.units for b in info.python_batch_plan.batches
-    ] == [(("a0", "b0"), ("a1", "b1"))]
-    assert {n["name"] for n in spec["spec"]["graph"]["nodes"]} == {"b0", "b1"}
+    assert plan and [b.units for b in plan.batches] == [(("a0", "b0"), ("a1", "b1"))]
+    out = {n["name"]: n for n in spec["spec"]["graph"]["nodes"]}
+    assert list(out) == ["b0"] and "batch member" in out["b0"]["spec"]["code"]
+
+
+@pytest.mark.asyncio
+async def test_build_task_spec_projects_list_readers_and_placement(
+    flowmesh_manager,
+) -> None:
+    nodes = {"s0": _op("s0"), "s1": _op("s1")}
+    for i in (0, 1):
+        a, r = f"a{i}", f"l{i}"
+        nodes[a] = python_op(a, f"s{i}")
+        nodes[r] = runtime_op(
+            r,
+            "inference",
+            "vllm",
+            "m",
+            {"type": "list", "node": a, "path": "value.items.output"},
+            {},
+            {},
+            dependencies=[a],
+            skip_when_all_inputs_empty=True,
+        )
+    g = RuntimeGraph(nodes=nodes, node_order=list(nodes))
+    w = {"w0": ["s0", "a0", "l0", "s1"], "w1": ["a1", "l1"]}
+    spec, _, _ = await flowmesh_manager._build_task_spec(
+        _info(g, [("a0", "a1")]), g, Schedule(worker_assignment=w)
+    )
+    out = {n["name"]: n for n in spec["spec"]["graph"]["nodes"]}
+    assert set(out) == {"s0", "a0", "l0", "s1", "l1"} and out["a0"]["dependsOn"] == [
+        "s0",
+        "s1",
+    ]
+    assert [out[f"l{i}"]["spec"]["data"]["path"] for i in (0, 1)] == [
+        f"value.lanes.q{i}.items.output" for i in (0, 1)
+    ]
+    sel = spec["metadata"]["annotations"]["schedule_hint"]["selected_worker"][
+        "selected"
+    ]
+    assert sel["a0"] == ["w0", "w1"] and sel["l0"] == ["w0", "w1"]

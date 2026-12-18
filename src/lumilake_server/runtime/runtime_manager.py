@@ -2191,6 +2191,12 @@ class FlowmeshRuntimeManager:
                 worker_candidates=worker_candidates,
                 gpu_worker_ids=request_info.gpu_worker_ids,
             )
+        batch_plan = request_info.python_batch_plan or python_batch.BatchPlan()
+        batch_by_rep = {batch.representative: batch for batch in batch_plan.batches}
+        if batch_plan.batches and schedule is not None:
+            nodes, active_worker_assignment = python_batch.project(
+                nodes, batch_plan, active_worker_assignment
+            )
         if schedule is not None:
             rewrite = self._rewrite_nodes_for_shard_intent(
                 nodes=nodes,
@@ -2217,23 +2223,36 @@ class FlowmeshRuntimeManager:
             if view_spec["taskType"] != PYTHON_TASK_TYPE:
                 continue
             data_spec = PythonData.model_validate(view_spec["data"])
+            batch = batch_by_rep.get(node_name)
             members: list[tuple[str, PythonData]] = []
             for member_id in chains.get(node_name, ())[:-1]:
                 step = runtime_graph.nodes[member_id].data_spec
                 if isinstance(step, PythonData):
                     members.append((member_id, step))
             python_nodes.append((node, view_spec, node_name, data_spec, members))
-            final_plans.append(data_spec.plan)
-            final_plans.extend(step.plan for _, step in members)
+            if batch is not None:
+                final_plans.extend(
+                    step.plan
+                    for unit in python_batch.batch_units(runtime_graph, batch)
+                    for _, step in unit
+                )
+            else:
+                final_plans.append(data_spec.plan)
+                final_plans.extend(step.plan for _, step in members)
 
         published_blobs = await self._publish_python_task_blobs(final_plans)
 
         for node, view_spec, node_name, data_spec, members in python_nodes:
-            generated = python_step.flowmesh_spec(
-                node_name,
-                data_spec,
-                published_blobs,
-                members,
+            batch = batch_by_rep.get(node_name)
+            generated = (
+                python_step.batch_spec(
+                    python_batch.batch_units(runtime_graph, batch),
+                    published_blobs,
+                )
+                if batch is not None
+                else python_step.flowmesh_spec(
+                    node_name, data_spec, published_blobs, members
+                )
             )
             node["spec"] = {
                 key: value

@@ -1889,30 +1889,20 @@ def test_batch_spec_runs_lanes_independently(
         mid = _sdk_stage(tmp_path, f"p{i}", single(pn, p, inputs))
         exp = single(tn, t, {**inputs, f"p{i}": mid})
         assert out["lanes"][f"q{i}"] == exp
-    assert out == {
-        "lanes": {
-            "q0": {"items": [{"output": "['a']!"}]},
-            "q1": {"items": [{"output": "['b']!"}]},
-        }
-    }
+    assert out["lanes"]["q0"] == {"items": [{"output": "['a']!"}]}
+    assert out["lanes"]["q1"] == {"items": [{"output": "['b']!"}]}
     d = tmp_path / "prod"
     d.mkdir()
-    body = {
-        "task_id": "t",
-        "result": {
-            "ok": True,
-            "value": {
-                "lanes": {"q0": {"items": [{"output": "x"}]}, "q1": {"items": []}}
-            },
-        },
-    }
-    (d / "results.json").write_text(json.dumps(body))
+    val = {"lanes": {"q0": {"items": [{"output": "x"}]}, "q1": {"items": []}}}
+    (d / "results.json").write_text(json.dumps({"ok": True, "value": val}))
     dec = lambda_task_helpers.decode
     full = {"kind": "stage", "node": "prod", "lane": "q0"}
     assert lambda_task_helpers._column(full, {"prod": str(d)}, dec) == ["x"]
     assert (
         lambda_task_helpers._column({**full, "lane": "q1"}, {"prod": str(d)}, dec) == []
     )
+    with pytest.raises(ValueError, match="has no lane 'q9'"):
+        lambda_task_helpers._column({**full, "lane": "q9"}, {"prod": str(d)}, dec)
     bad = mk("def f(x): raise ValueError('boom')", "")
     with pytest.raises(RuntimeError, match="batch member bad failed: boom"):
         run(
