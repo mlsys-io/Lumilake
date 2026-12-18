@@ -328,62 +328,38 @@ def chain_source(members: Sequence[tuple[str, str]]) -> str:
 
 def batch_source(lanes: Sequence[Sequence[tuple[str, str]]]) -> str:
     """The program text of a cross-question batch from per-lane member pairs."""
-    return render(
-        program("batch_task"),
-        {
-            "__LANES__": [
-                [{"node": node, "code": code} for node, code in lane] for lane in lanes
-            ],
-            "__MODULE__": TASK_RUNTIME_MODULE,
-            "__MOUNT__": TASK_RUNTIME_MOUNT,
-        },
-    )
+    members = [[{"node": n, "code": c} for n, c in lane] for lane in lanes]
+    slots = {
+        "__LANES__": members,
+        "__MODULE__": TASK_RUNTIME_MODULE,
+        "__MOUNT__": TASK_RUNTIME_MOUNT,
+    }
+    return render(program("batch_task"), slots)
 
 
-def batch_spec(
-    units: Sequence[Sequence[tuple[str, PythonData]]],
-    published_blobs: Mapping[str, PublishedBlob],
+def _task_spec(
+    code: str,
+    timeout: float,
+    tail: PythonData,
+    mounts: Mapping[str, PublishedBlob],
+    stages: Sequence[str],
+    blobs: Mapping[str, PublishedBlob],
 ) -> dict[str, Any]:
-    """The FlowMesh ``python`` task spec for one cross-question batch.
-
-    ``units`` lists each lane's ``(node_id, step)`` pairs, head first; the task
-    takes the first lane's tail step's image, memory, GPU and cache and the
-    summed default timeouts of every member. Every member reads its own plan.
-    """
-    lanes: list[list[tuple[str, str]]] = []
-    mounts: dict[str, PublishedBlob] = {}
-    stages: list[str] = []
-    for unit in units:
-        member_ids = {member_id for member_id, _ in unit}
-        lane: list[tuple[str, str]] = []
-        for member_id, step in unit:
-            plan, resolved = resolve_plan(step.plan, published_blobs)
-            for blob in resolved:
-                mounts.setdefault(blob.key, blob)
-            stages.extend(
-                str(entry.node)
-                for entry in plan
-                if entry.kind is PlanKind.STAGE and entry.node not in member_ids
-            )
-            lane.append((member_id, step_code(member_id, step, plan)))
-        lanes.append(lane)
-    tail = units[0][-1][1]
+    """The shared FlowMesh fields of a python step, chain or batch task."""
     spec: dict[str, Any] = {
         "taskType": PYTHON_TASK_TYPE,
-        "code": batch_source(lanes),
+        "code": code,
         "entrypoint": "main",
-        "timeoutSeconds": sum(step.timeout_s for unit in units for _, step in unit),
+        "timeoutSeconds": timeout,
+        "blobs": [_blob_entry(blobs[runtime_blob().key])]
+        + [_blob_entry(b) for b in mounts.values()],
     }
     if tail.image:
         spec["image"] = tail.image
     if tail.cache is not None:
         spec["cache"] = tail.cache
-    runtime = published_blobs[runtime_blob().key]
-    spec["blobs"] = [_blob_entry(runtime)] + [
-        _blob_entry(blob) for blob in mounts.values()
-    ]
     if stages:
-        spec["inputs"] = [{"stage": stage} for stage in dict.fromkeys(stages)]
+        spec["inputs"] = [{"stage": s} for s in dict.fromkeys(stages)]
     hardware: dict[str, Any] = {}
     if tail.memory_mb is not None:
         hardware["memory"] = f"{tail.memory_mb}Mi"
@@ -392,6 +368,37 @@ def batch_spec(
     if hardware:
         spec["resources"] = {"hardware": hardware}
     return spec
+
+
+def batch_spec(
+    units: Sequence[Sequence[tuple[str, PythonData]]],
+    blobs: Mapping[str, PublishedBlob],
+) -> dict[str, Any]:
+    """The FlowMesh ``python`` task spec for one cross-question batch.
+
+    ``units`` lists each lane's ``(node_id, step)`` pairs, head first; the task
+    takes the first lane's tail profile and every member's summed default
+    timeout. Every member reads its own plan.
+    """
+    lanes, mounts, stages = [], {}, []
+    timeout = 0.0
+    for unit in units:
+        ids = {m for m, _ in unit}
+        lane = []
+        for member_id, step in unit:
+            plan, resolved = resolve_plan(step.plan, blobs)
+            mounts.update({b.key: b for b in resolved})
+            stages += [
+                str(e.node)
+                for e in plan
+                if e.kind is PlanKind.STAGE and e.node not in ids
+            ]
+            lane.append((member_id, step_code(member_id, step, plan)))
+            timeout += step.timeout_s
+        lanes.append(lane)
+    return _task_spec(
+        batch_source(lanes), timeout, units[0][-1][1], mounts, stages, blobs
+    )
 
 
 def flowmesh_spec(
@@ -430,27 +437,11 @@ def flowmesh_spec(
         )
     else:
         code = step_code(node_id, data_spec, plans[0])
-    spec: dict[str, Any] = {
-        "taskType": PYTHON_TASK_TYPE,
-        "code": code,
-        "entrypoint": "main",
-        "timeoutSeconds": sum(step.timeout_s for _, step in nodes),
-    }
-    if data_spec.image:
-        spec["image"] = data_spec.image
-    if data_spec.cache is not None:
-        spec["cache"] = data_spec.cache
-    runtime = published_blobs[runtime_blob().key]
-    spec["blobs"] = [_blob_entry(runtime)] + [
-        _blob_entry(blob) for blob in mounts.values()
-    ]
-    if stages:
-        spec["inputs"] = [{"stage": stage} for stage in dict.fromkeys(stages)]
-    hardware: dict[str, Any] = {}
-    if data_spec.memory_mb is not None:
-        hardware["memory"] = f"{data_spec.memory_mb}Mi"
-    if data_spec.gpu is not None:
-        hardware["gpu"] = data_spec.gpu.model_dump(exclude_none=True)
-    if hardware:
-        spec["resources"] = {"hardware": hardware}
-    return spec
+    return _task_spec(
+        code,
+        sum(s.timeout_s for _, s in nodes),
+        data_spec,
+        mounts,
+        stages,
+        published_blobs,
+    )
