@@ -767,7 +767,9 @@ async def test_progress_merged_inference_parent_not_double_counted(
     _seed_job(job_routes, "j-1", ["wf-1"])
     job_routes.jobs["j-1"].status = JobStatus.RUNNING
     wf1 = _FakeWorkflow(
-        "wf-1", "COMPLETED", completed_tasks=["tsk-parent", "tsk-child", "tsk-child2"]
+        "wf-1",
+        "COMPLETED",
+        completed_tasks=["tsk-parent", "tsk-child", "tsk-child2", "tsk-empty"],
     )
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -798,6 +800,8 @@ async def test_progress_merged_inference_parent_not_double_counted(
                 "tsk-child2",
                 _gen_usage(10, 20, num_requests=1, latency=8.0),
             ),
+            # an empty member is skipped, makes no call and contributes nothing
+            "tsk-empty": {},
         },
     )
     monkeypatch.setattr(
