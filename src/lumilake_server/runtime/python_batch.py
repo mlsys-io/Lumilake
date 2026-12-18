@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from pydantic import BaseModel
+
 from lumilake_server.data_specs import PYTHON_TASK_TYPE, ListData, PythonData
 from lumilake_server.paths import VALUE_WHOLE_OUTPUT
 from lumilake_server.runtime import python_step
@@ -39,6 +41,14 @@ class BatchPlan:
     batches: tuple[PythonBatch, ...] = ()
     declined: dict[str, str] = field(default_factory=dict)
     """Declined group head -> reason the group stayed individual."""
+
+
+class BatchLane(BaseModel):
+    """One batched member's physical task, lane key and owning questions."""
+
+    representative: str
+    lane: str
+    questions: list[str] = []
 
 
 def eligible_python(op: RuntimeOp) -> bool:

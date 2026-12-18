@@ -482,8 +482,8 @@ class FlowmeshRuntimeManager:
         self._chain_map: dict[tuple[str, str], dict[str, str]] = (
             {}
         )  # (request_id, batch_id) -> interior python node id -> tail node id
-        # batch_key -> batched member id -> {representative, lane, questions}
-        self._batch_map: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+        # (request_id, batch_id) -> batched member id -> its physical lane
+        self._batch_map: dict[tuple[str, str], dict[str, python_batch.BatchLane]] = {}
 
         # Batch-level tracking
         self._batch_status: dict[tuple[str, str], BatchStatus] = (
@@ -757,8 +757,8 @@ class FlowmeshRuntimeManager:
                 if match is not None and batch_key is not None
                 else None
             )
-            if meta is not None and meta["representative"] == node_id:
-                reason += f" [{meta['lane']}: {', '.join(meta['questions'])}]"
+            if meta is not None and meta.representative == node_id:
+                reason += f" [{meta.lane}: {', '.join(meta.questions)}]"
             reason += f": {error}"
         return reason
 
@@ -1064,7 +1064,7 @@ class FlowmeshRuntimeManager:
         }
         status_by_task = self._execution_task_status.get(batch_key, {})
         rep_of = {
-            m: meta["representative"]
+            m: meta.representative
             for m, meta in self._batch_map.get(batch_key, {}).items()
         }
         members_by_tail: dict[str, list[str]] = {}
@@ -1854,11 +1854,11 @@ class FlowmeshRuntimeManager:
                 owner_members = request_info.task_owner_members
                 batch_members = request_info.python_batch_map
                 self._batch_map[batch_key] = {
-                    m: {
-                        "representative": rep,
-                        "lane": lane,
-                        "questions": sorted(owner_members.get(m, set())),
-                    }
+                    m: python_batch.BatchLane(
+                        representative=rep,
+                        lane=lane,
+                        questions=sorted(owner_members.get(m, set())),
+                    )
                     for m, (rep, lane) in batch_members.items()
                 }
                 # A fused chain's or batch's task belongs to the union of its
@@ -1916,7 +1916,10 @@ class FlowmeshRuntimeManager:
                 await self._save_json_artifact(
                     request_info,
                     "python-batch-map.json",
-                    self._batch_map[batch_key],
+                    {
+                        m: meta.model_dump()
+                        for m, meta in self._batch_map[batch_key].items()
+                    },
                 )
 
             # Poll for completion

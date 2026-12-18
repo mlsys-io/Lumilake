@@ -7,6 +7,7 @@ import pytest
 from lumilake_server.runtime import runtime_manager as rm
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import RequestCancelledError
+from lumilake_server.runtime.python_batch import BatchPlan, PythonBatch
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
@@ -123,8 +124,6 @@ async def test_chain_failure_and_cancel_cases(monkeypatch) -> None:
 async def test_batch_failure_maps_to_lane_question_and_owners(
     monkeypatch, flowmesh_manager, job_storage
 ) -> None:
-    from lumilake_server.runtime.python_batch import BatchPlan, PythonBatch
-
     graph = RuntimeGraph(
         nodes={"A": python_op("A"), "C": python_op("C")}, node_order=["A", "C"]
     )
