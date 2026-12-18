@@ -139,3 +139,20 @@ async def test_build_task_spec_projects_list_readers_and_placement(
         "selected"
     ]
     assert sel["a0"] == ["w0", "w1"] and sel["l0"] == ["w0", "w1"]
+
+
+@pytest.mark.asyncio
+async def test_python_reader_binds_to_producer_lane(flowmesh_manager) -> None:
+    nodes = {"a0": python_op("a0"), "a1": python_op("a1")}
+    for i in (0, 1):
+        nodes[f"r{i}"] = python_op(f"r{i}", f"a{i}")
+        nodes[f"s{i}"] = python_op(f"s{i}", f"a{i}")
+    g = RuntimeGraph(nodes=nodes, node_order=list(nodes))
+    info = _info(g, [("a0", "a1")])
+    spec, _, _ = await flowmesh_manager._build_task_spec(
+        info, g, Schedule(worker_assignment={"w0": list(nodes)})
+    )
+    out = {n["name"]: n for n in spec["spec"]["graph"]["nodes"]}
+    assert set(out) == {"a0", "r0", "r1", "s0", "s1"}
+    for i in (0, 1):
+        assert out[f"s{i}"]["spec"]["code"].count(f'"lane": "q{i}"') == 1
