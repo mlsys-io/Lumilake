@@ -69,3 +69,34 @@ async def test_build_task_spec_keeps_separate_placements_unfused(
     assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == exp[0]
     assert info.python_chain_map == ({"A": "B"} if f else {})
     assert (hint["node_execution_order"], hint["selected_worker"]["selected"]) == exp
+
+
+@pytest.mark.asyncio
+async def test_build_task_spec_plans_batches_with_fused_chains(
+    flowmesh_manager,
+) -> None:
+    nodes = {
+        "a0": python_op("a0"),
+        "b0": python_op("b0", "a0"),
+        "a1": python_op("a1"),
+        "b1": python_op("b1", "a1"),
+    }
+    graph = RuntimeGraph(nodes=nodes, node_order=list(nodes))
+    info = RequestInfo(
+        "r",
+        {"g": graph},
+        {},
+        fuse_python_steps=True,
+        batch_python_steps=True,
+        structural_groups=[("b0", "b1")],
+    )
+    schedule = Schedule(
+        worker_assignment={"w0": ["a0", "b0", "a1", "b1"]},
+    )
+    spec, _, _ = await flowmesh_manager._build_task_spec(info, graph, schedule)
+    assert info.python_chain_map == {"a0": "b0", "a1": "b1"}
+    assert info.python_batch_plan is not None
+    assert [b.units for b in info.python_batch_plan.batches] == [
+        (("a0", "b0"), ("a1", "b1"))
+    ]
+    assert {n["name"] for n in spec["spec"]["graph"]["nodes"]} == {"b0", "b1"}

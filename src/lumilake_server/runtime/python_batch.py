@@ -97,17 +97,9 @@ def default_fits(units: Sequence[Unit], graph: RuntimeGraph) -> bool:
     ):
         return False
     published = {python_step.runtime_blob().key: python_step.runtime_blob()}
-    literal_keys = {
-        key for m in members for key in python_step.literal_blobs(_spec(graph, m).plan)
-    }
-    published.update(
-        {
-            key: blob
-            for m in members
-            for key, blob in python_step.literal_blobs(_spec(graph, m).plan).items()
-        }
-    )
-    if len(literal_keys) + 1 > python_step.MAX_BLOBS_PER_TASK:
+    for m in members:
+        published.update(python_step.literal_blobs(_spec(graph, m).plan))
+    if len(published) > python_step.MAX_BLOBS_PER_TASK:
         return False
     code_bytes = 0
     for unit in units:

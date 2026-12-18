@@ -2159,11 +2159,15 @@ class FlowmeshRuntimeManager:
             else {}
         )
         chains: dict[str, tuple[str, ...]] = {}
-        if request_info.fuse_python_steps and schedule is not None:
+        worker_candidates: dict[str, list[str]] = {}
+        if (
+            request_info.fuse_python_steps or request_info.batch_python_steps
+        ) and schedule is not None:
             worker_candidates, _ = self._collect_node_worker_candidates(
                 worker_assignment=active_worker_assignment,
                 node_names=runtime_graph.node_order,
             )
+        if request_info.fuse_python_steps and schedule is not None:
             chains, nodes, active_worker_assignment = self._fuse_python_chains(
                 nodes=nodes,
                 runtime_graph=runtime_graph,
@@ -2180,10 +2184,6 @@ class FlowmeshRuntimeManager:
             and request_info.structural_groups
             and schedule is not None
         ):
-            worker_candidates, _ = self._collect_node_worker_candidates(
-                worker_assignment=active_worker_assignment,
-                node_names=runtime_graph.node_order,
-            )
             request_info.python_batch_plan = python_batch.plan_python_batches(
                 runtime_graph,
                 request_info.structural_groups,
