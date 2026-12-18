@@ -1,0 +1,289 @@
+"""Plan cross-question python batches for one scheduled dispatch.
+
+Pure planning over the post-dedupe dispatch graph, its structural groups and
+the fitted ordinary chains. Rendering and projection consume the result.
+"""
+
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+
+from lumilake_server.data_specs import PYTHON_TASK_TYPE, ListData, PlanKind, PythonData
+from lumilake_server.paths import VALUE_WHOLE_OUTPUT
+from lumilake_server.runtime import python_step
+from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
+from lumilake_server.runtime.runtime_graph.graph import RuntimeGraph
+from lumilake_server.runtime.runtime_ops import RuntimeOp
+
+MAX_UNITS_BY_MEMBERS = {1: 4, 2: 2, 3: 2}
+"""Copies per task: four singletons, two short-chain copies, one otherwise."""
+
+Unit = tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PythonBatch:
+    """Independent fitted units run sequentially in one physical python task."""
+
+    units: tuple[Unit, ...]
+
+    @property
+    def representative(self) -> str:
+        return self.units[0][-1]
+
+
+@dataclass(slots=True)
+class BatchPlan:
+    batches: tuple[PythonBatch, ...] = ()
+    declined: dict[str, str] = field(default_factory=dict)
+    """Declined group head -> reason the group stayed individual."""
+
+
+def eligible_python(op: RuntimeOp) -> bool:
+    """Whether one python node may share a task with another question's copy."""
+    spec = op.data_spec
+    return (
+        op.task_type == PYTHON_TASK_TYPE
+        and type(spec) is PythonData
+        and not spec.model_extra
+        and op.condition is None
+        and not op.skip_when_all_inputs_empty
+        and spec.timeout_omitted
+        and not spec.cache
+        and spec.gpu is None
+    )
+
+
+def _reader_supports(reader: RuntimeOp, producer: str) -> bool:
+    """Whether a reader's read of ``producer`` projects to its own lane."""
+    spec = reader.data_spec
+    if reader.task_type == PYTHON_TASK_TYPE:
+        if type(spec) is not PythonData or spec.model_extra or reader.condition:
+            return False
+        stages = {e.node for e in spec.plan if e.kind is PlanKind.STAGE}
+        if any(e.node == producer and e.kind is not PlanKind.STAGE for e in spec.plan):
+            return False
+        if spec.join is not None and spec.join.node == producer:
+            return producer in stages
+        return producer in stages or producer in reader.dependencies
+    return (
+        reader.task_type == "inference"
+        and type(spec) is ListData
+        and not spec.model_extra
+        and spec.node == producer
+        and spec.path == VALUE_WHOLE_OUTPUT.as_dotted()
+        and spec.items is None
+        and not spec.grouped
+        and spec.lumid_cfg is None
+        and reader.condition is None
+        and reader.skip_when_all_inputs_empty
+        and set(iter_runtime_refs(reader)) == {producer}
+    )
+
+
+def _spec(graph: RuntimeGraph, member: str) -> PythonData:
+    spec = graph.nodes[member].data_spec
+    if not isinstance(spec, PythonData):
+        raise ValueError(f"python batch member {member!r} is not a python step")
+    return spec
+
+
+def default_fits(units: Sequence[Unit], graph: RuntimeGraph) -> bool:
+    """Summed default timeouts, rendered bytes and mounts of a provisional batch."""
+    members = [m for u in units for m in u]
+    if (
+        sum(_spec(graph, m).timeout_s for m in members)
+        > python_step.MAX_CHAIN_TIMEOUT_SECONDS
+    ):
+        return False
+    published = {python_step.runtime_blob().key: python_step.runtime_blob()}
+    literal_keys = {
+        key for m in members for key in python_step.literal_blobs(_spec(graph, m).plan)
+    }
+    published.update(
+        {
+            key: blob
+            for m in members
+            for key, blob in python_step.literal_blobs(_spec(graph, m).plan).items()
+        }
+    )
+    if len(literal_keys) + 1 > python_step.MAX_BLOBS_PER_TASK:
+        return False
+    code_bytes = 0
+    for unit in units:
+        codes: list[tuple[str, str]] = []
+        for member in unit:
+            spec = _spec(graph, member)
+            plan, _ = python_step.resolve_plan(spec.plan, published)
+            codes.append((member, python_step.step_code(member, spec, plan)))
+        code = python_step.chain_source(codes) if len(codes) > 1 else codes[0][1]
+        code_bytes += len(code.encode("utf-8"))
+    return code_bytes <= python_step.MAX_CHAIN_CODE_BYTES
+
+
+def _split_to_fit(
+    units: Sequence[Unit], graph: RuntimeGraph, fits: Callable[[Sequence[Unit]], bool]
+) -> list[tuple[Unit, ...]]:
+    """Greedy chunks within width and fit limits; an oversized chunk falls back
+    to its units individually, never splitting a fitted chain."""
+    width = MAX_UNITS_BY_MEMBERS.get(len(units[0]), 1)
+    chunks: list[list[Unit]] = []
+    for unit in units:
+        if chunks and len(chunks[-1]) < width and fits([*chunks[-1], unit]):
+            chunks[-1].append(unit)
+        else:
+            chunks.append([unit])
+    result: list[tuple[Unit, ...]] = []
+    for chunk in chunks:
+        if len(chunk) == 1 or fits(chunk):
+            result.append(tuple(chunk))
+        else:
+            result.extend((u,) for u in chunk)
+    return result
+
+
+def _ancestors(node_id: str, reads: Mapping[str, set[str]]) -> set[str]:
+    seen: set[str] = set()
+    stack = list(reads.get(node_id, ()))
+    while stack:
+        current = stack.pop()
+        if current not in seen:
+            seen.add(current)
+            stack.extend(reads.get(current, ()))
+    return seen
+
+
+def _closure_problem(
+    graph: RuntimeGraph,
+    units: Sequence[Unit],
+    reads: Mapping[str, set[str]],
+    consumers: Mapping[str, Sequence[str]],
+    protected: set[str],
+) -> str | None:
+    members = {m for u in units for m in u}
+    if any(m in graph.output_node_map or m in protected for m in members):
+        return "public or condition"
+    if len(members) != sum(len(u) for u in units):
+        return "shared member"
+    if len({len(u) for u in units}) != 1:
+        return "mixed unit length"
+    profiles = {(_spec(graph, m).image, _spec(graph, m).memory_mb) for m in members}
+    if len(profiles) != 1:
+        return "profile mismatch"
+    for unit in units:
+        if any(not eligible_python(graph.nodes[m]) for m in unit):
+            return "ineligible python"
+        if any(c not in members for m in unit[:-1] for c in consumers.get(m, ())):
+            return "interior consumer"
+    tails = {u[-1] for u in units}
+    if any(
+        not _reader_supports(graph.nodes[c], tail) or not reads[c] & tails <= {tail}
+        for tail in tails
+        for c in consumers.get(tail, ())
+        if c not in members
+    ):
+        return "unsupported reader"
+    owner = {m: u for u in units for m in u}
+    if any(
+        owner.get(a) not in (None, unit)
+        for unit in units
+        for m in unit
+        for a in _ancestors(m, reads)
+    ):
+        return "cross-unit dependency"
+    return None
+
+
+def _acyclic(graph: RuntimeGraph, batches: Sequence[PythonBatch]) -> bool:
+    """Whether contracting each batch to its representative leaves a DAG."""
+    owner = {m: b.representative for b in batches for u in b.units for m in u}
+    edges: dict[str, set[str]] = defaultdict(set)
+    indegree = {owner.get(n, n): 0 for n in graph.nodes}
+    for node_id, op in graph.nodes.items():
+        source = owner.get(node_id, node_id)
+        for ref in {*op.dependencies, *iter_runtime_refs(op)} & graph.nodes.keys():
+            target = owner.get(ref, ref)
+            if target != source and source not in edges[target]:
+                edges[target].add(source)
+                indegree[source] += 1
+    queue = [n for n, degree in indegree.items() if degree == 0]
+    visited = 0
+    while queue:
+        node = queue.pop()
+        visited += 1
+        for child in edges[node]:
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                queue.append(child)
+    return visited == len(indegree)
+
+
+def plan_python_batches(
+    graph: RuntimeGraph,
+    groups: Sequence[Sequence[str]],
+    fitted_chains: Mapping[str, Unit],
+    *,
+    worker_candidates: Mapping[str, Sequence[str]],
+    gpu_worker_ids: set[str],
+    fits: Callable[[Sequence[Unit]], bool] | None = None,
+) -> BatchPlan:
+    """Plan one dispatch's cross-question batches; inputs are never modified.
+
+    ``groups`` are structural correspondence groups and ``fitted_chains`` maps
+    a fitted chain tail to its member tuple. Shard intent or ambiguous
+    placement declines every group under ``"*"``; otherwise each declined
+    group head maps to its reason.
+    """
+    plan = BatchPlan()
+    if any(len(w) != 1 for w in worker_candidates.values()):
+        plan.declined["*"] = "shard intent or ambiguous placement"
+        return plan
+    check_fit = (lambda batch: default_fits(batch, graph)) if fits is None else fits
+    reads = {
+        n: (set(op.dependencies) | set(iter_runtime_refs(op))) & graph.nodes.keys()
+        for n, op in graph.nodes.items()
+    }
+    consumers: dict[str, list[str]] = defaultdict(list)
+    for consumer, refs in reads.items():
+        for ref in refs:
+            consumers[ref].append(consumer)
+    protected = {
+        op.condition["node"]
+        for op in graph.nodes.values()
+        if op.condition is not None and isinstance(op.condition.get("node"), str)
+    }
+    member_tail = {m: tail for tail, run in fitted_chains.items() for m in run}
+    seen: set[frozenset[str]] = set()
+    for group in groups:
+        head = group[0]
+        units = list(
+            dict.fromkeys(fitted_chains.get(member_tail.get(n, n), (n,)) for n in group)
+        )
+        if len(units) < 2:
+            plan.declined[head] = "fewer than two units"
+            continue
+        key = frozenset(u[-1] for u in units)
+        if key in seen:
+            continue
+        seen.add(key)
+        problem = _closure_problem(graph, units, reads, consumers, protected)
+        if problem is None and MAX_UNITS_BY_MEMBERS.get(len(units[0]), 1) < 2:
+            problem = "width 1 position"
+        if problem is None and any(
+            m not in worker_candidates for u in units for m in u
+        ):
+            problem = "unknown placement"
+        if problem is None and any(
+            worker_candidates[m][0] in gpu_worker_ids for u in units for m in u
+        ):
+            problem = "gpu worker python"
+        if problem is not None:
+            plan.declined[head] = problem
+            continue
+        for chunk in _split_to_fit(units, graph, check_fit):
+            candidate = (*plan.batches, PythonBatch(units=chunk))
+            if len(chunk) > 1 and _acyclic(graph, candidate):
+                plan.batches = candidate
+            else:
+                plan.declined[chunk[0][-1]] = "does not fit or cycles"
+    return plan

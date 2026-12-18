@@ -58,7 +58,7 @@ from lumilake_server.data_specs import (
     PythonData,
     RetrievalData,
 )
-from lumilake_server.runtime import python_chain, python_step
+from lumilake_server.runtime import python_batch, python_chain, python_step
 from lumilake_server.runtime.flowmesh_client import (
     flowmesh_for_context,
     flowmesh_for_server,
@@ -2175,6 +2175,22 @@ class FlowmeshRuntimeManager:
         chain_map = {
             interior: tail for tail, run in chains.items() for interior in run[:-1]
         }
+        if (
+            request_info.batch_python_steps
+            and request_info.structural_groups
+            and schedule is not None
+        ):
+            worker_candidates, _ = self._collect_node_worker_candidates(
+                worker_assignment=active_worker_assignment,
+                node_names=runtime_graph.node_order,
+            )
+            request_info.python_batch_plan = python_batch.plan_python_batches(
+                runtime_graph,
+                request_info.structural_groups,
+                chains,
+                worker_candidates=worker_candidates,
+                gpu_worker_ids=request_info.gpu_worker_ids,
+            )
         if schedule is not None:
             rewrite = self._rewrite_nodes_for_shard_intent(
                 nodes=nodes,

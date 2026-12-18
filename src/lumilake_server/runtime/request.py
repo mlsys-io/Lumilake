@@ -8,6 +8,7 @@ from lumilake_server.runtime.protocol import (
     LumilakeResponse,
     WorkflowSliceMeta,
 )
+from lumilake_server.runtime.python_batch import BatchPlan
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.utils.queue import TSQueue
 
@@ -52,6 +53,9 @@ class RequestInfo:
 
     python_chain_map: dict[str, str] = field(default_factory=dict)
     """Interior python node id -> its chain's tail node id for this dispatch."""
+
+    python_batch_plan: BatchPlan | None = None
+    """Cross-question python grouping planned for this dispatch, if consented."""
 
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)
