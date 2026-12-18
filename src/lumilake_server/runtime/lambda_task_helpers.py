@@ -367,7 +367,7 @@ def canonical_result_text(value: Any) -> str:
         }
     }
     text = json.dumps(envelope, ensure_ascii=False, allow_nan=False)
-    text.encode("utf-8")
+    text.encode("utf-8")  # rejects lone surrogates before a member stores the text
     return text
 
 

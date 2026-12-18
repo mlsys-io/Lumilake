@@ -2392,7 +2392,7 @@ class FlowmeshRuntimeManager:
                     dep
                     for member_id in run
                     for dep in runtime_graph.nodes[member_id].dependencies
-                    if dep not in run
+                    if dep not in run and dep in runtime_graph.nodes
                 )
             )
             if deps:
