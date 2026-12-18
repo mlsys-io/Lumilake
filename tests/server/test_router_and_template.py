@@ -544,6 +544,10 @@ def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
     ]
     mapped = {k: v for k, v in graph.dsl_to_runtime.items() if "Route_" in k}
     assert len(mapped) == 3 and all(v == [partition_id] for v in mapped.values())
+    fm = {n["name"]: n["spec"] for n in graph.to_flowmesh_nodes()}
+    spec = fm[patient.node_id]
+    assert spec["skipWhenAllInputsEmpty"] is True
+    assert spec["data"]["columns"][0]["path"] == "value.branches.patient.text"
 
 
 def test_an_exported_router_branch_falls_back_to_per_branch_nodes() -> None:
