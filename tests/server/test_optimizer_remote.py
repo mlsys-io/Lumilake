@@ -492,3 +492,55 @@ def test_hook_remote_optimizer_posts_profile_rows_as_json(
             }
         ]
     }
+
+
+@respx.mock
+def test_remote_optimizer_omits_partition_markers_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
+    )
+    captured: dict = {}
+
+    def _capture(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"worker_assignment": {"w1": ["part"]}})
+
+    respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").mock(
+        side_effect=_capture
+    )
+    part = runtime_op(
+        node_id="part",
+        task_type="python",
+        backend="python",
+        model="",
+        data_spec={
+            "code": "def route_partition(i): return {}",
+            "mode": "list",
+            "partition": True,
+        },
+        model_spec={},
+        inference_spec={},
+    )
+    role = runtime_op(
+        node_id="role",
+        task_type="python",
+        backend="python",
+        model="",
+        data_spec={
+            "code": "print(1)",
+            "mode": "row",
+            "plan": [{"kind": "stage", "node": "part", "branch": "patient"}],
+        },
+        model_spec={},
+        inference_spec={},
+    )
+    graph = RuntimeGraph(
+        nodes={"part": part, "role": role}, node_order=["part", "role"]
+    )
+    RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
+        graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
+    )
+    assert "partition" not in captured["graph"]["nodes"]["part"]["data_spec"]
+    assert "branch" not in captured["graph"]["nodes"]["role"]["data_spec"]["plan"][0]
