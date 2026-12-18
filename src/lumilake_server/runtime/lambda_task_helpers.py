@@ -389,31 +389,24 @@ def _column(
             values = entry["values"]
         return [read(v) for v in values]
     lane = entry.get("lane")
-    if lane is not None:
-        # A lane-selected read never resolves through this task's local stored
-        # results: it must come from the mounted producer stage.
+    # A lane-selected read never resolves through this task's local stored
+    # results: it must come from the mounted producer stage.
+    if lane is None and stored is not None and entry["node"] in stored:
+        envelope = json.loads(stored[entry["node"]])
+    else:
         with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
             envelope = json.load(fh)
-        result = envelope.get("result", envelope)
+    result = envelope.get("result", envelope)
+    if lane is not None:
         value = result.get("value") if isinstance(result, dict) else None
         lanes = value.get("lanes") if isinstance(value, dict) else None
         if not isinstance(lanes, dict) or not isinstance(lanes.get(lane), dict):
-            consumer = entry.get("consumer", "this task")
             raise ValueError(
-                f"upstream {entry['node']!r} has no lane {lane!r} for {consumer!r}"
+                f"upstream {entry['node']!r} has no lane {lane!r}"
+                f" for {entry['consumer']!r}"
             )
         result = lanes[lane]
-        items = result.get("items")
-    else:
-        if stored is not None and entry["node"] in stored:
-            envelope = json.loads(stored[entry["node"]])
-        else:
-            with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
-                envelope = json.load(fh)
-        result = envelope.get("result", envelope)
-        items = result.get("items")
-        if items is None and isinstance(result.get("value"), dict):
-            items = result["value"].get("items")
+    items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):
         items = result["value"].get("items")
     if items is None and isinstance(result.get("text"), str):
