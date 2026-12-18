@@ -2,36 +2,41 @@ import pytest
 
 from lumilake import WorkflowUsage
 from lumilake_server.runtime import task_usage as tu
-from tests.runtime.runtime_manager.conftest import api_result
+from tests.runtime.runtime_manager.conftest import api_result, python_result
 
-_USAGE = dict(
-    prompt_tokens=4,
-    completion_tokens=2,
-    reasoning_tokens=0,
-    calls=1,
-    retries=0,
-    truncated_calls=0,
-    wall_sec=0.5,
+_U = api_result(
+    usage_summary=dict(
+        prompt_tokens=4,
+        completion_tokens=2,
+        reasoning_tokens=0,
+        calls=1,
+        retries=0,
+        truncated_calls=0,
+        wall_sec=0.5,
+    )
 )
 
 
-def test_usage_mapping_and_registry() -> None:
-    mapped = tu.task_usage_from_result(api_result(usage_summary=_USAGE))
-    assert isinstance(mapped, WorkflowUsage) and mapped.prompt_tokens == 4
+def test_usage_mapping_and_zero_based_attempts() -> None:
+    assert isinstance(tu.task_usage_from_result(_U), WorkflowUsage)
     assert isinstance(tu.task_usage_from_result(api_result()), tu.UnknownTaskUsage)
-    registry = tu.TaskUsageRegistry()
-    registry.record("wf-1", "t1", 1, api_result(usage_summary=_USAGE))
-    registry.record("wf-1", "t2", 1, api_result(usage_summary=_USAGE))
-    total = registry.workflow_usage("wf-1", ["t1", "t2"])
+    reg = tu.TaskUsageRegistry()
+    for tid, res in (("t1", _U), ("t2", _U), ("t3", python_result("x"))):
+        reg.record("wf-1", tid, 0, res)
+    total = reg.workflow_usage("wf-1", ["t1", "t2", "t3"])
     assert total is not None and (total.prompt_tokens, total.calls) == (8, 2)
+    reg.observe_attempt("wf-1", "t1", 1)  # attempt 0 is now stale
+    assert reg.workflow_usage("wf-1", ["t1"]) is None
+    reg.record("wf-1", "t1", 1, _U)
+    assert reg.workflow_usage("wf-1", ["t1"]) is not None
 
 
 @pytest.mark.parametrize("case", ["missing", "unknown", "stale"])
 def test_registry_falls_back_on_missing_unknown_or_stale(case: str) -> None:
-    registry = tu.TaskUsageRegistry()
+    reg = tu.TaskUsageRegistry()
     if case == "unknown":
-        registry.record("wf-1", "t1", 1, api_result())
+        reg.record("wf-1", "t1", 0, api_result())
     elif case == "stale":
-        registry.record("wf-1", "t1", 1, api_result(usage_summary=_USAGE))
-        registry.observe_attempt("wf-1", "t1", 2)
-    assert registry.workflow_usage("wf-1", ["t1"]) is None
+        reg.record("wf-1", "t1", 0, _U)
+        reg.observe_attempt("wf-1", "t1", 1)
+    assert reg.workflow_usage("wf-1", ["t1"]) is None

@@ -164,14 +164,14 @@ class TaskUsageRegistry:
             unknown=isinstance(contribution, UnknownTaskUsage),
         )
         self._records[(workflow_id, task_id, attempt)] = record
-        observed = self._observed_attempts.get((workflow_id, task_id), 1)
+        observed = self._observed_attempts.get((workflow_id, task_id), 0)
         self._observed_attempts[(workflow_id, task_id)] = max(observed, attempt)
         return record
 
     def observe_attempt(self, workflow_id: str, task_id: str, attempt: int) -> None:
         """Record the attempt the status feed reports for this task."""
         key = (workflow_id, task_id)
-        observed = self._observed_attempts.get(key, 1)
+        observed = self._observed_attempts.get(key, 0)
         self._observed_attempts[key] = max(observed, attempt)
 
     def workflow_usage(
@@ -181,7 +181,7 @@ class TaskUsageRegistry:
         unknown or stale (superseded-attempt) record."""
         contributions: list[WorkflowUsage] = []
         for task_id in task_ids:
-            attempt = self._observed_attempts.get((workflow_id, task_id), 1)
+            attempt = self._observed_attempts.get((workflow_id, task_id), 0)
             record = self._records.get((workflow_id, task_id, attempt))
             if record is None or record.unknown:
                 return None

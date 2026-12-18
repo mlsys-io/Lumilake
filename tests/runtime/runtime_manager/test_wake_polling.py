@@ -39,15 +39,9 @@ async def test_poll_wakes_on_change_and_backs_off_when_idle(
     async def _retrieve(task_id: str) -> Any:
         reads.append(task_id)
         body = {"choices": [{"message": {"content": "ok"}}]}
-        item = dict(
-            index=0,
-            url="http://x",
-            status_code=200,
-            json=body,
-            text="ok",
-            prompt="{{prompt}}",
+        return api_result(
+            items=[dict(index=0, url="http://x", status_code=200, json=body)]
         )
-        return api_result(items=[item])
 
     fake = SimpleNamespace(
         workflows=SimpleNamespace(submit=_submit, cancel=lambda _w: None),

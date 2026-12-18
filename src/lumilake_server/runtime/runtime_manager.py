@@ -1595,7 +1595,7 @@ class FlowmeshRuntimeManager:
         workflow_id = self._execution_workflow_id.get(batch_key)
         if workflow_id is None:
             return
-        attempt = self._execution_task_attempts.get(tid, 1)
+        attempt = self._execution_task_attempts.get(tid, 0)
         task_usage_registry().record(workflow_id, tid, attempt, result)
 
     def _assert_retrieval_key(
