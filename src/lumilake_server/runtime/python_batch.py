@@ -214,7 +214,8 @@ def _closure_problem(
             return "interior consumer"
     tails = {u[-1] for u in units}
     if any(
-        not _reader_supports(graph.nodes[c], tail) or not reads[c] & tails <= {tail}
+        not _reader_supports(graph.nodes[c], tail)
+        or (graph.nodes[c].task_type != PYTHON_TASK_TYPE and reads[c] & tails - {tail})
         for tail in tails
         for c in consumers.get(tail, ())
         if c not in members

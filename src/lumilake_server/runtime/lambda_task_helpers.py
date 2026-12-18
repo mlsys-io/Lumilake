@@ -389,30 +389,35 @@ def _column(
             values = entry["values"]
         return [read(v) for v in values]
     lane = entry.get("lane")
-    # A lane-selected read never resolves through this task's local stored
-    # results: it must come from the mounted producer stage.
-    if lane is None and stored is not None and entry["node"] in stored:
-        envelope = json.loads(stored[entry["node"]])
+    producer = entry["node"]
+    if lane is None and stored is not None and producer in stored:
+        envelope = json.loads(stored[producer])
     else:
-        with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
+        with open(os.path.join(inputs[producer], "results.json")) as fh:
             envelope = json.load(fh)
-    result = envelope.get("result", envelope)
-    if lane is not None:
-        value = result.get("value") if isinstance(result, dict) else None
+    result = envelope.get("result", envelope) if isinstance(envelope, dict) else None
+    if not isinstance(result, dict):
+        raise ValueError(f"upstream {producer!r} malformed results for {entry!r}")
+    if lane is None:
+        items = result.get("items")
+        value = result.get("value")
+        if items is None and isinstance(value, dict):
+            items = value.get("items")
+        if items is None and isinstance(result.get("text"), str):
+            items = [{"output": result["text"]}]
+    else:
+        value = result.get("value")
         lanes = value.get("lanes") if isinstance(value, dict) else None
-        if not isinstance(lanes, dict) or not isinstance(lanes.get(lane), dict):
+        lane_result = lanes.get(lane) if isinstance(lanes, dict) else None
+        items = lane_result.get("items") if isinstance(lane_result, dict) else None
+        if not isinstance(items, list):
             raise ValueError(
-                f"upstream {entry['node']!r} has no lane {lane!r}"
-                f" for {entry['consumer']!r}"
+                f"upstream {producer!r} has no lane {lane!r}"
+                f" for consumer {entry['consumer']!r}"
             )
-        result = lanes[lane]
-    items = result.get("items")
-    if items is None and isinstance(result.get("value"), dict):
-        items = result["value"].get("items")
-    if items is None and isinstance(result.get("text"), str):
-        items = [{"output": result["text"]}]
+        result = lane_result
     if not isinstance(items, list):
-        raise ValueError(f"upstream {entry['node']!r} produced no items")
+        raise ValueError(f"upstream {producer!r} produced no items")
     path = entry.get("path")
     if path:
         parts = [part for part in re.split(r"[.\[\]]", path) if part]
