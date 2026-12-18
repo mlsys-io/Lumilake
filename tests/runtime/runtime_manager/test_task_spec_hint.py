@@ -143,16 +143,14 @@ async def test_build_task_spec_projects_list_readers_and_placement(
 
 @pytest.mark.asyncio
 async def test_python_reader_binds_to_producer_lane(flowmesh_manager) -> None:
-    nodes = {"a0": python_op("a0"), "a1": python_op("a1")}
-    for i in (0, 1):
-        nodes[f"r{i}"] = python_op(f"r{i}", f"a{i}")
-        nodes[f"s{i}"] = python_op(f"s{i}", f"a{i}")
-    g = RuntimeGraph(nodes=nodes, node_order=list(nodes))
-    info = _info(g, [("a0", "a1")])
-    spec, _, _ = await flowmesh_manager._build_task_spec(
-        info, g, Schedule(worker_assignment={"w0": list(nodes)})
+    n = {"a0": python_op("a0"), "a1": python_op("a1")}
+    n |= {f"{k}{i}": python_op(f"{k}{i}", f"a{i}") for i in (0, 1) for k in "rs"}
+    g = RuntimeGraph(nodes=n, node_order=list(n))
+    s, _, _ = await flowmesh_manager._build_task_spec(
+        _info(g, [("a0", "a1")]), g, Schedule(worker_assignment={"w0": list(n)})
     )
-    out = {n["name"]: n for n in spec["spec"]["graph"]["nodes"]}
+    out = {x["name"]: x for x in s["spec"]["graph"]["nodes"]}
     assert set(out) == {"a0", "r0", "r1", "s0", "s1"}
-    for i in (0, 1):
-        assert out[f"s{i}"]["spec"]["code"].count(f'"lane": "q{i}"') == 1
+    assert all(
+        out[f"s{i}"]["spec"]["code"].count(f'"lane": "q{i}"') == 1 for i in (0, 1)
+    )

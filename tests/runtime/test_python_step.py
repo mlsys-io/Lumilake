@@ -1899,44 +1899,40 @@ def test_batch_spec_runs_lanes_independently(
             )["code"],
             inputs,
         )
-
-
-def test_bound_python_reader_selects_producer_lane(
-    task_runtime_path: Path, tmp_path: Path
-) -> None:
-    def run(code, inputs):
-        ns: dict[str, Any] = {}
-        exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)), ns)
-        return ns["main"](inputs)
-
-    step = PythonData(
-        code="def f(cols): return [str(v) for v in cols[0]]",
-        fn_name="f",
-        mode=PythonMode.LIST,
-        timeout_omitted=True,
-        plan=_entries([{"kind": "stage", "node": "logical_tail"}]),
-    )
-    producer = {
-        "lanes": {
-            "q0": {"items": [{"output": "a"}]},
-            "q1": {"items": [{"output": "b"}]},
-        }
-    }
-    stage = _sdk_stage(tmp_path, "rep", producer)
-    tails = {"logical_tail": ("rep", "q1")}
-    spec = python_step.flowmesh_spec(
-        "consumer", step, _published_blobs(step.plan), tails=tails
-    )
+    code = "def f(c): return [str(v) for v in c[0]]"
+    s0 = mk(code, "t")
+    blobs = _published_blobs(s0.plan)
+    prod = {f"q{i}": {"items": [{"output": v}]} for i, v in enumerate("ab")}
+    stage = _sdk_stage(tmp_path, "rep", {"lanes": prod})
+    spec = python_step.flowmesh_spec("c", s0, blobs, tails={"t": ("rep", "q1")})
     assert spec["inputs"] == [{"stage": "rep"}]
     assert run(spec["code"], {"rep": stage}) == {"items": [{"output": "b"}]}
-    empty: dict[str, Any] = {"lanes": {"q0": {"items": []}, "q1": {"items": []}}}
-    empty_stage = _sdk_stage(tmp_path, "rep_empty", empty)
-    assert run(spec["code"], {"rep": empty_stage}) == {"items": []}
-    missing = python_step.flowmesh_spec(
-        "consumer",
-        step,
-        _published_blobs(step.plan),
-        tails={"logical_tail": ("rep", "q9")},
+    empty = _sdk_stage(tmp_path, "e", {"lanes": {"q1": {"items": []}}})
+    assert run(spec["code"], {"rep": empty}) == {"items": []}
+    with pytest.raises(ValueError, match="lane 'q9' for consumer"):
+        miss = python_step.flowmesh_spec("c", s0, blobs, tails={"t": ("rep", "q9")})
+        run(miss["code"], {"rep": stage})
+    malformed: list[tuple[Any, str]] = [([], "malformed")]
+    envs: list[Any] = [
+        {"result": {"value": {"lanes": {"q1": {"text": "a"}}}}},
+        {"result": {"value": {"lanes": {"q1": {"value": {"items": []}}}}}},
+        {"result": {"value": {"lanes": {"q1": {}}}}},
+    ]
+    malformed += [(env, "q1.*consumer 'c'") for env in envs]
+    for i, (env, msg) in enumerate(malformed):
+        d = tmp_path / f"b{i}"
+        d.mkdir()
+        (d / "results.json").write_text(json.dumps(env))
+        with pytest.raises(ValueError, match=msg):
+            run(spec["code"], {"rep": str(d)})
+    cross = python_step.batch_spec(
+        [[("c0", mk(code, "A"))], [("c1", mk(code, "B"))]],
+        blobs,
+        tails={"A": ("rep", "q1"), "B": ("rep", "q0")},
     )
-    with pytest.raises(ValueError, match="has no lane 'q9' for 'consumer'"):
-        run(missing["code"], {"rep": stage})
+    assert cross["inputs"] == [{"stage": "rep"}]
+    got = run(cross["code"], {"rep": stage})["lanes"]
+    assert got == {
+        "q0": {"items": [{"output": "b"}]},
+        "q1": {"items": [{"output": "a"}]},
+    }
