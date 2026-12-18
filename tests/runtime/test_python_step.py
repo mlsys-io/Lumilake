@@ -808,13 +808,9 @@ def test_wrapper_reads_a_router_partitions_branch_lists(
     task_runtime_path: Path, tmp_path: Path
 ) -> None:
     code = "def split(c):\n    return {'branches': {'a': c[0][:1], 'b': c[0][1:]}}\n"
+    lit = [{"kind": "literal", "values": ["x", "y", "z"]}]
     out = _run_wrapper(
-        task_runtime_path,
-        code,
-        [{"kind": "literal", "values": ["x", "y", "z"]}],
-        {},
-        fn_name="split",
-        mode=PythonMode.LIST,
+        task_runtime_path, code, lit, {}, fn_name="split", mode=PythonMode.LIST
     )
     assert out == {"branches": {"a": ["x"], "b": ["y", "z"]}}
     part = _stage(tmp_path, "part", {"value": {"branches": {"b": ["y", "z"]}}})

@@ -92,16 +92,15 @@ def _run(
         stage = tmp_path / name / node_id
         stage.mkdir(parents=True, exist_ok=True)
         result_path = stage / "results.json"
-        result: dict[str, Any]
+        result: dict[str, Any] = {"items": items}
         if entry.branch is not None:
-            branches: dict[str, Any] = {}
-            if result_path.exists():
-                prior = json.loads(result_path.read_text())
-                branches = prior["result"]["value"]["branches"]
+            branches: dict[str, Any] = (
+                json.loads(result_path.read_text())["result"]["value"]["branches"]
+                if result_path.exists()
+                else {}
+            )
             branches[entry.branch] = items[0]["output"]
             result = {"value": {"branches": branches}}
-        else:
-            result = {"items": items}
         result_path.write_text(json.dumps({"task_id": "t", "result": result}))
         stages[node_id] = str(stage)
     code = join_step.join_source(
