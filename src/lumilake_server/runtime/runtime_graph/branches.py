@@ -95,16 +95,8 @@ def _rewrite_model(model: BaseModel, projections: dict[str, BranchRead]) -> Base
         node = model.node
         if node is not None and node in projections:
             return _rewrite_node_model(model, projections[node])
-    fields = type(model).model_fields
     updates: dict[str, Any] = {}
-    for name, value in model.__dict__.items():
-        if (
-            name in fields
-            and not fields[name].is_required()
-            and name not in model.model_fields_set
-            and value is None
-        ):
-            continue
+    for name, value in model:
         rewritten = _rewrite(value, projections)
         if rewritten is not value:
             updates[name] = rewritten
