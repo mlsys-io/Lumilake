@@ -752,10 +752,12 @@ class SqliteJobStorage(PersistentJobStorage):
         rows: Rows = {fingerprint: {} for fingerprint in fingerprints}
         placeholders = ",".join("?" * len(fingerprints))
         size = 0
-        sql = "SELECT fingerprint, unit, value, origin FROM reuse_cache WHERE"
-        sql += f" org_id=? AND principal_id=? AND fingerprint IN ({placeholders})"
+        select = f"""
+            SELECT fingerprint, unit, value, origin FROM reuse_cache
+            WHERE org_id = ? AND principal_id = ? AND fingerprint IN ({placeholders})
+        """
         with self._index_lock:
-            cursor = self._conn.execute(sql, (*scope, *fingerprints))
+            cursor = self._conn.execute(select, (*scope, *fingerprints))
             for fingerprint, unit, value, origin in cursor:
                 size += len(value or b"")
                 if size > limit:
@@ -765,12 +767,14 @@ class SqliteJobStorage(PersistentJobStorage):
 
     def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:
         """Upsert atomically; a differing value NULLs the key for good."""
-        sql = "INSERT INTO reuse_cache VALUES (?,?,?,?,?,?) ON CONFLICT"
-        sql += "(org_id, principal_id, fingerprint, unit) DO UPDATE SET"
-        sql += " origin = CASE WHEN value IS excluded.value THEN origin END,"
-        sql += " value = CASE WHEN value IS excluded.value THEN value END"
+        upsert = """
+            INSERT INTO reuse_cache VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (org_id, principal_id, fingerprint, unit) DO UPDATE SET
+                origin = CASE WHEN value IS excluded.value THEN origin END,
+                value = CASE WHEN value IS excluded.value THEN value END
+        """
         with self._index_lock, self._conn:
-            self._conn.executemany(sql, [(*scope, *row) for row in rows])
+            self._conn.executemany(upsert, [(*scope, *row) for row in rows])
 
     # ---- retention -----------------------------------------------------
 
