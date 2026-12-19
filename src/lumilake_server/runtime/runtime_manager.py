@@ -11,6 +11,7 @@ import heapq
 import json
 import mimetypes
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -2118,22 +2119,19 @@ class FlowmeshRuntimeManager:
                 )
                 if isinstance(reader, MemoFingerprint) and not is_merge:
                     readers[name] = reader
-        try:
-            if state is not None and readers:
+        if state is not None and readers:
+            try:
                 bodies = await asyncio.to_thread(
                     state.views, get_job_storage(), readers
                 )
+            except (sqlite3.Error, ValueError, RuntimeError) as exc:
+                for name in readers:
+                    state.off(runtime_graph, name, f"views unavailable: {exc}")
+            else:
                 views = {
                     name: python_step.view_blob(body) for name, body in bodies.items()
                 }
-            published_blobs = await self._publish_python_task_blobs(final_plans, views)
-        except Exception as exc:  # any reuse-path failure degrades to computing
-            if state is None or not readers:
-                raise
-            for name in readers:
-                state.off(runtime_graph, name, f"views unavailable: {exc}")
-            views = {}
-            published_blobs = await self._publish_python_task_blobs(final_plans)
+        published_blobs = await self._publish_python_task_blobs(final_plans, views)
 
         for node, view_spec, node_name, data_spec in python_nodes:
             generated = python_step.flowmesh_spec(

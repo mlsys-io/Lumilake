@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 from types import SimpleNamespace
 from urllib.parse import unquote
 
@@ -181,3 +182,19 @@ def test_only_a_completed_job_publishes_and_a_failed_commit_leaves_a_warning(
     assert bool(record.reuse and record.reuse.warning) is (
         status is JobStatus.COMPLETED
     )
+
+
+def test_a_failing_store_read_still_computes_the_job(volume, pipe, monkeypatch):
+    store = volume.reopen()
+
+    def unreadable(scope, fingerprints, limit):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "reuse_read", unreadable)
+    state = run(volume, pipe, build(PLAIN), "j1", publish=False)
+    ops = state.ops.values()
+    assert {op.reuse_unavailable for op in ops} == {
+        "views unavailable: database is locked"
+    }
+    (model_op,) = [op for name, op in state.ops.items() if name.startswith("llm_")]
+    assert (model_op.positions_served, model_op.engine_calls) == (0, 4)
