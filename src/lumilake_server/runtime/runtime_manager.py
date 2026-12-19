@@ -1839,7 +1839,7 @@ class FlowmeshRuntimeManager:
                         )
                     raw_task_node_map[task_id] = flowmesh_to_raw[node_name]
                 self._task_node_map[batch_key] = raw_task_node_map
-                chain_map = dict(request_info.python_chain_map)
+                chain_map = request_info.python_chain_map
                 self._chain_map[batch_key] = chain_map
                 # A fused chain's task belongs to the union of its members' owners.
                 owner_members = request_info.task_owner_members
@@ -1850,10 +1850,10 @@ class FlowmeshRuntimeManager:
                     member_id: [] for member_id in request_info.member_request_ids
                 }
                 for task_id, canonical_node in raw_task_node_map.items():
-                    for member_id in set(owner_members.get(canonical_node, set())) | {
-                        o
+                    for member_id in {
+                        owner
                         for node in [canonical_node, *owners.get(canonical_node, ())]
-                        for o in owner_members.get(node, ())
+                        for owner in owner_members.get(node, ())
                     }:
                         if member_id in member_task_ids:
                             member_task_ids[member_id].append(task_id)
@@ -2178,7 +2178,7 @@ class FlowmeshRuntimeManager:
                 runtime_graph=runtime_graph,
                 worker_candidates=worker_candidates,
                 worker_assignment=active_worker_assignment,
-                cpu_worker_ids=set(active_worker_assignment)
+                cpu_worker_ids=set(active_worker_assignment.keys())
                 - request_info.gpu_worker_ids,
             )
         chain_map = {
@@ -2365,7 +2365,7 @@ class FlowmeshRuntimeManager:
         nodes: list[dict[str, Any]],
         runtime_graph: RuntimeGraph,
         worker_candidates: Mapping[str, Sequence[str]],
-        worker_assignment: Mapping[str, Sequence[str]],
+        worker_assignment: dict[str, list[str]],
         cpu_worker_ids: Set[str],
     ) -> tuple[dict[str, tuple[str, ...]], list[dict[str, Any]], dict[str, list[str]]]:
         """Fold eligible python chains into one physical node per chain tail.
@@ -2384,14 +2384,7 @@ class FlowmeshRuntimeManager:
             )
         }
         if not chains:
-            return (
-                {},
-                nodes,
-                {
-                    worker: list(assigned)
-                    for worker, assigned in worker_assignment.items()
-                },
-            )
+            return {}, nodes, worker_assignment
         interior = {member for run in chains.values() for member in run[:-1]}
         node_by_name = {node["name"]: node for node in nodes}
         for tail_id, run in chains.items():
