@@ -69,7 +69,7 @@ def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
         for branch in _BRANCH.values():
             if not branches[branch]:
                 empty_branches += 1
-        partition_dispatches += 1 + int(any(branches.values()))
+        partition_dispatches += 2 if any(branches.values()) else 1
         replies = {
             case_id: (doctor_reply, route, reply)
             for case_id, doctor_reply, route, reply in round_data["replies"]
