@@ -9,6 +9,8 @@ import threading
 import pytest
 
 import lumilake_server.utils.job_storage as job_storage_module
+from lumilake_server.records import JobStatus
+from lumilake_server.runtime.protocol import LumilakeResponse
 from lumilake_server.utils.job_storage import (
     ArchiveNotFound,
     JobStorage,
@@ -171,3 +173,43 @@ def test_concurrent_saves_preserve_all_jobs_in_index(
     body, _ = backend.store["arc/jobs_index.json"]
     index = json.loads(body.decode("utf-8"))
     assert sorted(index) == [f"j{i}" for i in range(8)]
+
+
+def test_unchanged_result_and_inputs_are_written_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Metadata-only saves do not re-upload unchanged inputs or result bytes."""
+    storage, backend = _make_storage("arc", monkeypatch)
+    rec = job_record(job_id="job-1", status="running")
+    rec.inputs = {"g": {"Sym": ["NVDA"]}}
+    response = LumilakeResponse(
+        outputs={"round": {"plan": [], "results": [{"x": "y" * (4 << 20)}]}}
+    )
+    rec.result = response
+    puts: list[str] = []
+    failing: set[str] = set()
+
+    def _counting_put(key: str, body: bytes, ct: str) -> None:
+        if key in failing:
+            raise RuntimeError("upload failed")
+        puts.append(key)
+        backend.put_blob(key, body, ct)
+
+    monkeypatch.setattr(job_storage_module.lumid_data_client, "put_blob", _counting_put)
+    storage.save(rec)
+    rec.status = JobStatus.COMPLETED
+    storage.save(rec)
+    assert puts.count("arc/job-1/result.json") == 1
+    assert puts.count("arc/job-1/inputs.json") == 1
+    assert puts.count("arc/job-1/progress.json") == 2
+    loaded = storage.load("job-1")
+    assert loaded is not None
+    assert loaded["result"] == response.model_dump(mode="json")
+
+    rec.result = LumilakeResponse(outputs={"g1": {"out": ["changed"]}})
+    failing.add("arc/job-1/result.json")
+    with pytest.raises(RuntimeError, match="upload failed"):
+        storage.save(rec)
+    failing.clear()
+    storage.save(rec)
+    assert puts.count("arc/job-1/result.json") == 2

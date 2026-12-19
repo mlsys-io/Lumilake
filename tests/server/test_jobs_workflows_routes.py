@@ -2273,3 +2273,29 @@ async def test_result_of_a_cancelled_job_is_refused_after_a_storage_reload(
         )
     assert resp.status_code == 409
     assert resp.json()["detail"] == "job cancelled"
+
+
+@pytest.mark.anyio
+async def test_terminal_usage_reads_collected_entries_without_fetch(
+    job_routes: Any,
+) -> None:
+    """Collected entries at attempt 0 supply terminal usage without a FlowMesh read."""
+    registry = job_routes_module.task_usage_registry()
+    workflow = _FakeWorkflow("wf-9", "COMPLETED", completed_tasks=["tsk-9", "tsk-10"])
+    try:
+        for tid, p, c in (("tsk-9", 4, 2), ("tsk-10", 3, 1)):
+            result = ResultEnvelope.model_validate(
+                {"task_id": tid, "result": _api_result(tid, _api_usage(p, c))}
+            ).result
+            registry.record("wf-9", tid, 0, result)
+        fake_fm = _FakeFlowMesh(
+            _FakeWorkflows({"wf-9": workflow}, _FakeLogQueryResponse([], None)),
+            task_result_errors={"tsk-9": AssertionError(), "tsk-10": AssertionError()},
+        )
+        usage = await job_routes_module._fetch_workflow_usage(
+            fake_fm, workflow, {"tsk-9", "tsk-10"}, logging.getLogger("test")
+        )
+        assert usage is not None and usage.prompt_tokens == 7
+        assert (usage.completion_tokens, usage.calls) == (3, 2)
+    finally:
+        registry.forget("wf-9")
