@@ -1799,9 +1799,7 @@ async def _submit_dynamic_child(
             chain_round=round_index,
         )
     )
-    span_since(
-        "next_child_submit", submit_started, logger=logger, round=str(round_index)
-    )
+    span_since("next_child_submit", submit_started, logger=logger, round=round_index)
     try:
         await asyncio.wait_for(task, timeout=job_timeout)
     except TimeoutError:
@@ -4341,7 +4339,7 @@ async def _fetch_task_results(
                 ) from exc
             return task_id, result
 
-    with span("result_fetch", logger=logger, tasks=str(len(task_ids))):
+    with span("result_fetch", logger=logger, tasks=len(task_ids)):
         return await asyncio.gather(*(_fetch(t) for t in task_ids))
 
 

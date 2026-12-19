@@ -404,7 +404,7 @@ class PersistentJobStorage(JobStorage):
             "blob_write",
             logger=self.logger,
             kind="json",
-            bytes=str(len(body)),
+            bytes=len(body),
         ):
             self._put_blob(object_name, body, "application/json")
 
