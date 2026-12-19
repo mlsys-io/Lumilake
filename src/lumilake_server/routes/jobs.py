@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
 import tarfile
 import tempfile
 import uuid
@@ -2667,11 +2668,14 @@ def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -
 
 async def _publish_reuse(record: JobRecord, state: ReuseState) -> None:
     """Commit a completed job's delta; a failed commit only records a warning."""
-    if record.status is not JobStatus.COMPLETED or not (rows := state.delta()):
+    if record.status is not JobStatus.COMPLETED:
+        return
+    rows = state.delta()
+    if not rows:
         return
     try:
         await asyncio.to_thread(_job_storage.reuse_publish, state.scope, rows)
-    except Exception as exc:
+    except (sqlite3.Error, RuntimeError) as exc:
         logger.exception("Failed to publish reuse for job %s", record.job_id)
         state.warning = f"reuse not recorded: {exc}"
         record.reuse = state.report()
