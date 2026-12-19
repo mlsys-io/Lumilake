@@ -119,7 +119,7 @@ def _memo_entry(
     label: str,
     node: str | None,
     path: str | None,
-    values: list[Any] | str | None = None,
+    values: list[Any] | None = None,
     role: SeedRole | None = None,
 ) -> ColumnPlanEntry:
     """One lookup plan entry, read raw: literal values or an upstream stage."""
@@ -1073,6 +1073,8 @@ class _LLMBuilder(_EmbeddingBuilder):
         gate = [node.condition["node"]] if node.condition else []
         whole_output = paths.VALUE_WHOLE_OUTPUT.as_dotted()
         if isinstance(spec, ListData):
+            if isinstance(spec.items, str):
+                raise ValueError(f"{op.id}: reuse cannot read unresolved prompts")
             plan.append(_memo_entry("prompt", spec.node, spec.path, values=spec.items))
             update: dict[str, Any] = {
                 "items": None,

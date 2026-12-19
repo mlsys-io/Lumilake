@@ -2748,7 +2748,8 @@ async def _run_job(
                     job_id,
                 )
         state = ReuseState(job_id, Scope(principal.org_id, principal.principal_id))
-        if reused := any(graph.reuse for graph in graph_specs.values()):
+        reused = any(graph.reuse for graph in graph_specs.values())
+        if reused:
             server.runtime_manager.set_reuse(job_id, state)
         response = await server.execute(
             graphs,

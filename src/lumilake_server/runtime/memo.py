@@ -37,7 +37,7 @@ COMMIT = r"^[0-9a-f]{40}$"
 VIEW_MAX_BYTES = 32 << 20
 HELPERS = ("__memo", "__infer")
 _JSON_SEPARATORS = (",", ":")
-_PINNED_REVISION = TypeAdapter(Annotated[str, Field(pattern=COMMIT)])
+_PINNED_REVISION: TypeAdapter[str] = TypeAdapter(Annotated[str, Field(pattern=COMMIT)])
 _SEEDS = frozenset({keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME})
 
 
@@ -262,7 +262,7 @@ class ReuseState:
         for unit, stored in self.view.get(digest, {}).items():
             if stored.value is not None and UnitSlot(digest, unit) not in self.blocked:
                 live[unit] = json.loads(stored.value)
-        document = {
+        document: JsonValue = {
             "fingerprint": memo_fingerprint.model_dump(mode="json"),
             "entries": live,
         }
