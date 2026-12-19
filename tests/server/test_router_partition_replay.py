@@ -59,7 +59,6 @@ def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
     routed_rows = 0
     empty_branches = 0
     partition_dispatches = 0
-    rounds_with_rows = 0
     tally: list[dict[str, Any]] = []
     for index, round_data in enumerate(saved["rounds"]):
         assert [row["case_id"] for row in state] == round_data["live"]
@@ -70,9 +69,7 @@ def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
         for branch in _BRANCH.values():
             if not branches[branch]:
                 empty_branches += 1
-        partition_dispatches += 1
-        if any(branches.values()):
-            rounds_with_rows += 1
+        partition_dispatches += 1 + int(any(branches.values()))
         replies = {
             case_id: (doctor_reply, route, reply)
             for case_id, doctor_reply, route, reply in round_data["replies"]
@@ -96,6 +93,6 @@ def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
         ]
     assert routed_rows == 344
     assert empty_branches == 12
-    assert partition_dispatches + rounds_with_rows == 40
+    assert partition_dispatches == 40
     assert [row["case_id"] for row in tally] == [str(index) for index in range(30)]
     assert sum(row["correct"] for row in tally) == saved["final_correct"] == 22
