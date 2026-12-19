@@ -332,12 +332,7 @@ def flowmesh_spec(
     published_blobs: Mapping[str, PublishedBlob],
     members: Sequence[tuple[str, PythonData]] = (),
 ) -> dict[str, Any]:
-    """The FlowMesh ``python`` task spec for a runtime python step or a chain.
-
-    For a chain, ``members`` are its earlier steps, head first, and ``data_spec``
-    is the tail step; the task takes the tail's image, memory, GPU and cache and
-    the sum of member timeouts.
-    """
+    """The FlowMesh task spec for a step and the chain ``members`` before it."""
     nodes = [*members, (node_id, data_spec)]
     member_ids = {member_id for member_id, _ in members}
     plans: list[ColumnPlan] = []

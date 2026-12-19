@@ -416,7 +416,7 @@ A standalone task fetches its runtime and every literal above 1 KiB through `LUM
 
 Set `fuse_python_steps: true` in the workflow options to run chains of standalone python steps as one FlowMesh `python` task. The steps run in order under one shared deadline, the sum of their default timeouts, and the chain fails at its first failing step. Workflows submitted together fuse only when all of them set the option.
 
-Two steps can fuse only when the later one is the only reader of the earlier one's output and both use the same image, memory and GPU. A step stays separate when its output is a workflow output or when it sets `condition`, `skip_when_all_inputs_empty`, `cache` or `timeout_s`.
+Two steps can fuse only when the later one is the only reader of the earlier one's output and both use the same image, memory and GPU. A step stays separate when its output is a workflow output or when it sets `condition`, `skip_when_all_inputs_empty` or `timeout_s`, or turns on `cache`. A chain that would exceed FlowMesh's one-hour or size limits is split.
 
 #### Namespace
 

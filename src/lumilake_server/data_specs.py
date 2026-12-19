@@ -574,9 +574,7 @@ class PythonData(DataSpecModel):
         default=False,
         exclude_if=lambda flag: not flag,
     )
-    """True when the user wrote no timeout, so the lowering default applies.
-    An explicit 600 s gives the same ``timeout_s`` as an omitted one, so a
-    fusion decision reads this flag, not equality to the default."""
+    """True when the workflow gave no timeout."""
     memory_mb: int | None = None
     image: str | None = None
     gpu: GpuRequest | None = None

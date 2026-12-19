@@ -5,7 +5,6 @@ from collections.abc import Mapping, Sequence, Set
 from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData
 from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
 from lumilake_server.runtime.runtime_graph.graph import RuntimeGraph
-from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
 def _reads(graph: RuntimeGraph, node_id: str) -> set[str]:
@@ -36,7 +35,7 @@ def _same_profile(first: PythonData, second: PythonData) -> bool:
         second.memory_mb,
         second.gpu,
         second.cache,
-    ) and not first.cache
+    )
 
 
 def detect_python_chains(
@@ -44,20 +43,14 @@ def detect_python_chains(
     candidates: Mapping[str, Sequence[str]] | None,
     cpu_ids: Set[str] = frozenset(),
 ) -> list[tuple[str, ...]]:
-    """The maximal eligible python chains of ``graph``, in node order, head first.
-
-    ``candidates`` maps each logical node id to its assigned workers; a member
-    needs exactly one common worker. A node with more than one worker is an
-    explicit shard, and any shard intent skips fusion for the whole dispatch.
-    Two CPU workers of the batch may differ between a pair: both assignments in
-    ``cpu_ids`` and neither step requesting a GPU.
-    """
-    if candidates is None or any(len(w) > 1 for w in candidates.values()):
+    """The maximal eligible python chains of ``graph``, in node order, head first."""
+    # A node assigned to several workers is an explicit shard.
+    if candidates is None or any(len(workers) > 1 for workers in candidates.values()):
         return []
 
     specs: dict[str, PythonData] = {}
     for node_id in graph.node_order:
-        op: RuntimeOp = graph.nodes[node_id]
+        op = graph.nodes[node_id]
         spec = op.data_spec
         if (
             op.task_type == PYTHON_TASK_TYPE
@@ -104,7 +97,7 @@ def detect_python_chains(
 
     parent_of: dict[str, str] = {}
     for child in specs:
-        parents = [p for p in reads[child] if p in specs and eligible(p, child)]
+        parents = [parent for parent in reads[child] if eligible(parent, child)]
         if len(parents) == 1:
             parent_of[child] = parents[0]
     child_of = {parent: child for child, parent in parent_of.items()}

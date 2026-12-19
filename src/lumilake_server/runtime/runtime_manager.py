@@ -869,14 +869,22 @@ class FlowmeshRuntimeManager:
         )
         try:
             reached = await self._drain_task_status(
-                task_status, workflow_id, pending_task_ids, cursor, advance_cursor
+                task_status,
+                workflow_id,
+                pending_task_ids,
+                cursor,
+                record_cancel_marker=advance_cursor,
             )
         except CursorExpiredError:
             if cursor is None:
                 raise
             self._workflow_status_cursors.pop(workflow_id, None)
             reached = await self._drain_task_status(
-                task_status, workflow_id, pending_task_ids, None, advance_cursor
+                task_status,
+                workflow_id,
+                pending_task_ids,
+                None,
+                record_cancel_marker=advance_cursor,
             )
         if not advance_cursor:
             return all(
@@ -936,18 +944,20 @@ class FlowmeshRuntimeManager:
         self,
         task_status: dict[str, str],
     ) -> ProgressDetails:
-        not_terminal = [t for t in task_status.values() if t not in TERMINAL_STATUSES]
+        statuses = list(task_status.values())
+        not_terminal = [
+            status for status in statuses if status not in TERMINAL_STATUSES
+        ]
+        failed = {TaskStatus.FAILED, TaskStatus.CANCELLED}
         return ProgressDetails(
-            succeeded=len([t for t in task_status.values() if t == TaskStatus.DONE]),
-            failed=len(
-                [
-                    t
-                    for t in task_status.values()
-                    if t in {TaskStatus.FAILED, TaskStatus.CANCELLED}
-                ]
+            succeeded=len([status for status in statuses if status == TaskStatus.DONE]),
+            failed=len([status for status in statuses if status in failed]),
+            pending=len(
+                [status for status in not_terminal if status == TaskStatus.PENDING]
             ),
-            pending=len([t for t in not_terminal if t == TaskStatus.PENDING]),
-            dispatched=len([t for t in not_terminal if t != TaskStatus.PENDING]),
+            dispatched=len(
+                [status for status in not_terminal if status != TaskStatus.PENDING]
+            ),
         )
 
     def _output_task_status_aggregated(
@@ -2371,11 +2381,7 @@ class FlowmeshRuntimeManager:
         worker_assignment: dict[str, list[str]],
         cpu_worker_ids: Set[str],
     ) -> tuple[dict[str, tuple[str, ...]], list[dict[str, Any]], dict[str, list[str]]]:
-        """Fold eligible python chains into one physical node per chain tail.
-
-        Returns tail -> member tuple for fitted chains, the rewritten node list
-        and the projected worker assignment (interior ids removed).
-        """
+        """Fold eligible python chains into one physical node per chain tail."""
         chains = {
             run[-1]: run
             for run in (
@@ -2419,11 +2425,7 @@ class FlowmeshRuntimeManager:
         run: tuple[str, ...],
         runtime_graph: RuntimeGraph,
     ) -> list[tuple[str, ...]]:
-        """Split a detected chain down to runs that fit FlowMesh limits.
-
-        The first member that would overflow the rendered-code, timeout or
-        blob-mount limits starts a new run; shorter runs stay single tasks.
-        """
+        """Split a detected chain into runs that fit FlowMesh's limits."""
         fitted: list[tuple[str, ...]] = []
         current: tuple[str, ...] = ()
         for member in run:
@@ -2443,11 +2445,11 @@ class FlowmeshRuntimeManager:
         runtime_graph: RuntimeGraph,
     ) -> bool:
         """Whether one chain's rendered task stays inside FlowMesh's limits."""
-        steps = [
-            step
-            for member_id in run
-            if isinstance(step := runtime_graph.nodes[member_id].data_spec, PythonData)
-        ]
+        steps: list[PythonData] = []
+        for member_id in run:
+            data_spec = runtime_graph.nodes[member_id].data_spec
+            if isinstance(data_spec, PythonData):
+                steps.append(data_spec)
         if (
             sum(step.timeout_s for step in steps)
             > python_step.MAX_CHAIN_TIMEOUT_SECONDS

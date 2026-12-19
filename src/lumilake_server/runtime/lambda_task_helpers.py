@@ -349,13 +349,7 @@ def _finite_json(value: Any) -> Any:
 
 
 def canonical_result_text(value: Any) -> str:
-    """A python step's return as the worker writes it into ``results.json``.
-
-    The standalone path writes the return with stdlib json, reads it back, then
-    serializes the worker's ``PythonResult`` (which maps non-finite floats to
-    ``null`` and rejects a lone surrogate). Stdlib only: this module runs inside
-    every task.
-    """
+    """A python step's return as the worker writes it into ``results.json``."""
     roundtripped = json.loads(json.dumps(value, allow_nan=True))
     envelope = {
         "result": {
