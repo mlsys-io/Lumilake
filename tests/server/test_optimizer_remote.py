@@ -1,6 +1,7 @@
 """Tests for RemoteOptimizer: bearer forwarding, URL-unset error, response mapping."""
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -501,7 +502,7 @@ def test_remote_optimizer_omits_partition_markers_on_wire(
     monkeypatch.setattr(
         envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
     )
-    captured: dict = {}
+    captured: dict[str, Any] = {}
 
     def _capture(request: httpx.Request) -> httpx.Response:
         captured.update(json.loads(request.content))
