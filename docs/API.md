@@ -19,7 +19,7 @@ Versioned API routes live under `/api/v1`.
 | `GET /api/v1/jobs` | List jobs visible to the caller. |
 | `GET /api/v1/jobs/{job_id}` | Fetch one job. The response includes `workflow_dispatches`: one raw row per actual scheduler dispatch of a workflow, with `workflow_id`, `graph_name`, `public_graph_name`, `slice_index`, `slice_start`, `slice_length`, `total_length`, `enqueued_at`, `dispatched_at`, `miss_count`, `batch_id`, `execution_request_id`, `batch_workflow_ids`, `workers`, and `flowmesh_workflow_id` (set once the FlowMesh workflow id is known). Rows are raw facts; no durations or counts are computed server-side. |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel a job and its runtime request. |
-| `GET /api/v1/jobs/{job_id}/progress` | Fetch job progress details. `overall_progress.physical_total_nodes` and `physical_completed_nodes` count physical tasks, and `batch_progress.chains` lists each fused python chain as one observation (`members`, `status`, and `member_reached` when a task reached a member). `percentage` uses the physical task ratio while any chain is present. |
+| `GET /api/v1/jobs/{job_id}/progress` | Fetch job progress details. `overall_progress.physical_total_nodes` and `physical_completed_nodes` count physical tasks, and `batch_progress.chains` lists each fused python chain (`members`, `status`, `member_reached` when known); `percentage` uses the physical ratio while a chain is present. |
 | `GET /api/v1/jobs/{job_id}/result` | Fetch the stored result for a completed job. |
 | `GET /api/v1/jobs/{job_id}/inputs` | Fetch the resolved job inputs. |
 | `GET /api/v1/jobs/{job_id}/artifact?path=...` | Download a stored artifact referenced by the job result. |
