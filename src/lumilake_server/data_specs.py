@@ -439,6 +439,8 @@ class ColumnPlanEntry(DataSpecModel):
     path: str | None = None
     role: SeedRole | None = None
     """Set only on the entry a seeded step reads its per-row seed from."""
+    branch: str | None = None
+    """Set only on a stage entry reading one branch of a router partition."""
     flatten: bool | None = None
     """Set only when the entry's grouped column is expanded; never ``False``."""
 
@@ -576,6 +578,7 @@ class PythonData(DataSpecModel):
     expected_runtime_s: float | None = None
     row_count: int | None = None
     cache: bool | None = None
+    partition: bool = Field(default=False, exclude_if=lambda flag: not flag)
 
     @property
     def gpu_request(self) -> GpuRequest | None:

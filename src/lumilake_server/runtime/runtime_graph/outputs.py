@@ -97,6 +97,7 @@ class OpOutput:
     one_item_per_row: bool
     needs_flatten: bool
     whole_result: bool = False
+    branch: str | None = None
 
     def refuse_position(self, declared: str, consumer: str) -> None:
         """Refuse a read of one position inside a whole-result value."""
@@ -114,6 +115,11 @@ class OpOutput:
         if self.kind is OutputKind.DECLARED:
             return declared
         dotted = paths.DotPath(declared)
+        if self.branch is not None and dotted.is_relative_to(paths.WHOLE_OUTPUT):
+            head = paths.DotPath(paths.VALUE_FIELD, "branches", self.branch)
+            return (head + dotted.relative_to(paths.WHOLE_OUTPUT)).as_dotted()
+        if self.branch is not None:
+            raise ValueError(self._unreadable_message(declared, consumer))
         if dotted == paths.WHOLE_OUTPUT:
             return self.path
         if dotted.is_relative_to(paths.WHOLE_OUTPUT) and self.kind not in (

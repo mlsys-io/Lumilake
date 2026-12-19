@@ -461,6 +461,7 @@ def _run_wrapper(
     mode: PythonMode = PythonMode.ROW,
     by: str | None = None,
     seeded: bool = False,
+    partition: bool = False,
 ):
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
     declared = fn_name or lambda_runtime.validate_source(code, seeded=seeded)
@@ -476,6 +477,7 @@ def _run_wrapper(
             ExpandOnEmpty.DROP,
             mode,
             by,
+            partition,
         ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),
         namespace,
     )
@@ -802,6 +804,45 @@ def test_wrapper_list_mode_reads_retrieval_stage(
         fn_name="titles",
     )
     assert out == {"items": [{"output": "t0"}, {"output": "t1"}]}
+
+
+def test_wrapper_returns_a_router_partitions_branch_lists(
+    task_runtime_path: Path,
+) -> None:
+    code = "def split(c):\n    return {'branches': {'a': c[0][:1], 'b': c[0][1:]}}\n"
+    literal = [{"kind": "literal", "values": ["x", "y", "z"]}]
+    result = _run_wrapper(
+        task_runtime_path,
+        code,
+        literal,
+        {},
+        fn_name="split",
+        mode=PythonMode.LIST,
+        partition=True,
+    )
+    assert result == {"branches": {"a": ["x"], "b": ["y", "z"]}}
+
+
+def test_wrapper_without_the_partition_flag_wraps_rows(
+    task_runtime_path: Path,
+) -> None:
+    code = "def split(c):\n    return {'branches': {'a': c[0][:1], 'b': c[0][1:]}}\n"
+    literal = [{"kind": "literal", "values": ["x", "y", "z"]}]
+    result = _run_wrapper(
+        task_runtime_path, code, literal, {}, fn_name="split", mode=PythonMode.LIST
+    )
+    assert result == {"items": [{"output": "branches"}]}
+
+
+def test_wrapper_reads_one_branch_of_a_partition_result(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    partition = _stage(tmp_path, "part", {"value": {"branches": {"b": ["y", "z"]}}})
+    plan = [{"kind": "stage", "node": "part", "branch": "b"}]
+    result = _run_wrapper(
+        task_runtime_path, "lambda c: c[0]", plan, {"part": partition}
+    )
+    assert [item["output"] for item in result["items"]] == ["y", "z"]
 
 
 def test_wrapper_rejects_misaligned_rows(

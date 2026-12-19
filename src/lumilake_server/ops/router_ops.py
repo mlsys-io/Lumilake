@@ -156,6 +156,24 @@ class RouterSpec(BaseModel):
         return (*ordered, ERROR_BRANCH) if self.error_branch else ordered
 
 
+def _row_text_lines(router: RouterSpec) -> list[str]:
+    """The per-row value and JSON text lines both generated functions walk."""
+    if router.path:
+        return [
+            "        value = row",
+            f"        for part in {router.path!r}:",
+            "            if not isinstance(value, dict) or part not in value:",
+            '                raise ValueError(f"{LABEL} row has no {part!r}")',
+            "            value = value[part]",
+            "        text = value if isinstance(value, str) else "
+            "json.dumps(value, ensure_ascii=False)",
+        ]
+    return [
+        "        value = row",
+        "        text = json.dumps(row, ensure_ascii=False)",
+    ]
+
+
 def branch_lambda_code(router: RouterSpec, branch: str) -> str:
     """The list-mode LambdaOp source that selects one ``branch`` of a router."""
     rules = router.rules
@@ -189,19 +207,7 @@ def branch_lambda_code(router: RouterSpec, branch: str) -> str:
         "        if marked(row):",
         "            continue",
     ]
-    if router.path:
-        lines.append("        value = row")
-        lines.append(f"        for part in {router.path!r}:")
-        lines.append("            if not isinstance(value, dict) or part not in value:")
-        lines.append('                raise ValueError(f"{LABEL} row has no {part!r}")')
-        lines.append("            value = value[part]")
-        lines.append(
-            "        text = value if isinstance(value, str) else "
-            "json.dumps(value, ensure_ascii=False)"
-        )
-    else:
-        lines.append("        value = row")
-        lines.append("        text = json.dumps(row, ensure_ascii=False)")
+    lines += _row_text_lines(router)
     if skip:
         lines.append(f"        if {' or '.join(skip)}:")
         lines.append("            continue")
@@ -211,4 +217,37 @@ def branch_lambda_code(router: RouterSpec, branch: str) -> str:
         lines.append(f"        if {' or '.join(keep)}:")
         lines.append("            out.append(row)")
     lines.append("    return out")
+    return "\n".join(lines) + "\n"
+
+
+def partition_lambda_code(router: RouterSpec) -> str:
+    """The list-mode LambdaOp source that partitions rows into every branch.
+
+    It returns ``{"branches": {branch: [rows...]}}``; each consumer of a
+    branch projects that branch list through the partition's result.
+    """
+    names = router.branches
+    lines = [
+        "def route_partition(items):",
+        f'    LABEL = "{router.id}"',
+        _ROWS.rstrip(),
+        _MARKER.rstrip(),
+        f"    out = {{{', '.join(repr(name) + ': []' for name in names)}}}",
+        "    for row in rows:",
+        "        if marked(row):",
+    ]
+    if router.error_branch:
+        lines.append(f"            out[{ERROR_BRANCH!r}].append(row)")
+    lines.append("            continue")
+    lines += _row_text_lines(router)
+    for index, rule in enumerate(router.rules):
+        lines += [
+            f"        {'if' if index == 0 else 'elif'} {rule.matches()}:",
+            f"            out[{rule.branch!r}].append(row)",
+        ]
+    lines += [
+        "        else:",
+        f"            out[{router.default_branch!r}].append(row)",
+        '    return {"branches": out}',
+    ]
     return "\n".join(lines) + "\n"

@@ -42,6 +42,7 @@ from lumilake_server.ops.llm_ops import (
 from lumilake_server.ops.ops import Op
 from lumilake_server.ops.parse_ops import ParseOp
 from lumilake_server.ops.util_ops import FormatOp, LambdaOp, SubmittedFunction
+from lumilake_server.utils.lambda_runtime import validate_source
 
 
 def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
@@ -87,6 +88,8 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
         kwargs = {key: other_ops[value] for key, value in entry.format_kwargs.items()}
         return FormatOp(entry, *args, **kwargs)
     if isinstance(entry, LambdaOpEntry):
+        if entry.partition is not None:
+            validate_source(entry.partition.code, "route_partition")
         try:
             fn = SubmittedFunction(
                 entry.code,

@@ -436,7 +436,7 @@ When a job's input slices run as one workflow, the task runs their rows in seque
 
 ### RouterOp
 
-`RouterOp` partitions one source op's rows into named branches, one ordinary node per branch named `<id>.<branch>` that a consumer lists in `inputs:`. The first rule that matches wins; `match` is `contains`, `equals` or `empty`, optional `path` selects the field tested, and `default_branch` keeps unmatched rows. `error_branch: true` adds an `error` branch that receives the [failed records](#failed-records); every other branch skips them. Each branch behaves like a list-mode `LambdaOp`, so a `path` walks its decoded row.
+`RouterOp` partitions one source op's rows into named branches, each named `<id>.<branch>` that a consumer lists in `inputs:`. The first rule that matches wins; `match` is `contains`, `equals` or `empty`, optional `path` selects the field tested, and `default_branch` keeps unmatched rows. `error_branch: true` adds an `error` branch that receives the [failed records](#failed-records); every other branch skips them. Each branch behaves like a list-mode `LambdaOp`, so a `path` walks its decoded row.
 
 `match: empty` takes no `value` and matches `null`, `""`, `[]` or `{}`.
 
