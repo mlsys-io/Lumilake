@@ -22,6 +22,7 @@ from lumilake_server.ops import (
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
+from lumilake_server.runtime.runtime_graph.branches import BranchRead
 from lumilake_server.runtime.runtime_graph.lowering import (
     LoweringContext,
     LoweringResult,
@@ -330,10 +331,10 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         return LoweringResult(nodes=[node])
 
     def _lower_branch(
-        self, op: LambdaOp, projection: tuple[str, str], ctx: LoweringContext
+        self, op: LambdaOp, read: BranchRead, ctx: LoweringContext
     ) -> LoweringResult:
         """Lower a router branch to a projection of its router's partition node."""
-        partition_id, _ = projection
+        partition_id = read.node
         if partition_id in ctx.nodes:
             ctx.visited.update(inp.id for inp in op.inputs)
             return LoweringResult(built={op.id: [partition_id]})

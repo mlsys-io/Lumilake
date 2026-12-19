@@ -1,6 +1,9 @@
 from lumilake_server.graphs import CompiledGraph
 from lumilake_server.ops import LambdaOp, Op, OutputOp
-from lumilake_server.runtime.runtime_graph.branches import project_runtime_node
+from lumilake_server.runtime.runtime_graph.branches import (
+    BranchRead,
+    project_runtime_node,
+)
 from lumilake_server.runtime.runtime_graph.graph import (
     RuntimeGraph,
     make_node_prefix,
@@ -90,7 +93,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         self,
         graph_dict: dict[str, Op],
         outputs_by_source: dict[str, list[tuple[str, str | None]]],
-    ) -> dict[str, tuple[str, str]]:
+    ) -> dict[str, BranchRead]:
         """Each router branch read as a projection of one partition node.
 
         A router with an exported branch keeps its own per-branch nodes, so the
@@ -100,7 +103,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         for op in graph_dict.values():
             if isinstance(op, LambdaOp) and op.spec.partition_of is not None:
                 groups.setdefault(op.spec.partition_of, []).append(op)
-        projections: dict[str, tuple[str, str]] = {}
+        projections: dict[str, BranchRead] = {}
         for partition_id, branches in groups.items():
             if any(op.spec.partition_code is None for op in branches):
                 continue
@@ -110,7 +113,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
                 continue
             for op in branches:
                 assert op.spec.partition_branch is not None
-                projections[op.id] = (partition_id, op.spec.partition_branch)
+                projections[op.id] = BranchRead(partition_id, op.spec.partition_branch)
         return projections
 
     def _project_branches(self, ctx: LoweringContext) -> None:

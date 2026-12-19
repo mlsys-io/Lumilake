@@ -1,6 +1,6 @@
 """Reading a router branch as a projection of its router's partition node."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import BaseModel
@@ -10,6 +10,14 @@ from lumilake_server.runtime.runtime_graph.outputs import OpOutput
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 BRANCHES_ROOT = "value.branches"
+
+
+@dataclass(frozen=True)
+class BranchRead:
+    """The partition node and branch name a projected router branch reads."""
+
+    node: str
+    branch: str
 
 
 def branch_path(path: str | None, branch: str) -> str:
@@ -28,30 +36,30 @@ def branch_path(path: str | None, branch: str) -> str:
 
 
 def project_branch_condition(
-    condition: dict[str, str] | None, projections: dict[str, tuple[str, str]]
+    condition: dict[str, str] | None, projections: dict[str, BranchRead]
 ) -> dict[str, str] | None:
     """Rewrite a node's condition to read a projected branch where it names one."""
     if condition is None or condition.get("node") not in projections:
         return condition
-    partition_id, branch = projections[condition["node"]]
-    rewritten = dict(condition, node=partition_id)
+    read = projections[condition["node"]]
+    rewritten = dict(condition, node=read.node)
     if condition.get("path") is not None:
-        rewritten["path"] = branch_path(condition["path"], branch)
+        rewritten["path"] = branch_path(condition["path"], read.branch)
     return rewritten
 
 
 def project_branch_dependencies(
-    dependencies: tuple[str, ...], projections: dict[str, tuple[str, str]]
+    dependencies: tuple[str, ...], projections: dict[str, BranchRead]
 ) -> tuple[str, ...]:
     """Rewrite dependencies on projected branches to their one partition node."""
     return tuple(
         dict.fromkeys(
-            projections[dep][0] if dep in projections else dep for dep in dependencies
+            projections[dep].node if dep in projections else dep for dep in dependencies
         )
     )
 
 
-def _rewrite(value: Any, projections: dict[str, tuple[str, str]]) -> Any:
+def _rewrite(value: Any, projections: dict[str, BranchRead]) -> Any:
     if isinstance(value, BaseModel):
         return _rewrite_model(value, projections)
     if isinstance(value, dict):
@@ -63,17 +71,15 @@ def _rewrite(value: Any, projections: dict[str, tuple[str, str]]) -> Any:
     return value
 
 
-def _rewrite_model(
-    model: BaseModel, projections: dict[str, tuple[str, str]]
-) -> BaseModel:
+def _rewrite_model(model: BaseModel, projections: dict[str, BranchRead]) -> BaseModel:
     node = model.__dict__.get("node")
     if isinstance(node, str) and node in projections:
-        partition_id, branch = projections[node]
-        update: dict[str, Any] = {"node": partition_id}
+        read = projections[node]
+        update: dict[str, Any] = {"node": read.node}
         if isinstance(model, ColumnPlanEntry):
-            update = {"kind": PlanKind.STAGE, "node": partition_id, "branch": branch}
+            update = {"kind": PlanKind.STAGE, "node": read.node, "branch": read.branch}
         elif "path" in type(model).model_fields:
-            update["path"] = branch_path(model.__dict__.get("path"), branch)
+            update["path"] = branch_path(model.__dict__.get("path"), read.branch)
         return model.model_copy(update=update)
     fields = type(model).model_fields
     updates: dict[str, Any] = {}
@@ -94,7 +100,7 @@ def _rewrite_model(
 
 
 def project_runtime_node(
-    node: RuntimeOp, projections: dict[str, tuple[str, str]]
+    node: RuntimeOp, projections: dict[str, BranchRead]
 ) -> RuntimeOp:
     """Rewrite one runtime node's reads of projected router branches."""
     return node.model_copy(
@@ -107,12 +113,15 @@ def project_runtime_node(
 
 
 def branch_projection(
-    output: OpOutput, projections: dict[str, tuple[str, str]], op_id: str
+    output: OpOutput, projections: dict[str, BranchRead], op_id: str
 ) -> OpOutput:
     """Read one branch via its router's partition node output."""
     if op_id not in projections:
         return output
-    partition_id, branch = projections[op_id]
+    read = projections[op_id]
     return replace(
-        output, node=partition_id, branch=branch, path=f"{BRANCHES_ROOT}.{branch}"
+        output,
+        node=read.node,
+        branch=read.branch,
+        path=f"{BRANCHES_ROOT}.{read.branch}",
     )
