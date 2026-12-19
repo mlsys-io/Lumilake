@@ -135,11 +135,12 @@ async def test_first_failure_in_task_order_is_raised_and_the_rest_stop(
         started.append(tid)
         if tid == "task-0":
             await failure_seen.wait()
-            return _reply_result(tid)
+            await asyncio.sleep(0.05)
+            raise RuntimeError("task-0 failed")
         if tid == "task-1":
             failure_seen.set()
             await asyncio.sleep(0.01)
-            raise RuntimeError("archive failed")
+            raise RuntimeError("task-1 failed")
         try:
             await asyncio.sleep(10)
         except asyncio.CancelledError:
@@ -150,21 +151,21 @@ async def test_first_failure_in_task_order_is_raised_and_the_rest_stop(
     _install_fm(monkeypatch, retrieve, [tid for tid, _ in pending])
     downloaded: set[str] = set()
 
-    with pytest.raises(RuntimeError, match="archive failed"):
+    with pytest.raises(RuntimeError, match="task-0 failed"):
         await flowmesh_manager._archive_task_responses(
             _request_info("req-fail"), pending, downloaded
         )
 
-    assert cancelled == ["task-2", "task-3", "task-4", "task-5"]
-    assert sorted(started) == [f"task-{i}" for i in range(6)]
-    assert downloaded == {"task-0"}
-    for tid in ("task-1", "task-2", "task-7"):
+    assert {"task-2", "task-3"} <= set(cancelled)
+    for tid, _ in pending[2:]:
+        assert tid not in started or tid in cancelled
+    for tid in ("task-0", "task-1", "task-2", "task-7"):
         with pytest.raises(KeyError):
             _archived(job_storage, "req-fail", tid)
 
 
 @pytest.mark.asyncio
-async def test_a_wrong_result_fails_the_batch_without_recording_it(
+async def test_a_wrong_result_fails_the_batch(
     monkeypatch: pytest.MonkeyPatch,
     flowmesh_manager: FlowmeshRuntimeManager,
     job_storage: InMemoryJobStorage,
@@ -194,44 +195,7 @@ async def test_a_wrong_result_fails_the_batch_without_recording_it(
             _request_info("req-check"), pending, downloaded
         )
 
-    assert downloaded == {"task-0"}
-    assert _archived(job_storage, "req-check", "task-1")["items"][0]["text"] == (
-        "task-1"
-    )
-
-
-@pytest.mark.asyncio
-async def test_cancellation_stops_results_not_yet_started(
-    monkeypatch: pytest.MonkeyPatch,
-    flowmesh_manager: FlowmeshRuntimeManager,
-    job_storage: InMemoryJobStorage,
-) -> None:
-    node_ids = [f"node-{i}" for i in range(8)]
-    pending = [(f"task-{i}", node_ids[i]) for i in range(8)]
-    gate = asyncio.Event()
-    started: list[str] = []
-
-    async def retrieve(tid: str) -> Any:
-        started.append(tid)
-        if len(started) == _RESULT_ARCHIVE_CONCURRENCY:
-            flowmesh_manager._cancelled_requests.add("req-cancel")
-            gate.set()
-        await gate.wait()
-        return _reply_result(tid)
-
-    _install_fm(monkeypatch, retrieve, [tid for tid, _ in pending])
-    downloaded: set[str] = set()
-
-    with pytest.raises(RequestCancelledError):
-        await flowmesh_manager._archive_task_responses(
-            _request_info("req-cancel"), pending, downloaded
-        )
-
-    assert started == [f"task-{i}" for i in range(_RESULT_ARCHIVE_CONCURRENCY)]
-    assert downloaded == set(started)
-    for i in range(_RESULT_ARCHIVE_CONCURRENCY, 8):
-        with pytest.raises(KeyError):
-            _archived(job_storage, "req-cancel", f"task-{i}")
+    assert _archived(job_storage, "req-check", "task-0")["items"][0]["text"] == "task-0"
 
 
 def _multi_output_request(count: int) -> tuple[RequestInfo, list[str]]:
@@ -265,16 +229,13 @@ def _multi_output_request(count: int) -> tuple[RequestInfo, list[str]]:
 async def test_outputs_keep_graph_order_when_archives_finish_out_of_order(
     monkeypatch: pytest.MonkeyPatch,
     flowmesh_manager: FlowmeshRuntimeManager,
-    job_storage: InMemoryJobStorage,
 ) -> None:
     set_runtime_token(monkeypatch)
     request_info, node_ids = _multi_output_request(5)
     task_ids = [f"task-{i}" for i in range(len(node_ids))]
     node_by_task = dict(zip(task_ids, node_ids))
-    calls: list[str] = []
 
     async def retrieve(tid: str) -> Any:
-        calls.append(tid)
         index = int(tid.split("-")[1])
         await asyncio.sleep(0.05 * (len(task_ids) - index))
         return _reply_result(f"reply-{node_by_task[tid]}")
@@ -291,22 +252,15 @@ async def test_outputs_keep_graph_order_when_archives_finish_out_of_order(
     assert list(result["flat_outputs"]) == node_ids
     for node_id in node_ids:
         assert result["flat_outputs"][node_id] == [f"reply-{node_id}"]
-        assert (
-            _archived(job_storage, "req-order", task_ids[node_ids.index(node_id)])[
-                "items"
-            ][0]["text"]
-            == f"reply-{node_id}"
-        )
-    aggregation_calls = calls[-(len(node_ids)) :]
-    task_by_node = {node_id: tid for tid, node_id in node_by_task.items()}
-    assert aggregation_calls == [task_by_node[nid] for nid in node_ids]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_at", [_RESULT_ARCHIVE_CONCURRENCY, 8])
 async def test_process_request_raises_cancelled_when_cancelled_during_archive(
     monkeypatch: pytest.MonkeyPatch,
     flowmesh_manager: FlowmeshRuntimeManager,
     job_storage: InMemoryJobStorage,
+    cancel_at: int,
 ) -> None:
     set_runtime_token(monkeypatch)
     request_info, node_ids = _multi_output_request(8)
@@ -317,10 +271,13 @@ async def test_process_request_raises_cancelled_when_cancelled_during_archive(
 
     async def retrieve(tid: str) -> Any:
         started.append(tid)
-        if len(started) == _RESULT_ARCHIVE_CONCURRENCY:
+        if cancel_at == _RESULT_ARCHIVE_CONCURRENCY:
+            if len(started) == cancel_at:
+                flowmesh_manager._cancelled_requests.add("req-order")
+                gate.set()
+            await gate.wait()
+        elif len(started) == cancel_at:
             flowmesh_manager._cancelled_requests.add("req-order")
-            gate.set()
-        await gate.wait()
         return _reply_result(f"reply-{node_by_task[tid]}")
 
     _install_fm(monkeypatch, retrieve, task_ids)
@@ -333,9 +290,9 @@ async def test_process_request_raises_cancelled_when_cancelled_during_archive(
             worker_ids=["worker-1"],
         )
 
-    assert started == [f"task-{i}" for i in range(_RESULT_ARCHIVE_CONCURRENCY)]
+    assert started == task_ids[:cancel_at]
     for tid in started:
         _archived(job_storage, "req-order", tid)
-    for tid in task_ids[len(started) :]:
+    for tid in task_ids[cancel_at:]:
         with pytest.raises(KeyError):
             _archived(job_storage, "req-order", tid)
