@@ -5,7 +5,13 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from lumilake_server.data_specs import ColumnPlanEntry, PlanKind
+from lumilake_server.data_specs import (
+    Column,
+    ColumnPlanEntry,
+    ListData,
+    NodeRead,
+    PlanKind,
+)
 from lumilake_server.runtime.runtime_graph.outputs import OpOutput
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
@@ -71,16 +77,24 @@ def _rewrite(value: Any, projections: dict[str, BranchRead]) -> Any:
     return value
 
 
+def _rewrite_node_model(
+    model: NodeRead | Column | ListData | ColumnPlanEntry, read: BranchRead
+) -> NodeRead | Column | ListData | ColumnPlanEntry:
+    """Copy a model that reads a node so it reads the branch's partition list."""
+    if isinstance(model, ColumnPlanEntry):
+        return model.model_copy(
+            update={"kind": PlanKind.STAGE, "node": read.node, "branch": read.branch}
+        )
+    return model.model_copy(
+        update={"node": read.node, "path": branch_path(model.path, read.branch)}
+    )
+
+
 def _rewrite_model(model: BaseModel, projections: dict[str, BranchRead]) -> BaseModel:
-    node = model.__dict__.get("node")
-    if isinstance(node, str) and node in projections:
-        read = projections[node]
-        update: dict[str, Any] = {"node": read.node}
-        if isinstance(model, ColumnPlanEntry):
-            update = {"kind": PlanKind.STAGE, "node": read.node, "branch": read.branch}
-        elif "path" in type(model).model_fields:
-            update["path"] = branch_path(model.__dict__.get("path"), read.branch)
-        return model.model_copy(update=update)
+    if isinstance(model, (NodeRead, Column, ListData, ColumnPlanEntry)):
+        node = model.node
+        if node is not None and node in projections:
+            return _rewrite_node_model(model, projections[node])
     fields = type(model).model_fields
     updates: dict[str, Any] = {}
     for name, value in model.__dict__.items():
