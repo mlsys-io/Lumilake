@@ -30,13 +30,13 @@ def _ancestors(node_id: str, reads: Mapping[str, set[str]]) -> set[str]:
     return seen
 
 
-def _same_profile(a: PythonData, b: PythonData) -> bool:
-    return (a.image, a.memory_mb, a.gpu, a.cache) == (
-        b.image,
-        b.memory_mb,
-        b.gpu,
-        b.cache,
-    ) and not a.cache
+def _same_profile(first: PythonData, second: PythonData) -> bool:
+    return (first.image, first.memory_mb, first.gpu, first.cache) == (
+        second.image,
+        second.memory_mb,
+        second.gpu,
+        second.cache,
+    ) and not first.cache
 
 
 def detect_python_chains(
