@@ -423,6 +423,15 @@ class ShardRewriteResult:
     flowmesh_to_raw: dict[str, str]
 
 
+@dataclass(slots=True)
+class _PythonNode:
+    node: dict[str, Any]
+    view_spec: dict[str, Any]
+    node_name: str
+    data_spec: PythonData
+    members: list[tuple[str, PythonData]]
+
+
 def retrieval_key_problem(items: list[DataRetrievalItem], column: str) -> str | None:
     """Why one task's retrieval rows break their key ``column``, or ``None``.
 
@@ -2194,15 +2203,7 @@ class FlowmeshRuntimeManager:
             active_worker_assignment = rewrite.worker_assignment
             flowmesh_to_raw = rewrite.flowmesh_to_raw
 
-        python_nodes: list[
-            tuple[
-                dict[str, Any],
-                dict[str, Any],
-                str,
-                PythonData,
-                list[tuple[str, PythonData]],
-            ]
-        ] = []
+        python_nodes: list[_PythonNode] = []
         final_plans: list[python_step.ColumnPlan] = []
         for node in nodes:
             node_name = node["name"]
@@ -2215,22 +2216,24 @@ class FlowmeshRuntimeManager:
                 step = runtime_graph.nodes[member_id].data_spec
                 if isinstance(step, PythonData):
                     members.append((member_id, step))
-            python_nodes.append((node, view_spec, node_name, data_spec, members))
+            python_nodes.append(
+                _PythonNode(node, view_spec, node_name, data_spec, members)
+            )
             final_plans.append(data_spec.plan)
             final_plans.extend(step.plan for _, step in members)
 
         published_blobs = await self._publish_python_task_blobs(final_plans)
 
-        for node, view_spec, node_name, data_spec, members in python_nodes:
+        for python_node in python_nodes:
             generated = python_step.flowmesh_spec(
-                node_name,
-                data_spec,
+                python_node.node_name,
+                python_node.data_spec,
                 published_blobs,
-                members,
+                python_node.members,
             )
-            node["spec"] = {
+            python_node.node["spec"] = {
                 key: value
-                for key, value in view_spec.items()
+                for key, value in python_node.view_spec.items()
                 if key not in {"data", "code", "blobs"}
             } | generated
 
