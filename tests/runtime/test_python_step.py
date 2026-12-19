@@ -806,36 +806,52 @@ def test_wrapper_list_mode_reads_retrieval_stage(
     assert out == {"items": [{"output": "t0"}, {"output": "t1"}]}
 
 
-def test_wrapper_reads_a_router_partitions_branch_lists(
-    task_runtime_path: Path, tmp_path: Path
+def test_wrapper_returns_a_router_partitions_branch_lists(
+    task_runtime_path: Path,
 ) -> None:
     code = "def split(c):\n    return {'branches': {'a': c[0][:1], 'b': c[0][1:]}}\n"
-    lit = [{"kind": "literal", "values": ["x", "y", "z"]}]
-    out = _run_wrapper(
+    literal = [{"kind": "literal", "values": ["x", "y", "z"]}]
+    result = _run_wrapper(
         task_runtime_path,
         code,
-        lit,
+        literal,
         {},
         fn_name="split",
         mode=PythonMode.LIST,
         partition=True,
     )
-    assert out == {"branches": {"a": ["x"], "b": ["y", "z"]}}
-    user = _run_wrapper(
-        task_runtime_path, code, lit, {}, fn_name="split", mode=PythonMode.LIST
+    assert result == {"branches": {"a": ["x"], "b": ["y", "z"]}}
+
+
+def test_wrapper_without_the_partition_flag_wraps_rows(
+    task_runtime_path: Path,
+) -> None:
+    code = "def split(c):\n    return {'branches': {'a': c[0][:1], 'b': c[0][1:]}}\n"
+    literal = [{"kind": "literal", "values": ["x", "y", "z"]}]
+    result = _run_wrapper(
+        task_runtime_path, code, literal, {}, fn_name="split", mode=PythonMode.LIST
     )
-    assert user == {"items": [{"output": "branches"}]}
-    part = _stage(tmp_path, "part", {"value": {"branches": {"b": ["y", "z"]}}})
+    assert result == {"items": [{"output": "branches"}]}
+
+
+def test_wrapper_reads_one_branch_of_a_partition_result(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    partition = _stage(tmp_path, "part", {"value": {"branches": {"b": ["y", "z"]}}})
     plan = [{"kind": "stage", "node": "part", "branch": "b"}]
-    got = _run_wrapper(task_runtime_path, "lambda c: c[0]", plan, {"part": part})
-    assert [i["output"] for i in got["items"]] == ["y", "z"]
+    result = _run_wrapper(
+        task_runtime_path, "lambda c: c[0]", plan, {"part": partition}
+    )
+    assert [item["output"] for item in result["items"]] == ["y", "z"]
+
+
+def test_wrapper_rejects_a_missing_partition_branch(
+    task_runtime_path: Path, tmp_path: Path
+) -> None:
+    partition = _stage(tmp_path, "part", {"value": {"branches": {"b": ["y", "z"]}}})
+    plan = [{"kind": "stage", "node": "part", "branch": "c"}]
     with pytest.raises(KeyError, match="'c'"):
-        _run_wrapper(
-            task_runtime_path,
-            "lambda c: c[0]",
-            [{**plan[0], "branch": "c"}],
-            {"part": part},
-        )
+        _run_wrapper(task_runtime_path, "lambda c: c[0]", plan, {"part": partition})
 
 
 def test_wrapper_rejects_misaligned_rows(
