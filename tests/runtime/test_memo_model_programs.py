@@ -1,63 +1,79 @@
 import pytest
 
 
-def lit(label, values, **more):
+def literal(label, values, **more):
     return {"kind": "literal", "label": label, "values": values, **more}
 
 
 def test_rows(pipe):
-    plan = [lit("q", ["a", "b", "a", "a"]), lit("seed", [0, 1, 0, 1], role="seed")]
-    look, cold = pipe(plan, {})
-    sent = [(i["output"]["q"], i["seed"]) for i in look["items"]]
+    plan = [
+        literal("q", ["a", "b", "a", "a"]),
+        literal("seed", [0, 1, 0, 1], role="seed"),
+    ]
+    lookup, cold = pipe(plan, {})
+    sent = [(item["output"]["q"], item["seed"]) for item in lookup["items"]]
     assert sent == [("a", 0), ("b", 1), ("a", 1)]
-    outs = [i["output"] for i in cold["items"]]
-    keys = [r["key"] for r in cold["receipts"]]
-    assert [i["index"] for i in cold["items"]] == [0, 1, 2, 3]
-    assert outs[0] == outs[2] and len({*outs}) == 3
-    assert keys[0] == keys[2] and len(set(keys)) == 3
+    outputs = [item["output"] for item in cold["items"]]
+    keys = [receipt["key"] for receipt in cold["receipts"]]
+    assert [item["index"] for item in cold["items"]] == [0, 1, 2, 3]
+    assert outputs[0] == outputs[2]
+    assert len(set(outputs)) == 3
+    assert keys[0] == keys[2]
+    assert len(set(keys)) == 3
     entries = {keys[0]: "X", keys[1]: None}
-    look, warm = pipe(plan, entries)
-    assert [i["output"] for i in warm["items"]] == ["X", None, "X", outs[3]]
-    states = [r["disposition"] for r in warm["receipts"]]
-    assert len(look["items"]) == 1 and states == ["served"] * 3 + ["computed"]
-    look, hot = pipe(plan, entries | {keys[3]: ""})
-    assert look["items"] == [] and hot["items"][3] == {"index": 3, "output": ""}
-    assert hot["receipts"] == [{"key": k, "disposition": "served"} for k in keys]
+    lookup, warm = pipe(plan, entries)
+    assert [item["output"] for item in warm["items"]] == ["X", None, "X", outputs[3]]
+    dispositions = [receipt["disposition"] for receipt in warm["receipts"]]
+    assert len(lookup["items"]) == 1
+    assert dispositions == ["served"] * 3 + ["computed"]
+    lookup, hot = pipe(plan, entries | {keys[3]: ""})
+    assert lookup["items"] == []
+    assert hot["items"][3] == {"index": 3, "output": ""}
+    assert hot["receipts"] == [{"key": key, "disposition": "served"} for key in keys]
 
 
 def test_exclusion_and_missing_reply(pipe):
-    plan = [lit("q", ["a", "b", "c", "d"])]
-    outs = ["x", '{"_fail": 1}', None, ""]
-    bad = [{"output": outs, "validation_ok": [False, True, None, True]}]
-    _, out = pipe(plan, {}, lambda items: bad)
-    assert [i["output"] for i in out["items"]] == ["x", '{"_fail": 1}', None, ""]
-    states = [r and r["disposition"] for r in out["receipts"]]
-    assert states == [None, None, "computed", "computed"]
+    plan = [literal("q", ["a", "b", "c", "d"])]
+    outputs = ["x", '{"_fail": 1}', None, ""]
+    invalid_reply = [{"output": outputs, "validation_ok": [False, True, None, True]}]
+    _, merged = pipe(plan, {}, lambda items: invalid_reply)
+    assert [item["output"] for item in merged["items"]] == outputs
+    dispositions = [
+        receipt and receipt["disposition"] for receipt in merged["receipts"]
+    ]
+    assert dispositions == [None, None, "computed", "computed"]
     with pytest.raises(ValueError, match="3 replies for 4 inputs"):
-        pipe(plan, {}, lambda items: [{"output": outs[:3]}])
+        pipe(plan, {}, lambda items: [{"output": outputs[:3]}])
 
 
 def test_shapes(pipe):
-    look, _ = pipe([lit("q", ["a", "b"]), lit("t", ["T"])], {})
-    got = [i["output"] for i in look["items"]]
-    assert got == [{"q": "a", "t": "T"}, {"q": "b", "t": "T"}]
-    assert pipe([lit("q", []), lit("t", ["T"])], {})[1] == {"items": [], "receipts": []}
-    for other in (lit("t", [1, 2, 3]), lit("s", [1], role="seed")):
+    lookup, _ = pipe([literal("q", ["a", "b"]), literal("t", ["T"])], {})
+    rows = [item["output"] for item in lookup["items"]]
+    assert rows == [{"q": "a", "t": "T"}, {"q": "b", "t": "T"}]
+    _, empty = pipe([literal("q", []), literal("t", ["T"])], {})
+    assert empty == {"items": [], "receipts": []}
+    for mismatched in (literal("t", [1, 2, 3]), literal("s", [1], role="seed")):
         with pytest.raises(ValueError, match="rows"):
-            pipe([lit("q", ["a", "b"]), other], {})
-    for entries, sampled, rec in (({}, True, [None, None]), (None, False, None)):
-        look, out = pipe([lit("q", ["a", "a"])], entries, sampled=sampled)
-        assert len(look["items"]) == 2 and out.get("receipts") == rec
+            pipe([literal("q", ["a", "b"]), mismatched], {})
+    for entries, sampled, expected in (
+        ({}, True, [None, None]),
+        (None, False, None),
+    ):
+        lookup, merged = pipe([literal("q", ["a", "a"])], entries, sampled=sampled)
+        assert len(lookup["items"]) == 2
+        assert merged.get("receipts") == expected
 
 
 def test_whole(pipe):
-    plan = [lit("p", ["p1", "p2"])]
-    look, cold = pipe(plan, {}, whole=True, seed=7)
+    plan = [literal("p", ["p1", "p2"])]
+    lookup, cold = pipe(plan, {}, whole=True, seed=7)
     (receipt,) = cold["receipts"]
-    assert [i["output"] for i in look["items"]] == ["p1", "p2"]
-    look, warm = pipe(plan, {receipt["key"]: cold["items"]}, whole=True, seed=7)
-    assert look["items"] == [] and warm["items"] == cold["items"]
+    assert [item["output"] for item in lookup["items"]] == ["p1", "p2"]
+    lookup, warm = pipe(plan, {receipt["key"]: cold["items"]}, whole=True, seed=7)
+    assert lookup["items"] == []
+    assert warm["items"] == cold["items"]
     assert warm["receipts"] == [receipt | {"disposition": "served"}]
-    assert pipe([lit("p", [])], {}, whole=True)[1]["items"] == []
+    _, empty = pipe([literal("p", [])], {}, whole=True)
+    assert empty["items"] == []
     with pytest.raises(ValueError, match="replies"):
         pipe(plan, {}, lambda items: items[:1], whole=True)

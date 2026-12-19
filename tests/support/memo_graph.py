@@ -2,11 +2,12 @@
 
 from functools import partial
 
-from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder as B
-from tests.support.workflows import compile_yaml as Y
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.workflows import compile_yaml
 
-IMG, REV = "sha256:" + "a" * 64, ", revision: " + "b" * 40
-HEAD = (
+WORKER_IMAGE_DIGEST = "sha256:" + "a" * 64
+PINNED_REVISION = ", revision: " + "b" * 40
+WORKFLOW_HEAD = (
     'reuse: true\ninputs: {Q: [a, b, a, a], S: ["0", "1", "0", "1"], Z: [x]}\nops:\n'
     "- {id: G, op: LambdaOp, inputs: [Z], fn_name: g, code: 'def g(c): return c[0]'}\n"
 )
@@ -16,30 +17,35 @@ CHAT = (
     " rowwise_columns: [{label: q, node: %s}]%s}\n"
 )
 SAMPLED = "temperature: 0.5, seed: 3, n: 2"
-COMP = (
+COMPLETION = (
     "- {id: A, op: LLMCompletionOp, prompt: Q,"
     " config: {model: m, temperature: 0, seed: 3}%s}\n"
 )
-SEEDED = CHAT % ("temperature: 0.5", REV, "Q", ", rowwise_seed: {node: S}")
-PLAIN = CHAT % (SAMPLED, REV, "Q", "")
-CASES = [(PLAIN, 2, 4), (SEEDED, 3, 4), (COMP % REV, 4, 1)]
+SEEDED = CHAT % ("temperature: 0.5", PINNED_REVISION, "Q", ", rowwise_seed: {node: S}")
+PLAIN = CHAT % (SAMPLED, PINNED_REVISION, "Q", "")
+CASES = [(PLAIN, 2, 4), (SEEDED, 3, 4), (COMPLETION % PINNED_REVISION, 4, 1)]
 
 
 def trio(graph):
-    base = next(i for i in graph.nodes if i.endswith("__memo")).removesuffix("__memo")
+    lookup_id = next(node_id for node_id in graph.nodes if node_id.endswith("__memo"))
+    base = lookup_id.removesuffix("__memo")
     return [graph.nodes[base + suffix] for suffix in ("__memo", "__infer", "")]
 
 
-def build(op, image=IMG, head=HEAD):
+def build(op, image=WORKER_IMAGE_DIGEST, head=WORKFLOW_HEAD):
     text = head + op + "outputs: [{name: out, ref: A}]\n"
-    return B(worker_image_digest=image).build(Y(text))
+    builder = RuntimeGraphBuilder(worker_image_digest=image)
+    return builder.build(compile_yaml(text))
 
 
 def worker(graph, pipe):
     """The lookup and merge programs of ``graph``'s trio, run by ``pipe``."""
     lookup = trio(graph)[0]
     shape = lookup.data_spec.memo
-    plan = [e.model_dump(mode="json", exclude_none=True) for e in lookup.data_spec.plan]
+    plan = [
+        entry.model_dump(mode="json", exclude_none=True)
+        for entry in lookup.data_spec.plan
+    ]
     return partial(
         pipe, plan, whole=shape.whole, seed=shape.seed, sampled=shape.sampled
     )
