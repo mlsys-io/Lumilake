@@ -182,14 +182,15 @@ def test_unchanged_result_and_inputs_are_written_once(
     storage, backend = _make_storage("arc", monkeypatch)
     rec = job_record(job_id="job-1", status="running")
     rec.inputs = {"g": {"Sym": ["NVDA"]}}
-    rec.result = LumilakeResponse(
+    response = LumilakeResponse(
         outputs={"round": {"plan": [], "results": [{"x": "y" * (4 << 20)}]}}
     )
+    rec.result = response
     puts: list[str] = []
-    fail_result = [False]
+    failing: set[str] = set()
 
     def _counting_put(key: str, body: bytes, ct: str) -> None:
-        if fail_result[0] and key.endswith("result.json"):
+        if key in failing:
             raise RuntimeError("upload failed")
         puts.append(key)
         backend.put_blob(key, body, ct)
@@ -203,13 +204,12 @@ def test_unchanged_result_and_inputs_are_written_once(
     assert puts.count("arc/job-1/progress.json") == 2
     loaded = storage.load("job-1")
     assert loaded is not None
-    assert rec.result is not None
-    assert loaded["result"] == rec.result.model_dump(mode="json")
+    assert loaded["result"] == response.model_dump(mode="json")
 
     rec.result = LumilakeResponse(outputs={"g1": {"out": ["changed"]}})
-    fail_result[0] = True
+    failing.add("arc/job-1/result.json")
     with pytest.raises(RuntimeError, match="upload failed"):
         storage.save(rec)
-    fail_result[0] = False
+    failing.clear()
     storage.save(rec)
     assert puts.count("arc/job-1/result.json") == 2

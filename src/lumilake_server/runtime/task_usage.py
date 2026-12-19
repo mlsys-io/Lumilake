@@ -176,10 +176,12 @@ class TaskUsageRegistry:
 
     def forget(self, workflow_id: str) -> None:
         """Drop a released workflow's records and observed attempts."""
-        for key in [k for k in self._records if k[0] == workflow_id]:
-            del self._records[key]
-        for akey in [k for k in self._observed_attempts if k[0] == workflow_id]:
-            del self._observed_attempts[akey]
+        for record_key in [key for key in self._records if key[0] == workflow_id]:
+            del self._records[record_key]
+        for task_key in [
+            key for key in self._observed_attempts if key[0] == workflow_id
+        ]:
+            del self._observed_attempts[task_key]
 
 
 _usage_registry = TaskUsageRegistry()
