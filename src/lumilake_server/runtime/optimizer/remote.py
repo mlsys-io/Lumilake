@@ -7,6 +7,7 @@ at plugin-load time. URL must use ``https://``; ``http://`` only for loopback
 """
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -17,6 +18,14 @@ from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
 from lumilake_server.runtime.optimizer.schemas import ScheduleRequest, ScheduleResponse
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
+
+
+@dataclass(frozen=True, slots=True)
+class _ScheduleRequest:
+    url: str
+    body: str
+    headers: dict[str, str]
+    timeout: float
 
 
 class RemoteOptimizer(BaseOptimizer):
@@ -44,7 +53,7 @@ class RemoteOptimizer(BaseOptimizer):
             )
         self._optimizer_type = optimizer_type
 
-    def generate_schedule(
+    def _prepare_request(
         self,
         graph: RuntimeGraph,
         worker_names: list[str],
@@ -52,7 +61,7 @@ class RemoteOptimizer(BaseOptimizer):
         data_profile_results: (
             Mapping[str, Sequence[DataProfileResultRow]] | None
         ) = None,
-    ) -> Schedule:
+    ) -> _ScheduleRequest:
         gpu_python_nodes = sorted(
             node_id
             for node_id, op in graph.nodes.items()
@@ -79,13 +88,53 @@ class RemoteOptimizer(BaseOptimizer):
 
         timeout = envs.LUMILAKE_HTTP_TIMEOUT_SECONDS
         url = f"{self._base_url}/api/v1/optimizer/schedule"
-
-        response = httpx.post(
-            url,
-            content=request.model_dump_json(),
+        return _ScheduleRequest(
+            url=url,
+            body=request.model_dump_json(),
             headers=headers,
             timeout=timeout,
         )
+
+    @staticmethod
+    def _parse_response(response: httpx.Response) -> Schedule:
         response.raise_for_status()
         resp = ScheduleResponse.model_validate(response.json())
         return Schedule(worker_assignment=resp.worker_assignment)
+
+    def generate_schedule(
+        self,
+        graph: RuntimeGraph,
+        worker_names: list[str],
+        worker_profiles: Mapping[str, WorkerProfile],
+        data_profile_results: (
+            Mapping[str, Sequence[DataProfileResultRow]] | None
+        ) = None,
+    ) -> Schedule:
+        prepared = self._prepare_request(
+            graph, worker_names, worker_profiles, data_profile_results
+        )
+        response = httpx.post(
+            prepared.url,
+            content=prepared.body,
+            headers=prepared.headers,
+            timeout=prepared.timeout,
+        )
+        return self._parse_response(response)
+
+    async def generate_schedule_async(
+        self,
+        graph: RuntimeGraph,
+        worker_names: list[str],
+        worker_profiles: Mapping[str, WorkerProfile],
+        data_profile_results: (
+            Mapping[str, Sequence[DataProfileResultRow]] | None
+        ) = None,
+    ) -> Schedule:
+        prepared = self._prepare_request(
+            graph, worker_names, worker_profiles, data_profile_results
+        )
+        async with httpx.AsyncClient(timeout=prepared.timeout) as client:
+            response = await client.post(
+                prepared.url, content=prepared.body, headers=prepared.headers
+            )
+        return self._parse_response(response)

@@ -59,8 +59,9 @@ from lumilake_server.runtime.job_manager import (
     WorkflowItem,
     create_job_manager,
 )
-from lumilake_server.runtime.optimizer import create_optimizer
+from lumilake_server.runtime.optimizer import OPTIMIZER_TYPES, create_optimizer
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
+from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
 from lumilake_server.runtime.protocol import (
     HardwareRequirements,
     LumilakeRequest,
@@ -3205,24 +3206,18 @@ class LumilakeServer:
             )
 
             schedule_start_time = time.perf_counter()
-            async with self._optimizer_lock:
-                self.logger.debug(
-                    "Generating schedule for batch %s on workers %s",
-                    batch_id,
-                    selected_workers,
-                )
-                schedule = await self._generate_schedule_in_subprocess(
-                    request_id=execution_request_id,
-                    batch_id=batch_id,
-                    optimizer_type=batch.config.optimizer_type or self._optimizer_type,
-                    runtime_graph=batch_request_info.runtime_graph,
-                    selected_workers=selected_workers,
-                    worker_profiles=worker_profiles,
-                    data_profile_results=normalized_data_profile_results,
-                    member_request_ids=member_request_ids,
-                    bearer_token=runtime_token_var.get(),
-                )
-                self.logger.debug("Schedule for batch %s: %s", batch_id, schedule)
+            schedule = await self._generate_schedule(
+                request_id=execution_request_id,
+                batch_id=batch_id,
+                optimizer_type=batch.config.optimizer_type or self._optimizer_type,
+                runtime_graph=batch_request_info.runtime_graph,
+                selected_workers=selected_workers,
+                worker_profiles=worker_profiles,
+                data_profile_results=normalized_data_profile_results,
+                member_request_ids=member_request_ids,
+                bearer_token=runtime_token_var.get(),
+            )
+            self.logger.debug("Schedule for batch %s: %s", batch_id, schedule)
             schedule_elapsed = time.perf_counter() - schedule_start_time
             self._record_optimizer_time(
                 member_request_ids=member_request_ids,
@@ -3573,6 +3568,188 @@ class LumilakeServer:
             return 60.0
         return value
 
+    async def _optimizer_cancel_requested(
+        self,
+        request_id: str,
+        member_request_ids: set[str] | None,
+    ) -> bool:
+        if await self.runtime_manager.is_request_cancelled(request_id):
+            return True
+        if member_request_ids and await self._should_cancel_execution(
+            request_id, member_request_ids
+        ):
+            return True
+        return False
+
+    async def _generate_schedule(
+        self,
+        *,
+        request_id: str,
+        batch_id: str,
+        optimizer_type: str,
+        runtime_graph: Any,
+        selected_workers: list[str],
+        worker_profiles: dict[str, WorkerProfile],
+        data_profile_results: dict[str, list[DataProfileResultRow]],
+        member_request_ids: set[str] | None = None,
+        bearer_token: str | None = None,
+    ) -> Schedule:
+        if optimizer_type.lower() not in OPTIMIZER_TYPES:
+            optimizer = create_optimizer(optimizer_type=optimizer_type)
+            if isinstance(optimizer, RemoteOptimizer):
+                return await self._generate_schedule_remote(
+                    request_id=request_id,
+                    batch_id=batch_id,
+                    optimizer_type=optimizer_type,
+                    optimizer=optimizer,
+                    runtime_graph=runtime_graph,
+                    selected_workers=selected_workers,
+                    worker_profiles=worker_profiles,
+                    data_profile_results=data_profile_results,
+                    member_request_ids=member_request_ids,
+                    bearer_token=bearer_token,
+                )
+        return await self._generate_schedule_locked(
+            request_id=request_id,
+            batch_id=batch_id,
+            optimizer_type=optimizer_type,
+            runtime_graph=runtime_graph,
+            selected_workers=selected_workers,
+            worker_profiles=worker_profiles,
+            data_profile_results=data_profile_results,
+            member_request_ids=member_request_ids,
+            bearer_token=bearer_token,
+        )
+
+    async def _generate_schedule_locked(
+        self,
+        *,
+        request_id: str,
+        batch_id: str,
+        optimizer_type: str,
+        runtime_graph: Any,
+        selected_workers: list[str],
+        worker_profiles: dict[str, WorkerProfile],
+        data_profile_results: dict[str, list[DataProfileResultRow]],
+        member_request_ids: set[str] | None = None,
+        bearer_token: str | None = None,
+    ) -> Schedule:
+        async with self._optimizer_lock:
+            self.logger.debug(
+                "Generating schedule for batch %s on workers %s",
+                batch_id,
+                selected_workers,
+            )
+            return await self._generate_schedule_in_subprocess(
+                request_id=request_id,
+                batch_id=batch_id,
+                optimizer_type=optimizer_type,
+                runtime_graph=runtime_graph,
+                selected_workers=selected_workers,
+                worker_profiles=worker_profiles,
+                data_profile_results=data_profile_results,
+                member_request_ids=member_request_ids,
+                bearer_token=bearer_token,
+            )
+
+    async def _generate_schedule_remote(
+        self,
+        *,
+        request_id: str,
+        batch_id: str,
+        optimizer_type: str,
+        optimizer: RemoteOptimizer,
+        runtime_graph: Any,
+        selected_workers: list[str],
+        worker_profiles: dict[str, WorkerProfile],
+        data_profile_results: dict[str, list[DataProfileResultRow]],
+        member_request_ids: set[str] | None = None,
+        bearer_token: str | None = None,
+    ) -> Schedule:
+        interval_s = self._optimizer_progress_interval_s()
+        timeout_s = self._optimizer_subprocess_timeout_s()
+        next_log_at = time.perf_counter() + interval_s
+        start_time = time.perf_counter()
+        token_handle = (
+            runtime_token_var.set(bearer_token) if bearer_token is not None else None
+        )
+        task = asyncio.create_task(
+            optimizer.generate_schedule_async(
+                runtime_graph,
+                selected_workers,
+                worker_profiles,
+                data_profile_results,
+            )
+        )
+        try:
+            self.logger.info(
+                "Remote optimizer request started for request %s batch %s (type=%s)",
+                request_id,
+                batch_id,
+                optimizer_type,
+            )
+            while not task.done():
+                remaining = timeout_s - (time.perf_counter() - start_time)
+                await asyncio.wait({task}, timeout=max(0.0, min(0.2, remaining)))
+                if task.done():
+                    break
+                if await self._optimizer_cancel_requested(
+                    request_id, member_request_ids
+                ):
+                    self.logger.info(
+                        "Cancelling remote optimizer request: request=%s batch=%s",
+                        request_id,
+                        batch_id,
+                    )
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise RequestCancelledError(request_id)
+                now = time.perf_counter()
+                elapsed = now - start_time
+                if elapsed >= timeout_s:
+                    self.logger.error(
+                        "Remote optimizer timed out after %.1fs: request=%s"
+                        " batch=%s",
+                        elapsed,
+                        request_id,
+                        batch_id,
+                    )
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise RuntimeError(
+                        "Remote optimizer timed out after "
+                        f"{timeout_s:.1f}s for request={request_id} batch={batch_id}"
+                    )
+                if now >= next_log_at:
+                    self.logger.info(
+                        "Remote optimizer still running: request=%s batch=%s"
+                        " elapsed=%.1fs",
+                        request_id,
+                        batch_id,
+                        elapsed,
+                    )
+                    next_log_at = now + interval_s
+            try:
+                schedule = task.result()
+            except Exception as exc:
+                raise RuntimeError(
+                    "Remote optimizer failed for "
+                    f"request={request_id} batch={batch_id}: {exc}"
+                ) from exc
+            self.logger.info(
+                "Remote optimizer finished for request %s batch %s in %.2fs",
+                request_id,
+                batch_id,
+                time.perf_counter() - start_time,
+            )
+            return schedule
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if token_handle is not None:
+                runtime_token_var.reset(token_handle)
+
     async def _generate_schedule_in_subprocess(
         self,
         *,
@@ -3624,18 +3801,9 @@ class LumilakeServer:
                     pass
                 if payload is not None:
                     break
-                should_cancel = await self.runtime_manager.is_request_cancelled(
-                    request_id
-                )
-                if (
-                    not should_cancel
-                    and member_request_ids
-                    and await self._should_cancel_execution(
-                        request_id, member_request_ids
-                    )
+                if await self._optimizer_cancel_requested(
+                    request_id, member_request_ids
                 ):
-                    should_cancel = True
-                if should_cancel:
                     self.logger.info(
                         "Terminating optimizer subprocess due to cancellation:"
                         " request=%s batch=%s pid=%s",
