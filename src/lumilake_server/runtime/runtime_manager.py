@@ -944,7 +944,7 @@ class FlowmeshRuntimeManager:
         self,
         task_status: dict[str, str],
     ) -> ProgressDetails:
-        statuses = list(task_status.values())
+        statuses = task_status.values()
         not_terminal = [
             status for status in statuses if status not in TERMINAL_STATUSES
         ]

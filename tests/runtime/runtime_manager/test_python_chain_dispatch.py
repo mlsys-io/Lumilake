@@ -75,8 +75,6 @@ def install_flowmesh(
 
 
 def batch_progress(status):
-    assert status is not None
-    assert status.batch_progress is not None
     return status.batch_progress
 
 
