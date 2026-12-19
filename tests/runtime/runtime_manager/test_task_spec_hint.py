@@ -54,18 +54,35 @@ async def test_build_task_spec_pins_planned_gpu_nodes_and_offers_cpu_pool(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("g, f", [({"a", "b"}, False), (set(), True), ({"b"}, False)])
+@pytest.mark.parametrize(
+    "gpu_workers,fused",
+    [
+        pytest.param({"a", "b"}, False, id="both-workers-have-gpus"),
+        pytest.param(set(), True, id="cpu-workers-only"),
+        pytest.param({"b"}, False, id="one-worker-has-a-gpu"),
+    ],
+)
 async def test_build_task_spec_keeps_separate_placements_unfused(
-    flowmesh_manager, g, f
+    flowmesh_manager, gpu_workers, fused
 ) -> None:
     nodes = {"A": python_op("A"), "B": python_op("B", "A")}
     graph = RuntimeGraph(nodes=nodes, node_order=["A", "B"])
-    info = RequestInfo("r", {"g": graph}, {}, gpu_worker_ids=g, fuse_python_steps=True)
-    spec, _, _ = await flowmesh_manager._build_task_spec(
-        info, graph, Schedule(worker_assignment={"a": ["A"], "b": ["B"]})
+    info = RequestInfo(
+        "r", {"g": graph}, {}, gpu_worker_ids=gpu_workers, fuse_python_steps=True
     )
-    exp = (["B"], {"B": ["a", "b"]}) if f else (["A", "B"], {"A": ["a"], "B": ["b"]})
+    schedule = Schedule(worker_assignment={"a": ["A"], "b": ["B"]})
+    spec, _, _ = await flowmesh_manager._build_task_spec(info, graph, schedule)
+    if fused:
+        expected_order = ["B"]
+        expected_workers = {"B": ["a", "b"]}
+        expected_chain_map = {"A": "B"}
+    else:
+        expected_order = ["A", "B"]
+        expected_workers = {"A": ["a"], "B": ["b"]}
+        expected_chain_map = {}
     hint = spec["metadata"]["annotations"]["schedule_hint"]
-    assert [n["name"] for n in spec["spec"]["graph"]["nodes"]] == exp[0]
-    assert info.python_chain_map == ({"A": "B"} if f else {})
-    assert (hint["node_execution_order"], hint["selected_worker"]["selected"]) == exp
+    task_names = [node["name"] for node in spec["spec"]["graph"]["nodes"]]
+    assert task_names == expected_order
+    assert info.python_chain_map == expected_chain_map
+    assert hint["node_execution_order"] == expected_order
+    assert hint["selected_worker"]["selected"] == expected_workers
