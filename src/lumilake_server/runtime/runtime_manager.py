@@ -25,6 +25,7 @@ import httpx
 import yaml
 from flowmesh.exceptions import APIError, CursorExpiredError, FlowMeshConnectionError
 from flowmesh.models import WorkerStatus
+from flowmesh.models.common import TaskStatus
 from flowmesh.models.result import (
     AgentResult,
     AnyExecutorResult,
@@ -92,7 +93,7 @@ from lumilake_server.schemas.progress import (
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
-TERMINAL_STATUSES = {"DONE", "FAILED", "CANCELLED"}
+TERMINAL_STATUSES = {TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
 
 
@@ -900,7 +901,7 @@ class FlowmeshRuntimeManager:
                 if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
                 elif (
-                    row.status in {"CANCELLED", "CANCELLING"}
+                    row.status in {TaskStatus.CANCELLED, TaskStatus.CANCELLING}
                     and record_cancel_marker
                     and row.error
                     and row.error.strip()
@@ -928,12 +929,16 @@ class FlowmeshRuntimeManager:
     ) -> ProgressDetails:
         not_terminal = [t for t in task_status.values() if t not in TERMINAL_STATUSES]
         return ProgressDetails(
-            succeeded=len([t for t in task_status.values() if t == "DONE"]),
+            succeeded=len([t for t in task_status.values() if t == TaskStatus.DONE]),
             failed=len(
-                [t for t in task_status.values() if t in {"FAILED", "CANCELLED"}]
+                [
+                    t
+                    for t in task_status.values()
+                    if t in {TaskStatus.FAILED, TaskStatus.CANCELLED}
+                ]
             ),
-            pending=len([t for t in not_terminal if t == "PENDING"]),
-            dispatched=len([t for t in not_terminal if t != "PENDING"]),
+            pending=len([t for t in not_terminal if t == TaskStatus.PENDING]),
+            dispatched=len([t for t in not_terminal if t != TaskStatus.PENDING]),
         )
 
     def _output_task_status_aggregated(
@@ -1055,11 +1060,15 @@ class FlowmeshRuntimeManager:
         statuses: list[ChainStatus] = []
         for tail, interiors in members_by_tail.items():
             task_id = task_by_node.get(tail)
-            status = status_by_task.get(task_id, "PENDING") if task_id else "PENDING"
+            status = (
+                TaskStatus(status_by_task.get(task_id, TaskStatus.PENDING))
+                if task_id
+                else TaskStatus.PENDING
+            )
             reached: str | None = None
-            if status == "DONE":
+            if status is TaskStatus.DONE:
                 reached = tail
-            elif status == "FAILED" and task_id:
+            elif status is TaskStatus.FAILED and task_id:
                 reached = self._chain_failed_member(task_id, [*interiors, tail])
             statuses.append(
                 ChainStatus(
@@ -1910,7 +1919,7 @@ class FlowmeshRuntimeManager:
                 cancelled_tasks = sorted(
                     tid
                     for tid, status in self._execution_task_status[batch_key].items()
-                    if status == "CANCELLED"
+                    if status == TaskStatus.CANCELLED
                 )
                 if cancelled_tasks:
                     if (
