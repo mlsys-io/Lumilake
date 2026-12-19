@@ -116,7 +116,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
     def _project_branches(self, ctx: LoweringContext) -> None:
         """Rewrite every runtime node to read a projected branch from its
         router's partition result."""
-        for node_id, node in list(ctx.nodes.items()):
+        for node_id, node in ctx.nodes.items():
             ctx.nodes[node_id] = project_runtime_node(node, self._branch_projections)
 
     def _collect_outputs(
