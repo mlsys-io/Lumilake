@@ -55,21 +55,21 @@ def detect_python_chains(
     if candidates is None or any(len(w) > 1 for w in candidates.values()):
         return []
 
-    def is_member(node_id: str) -> bool:
+    specs: dict[str, PythonData] = {}
+    for node_id in graph.node_order:
         op: RuntimeOp = graph.nodes[node_id]
         spec = op.data_spec
-        return (
+        if (
             op.task_type == PYTHON_TASK_TYPE
-            and type(spec) is PythonData
+            and isinstance(spec, PythonData)
             and not spec.model_extra
             and op.condition is None
             and not op.skip_when_all_inputs_empty
             and spec.timeout_omitted
             and not spec.cache
             and _worker(node_id, candidates) is not None
-        )
-
-    members = {n for n in graph.node_order if is_member(n)}
+        ):
+            specs[node_id] = spec
     reads = {node_id: _reads(graph, node_id) for node_id in graph.node_order}
     consumers: dict[str, set[str]] = {node_id: set() for node_id in graph.node_order}
     for consumer in graph.node_order:
@@ -82,26 +82,29 @@ def detect_python_chains(
     }
 
     def eligible(parent: str, child: str) -> bool:
-        if parent not in members or child not in members:
+        if parent not in specs or child not in specs:
             return False
         if parent in protected or consumers[parent] != {child}:
             return False
-        pa = graph.nodes[parent].data_spec
-        cb = graph.nodes[child].data_spec
-        assert isinstance(pa, PythonData) and isinstance(cb, PythonData)
-        wp, wc = _worker(parent, candidates), _worker(child, candidates)
-        if wp != wc and not (
-            wp in cpu_ids and wc in cpu_ids and pa.gpu is None and cb.gpu is None
+        parent_spec = specs[parent]
+        child_spec = specs[child]
+        parent_worker = _worker(parent, candidates)
+        child_worker = _worker(child, candidates)
+        if parent_worker != child_worker and not (
+            parent_worker in cpu_ids
+            and child_worker in cpu_ids
+            and parent_spec.gpu is None
+            and child_spec.gpu is None
         ):
             return False
-        if not _same_profile(pa, cb):
+        if not _same_profile(parent_spec, child_spec):
             return False
         ancestors = _ancestors(parent, reads)
         return all(dep == parent or dep in ancestors for dep in reads[child])
 
     parent_of: dict[str, str] = {}
-    for child in members:
-        parents = [p for p in reads[child] if p in members and eligible(p, child)]
+    for child in specs:
+        parents = [p for p in reads[child] if p in specs and eligible(p, child)]
         if len(parents) == 1:
             parent_of[child] = parents[0]
     child_of = {parent: child for child, parent in parent_of.items()}
