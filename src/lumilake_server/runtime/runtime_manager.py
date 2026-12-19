@@ -93,6 +93,7 @@ from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
+_RESULT_ARCHIVE_CONCURRENCY: Final = 4
 
 
 @dataclass(frozen=True)
@@ -1568,6 +1569,65 @@ class FlowmeshRuntimeManager:
         )
         return result
 
+    async def _archive_task_responses(
+        self,
+        request_info: RequestInfo,
+        pending_tasks: Sequence[tuple[str, str]],
+        downloaded_tasks: set[str],
+    ) -> None:
+        """Archive and check a poll's finished task responses a few at a time."""
+        semaphore = asyncio.Semaphore(_RESULT_ARCHIVE_CONCURRENCY)
+
+        async def archive_one(tid: str, node_id: str) -> None:
+            async with semaphore:
+                if await self.is_request_cancelled(request_info.request_id):
+                    raise RequestCancelledError(request_info.request_id)
+                task_result = await self._archive_task_response(
+                    request_info, tid, node_id
+                )
+                self._assert_rows_one(request_info.runtime_graph, node_id, task_result)
+                self._assert_retrieval_key(
+                    request_info.runtime_graph, node_id, task_result
+                )
+
+        tasks = [
+            asyncio.create_task(archive_one(tid, node_id))
+            for tid, node_id in pending_tasks
+        ]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            failed_indices = [
+                index
+                for index, task in enumerate(tasks)
+                if task in done
+                and not task.cancelled()
+                and task.exception() is not None
+            ]
+            if failed_indices:
+                first_failed = min(failed_indices)
+                for task in tasks[first_failed + 1 :]:
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+        failure: BaseException | None = None
+        for (tid, _), task in zip(pending_tasks, tasks):
+            if task.cancelled():
+                continue
+            task_error = task.exception()
+            if task_error is None:
+                downloaded_tasks.add(tid)
+            elif failure is None:
+                failure = task_error
+        if failure is not None:
+            raise failure
+        if await self.is_request_cancelled(request_info.request_id):
+            raise RequestCancelledError(request_info.request_id)
+
     def _assert_retrieval_key(
         self,
         runtime_graph: RuntimeGraph,
@@ -1829,6 +1889,7 @@ class FlowmeshRuntimeManager:
                 )
 
                 # Download responses for newly completed tasks
+                pending_tasks: list[tuple[str, str]] = []
                 for tid in task_ids:
                     status = self._execution_task_status[batch_key][tid]
                     if status == "DONE" and tid not in downloaded_tasks:
@@ -1838,16 +1899,11 @@ class FlowmeshRuntimeManager:
                                 "Missing task->node mapping for task "
                                 f"{tid}. Known task ids={sorted(task_node_map.keys())}"
                             )
-                        task_result = await self._archive_task_response(
-                            request_info, tid, node_id
-                        )
-                        self._assert_rows_one(
-                            request_info.runtime_graph, node_id, task_result
-                        )
-                        self._assert_retrieval_key(
-                            request_info.runtime_graph, node_id, task_result
-                        )
-                        downloaded_tasks.add(tid)
+                        pending_tasks.append((tid, node_id))
+                if pending_tasks:
+                    await self._archive_task_responses(
+                        request_info, pending_tasks, downloaded_tasks
+                    )
 
                 # Count statuses for all nodes and output nodes
                 all_statuses = list(self._execution_task_status[batch_key].values())
