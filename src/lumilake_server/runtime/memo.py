@@ -3,7 +3,9 @@
 import hashlib
 import json
 import re
-from typing import Any
+from typing import Annotated, Any, NamedTuple
+
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from lumilake_server import data_specs as ds
 from lumilake_server.parser import keyed_seed
@@ -14,22 +16,27 @@ from lumilake_server.runtime.memo_types import (
     JobReuse,
     MemoFingerprint,
     MemoKind,
+    NodePathRead,
     OpReuse,
     Origin,
     ReuseDisposition,
     ReuseIneligible,
     Rows,
     Scope,
+    StoredRow,
+    StoredValue,
     UnitReceipt,
 )
 from lumilake_server.runtime.runtime_graph.graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.sensitive import redact_sensitive
+from lumilake_server.utils.job_storage import JobStorage
 
 COMMIT = r"^[0-9a-f]{40}$"
 VIEW_MAX_BYTES = 32 << 20
 HELPERS = ("__memo", "__infer")
-_J: Any = {"ensure_ascii": False, "separators": (",", ":"), "allow_nan": False}
+_JSON_SEPARATORS = (",", ":")
+_PINNED_REVISION = TypeAdapter(Annotated[str, Field(pattern=COMMIT)])
 _SEEDS = frozenset({keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME})
 
 
@@ -40,16 +47,31 @@ _BLOCKED = {
 }
 
 
-def encode(value: object) -> str:
-    return json.dumps(value, **_J)
+class UnitSlot(NamedTuple):
+    fingerprint: str
+    key: str
 
 
-def semantic_digest(fields: object) -> str:
-    text = json.dumps(fields, sort_keys=True, **_J)
+def encode(value: JsonValue) -> str:
+    return json.dumps(
+        value, ensure_ascii=False, separators=_JSON_SEPARATORS, allow_nan=False
+    )
+
+
+def semantic_digest(fields: JsonValue) -> str:
+    text = json.dumps(
+        fields,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=_JSON_SEPARATORS,
+        allow_nan=False,
+    )
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _flat_input(spec: object, deps: tuple[str, ...], proof: set) -> bool:
+def _flat_input(
+    spec: ds.DataSpecModel, deps: tuple[str, ...], proof: set[NodePathRead]
+) -> bool:
     def flat(items: list[Any]) -> bool:
         return not any(isinstance(x, (list, dict)) for x in items)
 
@@ -58,7 +80,11 @@ def _flat_input(spec: object, deps: tuple[str, ...], proof: set) -> bool:
         for col in spec.columns:
             data = col.data
             if data is None:
-                ok = ok and col.node in deps and (col.node, col.path) in proof
+                ok = (
+                    ok
+                    and col.node in deps
+                    and NodePathRead(col.node, col.path) in proof
+                )
             elif isinstance(data, ds.ListData) and not (data.grouped or data.node):
                 items = data.items
                 ok = ok and isinstance(items, list) and flat(items)
@@ -67,7 +93,7 @@ def _flat_input(spec: object, deps: tuple[str, ...], proof: set) -> bool:
         return ok
     if isinstance(spec, ds.ListData) and not spec.grouped:
         if spec.node is not None:
-            return (spec.node, spec.path) in proof
+            return NodePathRead(spec.node, spec.path) in proof
         return isinstance(spec.items, list) and flat(spec.items)
     return False
 
@@ -76,7 +102,7 @@ def eligibility(
     node: RuntimeOp,
     ver: str | None,
     image: str | None,
-    proven: tuple[tuple[str | None, str | None], ...] = (),
+    proven: tuple[NodePathRead, ...] = (),
 ) -> ReuseIneligible | None:
     """Why ``node`` is not memoized, or ``None`` when it may be."""
     if not (ver and image and re.fullmatch(RUNTIME_VERSION, ver)):
@@ -96,8 +122,10 @@ def eligibility(
         return ReuseIneligible.API
     if isinstance(spec, ds.GraphTemplateData):
         return ReuseIneligible.AGGREGATE
-    src = node.model_spec.get("source", {})
-    if re.fullmatch(COMMIT, str(src.get("revision", ""))) is None:
+    source = node.model_spec.get("source", {})
+    try:
+        _PINNED_REVISION.validate_python(source.get("revision"))
+    except ValidationError:
         return ReuseIneligible.UNPINNED
     if not _flat_input(spec, node.dependencies, proof):
         return ReuseIneligible.UNSUPPORTED_INPUT
@@ -116,7 +144,7 @@ def fingerprint(
     node: RuntimeOp,
     ver: str | None,
     image: str | None,
-    proven: tuple[tuple[str | None, str | None], ...] = (),
+    proven: tuple[NodePathRead, ...] = (),
 ) -> MemoFingerprint | ReuseIneligible:
     """The admitted fingerprint of ``node``, or why it is not memoized."""
     reason = eligibility(node, ver, image, proven)
@@ -183,8 +211,8 @@ class ReuseState:
     def __init__(self, job_id: str, scope: Scope) -> None:
         self.job_id, self.scope = job_id, scope
         self.view: Rows = {}
-        self.new: dict[tuple[str, str], tuple[bytes, Origin]] = {}
-        self.blocked: set[tuple[str, str]] = set()
+        self.new: dict[UnitSlot, tuple[bytes, Origin]] = {}
+        self.blocked: set[UnitSlot] = set()
         self.ops: dict[str, OpReuse] = {}
         self.warning: str | None = None
 
@@ -208,13 +236,13 @@ class ReuseState:
         live = {
             unit: json.loads(raw)
             for unit, (raw, _) in self.view.get(fid, {}).items()
-            if raw is not None and (fid, unit) not in self.blocked
+            if raw is not None and UnitSlot(fid, unit) not in self.blocked
         }
         doc = {"fingerprint": fp.model_dump(mode="json"), "entries": live}
         return encode(doc).encode()
 
     def views(
-        self, store: Any, readers: dict[str, MemoFingerprint]
+        self, store: JobStorage, readers: dict[str, MemoFingerprint]
     ) -> dict[str, bytes]:
         """Read the readers' rows into the frozen view, then mount one per reader."""
         ids = sorted({fingerprint_id(fp) for fp in readers.values()})
@@ -264,8 +292,8 @@ class ReuseState:
                 items if whole else (row := items[at[0]]).get("value", row["output"])
             )
             key, raw = receipt.key if receipt else "", encode(value).encode()
-            have, origin = held.get(key, (None, None))
-            slot = (fid, key)
+            have, origin = held.get(key, StoredValue(None, None))
+            slot = UnitSlot(fid, key)
             known = self.new[slot][0] if slot in self.new else have
             clash = receipt is not None and known not in (None, raw)
             served = receipt and receipt.disposition is ReuseDisposition.SERVED
@@ -285,13 +313,13 @@ class ReuseState:
                 else:
                     op.positions_computed += len(at)
 
-    def delta(self) -> list[tuple[str, str, bytes | None, str | None]]:
+    def delta(self) -> list[StoredRow]:
         rows = [
-            (*slot, raw, where.model_dump_json())
+            StoredRow(*slot, raw, where.model_dump_json())
             for slot, (raw, where) in self.new.items()
             if slot not in self.blocked
         ]
-        return rows + [(*slot, None, None) for slot in self.blocked]
+        return rows + [StoredRow(*slot, None, None) for slot in self.blocked]
 
     def report(self) -> JobReuse:
         return JobReuse(ops=list(self.ops.values()), warning=self.warning)

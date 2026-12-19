@@ -133,7 +133,7 @@ from lumilake_server.runtime import python_step
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
 from lumilake_server.runtime.flowmesh_client import flowmesh_for, flowmesh_for_token
 from lumilake_server.runtime.memo import ReuseState
-from lumilake_server.runtime.memo_types import JobReuse
+from lumilake_server.runtime.memo_types import JobReuse, Scope
 from lumilake_server.runtime.optimizer import (
     OPTIMIZER_PROVIDERS,
     OPTIMIZER_TYPES,
@@ -2743,7 +2743,7 @@ async def _run_job(
                     len(data_profile_tasks),
                     job_id,
                 )
-        state = ReuseState(job_id, (principal.org_id, principal.principal_id))
+        state = ReuseState(job_id, Scope(principal.org_id, principal.principal_id))
         if reused := any(graph.reuse for graph in graph_specs.values()):
             server.runtime_manager.set_reuse(job_id, state)
         response = await server.execute(

@@ -14,7 +14,7 @@ from tests.support.data_specs import runtime_op as ro
 from tests.support.workflows import compile_yaml as Y
 
 V, IMG, C = "1.0", "sha256:" + "a" * 64, "b" * 40
-P = (("up", "value.items.value"),)
+P = (memo_types.NodePathRead("up", "value.items.value"),)
 COL = {"label": "t", "node": "up", "path": "value.items.value"}
 CHAT = {"type": "dataframe", "columns": [COL], "messages": []}
 COMP = {"type": "list", "node": "up", "path": "value.items.value"}

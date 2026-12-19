@@ -1,6 +1,7 @@
 """Record-reuse types shared by the runtime graph, the job record and storage."""
 
 from enum import StrEnum
+from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -8,8 +9,30 @@ MEMO_MOUNT_ENV = "LUMILAKE_MEMO_MOUNT"
 IMAGE_DIGEST = r"^(?:@)?sha256:[0-9a-f]{64}$"
 RUNTIME_VERSION = r"^[0-9][0-9A-Za-z._+-]*$"
 
-Scope = tuple[str, str]
-Rows = dict[str, dict[str, tuple[bytes | None, str | None]]]
+
+class Scope(NamedTuple):
+    org_id: str
+    principal_id: str
+
+
+class NodePathRead(NamedTuple):
+    node: str | None
+    path: str | None
+
+
+class StoredValue(NamedTuple):
+    value: bytes | None
+    origin: str | None
+
+
+class StoredRow(NamedTuple):
+    fingerprint: str
+    unit: str
+    value: bytes | None
+    origin: str | None
+
+
+Rows = dict[str, dict[str, StoredValue]]
 
 
 class MemoKind(StrEnum):
@@ -67,12 +90,12 @@ class OpReuse(_M):
     positions_computed: int = 0
     unique_keys_computed: int = 0
     engine_calls: int = 0
-    ineligible: list[ReuseIneligible] = []
-    clashes: list[str] = []
-    served: dict[str, Origin] = {}
+    ineligible: list[ReuseIneligible] = Field(default_factory=list)
+    clashes: list[str] = Field(default_factory=list)
+    served: dict[str, Origin] = Field(default_factory=dict)
     reuse_unavailable: str | None = None
 
 
 class JobReuse(_M):
-    ops: list[OpReuse] = []
+    ops: list[OpReuse] = Field(default_factory=list)
     warning: str | None = None

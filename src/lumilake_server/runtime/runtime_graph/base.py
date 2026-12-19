@@ -38,7 +38,7 @@ from lumilake_server.runtime.lambda_task_helpers import (
     ParseOnFail,
     failure_of,
 )
-from lumilake_server.runtime.memo_types import ReuseIneligible
+from lumilake_server.runtime.memo_types import NodePathRead, ReuseIneligible
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
@@ -176,18 +176,20 @@ class _RuntimeGraphBuilderBase:
         if not (workflow_reuse and node.reuse):
             return node.model_copy(update={"memo": ReuseIneligible.DISABLED})
         spec = node.data_spec
-        reads = (
-            [(c.node, c.path) for c in spec.columns if c.node is not None]
-            if isinstance(spec, DataFrame)
-            else [(spec.node, spec.path)] if isinstance(spec, ListData) else []
-        )
+        reads: list[NodePathRead] = []
+        if isinstance(spec, DataFrame):
+            reads = [
+                NodePathRead(c.node, c.path) for c in spec.columns if c.node is not None
+            ]
+        elif isinstance(spec, ListData):
+            reads = [NodePathRead(spec.node, spec.path)]
         proven = tuple(
-            (n, p)
-            for n, p in reads
-            if p is not None
-            and (up := self._graph_dict.get(n or "")) is not None
+            read
+            for read in reads
+            if read.path is not None
+            and (up := self._graph_dict.get(read.node or "")) is not None
             and (out := self._op_output(up)).one_item_per_row
-            and (p == out.path or p.startswith(out.path + "."))
+            and (read.path == out.path or read.path.startswith(out.path + "."))
         )
         image = self.worker_image_digest
         if isinstance(spec, PythonData) and spec.image:

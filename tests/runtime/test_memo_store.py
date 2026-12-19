@@ -15,7 +15,7 @@ from tests.support.job_storage import MemBlobStore, job_record
 from tests.support.memo_graph import HEAD, PLAIN, build, trio, worker
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
-ME = ("org", "alice")
+ME = memo_types.Scope("org", "alice")
 FIELDS = "positions_served positions_computed unique_keys_computed engine_calls".split()
 
 
@@ -94,7 +94,7 @@ def test_warm_jobs_after_a_restart_keep_the_first_origin_and_the_owner(volume, p
         assert set(only(warm).served) == {
             f"{trio(graph)[2].node_id}:{i}" for i in range(4)
         }
-    for other in (("org", "bob"), ("o2", "alice")):
+    for other in (memo_types.Scope("org", "bob"), memo_types.Scope("o2", "alice")):
         assert only(run(volume, pipe, graph, "j4", other)).positions_served == 0
 
 

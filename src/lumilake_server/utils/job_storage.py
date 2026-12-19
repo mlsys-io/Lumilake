@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from lumilake import envs
 from lumilake_server.records import JobRecord, JobSummary
-from lumilake_server.runtime.memo_types import Rows, Scope
+from lumilake_server.runtime.memo_types import Rows, Scope, StoredRow, StoredValue
 from lumilake_server.utils import lumid_data_client
 
 
@@ -56,7 +56,7 @@ class JobStorage:
     def reuse_read(self, scope: Scope, fingerprints: list[str], limit: int) -> Rows:
         raise RuntimeError("record reuse needs the sqlite job storage backend")
 
-    def reuse_publish(self, scope: Scope, rows: list[tuple]) -> None:
+    def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:
         raise RuntimeError("record reuse needs the sqlite job storage backend")
 
     @abstractmethod
@@ -759,10 +759,10 @@ class SqliteJobStorage(PersistentJobStorage):
                 size += len(value or b"")
                 if size > limit:
                     raise ValueError(f"reuse view exceeds {limit} bytes")
-                rows[fp][unit] = (value, origin)
+                rows[fp][unit] = StoredValue(value, origin)
         return rows
 
-    def reuse_publish(self, scope: Scope, rows: list[tuple]) -> None:
+    def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:
         """Upsert atomically; a differing value NULLs the key for good."""
         sql = "INSERT INTO reuse_cache VALUES (?,?,?,?,?,?) ON CONFLICT"
         sql += "(org_id, principal_id, fingerprint, unit) DO UPDATE SET"
