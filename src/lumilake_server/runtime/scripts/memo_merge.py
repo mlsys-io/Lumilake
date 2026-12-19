@@ -12,8 +12,9 @@ _WHOLE = json.loads("__WHOLE__")
 
 
 def _result(inputs: dict[str, str], node: str) -> dict[str, Any]:
-    with open(os.path.join(inputs[node], "results.json"), encoding="utf-8") as fh:
-        envelope = json.load(fh)
+    results_path = os.path.join(inputs[node], "results.json")
+    with open(results_path, encoding="utf-8") as results_file:
+        envelope = json.load(results_file)
     result = envelope.get("result", envelope)
     return result["value"] if isinstance(result.get("value"), dict) else result
 
@@ -22,41 +23,54 @@ def _sound(flag: Any) -> bool:
     return all(map(_sound, flag)) if isinstance(flag, list) else flag is not False
 
 
+def _one_reply_per_prompt(
+    grouped_replies: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    replies = []
+    for grouped in grouped_replies:
+        validation = grouped.get("validation_ok")
+        for index, output in enumerate(grouped["output"]):
+            sound = validation[index] if isinstance(validation, list) else validation
+            replies.append({"output": output, "validation_ok": sound})
+    return replies
+
+
 def main(inputs: dict[str, str]) -> dict[str, Any]:
-    memo = Memo(_NODE)
+    memo = Memo()
     plan = _result(inputs, _PLAN[0]["node"])
-    misses = [u for u in plan["units"] if not u["hit"]]
-    want = plan["items"]
-    fresh = _result(inputs, _PLAN[1]["node"])["items"] if want else []
+    misses = [unit for unit in plan["units"] if not unit["hit"]]
+    wanted = plan["items"]
+    fresh = _result(inputs, _PLAN[1]["node"])["items"] if wanted else []
     if not _WHOLE:
-        fresh = [
-            {"output": o, "validation_ok": ok[i] if isinstance(ok, list) else ok}
-            for r in fresh
-            for ok in [r.get("validation_ok")]
-            for i, o in enumerate(r["output"])
-        ]
-    if want and len(fresh) != len(want):
-        raise ValueError(f"{_NODE}: {len(fresh)} replies for {len(want)} inputs")
+        fresh = _one_reply_per_prompt(fresh)
+    if wanted and len(fresh) != len(wanted):
+        raise ValueError(f"{_NODE}: {len(fresh)} replies for {len(wanted)} inputs")
     replies = iter(fresh)
     for unit in misses:
         group = fresh if _WHOLE else [next(replies)]
-        outs = [r["output"] for r in group]
-        unit["sound"] = all(_sound(r.get("validation_ok")) for r in group)
-        indexed = [{"index": i, "output": o} for i, o in enumerate(outs)]
-        unit["value"] = indexed if _WHOLE else outs[0]
+        outputs = [reply["output"] for reply in group]
+        unit["sound"] = all(_sound(reply.get("validation_ok")) for reply in group)
+        indexed = [
+            {"index": index, "output": output} for index, output in enumerate(outputs)
+        ]
+        unit["value"] = indexed if _WHOLE else outputs[0]
     placed: dict[int, tuple[Any, Any]] = {}
     for unit in plan["units"]:
-        ok = unit["hit"] or unit["sound"]
-        receipt = memo.rec(unit["key"], unit["hit"], unit["value"]) if ok else None
-        placed.update({at: (unit["value"], receipt) for at in unit["at"]})
-    ordered = [placed[at] for at in sorted(placed)]
+        storable = unit["hit"] or unit["sound"]
+        receipt = None
+        if storable:
+            receipt = memo.receipt(unit["key"], unit["hit"], unit["value"])
+        for position in unit["at"]:
+            placed[position] = (unit["value"], receipt)
+    ordered = [placed[position] for position in sorted(placed)]
     values = [value for value, _ in ordered]
     receipts = [receipt for _, receipt in ordered]
-    items = (
-        values[0]
-        if _WHOLE
-        else [{"index": i, "output": v} for i, v in enumerate(values)]
-    )
-    return (
-        {"items": items, "receipts": receipts} if plan["enabled"] else {"items": items}
-    )
+    if _WHOLE:
+        items = values[0]
+    else:
+        items = [
+            {"index": index, "output": value} for index, value in enumerate(values)
+        ]
+    if plan["enabled"]:
+        return {"items": items, "receipts": receipts}
+    return {"items": items}

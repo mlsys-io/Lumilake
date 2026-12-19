@@ -31,55 +31,76 @@ OnMissing = _RUNTIME.OnMissing
 ParseFormat = _RUNTIME.ParseFormat
 ParseOnFail = _RUNTIME.ParseOnFail
 FAIL_KEY = _RUNTIME.FAIL_KEY
-_D: Any = {"ensure_ascii": False, "separators": (",", ":"), "allow_nan": False}
-_B = ("bearer ", "authorization", "lumid_data_token", "_fail")
+_MOUNT_ENV = "LUMILAKE_MEMO_MOUNT"
+_JSON_OPTIONS: dict[str, Any] = {
+    "ensure_ascii": False,
+    "separators": (",", ":"),
+    "allow_nan": False,
+}
+_SENSITIVE_MARKERS = ("bearer ", "authorization", "lumid_data_token", "_fail")
+
+
+def raw(value: Any) -> Any:
+    return value
 
 
 class Memo:
-    def __init__(self, fn: str | None = None) -> None:
+    def __init__(self, reusable: bool = True) -> None:
         self.id: str | None = None
         self.entries: dict[str, Any] = {}
-        p = os.environ.get("LUMILAKE_MEMO_MOUNT")
-        if p and fn not in ("seed_for_row", "samples_for_row"):
+        view_path = os.environ.get(_MOUNT_ENV)
+        if view_path and reusable:
             try:
-                with open(p, encoding="utf-8") as f:
-                    v = json.load(f)
-                e, fp = v["entries"], v["fingerprint"]
-                if type(e) is dict and type(fp) is dict:
-                    d = json.dumps(fp, sort_keys=True, **_D).encode()
-                    self.id = hashlib.sha256(d).hexdigest()
-                    self.entries = e
+                with open(view_path, encoding="utf-8") as view_file:
+                    view = json.load(view_file)
+                entries, fingerprint = view["entries"], view["fingerprint"]
+                if isinstance(entries, dict) and isinstance(fingerprint, dict):
+                    identity = json.dumps(fingerprint, sort_keys=True, **_JSON_OPTIONS)
+                    self.id = hashlib.sha256(identity.encode()).hexdigest()
+                    self.entries = entries
             except (OSError, ValueError, KeyError, TypeError):
                 pass
 
-    def key(self, u: Any) -> str | None:
+    def key(self, unit: Any) -> str | None:
         if self.id is None:
             return None
         try:
-            return hashlib.sha256((self.id + json.dumps(u, **_D)).encode()).hexdigest()
+            text = self.id + json.dumps(unit, **_JSON_OPTIONS)
+            return hashlib.sha256(text.encode()).hexdigest()
         except (TypeError, ValueError, UnicodeEncodeError):
             return None
 
-    def rec(self, k: str | None, s: bool, val: Any = None) -> Any:
-        if not k:
+    def cached(self, key: str | None) -> tuple[bool, Any]:
+        if key is not None and key in self.entries:
+            return True, self.entries[key]
+        return False, None
+
+    def receipt(
+        self, key: str | None, served: bool, value: Any = None
+    ) -> dict[str, str] | None:
+        if not key:
             return None
         try:
-            bad = any(x in json.dumps(val, **_D).lower() for x in _B)
+            encoded = json.dumps(value, **_JSON_OPTIONS).lower()
+            sensitive = any(marker in encoded for marker in _SENSITIVE_MARKERS)
         except (TypeError, ValueError):
-            bad = True
-        d = "served" if s else "computed"
-        return {"key": k, "disposition": d} if s or not bad else None
+            sensitive = True
+        if served:
+            return {"key": key, "disposition": "served"}
+        if sensitive:
+            return None
+        return {"key": key, "disposition": "computed"}
 
-    def one(self, u: Any, fn: Any) -> tuple[Any, Any]:
-        k = self.key(u)
-        hit = k is not None and k in self.entries
-        v = self.entries[k] if k is not None and hit else fn()
-        return v, self.rec(k, hit, v)
+    def compute_unit(self, unit: Any, compute: Any) -> tuple[Any, Any]:
+        key = self.key(unit)
+        hit, cached = self.cached(key)
+        value = cached if hit else compute()
+        return value, self.receipt(key, hit, value)
 
     def whole(self, plan: list[Any], inputs: dict[str, str], run: Any) -> Any:
         if self.id is None:
             return run()
-        k = self.key([_column(e, inputs, lambda v: v) for e in plan])
-        hit = k is not None and k in self.entries
-        o = {"items": self.entries[k]} if k is not None and hit else run()
-        return {**o, "receipts": [self.rec(k, hit, o["items"])]}
+        key = self.key([_column(entry, inputs, raw) for entry in plan])
+        hit, cached = self.cached(key)
+        result = {"items": cached} if hit else run()
+        return {**result, "receipts": [self.receipt(key, hit, result["items"])]}

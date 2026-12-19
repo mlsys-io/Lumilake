@@ -27,6 +27,7 @@ from lumilake_server.data_specs import (
     ReduceOnFail,
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
+from lumilake_server.parser import keyed_seed
 from lumilake_server.runtime import join_step, lambda_task_helpers
 from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
 from lumilake_server.runtime.scripts.render import program, render
@@ -270,6 +271,9 @@ def wrapper_source(
     }
     if mode not in UNSEEDED_MODES:
         slots["__SEED_ROLE__"] = SEED_ROLE
+    if mode is PythonMode.ROW:
+        keyed = [keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME]
+        slots["__KEYED_SEED_FUNCTIONS__"] = json.dumps(keyed)
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
         slots["__ON_FAIL__"] = on_fail.value

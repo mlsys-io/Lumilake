@@ -68,10 +68,13 @@ _WHOLE_CALL = frozenset(
 def program(name: str) -> str:
     """One program's source, with its local imports spliced in as their text."""
     text = _PREAMBLE_IMPORT.sub(lambda _: _read("preamble") + "\n", _read(name), 1)
-    out = _LOCAL_IMPORT.sub(lambda match: _body(match.group(1), text), text, count=1)
+    spliced = _LOCAL_IMPORT.sub(
+        lambda match: _body(match.group(1), text), text, count=1
+    )
     if name in _WHOLE_CALL:
-        out += "\n" + _body("whole_call", out) + "\nmain = wrap(Memo, _PLAN, main)\n"
-    return out
+        wrapper = _body("whole_call", spliced)
+        spliced += "\n" + wrapper + "\nmain = wrap(Memo, _PLAN, main)\n"
+    return spliced
 
 
 def render(template: str, slots: Mapping[str, Any]) -> str:

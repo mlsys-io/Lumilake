@@ -4,7 +4,7 @@
 import json
 from typing import Any
 
-from .preamble import Memo, _column, _rows, failure_of
+from .preamble import Memo, _column, _rows, failure_of, raw
 
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
@@ -15,40 +15,64 @@ _SAMPLED = json.loads("__SAMPLED__")
 
 
 def main(inputs: dict[str, str]) -> dict[str, Any]:
-    memo = Memo(_NODE)
-    data = [e for e in _PLAN if e.get("role") != _SEED_ROLE]
-    seed_plan = [e for e in _PLAN if e.get("role") == _SEED_ROLE]
-    cols = [_column(e, inputs, lambda v: v) for e in data]
-    rows = [] if any(not c for c in cols) else _rows(cols, data, _NODE)
-    n = len(rows)
-    cells = _column(seed_plan[0], inputs, lambda v: v) if seed_plan else [None] * n
-    if len(cells) != n:
-        raise ValueError(f"{_NODE}: seed column has {len(cells)} rows; expected {n}")
-    seeds = [json.loads(s) if isinstance(s, str) else s for s in cells]
-    seeds = [_CONFIG_SEED if s is None else s for s in seeds]
-    labels = [e["label"] for e in data]
-    items = [
-        {"output": r[0] if _WHOLE else dict(zip(labels, r))}
-        | ({"seed": s} if seed_plan else {})
-        for r, s in zip(rows, seeds)
-    ]
+    memo = Memo()
+    data = [entry for entry in _PLAN if entry.get("role") != _SEED_ROLE]
+    seed_plan = [entry for entry in _PLAN if entry.get("role") == _SEED_ROLE]
+    columns = [_column(entry, inputs, raw) for entry in data]
+    rows: list[Any]
+    if any(not column for column in columns):
+        rows = []
+    else:
+        rows = _rows(columns, data, _NODE)
+    row_count = len(rows)
+    cells: list[Any]
+    if seed_plan:
+        cells = _column(seed_plan[0], inputs, raw)
+    else:
+        cells = [None] * row_count
+    if len(cells) != row_count:
+        raise ValueError(
+            f"{_NODE}: seed column has {len(cells)} rows; expected {row_count}"
+        )
+    seeds = [json.loads(cell) if isinstance(cell, str) else cell for cell in cells]
+    seeds = [_CONFIG_SEED if seed is None else seed for seed in seeds]
+    labels = [entry["label"] for entry in data]
+    items = []
+    for row, seed in zip(rows, seeds):
+        item: dict[str, Any] = {"output": row[0] if _WHOLE else dict(zip(labels, row))}
+        if seed_plan:
+            item["seed"] = seed
+        items.append(item)
     units: list[dict[str, Any]] = []
-    first: dict[str | None, dict[str, Any]] = {}
+    first_unit: dict[str | None, dict[str, Any]] = {}
     misses: list[dict[str, Any]] = []
-    groups = [list(range(n))] if _WHOLE else [[i] for i in range(n)]
-    for at, group in enumerate(groups):
-        marked = any(failure_of(v) for i in group for v in (*rows[i], cells[i]))
+    if _WHOLE:
+        groups = [list(range(row_count))]
+    else:
+        groups = [[index] for index in range(row_count)]
+    for position, group in enumerate(groups):
+        marked = any(
+            failure_of(value)
+            for index in group
+            for value in (*rows[index], cells[index])
+        )
+        unseeded_draw = _SAMPLED and any(seeds[index] is None for index in group)
         key: str | None = None
-        if not (marked or (_SAMPLED and any(seeds[i] is None for i in group))):
-            key = memo.key([[list(rows[i]) for i in group], [seeds[i] for i in group]])
-        unit = first.get(key) if key else None
+        if not (marked or unseeded_draw):
+            key = memo.key(
+                [
+                    [list(rows[index]) for index in group],
+                    [seeds[index] for index in group],
+                ]
+            )
+        unit = first_unit.get(key) if key else None
         if unit is None:
             unit = {"key": key, "at": [], "hit": False}
             units.append(unit)
-            first[key] = unit
+            first_unit[key] = unit
             if key in memo.entries:
                 unit.update(hit=True, value=memo.entries[key])
             else:
-                misses += [items[i] for i in group]
-        unit["at"].append(at)
+                misses.extend(items[index] for index in group)
+        unit["at"].append(position)
     return {"items": misses, "units": units, "enabled": memo.id is not None}
