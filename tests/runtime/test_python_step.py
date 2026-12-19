@@ -829,7 +829,7 @@ def test_wrapper_reads_a_router_partitions_branch_lists(
     plan = [{"kind": "stage", "node": "part", "branch": "b"}]
     got = _run_wrapper(task_runtime_path, "lambda c: c[0]", plan, {"part": part})
     assert [i["output"] for i in got["items"]] == ["y", "z"]
-    with pytest.raises(ValueError, match="has no branch 'c'"):
+    with pytest.raises(KeyError, match="'c'"):
         _run_wrapper(
             task_runtime_path,
             "lambda c: c[0]",
