@@ -1070,14 +1070,14 @@ class FlowmeshRuntimeManager:
         for tail, interiors in members_by_tail.items():
             task_id = task_by_node.get(tail)
             status = (
-                TaskStatus(status_by_task.get(task_id, TaskStatus.PENDING))
+                status_by_task.get(task_id, TaskStatus.PENDING)
                 if task_id
                 else TaskStatus.PENDING
             )
             reached: str | None = None
-            if status is TaskStatus.DONE:
+            if status == TaskStatus.DONE:
                 reached = tail
-            elif status is TaskStatus.FAILED and task_id:
+            elif status == TaskStatus.FAILED and task_id:
                 reached = self._chain_failed_member(task_id, [*interiors, tail])
             statuses.append(
                 ChainStatus(
@@ -2187,7 +2187,7 @@ class FlowmeshRuntimeManager:
                 runtime_graph=runtime_graph,
                 worker_candidates=worker_candidates,
                 worker_assignment=active_worker_assignment,
-                cpu_worker_ids=set(active_worker_assignment.keys())
+                cpu_worker_ids=active_worker_assignment.keys()
                 - request_info.gpu_worker_ids,
             )
         chain_map = {
@@ -2443,20 +2443,21 @@ class FlowmeshRuntimeManager:
         runtime_graph: RuntimeGraph,
     ) -> bool:
         """Whether one chain's rendered task stays inside FlowMesh's limits."""
-        steps = [runtime_graph.nodes[m].data_spec for m in run]
-        if not all(isinstance(step, PythonData) for step in steps):
-            return False
-        typed = [step for step in steps if isinstance(step, PythonData)]
+        steps = [
+            step
+            for member_id in run
+            if isinstance(step := runtime_graph.nodes[member_id].data_spec, PythonData)
+        ]
         if (
-            sum(step.timeout_s for step in typed)
+            sum(step.timeout_s for step in steps)
             > python_step.MAX_CHAIN_TIMEOUT_SECONDS
         ):
             return False
         published = {python_step.runtime_blob().key: python_step.runtime_blob()}
-        for step in typed:
+        for step in steps:
             published.update(python_step.literal_blobs(step.plan))
         spec = python_step.flowmesh_spec(
-            run[-1], typed[-1], published, list(zip(run, typed))[:-1]
+            run[-1], steps[-1], published, list(zip(run[:-1], steps))
         )
         if len(spec["code"].encode("utf-8")) > python_step.MAX_CHAIN_CODE_BYTES:
             return False

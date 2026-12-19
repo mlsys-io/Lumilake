@@ -1,6 +1,5 @@
 from enum import StrEnum
 
-from flowmesh.models.common import TaskStatus
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lumilake import WorkflowUsage
@@ -65,7 +64,7 @@ class ChainStatus(BaseModel):
     """One fused python chain as a grouped observation of its physical task."""
 
     members: list[str] = Field(description="Chain member node ids, head first.")
-    status: TaskStatus = Field(description="FlowMesh status of the chain's task.")
+    status: str = Field(description="FlowMesh status of the chain's task.")
     member_reached: str | None = Field(
         default=None, description="Chain member the task reached, when known."
     )

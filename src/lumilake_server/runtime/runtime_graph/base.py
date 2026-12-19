@@ -410,11 +410,6 @@ class _RuntimeGraphBuilderBase:
             visit_column(column)
         return deps
 
-    @staticmethod
-    def _iter_runtime_refs(node: RuntimeOp) -> Iterator[str]:
-        """Yield every runtime node reference a RuntimeOp carries."""
-        yield from iter_runtime_refs(node)
-
     def _guard_single_row_node_ref(
         self,
         *,

@@ -414,7 +414,10 @@ A standalone task fetches its runtime and every literal above 1 KiB through `LUM
 
 #### Fused python chains
 
-Set `fuse_python_steps: true` in the workflow options to run eligible chains of standalone python steps as one FlowMesh `python` task, in order, under one shared deadline; the chain fails at its first failing member. A step does not fuse when it is a workflow output or more than one step reads its output, it sets `condition`, `skip_when_all_inputs_empty`, `cache` or an explicit `timeout_s`, its inputs are not ancestors of the earlier step, or the chain does not fit one image, memory, GPU and worker profile.
+Set `fuse_python_steps: true` in the workflow options to run chains of standalone python steps as one FlowMesh `python` task. The steps run in order under one shared deadline, the sum of their default timeouts, and the chain fails at its first failing step. Workflows submitted together fuse only when all of them set the option.
+
+Two steps can fuse only when the later one is the only reader of the earlier one's output and both use the same image, memory and GPU. A step stays separate when its output is a workflow output or when it sets `condition`, `skip_when_all_inputs_empty`, `cache` or `timeout_s`.
+
 #### Namespace
 
 The function sees the builtins `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `len`, `sum`, `max`, `min`, `abs`, `round`, `sorted`, `reversed`, `enumerate`, `zip`, `map`, `filter`, `any`, `all`, `range` and `isinstance`, plus `json`, `re`, `math`, `np` and `pd` (the last two when the image provides them). A standalone task also has the common exception classes (`Exception`, `ArithmeticError`, `AssertionError`, `AttributeError`, `IndexError`, `KeyError`, `LookupError`, `NotImplementedError`, `OverflowError`, `RuntimeError`, `StopIteration`, `TypeError`, `ValueError`, `ZeroDivisionError`); inlined code has none. Submit refuses a name the code uses without binding, importing or defining it when the namespace lacks it, naming the name.
