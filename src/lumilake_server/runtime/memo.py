@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from typing import Annotated, Any, NamedTuple
 
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
@@ -100,7 +101,7 @@ def eligibility(
     node: RuntimeOp,
     runtime_version: str | None,
     image: str | None,
-    proven: tuple[NodePathRead, ...] = (),
+    proven: Sequence[NodePathRead] = (),
 ) -> ReuseIneligible | None:
     """Why ``node`` is not memoized, or ``None`` when it may be."""
     if not (
@@ -146,7 +147,7 @@ def fingerprint(
     node: RuntimeOp,
     runtime_version: str | None,
     image: str | None,
-    proven: tuple[NodePathRead, ...] = (),
+    proven: Sequence[NodePathRead] = (),
 ) -> MemoFingerprint | ReuseIneligible:
     """The admitted fingerprint of ``node``, or why it is not memoized."""
     reason = eligibility(node, runtime_version, image, proven)

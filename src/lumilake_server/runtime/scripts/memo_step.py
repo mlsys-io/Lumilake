@@ -61,7 +61,7 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
         if not (marked or unseeded_draw):
             key = memo.key(
                 [
-                    [list(rows[index]) for index in group],
+                    [rows[index] for index in group],
                     [seeds[index] for index in group],
                 ]
             )

@@ -201,7 +201,7 @@ class _RuntimeGraphBuilderBase:
         image = self.worker_image_digest
         if isinstance(spec, PythonData) and spec.image:
             image = None
-        decision = memo.fingerprint(node, self.runtime_version, image, tuple(proven))
+        decision = memo.fingerprint(node, self.runtime_version, image, proven)
         return node.model_copy(update={"memo": decision})
 
     def _create_runtime_op(

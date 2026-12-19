@@ -65,7 +65,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
             items.append({"output": marked, "value": marked})
             receipts.append(None)
             continue
-        unit: list[Any] = [list(row)] if seeds is None else [list(row), seeds[i]]
+        unit: list[Any] = [row] if seeds is None else [row, seeds[i]]
         arguments = (row,) if seeds is None else (row, seeds[i])
         value, receipt = memo.compute_unit(unit, lambda: fn(*arguments))
         reject_reserved_key(value, _NODE)
