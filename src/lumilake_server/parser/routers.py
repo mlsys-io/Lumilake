@@ -10,6 +10,7 @@ from lumilake_server.ops.router_ops import (
     branch_lambda_code,
     partition_lambda_code,
 )
+from lumilake_server.ops.util_ops import RouterPartition
 
 from .constructs import DocumentOp, LambdaDoc, RouterOp
 
@@ -43,9 +44,9 @@ def expand_routers(
                     fn_name=f"route_{branch}",
                     code=branch_lambda_code(entry, branch),
                     clears_markers=branch != ERROR_BRANCH,
-                    partition_of=entry.id,
-                    partition_branch=branch,
-                    partition_code=partition_code,
+                    partition=RouterPartition(
+                        router=entry.id, branch=branch, code=partition_code
+                    ),
                 )
             )
     return expanded

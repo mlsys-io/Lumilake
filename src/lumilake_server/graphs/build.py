@@ -88,8 +88,8 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
         kwargs = {key: other_ops[value] for key, value in entry.format_kwargs.items()}
         return FormatOp(entry, *args, **kwargs)
     if isinstance(entry, LambdaOpEntry):
-        if entry.partition_code is not None:
-            validate_source(entry.partition_code, "route_partition")
+        if entry.partition is not None:
+            validate_source(entry.partition.code, "route_partition")
         try:
             fn = SubmittedFunction(
                 entry.code,

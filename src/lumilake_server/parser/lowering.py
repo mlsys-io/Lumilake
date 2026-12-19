@@ -40,7 +40,7 @@ from lumilake_server.ops.entries import (
     op_id_prefix,
 )
 from lumilake_server.ops.llm_ops import RowwiseMessages
-from lumilake_server.ops.util_ops import check_seed_mode
+from lumilake_server.ops.util_ops import RouterPartition, check_seed_mode
 from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.constructs import (
@@ -321,13 +321,17 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
                 "inputs": [*input_ids, seed_read.node] if seed_read else input_ids,
                 "seed": seed_read,
                 "clears_markers": entry.clears_markers,
-                "partition_of": (
-                    make_id(lowering.scope, "lambda", entry.partition_of)
-                    if entry.partition_of is not None
+                "partition": (
+                    RouterPartition(
+                        router=make_id(
+                            lowering.scope, "lambda", entry.partition.router
+                        ),
+                        branch=entry.partition.branch,
+                        code=entry.partition.code,
+                    )
+                    if entry.partition is not None
                     else None
                 ),
-                "partition_branch": entry.partition_branch,
-                "partition_code": entry.partition_code,
             }
         )
     if isinstance(entry, LambdaOpEntry):

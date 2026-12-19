@@ -20,6 +20,7 @@ from lumilake_server.ops import (
     PythonMode,
 )
 from lumilake_server.ops.join_ops import JoinOp
+from lumilake_server.ops.util_ops import RouterPartition
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
 from lumilake_server.runtime.runtime_graph.branches import BranchRead
@@ -234,8 +235,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         if not op.takes_whole_columns:
             return None
         projection = self._branch_projections.get(op.id)
-        if projection is not None:
-            return self._lower_branch(op, projection, ctx)
+        if projection is not None and op.spec.partition is not None:
+            return self._lower_branch(op, projection, op.spec.partition, ctx)
         op_id = op.id
         inputs_dict = ctx.inputs_dict
         plan: list[ColumnPlanEntry] = []
@@ -331,7 +332,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         return LoweringResult(nodes=[node])
 
     def _lower_branch(
-        self, op: LambdaOp, read: BranchRead, ctx: LoweringContext
+        self,
+        op: LambdaOp,
+        read: BranchRead,
+        partition: RouterPartition,
+        ctx: LoweringContext,
     ) -> LoweringResult:
         """Lower a router branch to a projection of its router's partition node."""
         partition_id = read.node
@@ -383,7 +388,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 )
         row_count = self._python_step_row_count(partition_id, row_counts, False)
         data_spec = PythonData(
-            code=op.spec.partition_code,
+            code=partition.code,
             fn_name="route_partition",
             plan=plan,
             mode=PythonMode.LIST,
