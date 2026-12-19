@@ -53,16 +53,6 @@ outputs:
 
 `seed` is the job seed, an integer that defaults to 0 and is recorded with the job; a keyed `rowwise_seed` derives each row's seed from it. A native graph payload takes the same top-level field, and workflows submitted together must share one seed. A bare native payload reserves the key `seed` for it, so an op there cannot carry that id.
 
-Record reuse is opt-in per workflow with top-level `reuse: true` (a wrapped native payload carries the same `reuse` flag in its envelope; bare native payloads reserve only `seed`). Any op may veto reuse with `reuse: false`. Local `LLMChatOp` and `LLMCompletionOp` ops pin their model commit with a 40-hex `revision:` field; it is dispatched with the model source and never enters sampling parameters. Reuse stays off for disabled, API, retrieval, embedding, aggregate, unseeded, unpinned, unsupported or version-unknown ops, and for generated keyed-seed validators; seed and image/runtime version checks apply before a fingerprint is admitted (`docs/OPS.md`). Standalone Python steps reuse whole calls for list, aligned, expand, reduce, join, parse and reshape modes and per row for row mode, keyed by ordered inputs and seeds; failure markers, non-JSON values and credential or redaction-sensitive results are never stored (cache keys are), and receipts ride beside `value.items`, not in output items.
-
-A local template `rowwise_template` chat and a local `LLMCompletionOp` reuse their rows when every input is flat and proven and the model `revision:` is pinned; sampled decoding reuses only when seeded. The op then runs as a lookup, the model node on the misses only, and a merge that keeps the op's ID, so consumers read `items.output` unchanged.
-
-These stay ordinary model nodes with a reported reason: API ops, grouped or nested tables, whole conversations, `return_history` chats and unpinned revisions. A consumer path outside `items.output` on a reusing op is rejected at submit.
-
-Reuse keeps its records in the SQLite job backend (`LUMILAKE_JOB_INDEX_BACKEND=sqlite`) on a persistent block volume (`docs/ENV.md`): a rebuilt volume or another server starts cold, and a blob-only deployment runs the job normally and reports reuse unavailable.
-
-Records are scoped to the submitting org and principal, and a reusing job batches only with its own slices. A completed job publishes its new results in one transaction after its record is saved, and a failed or cancelled job writes nothing. A key whose results disagree is blocked for good and reported as a clash, and a failed publication leaves the job completed with a warning. `GET /jobs/{id}` returns `reuse`: per op, the served and computed positions, unique keys, engine calls, bypass reasons, clashes, and the origin job of each served position, which the ordinary job endpoints can read.
-
 A submission gives each input a list of values. When `input_batch_size` is unset, each slice holds one row; set it to at least the longest list so the job runs in one slice.
 
 In a one-slice job, inputs may carry different lengths. A shorter column is read whole by a whole-run op (a `list`, `expand` or `reduce` `LambdaOp`, or an `inner`, `full` or `many_to_many` `JoinOp`), or broadcast when it holds one value.
@@ -115,6 +105,10 @@ ops:
 A block is appended after the op's `code`, or becomes its whole code when `code` is absent, and the op behaves as if that source were written in it. `uses` needs a top-level `def`, so it cannot pair with a lambda-expression `code`.
 
 A `LambdaOp` that an `LLMChatOp` reads is evaluated inline, where the code may import nothing, so a shared block that imports is refused there. Submission is refused, naming the op and the function, when `uses` names an undefined function, names one twice, sits on a non-`LambdaOp`, a `functions:` entry does not parse, or two blocks or a block and the op's own code define one name. `functions:` and `uses:` are YAML-only and apply to static workflows.
+
+## Record reuse
+
+A workflow with top-level `reuse: true` serves a repeated local model call or python step from the results of earlier jobs and computes only what is new, and a wrapped native payload takes the same `reuse` field. Set `reuse: false` on an op to keep it out. A local `LLMChatOp` or `LLMCompletionOp` needs a pinned `revision:` (a 40-character commit), and a sampled op needs a `seed`. Reuse needs the sqlite job index (see [ENV.md](ENV.md)), and `GET /api/v1/jobs/{job_id}` reports what each op reused.
 
 ## n8n code-node notes
 
