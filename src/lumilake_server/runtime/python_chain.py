@@ -3,14 +3,14 @@
 from collections.abc import Mapping, Sequence, Set
 
 from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData
-from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
+from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
 from lumilake_server.runtime.runtime_graph.graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
 def _reads(graph: RuntimeGraph, node_id: str) -> set[str]:
     op = graph.nodes[node_id]
-    reads = set(op.dependencies) | set(_RuntimeGraphBuilderBase._iter_runtime_refs(op))
+    reads = set(op.dependencies) | set(iter_runtime_refs(op))
     return {ref for ref in reads if ref in graph.nodes}
 
 
