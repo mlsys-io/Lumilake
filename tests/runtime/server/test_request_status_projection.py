@@ -1,6 +1,7 @@
 from typing import Any, cast
 
 import pytest
+from flowmesh.models.common import TaskStatus
 
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
 from lumilake_server.runtime.request import RequestHandler
@@ -29,7 +30,8 @@ def _status(
     batch_completed: int = 0,
     batch_running: int = 0,
     eta_seconds: float | None = None,
-    physical: tuple[int, int] = (0, 0),
+    physical_total: int = 0,
+    physical_completed: int = 0,
     chained: bool = False,
 ) -> RuntimeStatus:
     entries = batches or []
@@ -46,10 +48,14 @@ def _status(
             overall_progress=OverallProgress(
                 total_nodes=sum(batch.nodes.total for batch in entries),
                 completed_nodes=sum(batch.nodes.succeeded for batch in entries),
-                physical_total_nodes=physical[0],
-                physical_completed_nodes=physical[1],
+                physical_total_nodes=physical_total,
+                physical_completed_nodes=physical_completed,
             ),
-            chains=[ChainStatus(members=["A", "B"], status="DONE")] if chained else [],
+            chains=(
+                [ChainStatus(members=["A", "B"], status=TaskStatus.DONE)]
+                if chained
+                else []
+            ),
             eta_seconds=eta_seconds,
         ),
     )
@@ -183,7 +189,8 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
                 completed=True,
                 batches=[_batch("batch-old", BatchStatus.COMPLETED, 2, 0, 2)],
                 batch_completed=1,
-                physical=(1, 1),
+                physical_total=1,
+                physical_completed=1,
                 chained=True,
             ),
             "exec-new": _status(
@@ -192,7 +199,8 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
                 batches=[_batch("batch-new", BatchStatus.RUNNING, 1, 1, 2)],
                 batch_running=1,
                 eta_seconds=12.0,
-                physical=(2, 0),
+                physical_total=2,
+                physical_completed=0,
             ),
         }
     )
@@ -214,12 +222,17 @@ async def test_get_request_status_keeps_completed_batches_with_running_batch(
     assert status.batch_progress.running == 1
     batch_ids = [batch.batch_id for batch in status.batch_progress.batches]
     assert batch_ids == ["batch-new", "batch-old"]
-    o = status.batch_progress.overall_progress
-    assert (o.physical_total_nodes, o.physical_completed_nodes) == (3, 1)
-    assert o.percentage == pytest.approx(100 / 3)
-    cast(
-        BatchProgress, runtime_manager.status_by_request["exec-old"].batch_progress
-    ).chains.clear()
+    overall = status.batch_progress.overall_progress
+    assert (overall.physical_total_nodes, overall.physical_completed_nodes) == (3, 1)
+    assert overall.percentage == pytest.approx(100 / 3)
+    runtime_manager.status_by_request["exec-old"] = _status(
+        succeeded=2,
+        completed=True,
+        batches=[_batch("batch-old", BatchStatus.COMPLETED, 2, 0, 2)],
+        batch_completed=1,
+        physical_total=1,
+        physical_completed=1,
+    )
     status = await server.get_request_status("req-a")
     assert (
         status is not None and status.batch_progress.overall_progress.percentage == 50.0
