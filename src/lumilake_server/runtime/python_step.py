@@ -314,7 +314,7 @@ def flowmesh_spec(
             data_spec.on_empty,
             mode,
             data_spec.by,
-            data_spec.partition is True,
+            data_spec.partition,
         )
     spec: dict[str, Any] = {
         "taskType": PYTHON_TASK_TYPE,

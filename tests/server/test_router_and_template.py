@@ -521,7 +521,7 @@ def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
         PythonMode.LIST,
         "route_partition",
     )
-    assert node.data_spec.partition is True
+    assert node.data_spec.partition
     assert patient.dependencies == test.dependencies == (partition_id,)
     assert [c.path for c in patient.data_spec.columns] == [
         "value.branches.patient.text"
