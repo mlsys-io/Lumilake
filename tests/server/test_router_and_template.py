@@ -11,8 +11,10 @@ from pydantic import TypeAdapter, ValidationError
 
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
+    DataFrame,
     ExpandOnEmpty,
     PlanKind,
+    PythonData,
     PythonMode,
     ReduceOnFail,
 )
@@ -39,6 +41,7 @@ from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_graph.outputs import OpOutput, OutputKind
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.workflows import compile_yaml
 
 _ROWS = [
@@ -474,13 +477,13 @@ def test_partition_lambda_splits_rows_into_every_branch() -> None:
 
 def test_branch_projection_reads_the_partition_result() -> None:
     base_output = OpOutput(
-        "route",
-        "value.items.output",
-        None,
-        "items.output",
-        OutputKind.LIST_LAMBDA,
-        False,
-        False,
+        node="route",
+        path="value.items.output",
+        row_count=None,
+        default_output_path="items.output",
+        kind=OutputKind.LIST_LAMBDA,
+        one_item_per_row=False,
+        needs_flatten=False,
     )
     consumer = "Column 'text' of consumer 'role'"
     branch_output = replace(base_output, branch="patient")
@@ -542,29 +545,32 @@ outputs: {outputs or '[{name: out, ref: Merge}]'}
     return RuntimeGraphBuilder().build(compile_yaml(workflow_yaml))
 
 
+def _node_of(graph: RuntimeGraph, op_id: str) -> RuntimeOp:
+    """The first runtime node lowered from one workflow op."""
+    return next(node for node in graph.nodes.values() if f"_{op_id}_" in node.node_id)
+
+
 def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
     graph = _role_graph()
     (partition_id,) = [node_id for node_id in graph.nodes if "_Route_" in node_id]
     partition = graph.nodes[partition_id]
-    patient = graph.nodes[
-        next(node_id for node_id in graph.nodes if "_Patient_" in node_id)
-    ]
-    test = graph.nodes[next(node_id for node_id in graph.nodes if "_Test_" in node_id)]
-    assert (partition.data_spec.mode, partition.data_spec.fn_name) == (
-        PythonMode.LIST,
-        "route_partition",
-    )
+    patient = _node_of(graph, "Patient")
+    test = _node_of(graph, "Test")
+    assert isinstance(partition.data_spec, PythonData)
+    assert partition.data_spec.mode is PythonMode.LIST
+    assert partition.data_spec.fn_name == "route_partition"
     assert partition.data_spec.partition
     assert patient.dependencies == test.dependencies == (partition_id,)
+    assert isinstance(patient.data_spec, DataFrame)
     assert [column.path for column in patient.data_spec.columns] == [
         "value.branches.patient.text"
     ]
+    assert isinstance(test.data_spec, DataFrame)
     assert [column.path for column in test.data_spec.columns] == [
         "value.branches.test.text"
     ]
-    merge = graph.nodes[
-        next(node_id for node_id in graph.nodes if "_Merge_" in node_id)
-    ]
+    merge = _node_of(graph, "Merge")
+    assert isinstance(merge.data_spec, PythonData)
     assert [entry.branch for entry in merge.data_spec.plan if entry.branch] == [
         "patient",
         "test",

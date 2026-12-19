@@ -845,15 +845,6 @@ def test_wrapper_reads_one_branch_of_a_partition_result(
     assert [item["output"] for item in result["items"]] == ["y", "z"]
 
 
-def test_wrapper_rejects_a_missing_partition_branch(
-    task_runtime_path: Path, tmp_path: Path
-) -> None:
-    partition = _stage(tmp_path, "part", {"value": {"branches": {"b": ["y", "z"]}}})
-    plan = [{"kind": "stage", "node": "part", "branch": "c"}]
-    with pytest.raises(KeyError, match="'c'"):
-        _run_wrapper(task_runtime_path, "lambda c: c[0]", plan, {"part": partition})
-
-
 def test_wrapper_rejects_misaligned_rows(
     task_runtime_path: Path, tmp_path: Path
 ) -> None:

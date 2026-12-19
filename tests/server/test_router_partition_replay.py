@@ -36,7 +36,7 @@ _FIELDS = (
 
 def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
     saved = json.loads(gzip.decompress(_FIXTURE.read_bytes()))
-    library: Any = {"json": json, "re": re}
+    library: dict[str, Any] = {"json": json, "re": re}
     for source in saved["code"].values():
         exec(source, library)
     rules = [
@@ -52,7 +52,7 @@ def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
             "rules": rules,
         }
     )
-    namespace: Any = {"json": json}
+    namespace: dict[str, Any] = {"json": json}
     exec(partition_lambda_code(router), namespace)
     route_partition = namespace["route_partition"]
     state = saved["init"]
