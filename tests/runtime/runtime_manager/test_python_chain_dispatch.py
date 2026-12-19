@@ -1,10 +1,11 @@
 import json
-from types import SimpleNamespace as NS
+from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from lumilake_server.runtime import runtime_manager as rm
+from lumilake_server.runtime import runtime_manager
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
@@ -14,106 +15,223 @@ from tests.runtime.runtime_manager.conftest import python_result, serve
 from tests.support.data_specs import python_op
 
 SCHEDULE = Schedule(worker_assignment={"worker-1": ["A", "B", "C"]})
-NODES = {"t-chain": "B", "t-c": "C", "t-a": "A", "t-b": "B"}
+GRAPH_NODE_OF_TASK = {"t-chain": "B", "t-c": "C", "t-a": "A", "t-b": "B"}
 WORKERS = ["worker-1"]
-EMPTY = RuntimeGraph(nodes={}, node_order=[])
+EMPTY_GRAPH = RuntimeGraph(nodes={}, node_order=[])
+CHAIN_MEMBER_FAILED = "python task failed: chain member B failed: ValueError: boom"
+DONE = "DONE"
 
 
-def _info(fuse=True, outputs=None):
+@dataclass(frozen=True)
+class ChainOutcome:
+    """The task states a chain dispatch ends in, and what the poll loop sees."""
+
+    statuses: dict[str, str]
+    errors: dict[str, str | None]
+    last_errors: dict[str, str | None] | None = None
+    outputs: dict[str, str] | None = None
+
+
+CANCELLED_WITHOUT_REASON = ChainOutcome(
+    statuses={"t-chain": "CANCELLED", "t-c": DONE},
+    errors={"t-chain": None},
+    last_errors={"t-chain": "old"},
+)
+
+
+def build_request(fuse=True, outputs=None):
     graph = RuntimeGraph(
         nodes={"A": python_op("A"), "B": python_op("B", "A"), "C": python_op("C")},
         node_order=["A", "B", "C"],
         output_node_map=outputs or {"B": "b", "C": "c"},
     )
-    info = RequestInfo("req-fuse", {"g": graph}, {})
-    info.member_request_ids, info.fuse_python_steps = {"req-1", "req-2"}, fuse
-    info.task_owner_members = {"A": {"req-1"}, "B": {"req-2"}, "C": {"req-2"}}
-    info.batch_id, info.runtime_graph, info.data_profile_graph = "batch-1", graph, EMPTY
-    return info
+    request = RequestInfo("req-fuse", {"g": graph}, {})
+    request.member_request_ids = {"req-1", "req-2"}
+    request.fuse_python_steps = fuse
+    request.task_owner_members = {"A": {"req-1"}, "B": {"req-2"}, "C": {"req-2"}}
+    request.batch_id = "batch-1"
+    request.runtime_graph = graph
+    request.data_profile_graph = EMPTY_GRAPH
+    return request
 
 
-def _install(monkeypatch, statuses, errors=None, old=None, poll=None):
-    tasks = [NS(task_id=t) for t in statuses]
-    submit = AsyncMock(return_value=NS(tasks=tasks, workflow_id="wf-1"))
-    res = AsyncMock(return_value=python_result({"items": []}))
-    fm = NS(workflows=NS(submit=submit, cancel=AsyncMock()), results=NS(retrieve=res))
-    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
-    monkeypatch.setattr(rm, "flowmesh_for_server", lambda: fm)
-    serve(monkeypatch, statuses, {k: NODES[k] for k in statuses}, errors, poll, old)
+def install_flowmesh(
+    monkeypatch, statuses, errors=None, last_errors=None, on_poll=None
+):
+    tasks = [SimpleNamespace(task_id=task_id) for task_id in statuses]
+    submit = AsyncMock(return_value=SimpleNamespace(tasks=tasks, workflow_id="wf-1"))
+    retrieve = AsyncMock(return_value=python_result({"items": []}))
+    flowmesh = SimpleNamespace(
+        workflows=SimpleNamespace(submit=submit, cancel=AsyncMock()),
+        results=SimpleNamespace(retrieve=retrieve),
+    )
+    monkeypatch.setattr(
+        FlowmeshRuntimeManager, "fm", property(lambda manager: flowmesh)
+    )
+    monkeypatch.setattr(runtime_manager, "flowmesh_for_server", lambda: flowmesh)
+    nodes = {task_id: GRAPH_NODE_OF_TASK[task_id] for task_id in statuses}
+    serve(monkeypatch, statuses, nodes, errors, on_poll, last_errors)
     return submit
 
 
-def _stats(s):
-    assert s is not None and s.batch_progress is not None
-    o = s.batch_progress.overall_progress
-    chains = [(c.members, c.status, c.member_reached) for c in s.batch_progress.chains]
-    return chains, (o.physical_total_nodes, o.physical_completed_nodes)
+def batch_progress(status):
+    assert status is not None
+    assert status.batch_progress is not None
+    return status.batch_progress
+
+
+def chain_progress(status):
+    progress = batch_progress(status)
+    return [
+        (chain.members, chain.status, chain.member_reached) for chain in progress.chains
+    ]
+
+
+def node_counts(status):
+    overall = batch_progress(status).overall_progress
+    return overall.physical_total_nodes, overall.physical_completed_nodes
+
+
+async def cancel_on_first_poll(manager, workflow_id):
+    if not manager._cancelled_requests:
+        await manager.cancel_request("req-fuse")
+        manager.fm.workflows.cancel.assert_awaited_once_with(workflow_id)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fuse", [True, False])
-async def test_dispatch_progress_owners_status_and_chain_map(
-    monkeypatch, flowmesh_manager, job_storage, fuse
+async def test_fused_dispatch_runs_one_chain_task_and_maps_it_back(
+    monkeypatch, flowmesh_manager, job_storage
 ) -> None:
-    keys = ("t-chain", "t-c") if fuse else ("t-a", "t-b", "t-c")
-    submit = _install(monkeypatch, dict.fromkeys(keys, "DONE"))
-    await flowmesh_manager.process_request(_info(fuse), SCHEDULE, WORKERS)
-    account = flowmesh_manager._request_task_ids
-    s = await flowmesh_manager.get_request_status("req-fuse")
-    assert _stats(s)[1] == (len(keys), len(keys))
-    if not fuse:
-        assert submit.call_args.args[0].count("taskType: python") == 3
-        assert account[("req-2", "wf-1")] == ["t-b", "t-c"] and _stats(s)[0] == []
-        return
+    statuses = {"t-chain": DONE, "t-c": DONE}
+    submit = install_flowmesh(monkeypatch, statuses)
+    await flowmesh_manager.process_request(build_request(), SCHEDULE, WORKERS)
+    status = await flowmesh_manager.get_request_status("req-fuse")
+    assert node_counts(status) == (2, 2)
     assert "timeoutSeconds: 1200" in submit.call_args.args[0]
-    stored = job_storage.get_artifact(
+    chain_map = job_storage.get_artifact(
         "req-fuse", "runtime/batch-1/python-chain-map.json"
     )
-    assert json.loads(stored[0]) == {"A": "B"}
-    assert account[("req-1", "wf-1")] == ["t-chain"]
-    assert sorted(account[("req-2", "wf-1")]) == ["t-c", "t-chain"]
-    assert _stats(s)[0] == [(["A", "B"], "DONE", "B")]
+    assert json.loads(chain_map[0]) == {"A": "B"}
+    task_ids = flowmesh_manager._request_task_ids
+    assert task_ids[("req-1", "wf-1")] == ["t-chain"]
+    assert sorted(task_ids[("req-2", "wf-1")]) == ["t-c", "t-chain"]
+    assert chain_progress(status) == [(["A", "B"], DONE, "B")]
 
 
 @pytest.mark.asyncio
-async def test_chain_failure_and_cancel_cases(monkeypatch) -> None:
-    e = "python task failed: chain member B failed: ValueError: boom"
-    cancelled, done = {"t-chain": "CANCELLED", "t-c": "DONE"}, "DONE"
-    rc, err = RequestCancelledError, {"t-c": "cancelled"}
-    cases = [
-        ({"t-chain": "FAILED", "t-c": done}, {"t-chain": e}, None, False, RuntimeError),
-        (cancelled, {"t-chain": None}, {"t-chain": "old"}, True, rc),
-        (cancelled, {"t-chain": "cancelled"}, None, False, rc),
-        (cancelled, {"t-chain": None}, {"t-chain": "old"}, False, RuntimeError),
-    ]
-    for tc in ("CANCELLED", "CANCELLING"):
-        cases.append(({"t-chain": "CANCELLED", "t-c": tc}, err, None, False, rc))
+async def test_unfused_dispatch_runs_each_step_and_reports_no_chain(
+    monkeypatch, flowmesh_manager
+) -> None:
+    statuses = {"t-a": DONE, "t-b": DONE, "t-c": DONE}
+    submit = install_flowmesh(monkeypatch, statuses)
+    request = build_request(fuse=False)
+    await flowmesh_manager.process_request(request, SCHEDULE, WORKERS)
+    status = await flowmesh_manager.get_request_status("req-fuse")
+    assert node_counts(status) == (3, 3)
+    assert submit.call_args.args[0].count("taskType: python") == 3
+    task_ids = flowmesh_manager._request_task_ids
+    assert task_ids[("req-2", "wf-1")] == ["t-b", "t-c"]
+    assert chain_progress(status) == []
 
-    async def _poll(m, wf):
-        if not m._cancelled_requests:
-            await m.cancel_request("req-fuse")
-            m.fm.workflows.cancel.assert_awaited_once_with(wf)
 
-    out_c = {"C": "c"}
-    for outputs, (statuses, errors, old, cancel, expected) in [
-        *((None, c) for c in cases),
-        *((out_c, cases[i]) for i in (1, 3)),
-    ]:
-        manager = FlowmeshRuntimeManager()
-        _install(monkeypatch, statuses, errors, old, _poll if cancel else None)
-        with pytest.raises(expected) as raised:
-            await manager.process_request(_info(outputs=outputs), SCHEDULE, WORKERS)
-        if expected is RuntimeError and "FAILED" in statuses.values():
-            assert "chain member B failed" in str(raised.value)
-            s = await manager.get_request_status("req-fuse")
-            assert _stats(s)[0] == [(["A", "B"], "FAILED", "B")]
-            manager._execution_task_errors["t-chain"] = (
-                "python task failed: RuntimeError: chain member A failed"
-            )
-            assert manager._chain_failed_member("t-chain", ["A", "B"]) is None
-        elif expected is RuntimeError:
-            assert "t-chain" in str(raised.value) and "(node B)" in str(raised.value)
-        assert bool(manager._cancelled_requests) == cancel
-        if cancel:
-            s = await manager.get_request_status("req-fuse")
-            assert _stats(s) == ([(["A", "B"], "CANCELLED", None)], (2, 2))
+@pytest.mark.asyncio
+async def test_a_failed_chain_member_fails_the_request_and_names_the_member(
+    monkeypatch,
+) -> None:
+    manager = FlowmeshRuntimeManager()
+    install_flowmesh(
+        monkeypatch,
+        {"t-chain": "FAILED", "t-c": DONE},
+        errors={"t-chain": CHAIN_MEMBER_FAILED},
+    )
+    with pytest.raises(RuntimeError) as raised:
+        await manager.process_request(build_request(), SCHEDULE, WORKERS)
+    assert "chain member B failed" in str(raised.value)
+    status = await manager.get_request_status("req-fuse")
+    assert chain_progress(status) == [(["A", "B"], "FAILED", "B")]
+    assert not manager._cancelled_requests
+    manager._execution_task_errors["t-chain"] = (
+        "python task failed: RuntimeError: chain member A failed"
+    )
+    assert manager._chain_failed_member("t-chain", ["A", "B"]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        pytest.param(None, id="both-steps-are-outputs"),
+        pytest.param({"C": "c"}, id="only-c-is-an-output"),
+    ],
+)
+async def test_a_cancelled_chain_with_no_reason_fails_naming_the_task_and_node(
+    monkeypatch, outputs
+) -> None:
+    outcome = CANCELLED_WITHOUT_REASON
+    manager = FlowmeshRuntimeManager()
+    install_flowmesh(monkeypatch, outcome.statuses, outcome.errors, outcome.last_errors)
+    with pytest.raises(RuntimeError) as raised:
+        await manager.process_request(build_request(outputs=outputs), SCHEDULE, WORKERS)
+    assert "t-chain" in str(raised.value)
+    assert "(node B)" in str(raised.value)
+    assert not manager._cancelled_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        pytest.param(
+            ChainOutcome(
+                {"t-chain": "CANCELLED", "t-c": DONE}, {"t-chain": "cancelled"}
+            ),
+            id="chain-reports-cancelled",
+        ),
+        pytest.param(
+            ChainOutcome(
+                {"t-chain": "CANCELLED", "t-c": "CANCELLED"}, {"t-c": "cancelled"}
+            ),
+            id="other-task-cancelled",
+        ),
+        pytest.param(
+            ChainOutcome(
+                {"t-chain": "CANCELLED", "t-c": "CANCELLING"}, {"t-c": "cancelled"}
+            ),
+            id="other-task-cancelling",
+        ),
+    ],
+)
+async def test_a_cancelled_chain_raises_request_cancelled(monkeypatch, outcome) -> None:
+    manager = FlowmeshRuntimeManager()
+    install_flowmesh(monkeypatch, outcome.statuses, outcome.errors, outcome.last_errors)
+    with pytest.raises(RequestCancelledError):
+        await manager.process_request(build_request(), SCHEDULE, WORKERS)
+    assert not manager._cancelled_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        pytest.param(None, id="both-steps-are-outputs"),
+        pytest.param({"C": "c"}, id="only-c-is-an-output"),
+    ],
+)
+async def test_cancelling_during_the_chain_reports_it_cancelled(
+    monkeypatch, outputs
+) -> None:
+    outcome = CANCELLED_WITHOUT_REASON
+    manager = FlowmeshRuntimeManager()
+    install_flowmesh(
+        monkeypatch,
+        outcome.statuses,
+        outcome.errors,
+        outcome.last_errors,
+        cancel_on_first_poll,
+    )
+    with pytest.raises(RequestCancelledError):
+        await manager.process_request(build_request(outputs=outputs), SCHEDULE, WORKERS)
+    assert manager._cancelled_requests
+    status = await manager.get_request_status("req-fuse")
+    assert chain_progress(status) == [(["A", "B"], "CANCELLED", None)]
+    assert node_counts(status) == (2, 2)
