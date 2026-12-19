@@ -3456,10 +3456,14 @@ class FlowmeshRuntimeManager:
                 workflow_id = self._batch_workflow_id.pop(key, None)
                 if workflow_id is not None:
                     task_usage_registry().forget(workflow_id)
-                    for (_, wf_id), task_ids in self._request_task_ids.items():
-                        if wf_id == workflow_id:
-                            for tid in task_ids:
-                                self._execution_task_attempts.pop(tid, None)
+                    task_ids = [
+                        tid
+                        for (_, wf_id), ids in self._request_task_ids.items()
+                        if wf_id == workflow_id
+                        for tid in ids
+                    ]
+                    for tid in task_ids:
+                        self._execution_task_attempts.pop(tid, None)
 
     def release_request_task_ids(self, request_id: str) -> None:
         """Drop the member request's owned task ids; other members of a shared
