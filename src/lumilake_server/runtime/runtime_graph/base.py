@@ -147,6 +147,16 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
                 yield entry.node
 
 
+def iter_runtime_refs(node: RuntimeOp) -> Iterator[str]:
+    """Yield every node a RuntimeOp references through its data_spec or condition."""
+    yield from _iter_data_spec_refs(node.data_spec)
+    condition = node.condition
+    if condition is not None:
+        cond_node = condition.get("node")
+        if isinstance(cond_node, str):
+            yield cond_node
+
+
 class _RuntimeGraphBuilderBase:
     """Shared builder state and read-path helpers for the op-family mixins."""
 
@@ -399,17 +409,6 @@ class _RuntimeGraphBuilderBase:
         for column in template_spec.columns:
             visit_column(column)
         return deps
-
-    @staticmethod
-    def _iter_runtime_refs(node: RuntimeOp) -> Iterator[str]:
-        """Yield every runtime node reference a RuntimeOp carries: the reads of
-        its data_spec, the stage entries of its python plan, and its condition."""
-        yield from _iter_data_spec_refs(node.data_spec)
-        condition = node.condition
-        if condition is not None:
-            cond_node = condition.get("node")
-            if isinstance(cond_node, str):
-                yield cond_node
 
     def _guard_single_row_node_ref(
         self,

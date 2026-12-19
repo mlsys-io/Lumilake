@@ -105,6 +105,7 @@ def lower_workflow(
     *,
     job_seed: int = 0,
     round_number: int | None = None,
+    fuse_python_steps: bool = False,
 ) -> ParsedGraph:
     """One document's ops as a graph of entries, routers and repeats rewritten.
 
@@ -166,7 +167,12 @@ def lower_workflow(
             path=out.path,
         )
 
-    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
+    return ParsedGraph(
+        ops=graph_ops,
+        inputs=inputs,
+        seed=job_seed,
+        fuse_python_steps=fuse_python_steps,
+    )
 
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:

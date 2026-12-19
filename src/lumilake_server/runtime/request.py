@@ -42,6 +42,12 @@ class RequestInfo:
     profiles the optimizer scheduled with. CPU nodes offer every other
     selected worker, so an idle GPU worker never takes a CPU step."""
 
+    fuse_python_steps: bool = False
+    """True when every member of the batch opted in to python-step fusion."""
+
+    python_chain_map: dict[str, str] = field(default_factory=dict)
+    """Interior python node id -> its chain's tail node id for this dispatch."""
+
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)
     data_profile_graph: RuntimeGraph = field(init=False)

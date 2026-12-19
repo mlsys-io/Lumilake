@@ -34,6 +34,7 @@ from lumilake_server.ops.join_ops import JoinOp, JoinSpec
 from lumilake_server.paths import DotPath
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
 from tests.support.data_specs import runtime_op
 from tests.support.lumid_envs import LUMID_TOKEN, LUMID_URL
 from tests.support.retrieval import retrieval_op
@@ -2878,8 +2879,8 @@ def test_runtime_refs_come_from_typed_reads_not_literal_payload_keys() -> None:
         inference_spec={},
     )
 
-    assert list(RuntimeGraphBuilder._iter_runtime_refs(node)) == [
+    assert list(iter_runtime_refs(node)) == [
         "upstream",
         "guarded",
     ]
-    assert list(RuntimeGraphBuilder._iter_runtime_refs(retrieval)) == ["sampled"]
+    assert list(iter_runtime_refs(retrieval)) == ["sampled"]

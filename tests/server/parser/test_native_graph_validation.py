@@ -146,3 +146,11 @@ def test_a_native_seed_is_read_on_the_wrapped_and_bare_forms() -> None:
 def test_a_native_seed_that_is_not_an_integer_names_the_seed() -> None:
     with pytest.raises(ValueError, match="workflow: seed: Input should be a valid"):
         read_native_payload({"graph": {"rows": _data()}, "seed": "seven"}, "workflow")
+
+
+def test_a_bare_op_named_fuse_python_steps_and_wrapped_option() -> None:
+    op = {"_id": "fuse_python_steps", "_op": "DataOp", "_inputs": [], "data": ["a"]}
+    bare = read_native_payload({"fuse_python_steps": op}, "workflow")
+    assert (set(bare.graph), bare.fuse_python_steps) == ({"fuse_python_steps"}, False)
+    doc = {"graph": {"rows": _data()}, "fuse_python_steps": True}
+    assert read_native_payload(doc, "workflow").fuse_python_steps

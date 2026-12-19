@@ -21,7 +21,10 @@ from lumilake_server.ops import (
 )
 from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.runtime_graph.base import _RuntimeGraphBuilderBase
+from lumilake_server.runtime.runtime_graph.base import (
+    _RuntimeGraphBuilderBase,
+    iter_runtime_refs,
+)
 from lumilake_server.runtime.runtime_graph.lowering import (
     LoweringContext,
     LoweringResult,
@@ -200,6 +203,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 if op.spec.timeout_s is None
                 else op.spec.timeout_s
             ),
+            timeout_omitted=op.spec.timeout_s is None,
             mode=(
                 PythonMode(op.spec.mode) if op.spec.mode is not PythonMode.ROW else None
             ),
@@ -306,6 +310,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 if op.spec.timeout_s is None
                 else op.spec.timeout_s
             ),
+            timeout_omitted=op.spec.timeout_s is None,
             memory_mb=op.spec.memory_mb,
             image=op.spec.image,
             gpu=op.spec.gpu,
@@ -358,7 +363,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         """Row-mode LambdaOps referenced by any built runtime node, or by a join."""
         refs: set[str] = set()
         for node in ctx.nodes.values():
-            for ref in _RuntimeGraphBuilderBase._iter_runtime_refs(node):
+            for ref in iter_runtime_refs(node):
                 op = ctx.graph_dict.get(ref)
                 if isinstance(op, LambdaOp) and not op.takes_whole_columns:
                     refs.add(ref)
@@ -390,6 +395,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 parse=op.spec,
                 plan=plan,
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
+                timeout_omitted=True,
                 row_count=row_count,
             ),
             model_spec={},
@@ -447,7 +453,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         if not inlined:
             return
         for node in ctx.nodes.values():
-            for ref in _RuntimeGraphBuilderBase._iter_runtime_refs(node):
+            for ref in iter_runtime_refs(node):
                 if ref in inlined:
                     raise ValueError(
                         f"Runtime node '{node.node_id}' references LambdaOp"

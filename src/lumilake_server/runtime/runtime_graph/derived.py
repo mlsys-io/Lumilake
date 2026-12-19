@@ -111,6 +111,7 @@ class _DerivedBuilder(_VisionBuilder):
                     )
                 ],
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
+                timeout_omitted=True,
             ),
             model_spec={},
             inference_spec={},
@@ -216,6 +217,7 @@ class _DerivedBuilder(_VisionBuilder):
                     self._stage_plan(candidate_values),
                 ],
                 timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
+                timeout_omitted=True,
             )
             pairs_dependencies: list[str] = []
             for values in (query_values, candidate_values):

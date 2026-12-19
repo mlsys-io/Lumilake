@@ -570,6 +570,11 @@ class PythonData(DataSpecModel):
     parse: ParseSpec | None = None
     template: str | None = None
     timeout_s: int | float = 600
+    timeout_omitted: bool = Field(
+        default=False,
+        exclude_if=lambda flag: not flag,
+    )
+    """True when the workflow gave no timeout."""
     memory_mb: int | None = None
     image: str | None = None
     gpu: GpuRequest | None = None
