@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from flowmesh.models.result import PythonResult, ResultEnvelope
@@ -1767,75 +1767,154 @@ def test_row_wrapper_field_path_resolves_without_json_decode(
     assert _flowmesh_walk(out, "value.items.value.question") == ["what?"]
 
 
-def _chain_code(members):
+class _ChainMember(NamedTuple):
+    node_id: str
+    spec: PythonData
+
+
+def _chain_member(
+    node_id: str,
+    code: str,
+    plan: list[dict[str, Any]],
+    mode: PythonMode | None = None,
+) -> _ChainMember:
+    spec = PythonData(
+        code=code,
+        fn_name="f",
+        mode=mode,
+        timeout_omitted=True,
+        plan=_entries(plan),
+    )
+    return _ChainMember(node_id, spec)
+
+
+def _chain_code(members: list[_ChainMember]) -> str:
     return python_step.chain_source(
-        [(n, python_step.step_code(n, s, s.plan)) for n, s in members]
+        [
+            (
+                member.node_id,
+                python_step.step_code(member.node_id, member.spec, member.spec.plan),
+            )
+            for member in members
+        ]
     )
 
 
 def _sdk_stage(tmp_path: Path, name: str, value: Any) -> str:
     stage = tmp_path / name
     stage.mkdir()
-    env = ResultEnvelope(task_id="t", result=PythonResult(exit_code=0, value=value))
-    (stage / "results.json").write_text(env.model_dump_json())
+    envelope = ResultEnvelope(
+        task_id="t", result=PythonResult(exit_code=0, value=value)
+    )
+    (stage / "results.json").write_text(envelope.model_dump_json())
     return str(stage)
 
 
-def test_fused_chain_matches_members(task_runtime_path: Path, tmp_path: Path) -> None:
-    def step(node, code, plan, mode=None):
-        return node, PythonData(
-            code=code, fn_name="f", mode=mode, timeout_omitted=True, plan=_entries(plan)
-        )
+class _ChainRunner:
+    def __init__(self, runtime_path: Path, work_dir: Path) -> None:
+        self.runtime_path = runtime_path
+        self.work_dir = work_dir
 
-    def run(pair, inputs):
-        ns: dict[str, Any] = {}
-        code = python_step.step_code(pair[0], pair[1], pair[1].plan)
-        exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)), ns)
-        return ns["main"](inputs)
+    def _main(self, source: str) -> Any:
+        namespace: dict[str, Any] = {}
+        mounted = source.replace(python_step.TASK_RUNTIME_MOUNT, str(self.runtime_path))
+        exec(mounted, namespace)
+        return namespace["main"]
 
-    def run_chain(members, inputs):
-        ns: dict[str, Any] = {}
-        code = _chain_code(members)
-        exec(code.replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path)), ns)
-        return ns["main"](inputs)
+    def run_step(self, member: _ChainMember, inputs: dict[str, str]) -> Any:
+        source = python_step.step_code(member.node_id, member.spec, member.spec.plan)
+        return self._main(source)(inputs)
 
-    def compare(a, b, inputs):
-        one = run(a, inputs)
-        exp = run(b, {a[0]: _sdk_stage(tmp_path, a[0], one)})
-        assert run_chain([a, b], inputs) == exp
-        return exp
+    def run_chain(self, members: list[_ChainMember], inputs: dict[str, str]) -> Any:
+        return self._main(_chain_code(members))(inputs)
 
-    src = {"src": _stage(tmp_path, "src", {"items": [{"output": {"k": "v"}}]})}
-    for i, (mode, c1, c2, path) in enumerate(
-        [
-            (None, "str(x[0])", "str(x[0]).upper()", None),
-            (PythonMode.LIST, "[x[0]]*2", "json.dumps(x)", "output.k"),
-            (PythonMode.LIST, "[[x[0]]]", "json.dumps(x)", "output.k"),
-        ]
-    ):
-        plan = {"kind": "stage", "node": "src", **({"path": path} if path else {})}
-        a = step(f"a{i}", f"def f(x): return {c1}", [plan], mode)
-        b = step(
-            "t", f"def f(x): return {c2}", [{"kind": "stage", "node": f"a{i}"}], mode
-        )
-        compare(a, b, src)
+    def run_separately(
+        self, first: _ChainMember, second: _ChainMember, inputs: dict[str, str]
+    ) -> Any:
+        first_result = self.run_step(first, inputs)
+        staged = {first.node_id: _sdk_stage(self.work_dir, first.node_id, first_result)}
+        return self.run_step(second, staged)
 
-    first = step("f1", "def f(x): return [{'x': 1}]", [], PythonMode.LIST)
-    whole = {"kind": "stage", "node": "f1", "whole": True}
-    code = "def f(c):\n a, b = c\n a[0]['x'] = 2\n return [str(b[0]['x'])]"
-    exp = compare(first, step("s", code, [whole, whole], PythonMode.LIST), {})
-    assert exp == {"items": [{"output": "1"}]}
 
-    m = str(tmp_path / "ran")
-    code = f"import pathlib as p\ndef f(x):\n p.Path({m!r}).write_text('x')\n return []"
-    tail = step("tail", code, [], PythonMode.LIST)
-    bad = step("bad", "def f(x): return [{1, 2}]", [], PythonMode.LIST)
+@pytest.fixture
+def chain_runner(task_runtime_path: Path, tmp_path: Path) -> _ChainRunner:
+    return _ChainRunner(task_runtime_path, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "mode,first_body,second_body,path",
+    [
+        pytest.param(None, "str(x[0])", "str(x[0]).upper()", None, id="row-mode"),
+        pytest.param(
+            PythonMode.LIST, "[x[0]]*2", "json.dumps(x)", "output.k", id="list-mode"
+        ),
+        pytest.param(
+            PythonMode.LIST,
+            "[[x[0]]]",
+            "json.dumps(x)",
+            "output.k",
+            id="list-mode-with-nested-lists",
+        ),
+    ],
+)
+def test_a_fused_chain_equals_its_members_run_separately(
+    chain_runner, tmp_path, mode, first_body, second_body, path
+) -> None:
+    source_stage = _stage(tmp_path, "src", {"items": [{"output": {"k": "v"}}]})
+    inputs = {"src": source_stage}
+    source_read = {"kind": "stage", "node": "src"}
+    if path:
+        source_read["path"] = path
+    first = _chain_member(
+        "first", f"def f(x): return {first_body}", [source_read], mode
+    )
+    second = _chain_member(
+        "second",
+        f"def f(x): return {second_body}",
+        [{"kind": "stage", "node": "first"}],
+        mode,
+    )
+    separate = chain_runner.run_separately(first, second, inputs)
+    assert chain_runner.run_chain([first, second], inputs) == separate
+
+
+def test_a_whole_result_reader_gets_its_own_copy(chain_runner) -> None:
+    first = _chain_member("first", "def f(x): return [{'x': 1}]", [], PythonMode.LIST)
+    whole_read = {"kind": "stage", "node": "first", "whole": True}
+    second = _chain_member(
+        "second",
+        "def f(c):\n a, b = c\n a[0]['x'] = 2\n return [str(b[0]['x'])]",
+        [whole_read, whole_read],
+        PythonMode.LIST,
+    )
+    separate = chain_runner.run_separately(first, second, {})
+    assert separate == {"items": [{"output": "1"}]}
+    assert chain_runner.run_chain([first, second], {}) == separate
+
+
+def test_a_failing_member_stops_the_chain(chain_runner, tmp_path) -> None:
+    marker = tmp_path / "ran"
+    tail_code = (
+        "import pathlib\ndef f(x):\n"
+        f" pathlib.Path({str(marker)!r}).write_text('x')\n return []"
+    )
+    tail = _chain_member("tail", tail_code, [], PythonMode.LIST)
+    failing = _chain_member("bad", "def f(x): return [{1, 2}]", [], PythonMode.LIST)
     with pytest.raises(RuntimeError, match="chain member bad failed"):
-        run_chain([bad, tail], {})
-    assert not Path(m).exists()
-    assert run(tail, {}) == {"items": []} and Path(m).exists()
-    crt = lambda_task_helpers.canonical_result_text
-    text = crt({"items": [{"output": {float("nan"): 1, "x": float("nan")}}]})
-    assert '"NaN"' in text and '"x": null' in text
+        chain_runner.run_chain([failing, tail], {})
+    assert not marker.exists()
+    assert chain_runner.run_step(tail, {}) == {"items": []}
+    assert marker.exists()
+
+
+def test_canonical_result_text_writes_non_finite_floats_as_strings_and_null() -> None:
+    result = {"items": [{"output": {float("nan"): 1, "x": float("nan")}}]}
+    text = lambda_task_helpers.canonical_result_text(result)
+    assert '"NaN"' in text
+    assert '"x": null' in text
+
+
+def test_canonical_result_text_rejects_a_lone_surrogate() -> None:
+    result = {"items": [{"output": {"x": "a\ud800b"}}]}
     with pytest.raises(UnicodeEncodeError):
-        crt({"items": [{"output": {"x": "a\ud800b"}}]})
+        lambda_task_helpers.canonical_result_text(result)
