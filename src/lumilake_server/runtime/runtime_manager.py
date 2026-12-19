@@ -547,8 +547,12 @@ class FlowmeshRuntimeManager:
         self._reuse[request_id] = state
 
     def _reuse_of(self, request_info: RequestInfo) -> ReuseState | None:
-        members = request_info.member_request_ids if self._reuse else ()
-        return next((self._reuse[m] for m in members if m in self._reuse), None)
+        if not self._reuse:
+            return None
+        for member_id in request_info.member_request_ids:
+            if member_id in self._reuse:
+                return self._reuse[member_id]
+        return None
 
     def clear_dispatch_token(self, request_id: str) -> None:
         self._reuse.pop(request_id, None)
@@ -641,9 +645,9 @@ class FlowmeshRuntimeManager:
             return {}
         storage = get_job_storage()
         runtime_blob = python_step.runtime_blob()
-        blobs = {runtime_blob.key: runtime_blob} | {
-            v.key: v for v in (views or {}).values()
-        }
+        blobs = {runtime_blob.key: runtime_blob}
+        for view in (views or {}).values():
+            blobs[view.key] = view
         for plan in plans:
             blobs.update(python_step.literal_blobs(plan))
         published: dict[str, python_step.PublishedBlob] = {}
@@ -1862,10 +1866,15 @@ class FlowmeshRuntimeManager:
                         self._assert_retrieval_key(
                             request_info.runtime_graph, node_id, task_result
                         )
-                        if state := self._reuse_of(request_info):
-                            graph = request_info.runtime_graph
-                            dump = task_result.model_dump(mode="json")
-                            state.collect(graph, node_id, tid, workflow_id, dump)
+                        reuse_state = self._reuse_of(request_info)
+                        if reuse_state is not None:
+                            reuse_state.collect(
+                                request_info.runtime_graph,
+                                node_id,
+                                tid,
+                                workflow_id,
+                                task_result.model_dump(mode="json"),
+                            )
                         downloaded_tasks.add(tid)
 
                 # Count statuses for all nodes and output nodes
@@ -2102,19 +2111,21 @@ class FlowmeshRuntimeManager:
         readers: dict[str, MemoFingerprint] = {}
         if state is not None:
             state.note(runtime_graph)
-            readers = {
-                name: fp
-                for _, _, name, data in python_nodes
-                if isinstance(
-                    fp := runtime_graph.nodes[flowmesh_to_raw.get(name, name)].memo,
-                    MemoFingerprint,
+            for _, _, name, data in python_nodes:
+                reader = runtime_graph.nodes[flowmesh_to_raw.get(name, name)].memo
+                is_merge = (
+                    data.memo is not None and data.memo.helper == MemoHelper.MERGE
                 )
-                and not (data.memo and data.memo.helper is MemoHelper.MERGE)
-            }
+                if isinstance(reader, MemoFingerprint) and not is_merge:
+                    readers[name] = reader
         try:
             if state is not None and readers:
-                raw = await asyncio.to_thread(state.views, get_job_storage(), readers)
-                views = {n: python_step.view_blob(b) for n, b in raw.items()}
+                bodies = await asyncio.to_thread(
+                    state.views, get_job_storage(), readers
+                )
+                views = {
+                    name: python_step.view_blob(body) for name, body in bodies.items()
+                }
             published_blobs = await self._publish_python_task_blobs(final_plans, views)
         except Exception as exc:  # any reuse-path failure degrades to computing
             if state is None or not readers:

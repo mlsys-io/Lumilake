@@ -749,17 +749,18 @@ class SqliteJobStorage(PersistentJobStorage):
 
     def reuse_read(self, scope: Scope, fingerprints: list[str], limit: int) -> Rows:
         """``scope``'s rows for ``fingerprints``, refused past ``limit`` bytes."""
-        rows: Rows = {fp: {} for fp in fingerprints}
-        marks, size = ",".join("?" * len(fingerprints)), 0
+        rows: Rows = {fingerprint: {} for fingerprint in fingerprints}
+        placeholders = ",".join("?" * len(fingerprints))
+        size = 0
         sql = "SELECT fingerprint, unit, value, origin FROM reuse_cache WHERE"
-        sql += f" org_id=? AND principal_id=? AND fingerprint IN ({marks})"
+        sql += f" org_id=? AND principal_id=? AND fingerprint IN ({placeholders})"
         with self._index_lock:
             cursor = self._conn.execute(sql, (*scope, *fingerprints))
-            for fp, unit, value, origin in cursor:
+            for fingerprint, unit, value, origin in cursor:
                 size += len(value or b"")
                 if size > limit:
                     raise ValueError(f"reuse view exceeds {limit} bytes")
-                rows[fp][unit] = StoredValue(value, origin)
+                rows[fingerprint][unit] = StoredValue(value, origin)
         return rows
 
     def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:

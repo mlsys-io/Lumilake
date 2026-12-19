@@ -29,6 +29,7 @@ from lumilake_server.data_specs import (
     PlanKind,
     PythonData,
     PythonMode,
+    SeedRole,
     TemplateOptions,
 )
 from lumilake_server.ops import (
@@ -115,14 +116,25 @@ def _literal_seed(value: Any, llm_op_id: str) -> int | None:
 
 
 def _memo_entry(
-    label: str, node: str | None, path: str | None, **more: Any
+    label: str,
+    node: str | None,
+    path: str | None,
+    values: list[Any] | str | None = None,
+    role: SeedRole | None = None,
 ) -> ColumnPlanEntry:
     """One lookup plan entry, read raw: literal values or an upstream stage."""
     if node is None:
-        return ColumnPlanEntry(kind=PlanKind.LITERAL, label=label, **more)
+        return ColumnPlanEntry(
+            kind=PlanKind.LITERAL, label=label, values=values, role=role
+        )
     relative = item_relative_path(path) if path else None
     return ColumnPlanEntry(
-        kind=PlanKind.STAGE, label=label, node=node, path=relative, **more
+        kind=PlanKind.STAGE,
+        label=label,
+        node=node,
+        path=relative,
+        values=values,
+        role=role,
     )
 
 
@@ -1052,20 +1064,30 @@ class _LLMBuilder(_EmbeddingBuilder):
     ) -> LoweringResult:
         """The reuse lookup, the model node on the misses, and the merge that
         keeps the op's public ID as its one producer."""
-        lookup_id, infer_id = f"{op.id}__memo", f"{op.id}__infer"
+        lookup_id = f"{op.id}__memo"
+        infer_id = f"{op.id}__infer"
         if {lookup_id, infer_id} & (ctx.graph_dict.keys() | ctx.nodes.keys()):
             raise ValueError(f"{op.id}: reuse nodes {lookup_id!r}, {infer_id!r} clash")
-        spec, plan = node.data_spec, []
+        spec = node.data_spec
+        plan: list[ColumnPlanEntry] = []
         gate = [node.condition["node"]] if node.condition else []
-        read = paths.VALUE_WHOLE_OUTPUT.as_dotted()
+        whole_output = paths.VALUE_WHOLE_OUTPUT.as_dotted()
         if isinstance(spec, ListData):
             plan.append(_memo_entry("prompt", spec.node, spec.path, values=spec.items))
-            update: dict[str, Any] = {"items": None, "node": lookup_id, "path": read}
+            update: dict[str, Any] = {
+                "items": None,
+                "node": lookup_id,
+                "path": whole_output,
+            }
         elif isinstance(spec, DataFrame):
-            for col in spec.columns:
-                literal = col.data.items if isinstance(col.data, ListData) else None
+            for column in spec.columns:
+                literal = (
+                    column.data.items if isinstance(column.data, ListData) else None
+                )
                 plan.append(
-                    _memo_entry(col.label or "", col.node, col.path, values=literal)
+                    _memo_entry(
+                        column.label or "", column.node, column.path, values=literal
+                    )
                 )
             seeds = spec.seeds
             if isinstance(seeds, NodeRead):
@@ -1074,13 +1096,21 @@ class _LLMBuilder(_EmbeddingBuilder):
                 plan.append(
                     _memo_entry("seed", None, None, values=seeds, role=SEED_ROLE)
                 )
+            lookup_seeds = seeds
+            if seeds:
+                lookup_seeds = NodeRead(
+                    node=lookup_id, path=paths.VALUE_ITEMS.seed.as_dotted()
+                )
             update = {
                 "columns": [
-                    Column(label=c.label, node=lookup_id, path=f"{read}.{c.label}")
-                    for c in spec.columns
+                    Column(
+                        label=column.label,
+                        node=lookup_id,
+                        path=f"{whole_output}.{column.label}",
+                    )
+                    for column in spec.columns
                 ],
-                "seeds": seeds
-                and NodeRead(node=lookup_id, path=paths.VALUE_ITEMS.seed.as_dotted()),
+                "seeds": lookup_seeds,
             }
         else:
             raise ValueError(f"{op.id}: reuse cannot read a {type(spec).__name__}")
@@ -1113,7 +1143,8 @@ class _LLMBuilder(_EmbeddingBuilder):
             }
         )
         stages = [
-            ColumnPlanEntry(kind=PlanKind.STAGE, node=n) for n in (lookup_id, infer_id)
+            ColumnPlanEntry(kind=PlanKind.STAGE, node=stage_id)
+            for stage_id in (lookup_id, infer_id)
         ]
         merge = lookup.model_copy(
             update={

@@ -69,49 +69,49 @@ def semantic_digest(fields: JsonValue) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _flat_input(
-    spec: ds.DataSpecModel, deps: tuple[str, ...], proof: set[NodePathRead]
-) -> bool:
-    def flat(items: list[Any]) -> bool:
-        return not any(isinstance(x, (list, dict)) for x in items)
+def _scalar_items(items: list[Any]) -> bool:
+    return not any(isinstance(item, (list, dict)) for item in items)
 
+
+def _flat_input(
+    spec: ds.DataSpecModel, dependencies: tuple[str, ...], proof: set[NodePathRead]
+) -> bool:
     if isinstance(spec, ds.DataFrame):
-        ok = bool(spec.columns)
-        for col in spec.columns:
-            data = col.data
+        admitted = bool(spec.columns)
+        for column in spec.columns:
+            data = column.data
             if data is None:
-                ok = (
-                    ok
-                    and col.node in deps
-                    and NodePathRead(col.node, col.path) in proof
-                )
+                reads_proven = NodePathRead(column.node, column.path) in proof
+                admitted = admitted and column.node in dependencies and reads_proven
             elif isinstance(data, ds.ListData) and not (data.grouped or data.node):
-                items = data.items
-                ok = ok and isinstance(items, list) and flat(items)
+                literal = isinstance(data.items, list) and _scalar_items(data.items)
+                admitted = admitted and literal
             else:
-                ok = False
-        return ok
+                admitted = False
+        return admitted
     if isinstance(spec, ds.ListData) and not spec.grouped:
         if spec.node is not None:
             return NodePathRead(spec.node, spec.path) in proof
-        return isinstance(spec.items, list) and flat(spec.items)
+        return isinstance(spec.items, list) and _scalar_items(spec.items)
     return False
 
 
 def eligibility(
     node: RuntimeOp,
-    ver: str | None,
+    runtime_version: str | None,
     image: str | None,
     proven: tuple[NodePathRead, ...] = (),
 ) -> ReuseIneligible | None:
     """Why ``node`` is not memoized, or ``None`` when it may be."""
-    if not (ver and image and re.fullmatch(RUNTIME_VERSION, ver)):
+    if not (
+        runtime_version and image and re.fullmatch(RUNTIME_VERSION, runtime_version)
+    ):
         return ReuseIneligible.UNAVAILABLE_VERSION
     if re.fullmatch(IMAGE_DIGEST, image) is None:
         return ReuseIneligible.UNAVAILABLE_VERSION
     if node.task_type in _BLOCKED:
         return _BLOCKED[node.task_type]
-    spec, proof = node.data_spec, set(proven)
+    spec = node.data_spec
     if node.task_type == ds.PYTHON_TASK_TYPE:
         if not isinstance(spec, ds.PythonData):
             return ReuseIneligible.UNSUPPORTED
@@ -127,62 +127,80 @@ def eligibility(
         _PINNED_REVISION.validate_python(source.get("revision"))
     except ValidationError:
         return ReuseIneligible.UNPINNED
-    if not _flat_input(spec, node.dependencies, proof):
+    if not _flat_input(spec, node.dependencies, set(proven)):
         return ReuseIneligible.UNSUPPORTED_INPUT
     beams = node.inference_spec.get("num_beams")
-    temp = node.inference_spec.get("temperature")
-    draws = (beams is None or beams <= 1) and temp != 0
-    seeds = spec.seeds if isinstance(spec, ds.DataFrame) else None
-    seed = node.inference_spec.get("seed")
-    seeded = isinstance(seed, int) and not isinstance(seed, bool)
-    seeded = seeded or isinstance(seeds, ds.NodeRead)
-    seeded = seeded or (isinstance(seeds, list) and any(s is not None for s in seeds))
+    temperature = node.inference_spec.get("temperature")
+    draws = (beams is None or beams <= 1) and temperature != 0
+    row_seeds = spec.seeds if isinstance(spec, ds.DataFrame) else None
+    op_seed = node.inference_spec.get("seed")
+    seeded = isinstance(op_seed, int) and not isinstance(op_seed, bool)
+    if isinstance(row_seeds, ds.NodeRead):
+        seeded = True
+    if isinstance(row_seeds, list) and any(seed is not None for seed in row_seeds):
+        seeded = True
     return ReuseIneligible.UNSEEDED if draws and not seeded else None
 
 
 def fingerprint(
     node: RuntimeOp,
-    ver: str | None,
+    runtime_version: str | None,
     image: str | None,
     proven: tuple[NodePathRead, ...] = (),
 ) -> MemoFingerprint | ReuseIneligible:
     """The admitted fingerprint of ``node``, or why it is not memoized."""
-    reason = eligibility(node, ver, image, proven)
-    if reason is not None or ver is None or image is None:
+    reason = eligibility(node, runtime_version, image, proven)
+    if reason is not None or runtime_version is None or image is None:
         return reason or ReuseIneligible.UNAVAILABLE_VERSION
     spec = node.data_spec
     if isinstance(spec, ds.PythonData):
         kind = MemoKind.PYTHON
-        inc = {"mode", "by", "on_fail", "on_empty", "parse", "template", "join"}
-        policy = spec.model_dump(mode="json", include=inc)
+        policy_fields = {
+            "mode",
+            "by",
+            "on_fail",
+            "on_empty",
+            "parse",
+            "template",
+            "join",
+        }
+        policy = spec.model_dump(mode="json", include=policy_fields)
         policy["mode"] = (spec.mode or ds.PythonMode.ROW).value
         if spec.join is not None:
             policy["join"] = spec.join.model_dump(mode="json", exclude={"node"})
-        slot = {"kind", "path", "role", "flatten", "grouped", "whole"}
-        slots = [e.model_dump(mode="json", include=slot) for e in spec.plan]
+        slot_fields = {"kind", "path", "role", "flatten", "grouped", "whole"}
+        slots = [
+            entry.model_dump(mode="json", include=slot_fields) for entry in spec.plan
+        ]
         code = hashlib.sha256((spec.code or "").encode()).hexdigest()
         fields: list[Any] = [spec.fn_name, code, policy, slots]
     elif isinstance(spec, (ds.DataFrame, ds.ListData)):
         kind = MemoKind.MODEL
-        inf = {k: val for k, val in node.inference_spec.items() if k != "seed"}
+        inference = {
+            key: value for key, value in node.inference_spec.items() if key != "seed"
+        }
+        template: list[dict[str, Any]] | None = None
+        bindings: list[list[str | int | None]] = []
         if isinstance(spec, ds.DataFrame):
-            shape = "rowwise_samples" if (inf.get("n") or 1) > 1 else "rowwise"
-            slots_map: dict[str, int] = {}
-            bindings = []
-            for col in spec.columns:
-                col_slot = (
-                    None
-                    if col.node is None
-                    else slots_map.setdefault(col.node, len(slots_map))
-                )
-                bindings.append([col.label, col_slot, col.path])
-            msgs = spec.messages
-            template = [m.model_dump(mode="json") for m in msgs] if msgs else None
+            samples = (inference.get("n") or 1) > 1
+            shape = "rowwise_samples" if samples else "rowwise"
+            upstream_slots: dict[str, int] = {}
+            for column in spec.columns:
+                column_slot = None
+                if column.node is not None:
+                    column_slot = upstream_slots.setdefault(
+                        column.node, len(upstream_slots)
+                    )
+                bindings.append([column.label, column_slot, column.path])
+            if spec.messages:
+                template = [
+                    message.model_dump(mode="json") for message in spec.messages
+                ]
         else:
-            shape, bindings, template = "completion", [], None
+            shape = "completion"
         fields = [
             node.model_spec,
-            inf,
+            inference,
             template,
             bindings,
             shape,
@@ -192,24 +210,28 @@ def fingerprint(
         raise ValueError("admitted op carries an unsupported data_spec")
     return MemoFingerprint(
         kind=kind,
-        runtime_version=ver,
+        runtime_version=runtime_version,
         image_digest=image,
         semantic=semantic_digest(fields),
     )
 
 
-def fingerprint_id(fp: MemoFingerprint) -> str:
-    return semantic_digest(fp.model_dump(mode="json"))
+def fingerprint_id(memo_fingerprint: MemoFingerprint) -> str:
+    return semantic_digest(memo_fingerprint.model_dump(mode="json"))
 
 
 def logical_ops(graph: RuntimeGraph, node_id: str) -> list[str]:
-    base = node_id.removesuffix(HELPERS[0]).removesuffix(HELPERS[1])
+    lookup_suffix, infer_suffix = HELPERS
+    base = node_id.removesuffix(lookup_suffix).removesuffix(infer_suffix)
     return [op for op, ids in graph.dsl_to_runtime.items() if base in ids]
 
 
 class ReuseState:
+    """What one job read from and wants to add to the reuse store."""
+
     def __init__(self, job_id: str, scope: Scope) -> None:
-        self.job_id, self.scope = job_id, scope
+        self.job_id = job_id
+        self.scope = scope
         self.view: Rows = {}
         self.new: dict[UnitSlot, tuple[bytes, Origin]] = {}
         self.blocked: set[UnitSlot] = set()
@@ -224,31 +246,36 @@ class ReuseState:
             self.op(name).reuse_unavailable = why
 
     def note(self, graph: RuntimeGraph) -> None:
-        for name, ids in graph.dsl_to_runtime.items():
-            why = {
-                m for i in ids if isinstance(m := graph.nodes[i].memo, ReuseIneligible)
-            }
-            if why and not name.endswith(HELPERS):
-                self.op(name).ineligible = sorted(why)
+        for name, node_ids in graph.dsl_to_runtime.items():
+            reasons: set[ReuseIneligible] = set()
+            for node_id in node_ids:
+                reason = graph.nodes[node_id].memo
+                if isinstance(reason, ReuseIneligible):
+                    reasons.add(reason)
+            if reasons and not name.endswith(HELPERS):
+                self.op(name).ineligible = sorted(reasons)
 
-    def mount(self, fp: MemoFingerprint) -> bytes:
-        fid = fingerprint_id(fp)
-        live = {
-            unit: json.loads(raw)
-            for unit, (raw, _) in self.view.get(fid, {}).items()
-            if raw is not None and UnitSlot(fid, unit) not in self.blocked
+    def mount(self, memo_fingerprint: MemoFingerprint) -> bytes:
+        digest = fingerprint_id(memo_fingerprint)
+        live = {}
+        for unit, stored in self.view.get(digest, {}).items():
+            if stored.value is not None and UnitSlot(digest, unit) not in self.blocked:
+                live[unit] = json.loads(stored.value)
+        document = {
+            "fingerprint": memo_fingerprint.model_dump(mode="json"),
+            "entries": live,
         }
-        doc = {"fingerprint": fp.model_dump(mode="json"), "entries": live}
-        return encode(doc).encode()
+        return encode(document).encode()
 
     def views(
         self, store: JobStorage, readers: dict[str, MemoFingerprint]
     ) -> dict[str, bytes]:
         """Read the readers' rows into the frozen view, then mount one per reader."""
-        ids = sorted({fingerprint_id(fp) for fp in readers.values()})
-        for fid, rows in store.reuse_read(self.scope, ids, VIEW_MAX_BYTES).items():
-            self.view.setdefault(fid, {}).update(rows)
-        return {name: self.mount(fp) for name, fp in readers.items()}
+        digests = sorted({fingerprint_id(reader) for reader in readers.values()})
+        stored = store.reuse_read(self.scope, digests, VIEW_MAX_BYTES)
+        for digest, rows in stored.items():
+            self.view.setdefault(digest, {}).update(rows)
+        return {name: self.mount(reader) for name, reader in readers.items()}
 
     def collect(
         self,
@@ -265,61 +292,93 @@ class ReuseState:
             return
         ops = [self.op(name) for name in logical_ops(graph, node_id)]
         if node_id.endswith(HELPERS[1]):
-            row = isinstance(node.data_spec, ds.DataFrame)
+            row_mode = isinstance(node.data_spec, ds.DataFrame)
+            prompts = sum(len(item["output"]) if row_mode else 1 for item in items)
             for op in ops:
-                op.engine_calls += sum(len(i["output"]) if row else 1 for i in items)
-        spec, fp = node.data_spec, node.memo
-        if receipts is None or not (
-            isinstance(fp, MemoFingerprint) and isinstance(spec, ds.PythonData)
-        ):
+                op.engine_calls += prompts
+        spec, memo_fingerprint = node.data_spec, node.memo
+        if receipts is None or not isinstance(memo_fingerprint, MemoFingerprint):
             return
-        whole = (
-            spec.memo.whole if spec.memo else spec.mode not in (None, ds.PythonMode.ROW)
-        )
-        every = list(range(len(items)))
-        units = [every] if whole else [[i] for i in every]
+        if not isinstance(spec, ds.PythonData):
+            return
+        if spec.memo:
+            whole = spec.memo.whole
+        else:
+            whole = spec.mode not in (None, ds.PythonMode.ROW)
+        positions = list(range(len(items)))
+        units = [positions] if whole else [[position] for position in positions]
         try:
             if len(receipts) != len(units):
                 raise ValueError("receipt count")
-            parsed = [UnitReceipt.model_validate(r) if r else None for r in receipts]
+            unit_receipts = [
+                UnitReceipt.model_validate(raw_receipt) if raw_receipt else None
+                for raw_receipt in receipts
+            ]
         except ValueError:
             self.off(graph, node_id, "invalid receipts")
             return
-        fid, held = fingerprint_id(fp), self.view.get(fingerprint_id(fp), {})
-        base = {"job_id": self.job_id, "workflow_id": workflow_id, "task_id": task_id}
-        for at, receipt in zip(units, parsed):
-            value = (
-                items if whole else (row := items[at[0]]).get("value", row["output"])
-            )
-            key, raw = receipt.key if receipt else "", encode(value).encode()
-            have, origin = held.get(key, StoredValue(None, None))
-            slot = UnitSlot(fid, key)
-            known = self.new[slot][0] if slot in self.new else have
+        digest = fingerprint_id(memo_fingerprint)
+        held = self.view.get(digest, {})
+        for unit_positions, receipt in zip(units, unit_receipts):
+            if whole:
+                value = items
+            else:
+                item = items[unit_positions[0]]
+                value = item.get("value", item["output"])
+            key = receipt.key if receipt else ""
+            raw = encode(value).encode()
+            stored = held.get(key, StoredValue(None, None))
+            slot = UnitSlot(digest, key)
+            known = self.new[slot][0] if slot in self.new else stored.value
             clash = receipt is not None and known not in (None, raw)
-            served = receipt and receipt.disposition is ReuseDisposition.SERVED
-            hit = Origin.model_validate_json(origin) if served and origin else None
-            ok = redact_sensitive(value) == value and FAIL_KEY not in raw.decode()
-            fresh = bool(receipt and ok and not (served or clash or slot in self.new))
+            served = (
+                receipt is not None and receipt.disposition == ReuseDisposition.SERVED
+            )
+            origin = None
+            if served and stored.origin:
+                origin = Origin.model_validate_json(stored.origin)
+            storable = redact_sensitive(value) == value
+            storable = storable and FAIL_KEY not in raw.decode()
+            fresh = (
+                receipt is not None
+                and storable
+                and not (served or clash or slot in self.new)
+            )
             if clash:
                 self.blocked.add(slot)
             if fresh:
-                self.new[slot] = (raw, Origin(**base, unit_index=min(at, default=0)))
+                self.new[slot] = (
+                    raw,
+                    Origin(
+                        job_id=self.job_id,
+                        workflow_id=workflow_id,
+                        task_id=task_id,
+                        unit_index=min(unit_positions, default=0),
+                    ),
+                )
             for op in ops:
-                op.clashes += [key] * clash
-                op.unique_keys_computed += fresh
-                if hit and not clash:
-                    op.served |= {f"{node_id}:{n}": hit for n in at}
-                    op.positions_served += len(at)
+                if clash:
+                    op.clashes.append(key)
+                if fresh:
+                    op.unique_keys_computed += 1
+                if origin and not clash:
+                    for position in unit_positions:
+                        op.served[f"{node_id}:{position}"] = origin
+                    op.positions_served += len(unit_positions)
                 else:
-                    op.positions_computed += len(at)
+                    op.positions_computed += len(unit_positions)
 
     def delta(self) -> list[StoredRow]:
-        rows = [
-            StoredRow(*slot, raw, where.model_dump_json())
-            for slot, (raw, where) in self.new.items()
-            if slot not in self.blocked
-        ]
-        return rows + [StoredRow(*slot, None, None) for slot in self.blocked]
+        rows = []
+        for slot, (raw, origin) in self.new.items():
+            if slot not in self.blocked:
+                row = StoredRow(
+                    slot.fingerprint, slot.key, raw, origin.model_dump_json()
+                )
+                rows.append(row)
+        for slot in self.blocked:
+            rows.append(StoredRow(slot.fingerprint, slot.key, None, None))
+        return rows
 
     def report(self) -> JobReuse:
         return JobReuse(ops=list(self.ops.values()), warning=self.warning)

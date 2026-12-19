@@ -179,22 +179,29 @@ class _RuntimeGraphBuilderBase:
         reads: list[NodePathRead] = []
         if isinstance(spec, DataFrame):
             reads = [
-                NodePathRead(c.node, c.path) for c in spec.columns if c.node is not None
+                NodePathRead(column.node, column.path)
+                for column in spec.columns
+                if column.node is not None
             ]
         elif isinstance(spec, ListData):
             reads = [NodePathRead(spec.node, spec.path)]
-        proven = tuple(
-            read
-            for read in reads
-            if read.path is not None
-            and (up := self._graph_dict.get(read.node or "")) is not None
-            and (out := self._op_output(up)).one_item_per_row
-            and (read.path == out.path or read.path.startswith(out.path + "."))
-        )
+        proven: list[NodePathRead] = []
+        for read in reads:
+            if read.path is None:
+                continue
+            upstream = self._graph_dict.get(read.node or "")
+            if upstream is None:
+                continue
+            output = self._op_output(upstream)
+            inside_output = read.path == output.path or read.path.startswith(
+                output.path + "."
+            )
+            if output.one_item_per_row and inside_output:
+                proven.append(read)
         image = self.worker_image_digest
         if isinstance(spec, PythonData) and spec.image:
             image = None
-        decision = memo.fingerprint(node, self.runtime_version, image, proven)
+        decision = memo.fingerprint(node, self.runtime_version, image, tuple(proven))
         return node.model_copy(update={"memo": decision})
 
     def _create_runtime_op(

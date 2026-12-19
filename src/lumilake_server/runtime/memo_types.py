@@ -60,11 +60,11 @@ class ReuseIneligible(StrEnum):
     UNAVAILABLE_VERSION = "unavailable_version"
 
 
-class _M(BaseModel):
+class ReuseModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class MemoFingerprint(_M):
+class MemoFingerprint(ReuseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     kind: MemoKind
     runtime_version: str = Field(pattern=RUNTIME_VERSION)
@@ -72,19 +72,19 @@ class MemoFingerprint(_M):
     semantic: str
 
 
-class UnitReceipt(_M):
+class UnitReceipt(ReuseModel):
     key: str
     disposition: ReuseDisposition
 
 
-class Origin(_M):
+class Origin(ReuseModel):
     job_id: str
     workflow_id: str
     task_id: str
     unit_index: int = Field(ge=0)
 
 
-class OpReuse(_M):
+class OpReuse(ReuseModel):
     op: str
     positions_served: int = 0
     positions_computed: int = 0
@@ -96,6 +96,6 @@ class OpReuse(_M):
     reuse_unavailable: str | None = None
 
 
-class JobReuse(_M):
+class JobReuse(ReuseModel):
     ops: list[OpReuse] = Field(default_factory=list)
     warning: str | None = None
