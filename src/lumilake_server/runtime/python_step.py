@@ -349,9 +349,11 @@ def flowmesh_spec(
         for blob in resolved:
             mounts.setdefault(blob.key, blob)
         stages.extend(
-            str(entry.node)
+            entry.node
             for entry in plan
-            if entry.kind is PlanKind.STAGE and entry.node not in member_ids
+            if entry.kind is PlanKind.STAGE
+            and entry.node is not None
+            and entry.node not in member_ids
         )
     if members:
         code = chain_source(
