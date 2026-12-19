@@ -15,7 +15,6 @@ from flowmesh.models.result import (
     ServeResult,
     SSHResult,
 )
-from pydantic import BaseModel
 
 from lumilake import WorkflowUsage
 
@@ -34,16 +33,6 @@ class UnknownTaskUsage:
 
 
 UNKNOWN_USAGE = UnknownTaskUsage()
-
-
-class TaskUsageRecord(BaseModel):
-    """The usage one task attempt reported, or that it is unavailable."""
-
-    workflow_id: str
-    task_id: str
-    attempt: int
-    usage: WorkflowUsage | None = None
-    unknown: bool = False
 
 
 def task_usage_from_result(
@@ -70,7 +59,7 @@ def task_usage_from_result(
         return _classification_usage(result)
     if isinstance(result, _NO_USAGE_RESULT_TYPES):
         return None
-    if is_skipped_task(result):
+    if _is_skipped_task(result):
         return None
     return UNKNOWN_USAGE
 
@@ -94,7 +83,7 @@ def _classification_usage(
     )
 
 
-def is_skipped_task(result: AnyExecutorResult) -> bool:
+def _is_skipped_task(result: AnyExecutorResult) -> bool:
     """Whether a result is a condition-skipped task's bare executor result,
     the only skip signal ``GET /results/{id}`` exposes."""
     return type(result) is BaseExecutorResult and not (result.__pydantic_extra__ or {})
@@ -145,7 +134,9 @@ class TaskUsageRegistry:
     """Collected per-task usage keyed by workflow, task and attempt."""
 
     def __init__(self) -> None:
-        self._records: dict[tuple[str, str, int], TaskUsageRecord] = {}
+        self._records: dict[
+            tuple[str, str, int], WorkflowUsage | None | UnknownTaskUsage
+        ] = {}
         self._observed_attempts: dict[tuple[str, str], int] = {}
 
     def record(
@@ -154,19 +145,10 @@ class TaskUsageRegistry:
         task_id: str,
         attempt: int,
         result: AnyExecutorResult,
-    ) -> TaskUsageRecord:
-        contribution = task_usage_from_result(result)
-        record = TaskUsageRecord(
-            workflow_id=workflow_id,
-            task_id=task_id,
-            attempt=attempt,
-            usage=contribution if isinstance(contribution, WorkflowUsage) else None,
-            unknown=isinstance(contribution, UnknownTaskUsage),
-        )
-        self._records[(workflow_id, task_id, attempt)] = record
+    ) -> None:
+        self._records[(workflow_id, task_id, attempt)] = task_usage_from_result(result)
         observed = self._observed_attempts.get((workflow_id, task_id), 0)
         self._observed_attempts[(workflow_id, task_id)] = max(observed, attempt)
-        return record
 
     def observe_attempt(self, workflow_id: str, task_id: str, attempt: int) -> None:
         """Record the attempt the status feed reports for this task."""
@@ -182,11 +164,14 @@ class TaskUsageRegistry:
         contributions: list[WorkflowUsage] = []
         for task_id in task_ids:
             attempt = self._observed_attempts.get((workflow_id, task_id), 0)
-            record = self._records.get((workflow_id, task_id, attempt))
-            if record is None or record.unknown:
+            key = (workflow_id, task_id, attempt)
+            if key not in self._records:
                 return None
-            if record.usage is not None:
-                contributions.append(record.usage)
+            contribution = self._records[key]
+            if isinstance(contribution, UnknownTaskUsage):
+                return None
+            if isinstance(contribution, WorkflowUsage):
+                contributions.append(contribution)
         return sum_usage(contributions)
 
     def forget(self, workflow_id: str) -> None:
