@@ -58,7 +58,7 @@ Lumilake is organized as a small control plane around workflow parsing, scheduli
 2. The server resolves inputs from inline values, SQL queries, or S3 prefixes.
 3. The parser builds Lumilake runtime graph specs.
 4. HALO optimizes the runtime graph and assigns work to available FlowMesh workers.
-5. The runtime manager dispatches the plan to FlowMesh. A node the plan put on a GPU worker stays on that worker; a CPU node may run on any CPU worker. With `fuse_python_steps`, eligible chains of standalone python steps are folded into one physical python task in the task spec while the logical graph and schedule stay untouched.
+5. The runtime manager dispatches the plan to FlowMesh. A node the plan put on a GPU worker stays on that worker; a CPU node may run on any CPU worker.
 6. Progress, results, traces, and artifacts are stored through the archive layer.
 
 Optimization merges runtime nodes that are identical in every spec, dependency, condition and enforcement, so one FlowMesh task serves every reader of it. A node whose output is a function of its inputs merges across ops: greedy or beam-search text decoding, Python steps, retrievals, embeddings, classifications and non-chat API calls. A node that samples instead merges only with copies of its own workflow op, whether or not they bind a seed.
