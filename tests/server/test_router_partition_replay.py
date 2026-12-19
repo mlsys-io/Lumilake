@@ -19,19 +19,29 @@ pytestmark = pytest.mark.usefixtures("lumid_envs")
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "agentclinic_replay.json.gz"
 _BRANCH = {"P": "patient", "T": "test", "D": "diagnose"}
 _FIELDS = (
-    "case_id turn doctor_hist patient_hist meas_hist question examiner_info"
-    " patient_info exam_info correct_diagnosis completed correct"
-).split()
+    "case_id",
+    "turn",
+    "doctor_hist",
+    "patient_hist",
+    "meas_hist",
+    "question",
+    "examiner_info",
+    "patient_info",
+    "exam_info",
+    "correct_diagnosis",
+    "completed",
+    "correct",
+)
 
 
 def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
     saved = json.loads(gzip.decompress(_FIXTURE.read_bytes()))
-    lib: Any = {"json": json, "re": re}
+    library: Any = {"json": json, "re": re}
     for source in saved["code"].values():
-        exec(source, lib)
+        exec(source, library)
     rules = [
-        RouterRuleSpec(branch=b, match=RouterMatch.EQUALS, value=b)
-        for b in ("diagnose", "test")
+        RouterRuleSpec(branch=branch, match=RouterMatch.EQUALS, value=branch)
+        for branch in ("diagnose", "test")
     ]
     router = RouterSpec.model_validate(
         {
@@ -42,30 +52,50 @@ def test_replay_of_saved_agentclinic_rounds_counts_and_outcomes() -> None:
             "rules": rules,
         }
     )
-    ns: Any = {"json": json}
-    exec(partition_lambda_code(router), ns)
-    part = ns["route_partition"]
-    state, counts = saved["init"], [0, 0, 0]
+    namespace: Any = {"json": json}
+    exec(partition_lambda_code(router), namespace)
+    route_partition = namespace["route_partition"]
+    state = saved["init"]
+    routed_rows = 0
+    empty_branches = 0
+    partition_dispatches = 0
+    rounds_with_rows = 0
     tally: list[dict[str, Any]] = []
-    for index, data in enumerate(saved["rounds"]):
-        assert [r["case_id"] for r in state] == data["live"]
-        for row, code in zip(state, data["routes"]):
-            row["route"] = _BRANCH[code]
-        branches = part([state])["branches"]
-        counts[0] += len(state)
-        counts[1] += sum(not branches[b] for b in _BRANCH.values())
-        counts[2] += 1 + bool(any(branches.values()))
-        replies = {c: (doc, rt, rb) for c, doc, rt, rb in data["replies"]}
-        norm = lib["doctor_norm"]([[replies[r["case_id"]][0] for r in state], state])
-        assert [r["route"] for r in norm] == [replies[r["case_id"]][1] for r in state]
-        rows = [
-            lib["merge_round"]([{**r, r["route"] + "_reply": replies[r["case_id"]][2]}])
-            for r in norm
-        ]
-        tally = lib["tally"]([rows, tally] if index else [rows])[0]["rows"]
+    for index, round_data in enumerate(saved["rounds"]):
+        assert [row["case_id"] for row in state] == round_data["live"]
+        for row, route_code in zip(state, round_data["routes"]):
+            row["route"] = _BRANCH[route_code]
+        branches = route_partition([state])["branches"]
+        routed_rows += len(state)
+        for branch in _BRANCH.values():
+            if not branches[branch]:
+                empty_branches += 1
+        partition_dispatches += 1
+        if any(branches.values()):
+            rounds_with_rows += 1
+        replies = {
+            case_id: (doctor_reply, route, reply)
+            for case_id, doctor_reply, route, reply in round_data["replies"]
+        }
+        doctor_replies = [replies[row["case_id"]][0] for row in state]
+        normalized = library["doctor_norm"]([doctor_replies, state])
+        expected_routes = [replies[row["case_id"]][1] for row in state]
+        assert [row["route"] for row in normalized] == expected_routes
+        merged_rows = []
+        for row in normalized:
+            reply = replies[row["case_id"]][2]
+            merged_rows.append(
+                library["merge_round"]([{**row, f"{row['route']}_reply": reply}])
+            )
+        tally_input = [merged_rows, tally] if index else [merged_rows]
+        tally = library["tally"](tally_input)[0]["rows"]
         state = [
-            {k: r.get(k) for k in _FIELDS} for r in tally if not r.get("completed")
+            {field: row.get(field) for field in _FIELDS}
+            for row in tally
+            if not row.get("completed")
         ]
-    assert counts == [344, 12, 40]
-    assert [r["case_id"] for r in tally] == [f"{i}" for i in range(30)]
-    assert sum(r["correct"] for r in tally) == saved["final_correct"] == 22
+    assert routed_rows == 344
+    assert empty_branches == 12
+    assert partition_dispatches + rounds_with_rows == 40
+    assert [row["case_id"] for row in tally] == [str(index) for index in range(30)]
+    assert sum(row["correct"] for row in tally) == saved["final_correct"] == 22
