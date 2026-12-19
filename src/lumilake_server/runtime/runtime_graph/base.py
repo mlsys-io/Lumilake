@@ -38,6 +38,7 @@ from lumilake_server.runtime.lambda_task_helpers import (
     ParseOnFail,
     failure_of,
 )
+from lumilake_server.runtime.memo_types import ReuseIneligible
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
@@ -173,7 +174,7 @@ class _RuntimeGraphBuilderBase:
     def _memo_decision(self, node: RuntimeOp, workflow_reuse: bool) -> RuntimeOp:
         """Record the shared reuse decision for one lowered node."""
         if not (workflow_reuse and node.reuse):
-            return node.model_copy(update={"memo": memo.ReuseIneligible.DISABLED})
+            return node.model_copy(update={"memo": ReuseIneligible.DISABLED})
         spec = node.data_spec
         reads = (
             [(c.node, c.path) for c in spec.columns if c.node is not None]

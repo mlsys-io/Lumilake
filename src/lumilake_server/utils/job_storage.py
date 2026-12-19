@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from lumilake import envs
 from lumilake_server.records import JobRecord, JobSummary
-from lumilake_server.runtime.memo import Rows, Scope
+from lumilake_server.runtime.memo_types import Rows, Scope
 from lumilake_server.utils import lumid_data_client
 
 

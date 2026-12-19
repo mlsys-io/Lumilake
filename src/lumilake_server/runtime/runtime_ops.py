@@ -11,7 +11,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from lumilake_server.data_specs import DataSpecModel, parse_data_spec
-from lumilake_server.runtime.memo import MemoFingerprint, ReuseIneligible
+from lumilake_server.runtime.memo_types import MemoFingerprint, ReuseIneligible
 from lumilake_server.runtime.worker_capability import (
     model_spec_gpu_memory_utilization,
 )

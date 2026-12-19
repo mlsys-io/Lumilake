@@ -10,7 +10,7 @@ import pytest
 import lumilake_server.runtime.runtime_manager as rm
 import lumilake_server.utils.job_storage as js
 from lumilake_server.records import JobStatus
-from lumilake_server.runtime import memo
+from lumilake_server.runtime import memo, memo_types
 from tests.support.job_storage import MemBlobStore, job_record
 from tests.support.memo_graph import HEAD, PLAIN, build, trio, worker
 
@@ -54,7 +54,7 @@ def run(volume, pipe, graph, job, scope=ME, reply=None, publish=True):
         return state
     nodes = spec["spec"]["graph"]["nodes"]
     node = next(n["spec"] for n in nodes if n["name"].endswith("__memo"))
-    path = node.get("env", {}).get(memo.MEMO_MOUNT_ENV)
+    path = node.get("env", {}).get(memo_types.MEMO_MOUNT_ENV)
     url = next((b["url"] for b in node["blobs"] if b["mountPath"] == path), None)
     key = url and unquote(url.split("/blobs/")[1])
     entries = key and json.loads(volume.blobs[key][0])["entries"]

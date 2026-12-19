@@ -59,7 +59,7 @@ from lumilake_server.data_specs import (
     PythonData,
     RetrievalData,
 )
-from lumilake_server.runtime import memo, python_step
+from lumilake_server.runtime import python_step
 from lumilake_server.runtime.flowmesh_client import (
     flowmesh_for_context,
     flowmesh_for_server,
@@ -68,6 +68,7 @@ from lumilake_server.runtime.flowmesh_client import (
 )
 from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_rows
 from lumilake_server.runtime.memo import ReuseState
+from lumilake_server.runtime.memo_types import MemoFingerprint
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
@@ -2098,7 +2099,7 @@ class FlowmeshRuntimeManager:
 
         state = self._reuse_of(request_info)
         views: dict[str, python_step.PublishedBlob] = {}
-        readers: dict[str, memo.MemoFingerprint] = {}
+        readers: dict[str, MemoFingerprint] = {}
         if state is not None:
             state.note(runtime_graph)
             readers = {
@@ -2106,7 +2107,7 @@ class FlowmeshRuntimeManager:
                 for _, _, name, data in python_nodes
                 if isinstance(
                     fp := runtime_graph.nodes[flowmesh_to_raw.get(name, name)].memo,
-                    memo.MemoFingerprint,
+                    MemoFingerprint,
                 )
                 and not (data.memo and data.memo.helper is MemoHelper.MERGE)
             }

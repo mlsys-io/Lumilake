@@ -1,57 +1,36 @@
 """Record-reuse identity, projections, admission and job report."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import re
-from enum import StrEnum
-from typing import TYPE_CHECKING, Any
-
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any
 
 from lumilake_server import data_specs as ds
 from lumilake_server.parser import keyed_seed
 from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
+from lumilake_server.runtime.memo_types import (
+    IMAGE_DIGEST,
+    RUNTIME_VERSION,
+    JobReuse,
+    MemoFingerprint,
+    MemoKind,
+    OpReuse,
+    Origin,
+    ReuseDisposition,
+    ReuseIneligible,
+    Rows,
+    Scope,
+    UnitReceipt,
+)
+from lumilake_server.runtime.runtime_graph.graph import RuntimeGraph
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.sensitive import redact_sensitive
 
-if TYPE_CHECKING:
-    from lumilake_server.runtime.runtime_graph import RuntimeGraph
-    from lumilake_server.runtime.runtime_ops import RuntimeOp
-
-MEMO_MOUNT_ENV = "LUMILAKE_MEMO_MOUNT"
-IMAGE_DIGEST = r"^(?:@)?sha256:[0-9a-f]{64}$"
 COMMIT = r"^[0-9a-f]{40}$"
-RUNTIME_VERSION = r"^[0-9][0-9A-Za-z._+-]*$"
 VIEW_MAX_BYTES = 32 << 20
 HELPERS = ("__memo", "__infer")
 _J: Any = {"ensure_ascii": False, "separators": (",", ":"), "allow_nan": False}
 _SEEDS = frozenset({keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME})
-
-
-class MemoKind(StrEnum):
-    PYTHON = "python_step"
-    MODEL = "model_op"
-
-
-class ReuseDisposition(StrEnum):
-    SERVED = "served"
-    COMPUTED = "computed"
-
-
-class ReuseIneligible(StrEnum):
-    DISABLED = "reuse_disabled"
-    API = "api_task"
-    RETRIEVAL = "retrieval"
-    EMBEDDING = "embedding"
-    UNSEEDED = "unseeded_sampling"
-    KEYED_SEED = "keyed_seed_function"
-    AGGREGATE = "aggregate_table"
-    UNPINNED = "unpinned_revision"
-    UNSUPPORTED = "unsupported_op"
-    UNSUPPORTED_INPUT = "unsupported_input"
-    MODEL_SHAPE = "unsupported_model_shape"
-    UNAVAILABLE_VERSION = "unavailable_version"
 
 
 _BLOCKED = {
@@ -59,47 +38,6 @@ _BLOCKED = {
     ds.RETRIEVAL_TASK_TYPE: ReuseIneligible.RETRIEVAL,
     "embedding": ReuseIneligible.EMBEDDING,
 }
-
-
-class _M(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class MemoFingerprint(_M):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    kind: MemoKind
-    runtime_version: str = Field(pattern=RUNTIME_VERSION)
-    image_digest: str = Field(pattern=IMAGE_DIGEST)
-    semantic: str
-
-
-class UnitReceipt(_M):
-    key: str
-    disposition: ReuseDisposition
-
-
-class Origin(_M):
-    job_id: str
-    workflow_id: str
-    task_id: str
-    unit_index: int = Field(ge=0)
-
-
-class OpReuse(_M):
-    op: str
-    positions_served: int = 0
-    positions_computed: int = 0
-    unique_keys_computed: int = 0
-    engine_calls: int = 0
-    ineligible: list[ReuseIneligible] = []
-    clashes: list[str] = []
-    served: dict[str, Origin] = {}
-    reuse_unavailable: str | None = None
-
-
-class JobReuse(_M):
-    ops: list[OpReuse] = []
-    warning: str | None = None
 
 
 def encode(value: object) -> str:
@@ -230,10 +168,6 @@ def fingerprint(
         image_digest=image,
         semantic=semantic_digest(fields),
     )
-
-
-Scope = tuple[str, str]
-Rows = dict[str, dict[str, tuple[bytes | None, str | None]]]
 
 
 def fingerprint_id(fp: MemoFingerprint) -> str:

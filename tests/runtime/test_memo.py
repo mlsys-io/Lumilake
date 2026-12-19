@@ -7,8 +7,8 @@ import pytest
 from pydantic import ValidationError
 
 from lumilake_server.parser.native import read_native_payload as N
-from lumilake_server.runtime import memo
-from lumilake_server.runtime.memo import ReuseIneligible as R
+from lumilake_server.runtime import memo, memo_types
+from lumilake_server.runtime.memo_types import ReuseIneligible as R
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder as B
 from tests.support.data_specs import runtime_op as ro
 from tests.support.workflows import compile_yaml as Y
@@ -61,20 +61,27 @@ def test_admission_and_fingerprints() -> None:
         assert memo.eligibility(node, ver, img, proven) is want
     assert memo.fingerprint(Pn(), "dev", IMG) is U
     assert memo.fingerprint(M(CHAT), "dev", IMG) is U
-    good = memo.UnitReceipt(key="x", disposition=memo.ReuseDisposition.SERVED)
-    assert good.disposition is memo.ReuseDisposition.SERVED
+    good = memo_types.UnitReceipt(
+        key="x", disposition=memo_types.ReuseDisposition.SERVED
+    )
+    assert good.disposition is memo_types.ReuseDisposition.SERVED
     with pytest.raises(ValidationError):
-        memo.UnitReceipt.model_validate({"key": "x", "disposition": "banana"})
-    fp = memo.MemoFingerprint(
-        kind=memo.MemoKind.PYTHON, runtime_version=V, image_digest=IMG, semantic="s"
+        memo_types.UnitReceipt.model_validate({"key": "x", "disposition": "banana"})
+    fp = memo_types.MemoFingerprint(
+        kind=memo_types.MemoKind.PYTHON,
+        runtime_version=V,
+        image_digest=IMG,
+        semantic="s",
     )
     assert memo.encode({"b": 1, "a": N}) == '{"b":1,"a":null}'
     assert memo.encode({"a": 1, "b": 2}) != memo.encode({"b": 2, "a": 1})
-    assert re.fullmatch(memo.IMAGE_DIGEST, IMG)
+    assert re.fullmatch(memo_types.IMAGE_DIGEST, IMG)
     with pytest.raises(ValueError):
         memo.encode({"x": float("nan")})
     with pytest.raises(ValidationError):
-        memo.MemoFingerprint.model_validate(fp.model_dump() | {"image_digest": "x"})
+        memo_types.MemoFingerprint.model_validate(
+            fp.model_dump() | {"image_digest": "x"}
+        )
     seeded = {"temperature": 0.5, "seed": 1}
     first = memo.fingerprint(M(CHAT, inf=seeded), V, IMG, P)
     ren = M(CHAT | {"columns": [COL | {"node": "up2"}]}, inf=seeded, deps=("up2",))
@@ -90,11 +97,11 @@ def test_admission_and_fingerprints() -> None:
         M(COMP, inf={"temperature": 0.5, "seed": 1}),
     ]
     fps = [memo.fingerprint(x, V, IMG, P) for x in ch]
-    assert all(isinstance(x, memo.MemoFingerprint) for x in fps)
+    assert all(isinstance(x, memo_types.MemoFingerprint) for x in fps)
     assert all(x != first for x in fps)
     moved = M(CHAT | {"columns": [COL | {"path": "x"}]}, inf=seeded)
     moved_fp = memo.fingerprint(moved, V, IMG, (("up", "x"),))
-    assert isinstance(moved_fp, memo.MemoFingerprint) and moved_fp != first
+    assert isinstance(moved_fp, memo_types.MemoFingerprint) and moved_fp != first
     assert memo.fingerprint(M(GT, inf=seeded), V, IMG, P) is R.AGGREGATE
     d: dict[str, Any] = {"fn_name": "f", "code": "x", "mode": "row"}
     d |= {
@@ -127,7 +134,7 @@ def test_parsed_to_dispatched_matrix() -> None:
     y += "   reuse: false}\n"
     ns = b(y)
     ms = {n.memo for n in ns.values()}
-    assert sum(type(m) is memo.MemoFingerprint for m in ms) == 2
+    assert sum(type(m) is memo_types.MemoFingerprint for m in ms) == 2
     for tag in ("first", "second"):
         z = "reuse: true\nops:\n- {id: D, op: DataOp, data: [a]}\n"
         z += "- {id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a): a',\n"
@@ -136,7 +143,7 @@ def test_parsed_to_dispatched_matrix() -> None:
             R.UNAVAILABLE_VERSION
         ]
     assert ms >= {R.DISABLED, R.KEYED_SEED, R.UNSUPPORTED_INPUT}
-    x = next(n for n in ns.values() if type(n.memo) is memo.MemoFingerprint)
+    x = next(n for n in ns.values() if type(n.memo) is memo_types.MemoFingerprint)
     op = x.node_id.removesuffix("__memo")
     assert ns[op + "__infer"].model_spec["source"]["revision"] == C
     assert "revision" not in ns[op + "__infer"].inference_spec

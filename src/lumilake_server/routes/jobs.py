@@ -132,7 +132,8 @@ from lumilake_server.records import (
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
 from lumilake_server.runtime.flowmesh_client import flowmesh_for, flowmesh_for_token
-from lumilake_server.runtime.memo import JobReuse, ReuseState
+from lumilake_server.runtime.memo import ReuseState
+from lumilake_server.runtime.memo_types import JobReuse
 from lumilake_server.runtime.optimizer import (
     OPTIMIZER_PROVIDERS,
     OPTIMIZER_TYPES,

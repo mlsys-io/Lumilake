@@ -4,7 +4,7 @@ from functools import partial
 import pytest
 from flowmesh.models.result import PythonResult
 
-from lumilake_server.runtime.memo import ReuseIneligible as R
+from lumilake_server.runtime.memo_types import ReuseIneligible as R
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.support.memo_graph import (
     CASES,

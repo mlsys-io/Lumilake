@@ -50,11 +50,12 @@ from lumilake_server.ops.llm_ops import (
     RowwiseChatOp,
 )
 from lumilake_server.ops.util_ops import RowLambdaFn, SubmittedFunction
-from lumilake_server.runtime import lambda_task_helpers, memo, python_step
+from lumilake_server.runtime import lambda_task_helpers, python_step
 from lumilake_server.runtime.flowmesh_client import (
     is_api_origin_trusted,
     resolve_api_credential,
 )
+from lumilake_server.runtime.memo_types import MemoFingerprint, ReuseIneligible
 from lumilake_server.runtime.runtime_graph.base import (
     _default_output_destination,
 )
@@ -1039,12 +1040,10 @@ class _LLMBuilder(_EmbeddingBuilder):
                 and op.spec.rowwise_template is not None
                 and not op.spec.return_history
             )
-            if isinstance(node.memo, memo.MemoFingerprint):
+            if isinstance(node.memo, MemoFingerprint):
                 if reusable:
                     return self._memo_trio(op, node, ctx)
-                node = node.model_copy(
-                    update={"memo": memo.ReuseIneligible.MODEL_SHAPE}
-                )
+                node = node.model_copy(update={"memo": ReuseIneligible.MODEL_SHAPE})
             runtime_ops = [node]
         return LoweringResult(nodes=runtime_ops)
 
@@ -1110,7 +1109,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 "data_spec": spec.model_copy(update=update),
                 "dependencies": (lookup_id, *gate),
                 "skip_when_all_inputs_empty": True,
-                "memo": memo.ReuseIneligible.UNSUPPORTED,
+                "memo": ReuseIneligible.UNSUPPORTED,
             }
         )
         stages = [

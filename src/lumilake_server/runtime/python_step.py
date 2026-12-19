@@ -28,7 +28,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
-from lumilake_server.runtime.memo import MEMO_MOUNT_ENV
+from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.lumid_data_client import encode_blob_key
