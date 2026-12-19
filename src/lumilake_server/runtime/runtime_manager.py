@@ -2405,15 +2405,6 @@ class FlowmeshRuntimeManager:
             else:
                 tail.pop("dependsOn", None)
         new_nodes = [node for node in nodes if node["name"] not in interior]
-        for node in new_nodes:
-            refs = {
-                *node.get("dependsOn", []),
-                (node["spec"].get("condition") or {}).get("node"),
-            }
-            if refs & interior:
-                raise ValueError(
-                    f"node {node['name']!r} references removed nodes {refs & interior}"
-                )
         return (
             chains,
             new_nodes,
