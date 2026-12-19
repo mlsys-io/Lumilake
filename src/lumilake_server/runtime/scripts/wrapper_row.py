@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from .preamble import (
+    Memo,
     _column,
     decode,
     failure_of,
@@ -17,6 +18,7 @@ _FN_NAME = "__FN_NAME__"
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
 _SEED_ROLE = "__SEED_ROLE__"
+_KEYED_SEED_FUNCTIONS = json.loads("__KEYED_SEED_FUNCTIONS__")
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
@@ -49,7 +51,9 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 f"{_NODE}: seed column has {len(seeds)} rows; expected one per row, so"
                 f" {n}"
             )
+    memo = Memo(reusable=_FN_NAME not in _KEYED_SEED_FUNCTIONS)
     items = []
+    receipts: list[Any] = []
     for i, row in enumerate(rows):
         marked = next(
             (value for value in map(failure_of, row) if value is not None), None
@@ -59,8 +63,14 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
         if marked is not None:
             # A marked row keeps its position and passes the marker on.
             items.append({"output": marked, "value": marked})
+            receipts.append(None)
             continue
-        value = fn(row) if seeds is None else fn(row, seeds[i])
+        unit: list[Any] = [row] if seeds is None else [row, seeds[i]]
+        arguments = (row,) if seeds is None else (row, seeds[i])
+        value, receipt = memo.compute_unit(unit, lambda: fn(*arguments))
         reject_reserved_key(value, _NODE)
+        receipts.append(receipt)
         items.append({"output": text(value), "value": value})
+    if memo.id:
+        return {"items": items, "receipts": receipts}
     return {"items": items}

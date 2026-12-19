@@ -11,6 +11,7 @@ import heapq
 import json
 import mimetypes
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -54,6 +55,7 @@ from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     DataFrame,
     ListData,
+    MemoHelper,
     NodeRead,
     PythonData,
     RetrievalData,
@@ -66,6 +68,8 @@ from lumilake_server.runtime.flowmesh_client import (
     resolve_api_credential,
 )
 from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_rows
+from lumilake_server.runtime.memo import ReuseState
+from lumilake_server.runtime.memo_types import MemoFingerprint
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
@@ -498,6 +502,7 @@ class FlowmeshRuntimeManager:
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
         self._dispatch_tokens: dict[str, DispatchCredentials] = {}
+        self._reuse: dict[str, ReuseState] = {}
         self._dispatch_tokens_lock = threading.Lock()
 
     @property
@@ -539,7 +544,19 @@ class FlowmeshRuntimeManager:
             entry = self._dispatch_tokens.get(request_id)
             return entry.data_credential if entry is not None else None
 
+    def set_reuse(self, request_id: str, state: ReuseState) -> None:
+        self._reuse[request_id] = state
+
+    def _reuse_of(self, request_info: RequestInfo) -> ReuseState | None:
+        if not self._reuse:
+            return None
+        for member_id in request_info.member_request_ids:
+            if member_id in self._reuse:
+                return self._reuse[member_id]
+        return None
+
     def clear_dispatch_token(self, request_id: str) -> None:
+        self._reuse.pop(request_id, None)
         with self._dispatch_tokens_lock:
             self._dispatch_tokens.pop(request_id, None)
 
@@ -622,6 +639,7 @@ class FlowmeshRuntimeManager:
     async def _publish_python_task_blobs(
         self,
         plans: Sequence[python_step.ColumnPlan],
+        views: Mapping[str, python_step.PublishedBlob] | None = None,
     ) -> dict[str, python_step.PublishedBlob]:
         """Store each task blob once and return its persisted metadata."""
         if not plans:
@@ -629,6 +647,8 @@ class FlowmeshRuntimeManager:
         storage = get_job_storage()
         runtime_blob = python_step.runtime_blob()
         blobs = {runtime_blob.key: runtime_blob}
+        for view in (views or {}).values():
+            blobs[view.key] = view
         for plan in plans:
             blobs.update(python_step.literal_blobs(plan))
         published: dict[str, python_step.PublishedBlob] = {}
@@ -1847,6 +1867,15 @@ class FlowmeshRuntimeManager:
                         self._assert_retrieval_key(
                             request_info.runtime_graph, node_id, task_result
                         )
+                        reuse_state = self._reuse_of(request_info)
+                        if reuse_state is not None:
+                            reuse_state.collect(
+                                request_info.runtime_graph,
+                                node_id,
+                                tid,
+                                workflow_id,
+                                task_result.model_dump(mode="json"),
+                            )
                         downloaded_tasks.add(tid)
 
                 # Count statuses for all nodes and output nodes
@@ -2078,13 +2107,35 @@ class FlowmeshRuntimeManager:
             python_nodes.append((node, view_spec, node_name, data_spec))
             final_plans.append(data_spec.plan)
 
-        published_blobs = await self._publish_python_task_blobs(final_plans)
+        state = self._reuse_of(request_info)
+        views: dict[str, python_step.PublishedBlob] = {}
+        readers: dict[str, MemoFingerprint] = {}
+        if state is not None:
+            state.note(runtime_graph)
+            for _, _, name, data in python_nodes:
+                reader = runtime_graph.nodes[flowmesh_to_raw.get(name, name)].memo
+                is_merge = (
+                    data.memo is not None and data.memo.helper == MemoHelper.MERGE
+                )
+                if isinstance(reader, MemoFingerprint) and not is_merge:
+                    readers[name] = reader
+        if state is not None and readers:
+            try:
+                bodies = await asyncio.to_thread(
+                    state.views, get_job_storage(), readers
+                )
+            except (sqlite3.Error, ValueError, RuntimeError) as exc:
+                for name in readers:
+                    state.off(runtime_graph, name, f"views unavailable: {exc}")
+            else:
+                views = {
+                    name: python_step.view_blob(body) for name, body in bodies.items()
+                }
+        published_blobs = await self._publish_python_task_blobs(final_plans, views)
 
         for node, view_spec, node_name, data_spec in python_nodes:
             generated = python_step.flowmesh_spec(
-                node_name,
-                data_spec,
-                published_blobs,
+                node_name, data_spec, published_blobs, views.get(node_name)
             )
             node["spec"] = {
                 key: value

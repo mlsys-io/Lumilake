@@ -11,6 +11,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from lumilake_server.data_specs import DataSpecModel, parse_data_spec
+from lumilake_server.runtime.memo_types import MemoFingerprint, ReuseIneligible
 from lumilake_server.runtime.worker_capability import (
     model_spec_gpu_memory_utilization,
 )
@@ -47,6 +48,8 @@ class RuntimeOp(BaseModel):
     condition: dict[str, str] | None = None
     skip_when_all_inputs_empty: bool = False
     samples: bool = False
+    reuse: bool = Field(default=True, exclude_if=lambda flag: flag)
+    memo: MemoFingerprint | ReuseIneligible | None = Field(default=None, exclude=True)
 
     @property
     def model_key(self) -> tuple[str, str, str]:

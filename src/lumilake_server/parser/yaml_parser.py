@@ -112,6 +112,7 @@ def parse_yaml_payload(payload: dict | str) -> dict[str, ParsedGraph]:
         workflow.outputs,
         workflow.graph_name,
         job_seed=workflow.seed,
+        reuse=workflow.reuse,
     )
     return {workflow.graph_name: graph}
 

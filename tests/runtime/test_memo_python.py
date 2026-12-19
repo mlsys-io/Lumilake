@@ -1,0 +1,157 @@
+import json
+
+import pytest
+
+from lumilake_server import data_specs as ds
+from lumilake_server.runtime import join_step, python_step
+from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
+
+MODE = ds.PythonMode
+VIEW = '{"fingerprint": {}, "entries": %s}'
+MARKER = {"_fail": {"op": "x"}}
+COLUMNS_FN = "def f(c):return list(c[0])"
+ROWS_FN = "def f(rows):return len(rows)"
+ON_FAIL = ds.ReduceOnFail.FAIL_GROUP
+ON_EMPTY = ds.ExpandOnEmpty.DROP
+JOIN = ds.JoinDescription(node="J", by=["k"], inputs=[0, 1], attach=[])
+
+
+def literal_plan(*columns, seed=None):
+    entries = [{"kind": "literal", "values": column} for column in columns]
+    if seed:
+        entries.append({"kind": "literal", "values": seed, "role": "seed"})
+    return entries
+
+
+@pytest.fixture
+def build(task_runtime_path):
+    mount = python_step.TASK_RUNTIME_MOUNT
+
+    def build_main(plan, kind="", code=None, mode=MODE.ROW, by=None):
+        entries = [ds.ColumnPlanEntry.model_validate(entry) for entry in plan]
+        if code:
+            function_name = code[4 : code.index("(")]
+            source = python_step.wrapper_source(
+                "op", function_name, code, entries, ON_FAIL, ON_EMPTY, mode, by
+            )
+        elif kind == "parse":
+            source = python_step.parse_source("P", entries, ds.ParseSpec())
+        elif kind == "join":
+            source = join_step.join_source("J", JOIN, entries, mount)
+        elif kind == "pairs":
+            source = python_step.pairs_source("R", entries)
+        else:
+            raise ValueError(f"unknown step kind {kind!r}")
+        namespace = {}
+        exec(source.replace(mount, str(task_runtime_path)), namespace)
+        return namespace["main"]
+
+    return build_main
+
+
+@pytest.fixture
+def mount(tmp_path, monkeypatch):
+    def put(view):
+        monkeypatch.delenv(MEMO_MOUNT_ENV, raising=False)
+        if view is not None:
+            view_file = tmp_path / "v.json"
+            if view is not False:
+                text = view if isinstance(view, str) else VIEW % json.dumps(view)
+                view_file.write_text(text)
+            monkeypatch.setenv(MEMO_MOUNT_ENV, str(view_file))
+
+    return put
+
+
+def key_of(main):
+    return main({})["receipts"][0]["key"]
+
+
+PLAN_AB = literal_plan(["a", "b"])
+PLAN_Z = literal_plan(["z"])
+JOIN_PLAN = literal_plan([{"k": "a", "x": 1}], [{"k": "a", "y": 2}])
+JOIN_PLAN_CHANGED = literal_plan([{"k": "a", "x": 9}], [{"k": "a", "y": 2}])
+CASES = [
+    ("list", MODE.LIST, None, PLAN_AB, PLAN_Z, COLUMNS_FN),
+    ("aligned", MODE.ALIGNED, None, PLAN_AB, PLAN_Z, COLUMNS_FN),
+    ("expand", MODE.EXPAND, None, PLAN_AB, PLAN_Z, "def f(r):return [r[0]]"),
+    (
+        "reduce",
+        MODE.REDUCE,
+        "k",
+        literal_plan([{"k": "a"}]),
+        literal_plan([{"k": "z"}]),
+        ROWS_FN,
+    ),
+    ("parse", None, None, literal_plan([{"a": 1}]), literal_plan([{"a": 2}]), None),
+    ("join", None, None, JOIN_PLAN, JOIN_PLAN_CHANGED, None),
+    (
+        "pairs",
+        None,
+        None,
+        literal_plan(["q"], ["c"]),
+        literal_plan(["q2"], ["c"]),
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize("kind,mode,by,plan,changed_plan,code", CASES)
+def test_calls(build, mount, kind, mode, by, plan, changed_plan, code):
+    mount(None)
+    main = build(plan, kind, code, mode, by)
+    assert "receipts" not in main({})
+    mount({})
+    cold = main({})["receipts"]
+    key = cold[0]["key"]
+    assert cold == [{"key": key, "disposition": "computed"}]
+    mount({key: [{"output": "S"}]})
+    served = [{"key": key, "disposition": "served"}]
+    assert main({}) == {"items": [{"output": "S"}], "receipts": served}
+    changed_main = build(changed_plan, kind, code, mode, by)
+    miss = changed_main({})["receipts"][0]
+    assert miss["key"] != key
+    assert miss["disposition"] == "computed"
+
+
+@pytest.mark.parametrize("view", [None, False, "{", "[]", VIEW % "[]", {}])
+def test_fallback(build, mount, view):
+    mount(None)
+    main = build(literal_plan(["a"]), code="def f(r):return r[0]")
+    baseline = main({})
+    mount(view)
+    output = main({})
+    assert output["items"] == baseline["items"]
+    assert ("receipts" in output) == (view == {})
+
+
+def test_rows(build, mount):
+    code = "def f(r,s):return None if r[0] is None else '%s:%s' % (r[0], s)"
+    rows = ["a", None, "", json.dumps(MARKER)]
+    main = build(literal_plan(rows, seed=list("1234")), code=code)
+    mount({})
+    keys = [receipt["key"] for receipt in main({})["receipts"][:3]]
+    mount(dict(zip(keys, ["S", None, ""])))
+    warm = main({})
+    assert [item["value"] for item in warm["items"]] == ["S", None, "", MARKER]
+    served = [{"key": key, "disposition": "served"} for key in keys]
+    assert warm["receipts"] == served + [None]
+    other = build(literal_plan(["z", *rows[1:]], seed=list("1234")), code=code)
+    assert key_of(other) != keys[0]
+    seeded = "def f(r,s):return r[0]"
+    seed_keys = {
+        key_of(build(literal_plan(["a"], seed=[seed]), code=seeded)) for seed in (0, 1)
+    }
+    assert len(seed_keys) == 2
+    orderings = [{"a": 1, "b": 2}, {"b": 2, "a": 1}]
+    ordering_keys = {
+        key_of(build(literal_plan([document]), code=COLUMNS_FN))
+        for document in orderings
+    }
+    assert len(ordering_keys) == 2
+    keyed = build(literal_plan(["a"]), code="def seed_for_row(r):return 1")
+    assert "receipts" not in keyed({})
+    surrogate = build(literal_plan(["\ud800"]), code="def f(r):return 'ok'")
+    for view, extra in ((None, {}), ({}, {"receipts": [None]})):
+        mount(view)
+        assert surrogate({}) == {"items": [{"output": "ok", "value": "ok"}]} | extra

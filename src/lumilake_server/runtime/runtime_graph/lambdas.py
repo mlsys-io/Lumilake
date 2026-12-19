@@ -222,6 +222,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             backend=python_step.BACKEND,
             model="",
             dependencies=dependencies if dependencies else None,
+            source_op=op,
         )
 
     @register(LambdaOp, Phase.LIST_LAMBDA)
@@ -322,6 +323,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             backend=python_step.BACKEND,
             model="",
             dependencies=dependencies if dependencies else None,
+            source_op=op,
         )
         ctx.visited.update(input_op.id for input_op in op.inputs)
         return LoweringResult(nodes=[node])
@@ -397,6 +399,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             backend=python_step.BACKEND,
             model="",
             dependencies=dependencies if dependencies else None,
+            source_op=op,
         )
         ctx.visited.add(op.inputs[0].id)
         return LoweringResult(nodes=[node])

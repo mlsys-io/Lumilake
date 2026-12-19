@@ -105,6 +105,7 @@ def lower_workflow(
     *,
     job_seed: int = 0,
     round_number: int | None = None,
+    reuse: bool = False,
 ) -> ParsedGraph:
     """One document's ops as a graph of entries, routers and repeats rewritten.
 
@@ -144,6 +145,8 @@ def lower_workflow(
             if [ref for ref in entry.inputs if refs.target(ref) in pending]:
                 continue
             lowered = _lower(entry, refs, lowering)
+            if isinstance(entry, OpEntry):
+                lowered = lowered.model_copy(update={"reuse": entry.reuse})
             lowering.queue(lowered)
             pending.pop(user_id)
             progress = True
@@ -166,7 +169,7 @@ def lower_workflow(
             path=out.path,
         )
 
-    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
+    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed, reuse=reuse)
 
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
@@ -206,6 +209,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             prompt=refs[entry.prompt],
             config=entry.config,
             cacheable=entry.cacheable,
+            revision=entry.revision,
         )
     if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
@@ -534,6 +538,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         messages=messages,
         config=config,
         cacheable=entry.cacheable,
+        revision=entry.revision,
         return_history=entry.return_history,
         structural_outputs=entry.structural_outputs,
         aggregate_table=aggregate,

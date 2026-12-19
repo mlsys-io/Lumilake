@@ -106,6 +106,10 @@ A block is appended after the op's `code`, or becomes its whole code when `code`
 
 A `LambdaOp` that an `LLMChatOp` reads is evaluated inline, where the code may import nothing, so a shared block that imports is refused there. Submission is refused, naming the op and the function, when `uses` names an undefined function, names one twice, sits on a non-`LambdaOp`, a `functions:` entry does not parse, or two blocks or a block and the op's own code define one name. `functions:` and `uses:` are YAML-only and apply to static workflows.
 
+## Record reuse
+
+A workflow with top-level `reuse: true` serves a repeated local model call or python step from the results of earlier jobs and computes only what is new, and a wrapped native payload takes the same `reuse` field. Set `reuse: false` on an op to keep it out. A local `LLMChatOp` or `LLMCompletionOp` needs a pinned `revision:` (a 40-character commit), and a sampled op needs a `seed`. Reuse needs the sqlite job index (see [ENV.md](ENV.md)), and `GET /api/v1/jobs/{job_id}` reports what each op reused.
+
 ## n8n code-node notes
 
 An n8n **Code** node (`n8n-nodes-base.code`) becomes a `LambdaOp`. Its `parameters.pythonCode` is the function source, and its `notes` field carries Lumilake annotations as a JSON object with kebab-case keys:

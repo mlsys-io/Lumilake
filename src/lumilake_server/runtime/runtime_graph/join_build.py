@@ -160,6 +160,7 @@ def build_join_step(
         backend=python_step.BACKEND,
         model="",
         dependencies=dependencies or None,
+        source_op=op,
     )
     return node
 

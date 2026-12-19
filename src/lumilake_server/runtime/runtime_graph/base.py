@@ -4,7 +4,7 @@ from typing import Any
 
 from lumilake import envs
 from lumilake.log import Logger, LogLevel, init_child_logger
-from lumilake_server import paths
+from lumilake_server import __version__, paths
 from lumilake_server.common import project_input_keys
 from lumilake_server.data_specs import (
     Column,
@@ -32,11 +32,13 @@ from lumilake_server.ops import (
     Op,
     ParseOp,
 )
+from lumilake_server.runtime import memo
 from lumilake_server.runtime.lambda_task_helpers import (
     FAIL_KEY,
     ParseOnFail,
     failure_of,
 )
+from lumilake_server.runtime.memo_types import NodePathRead, ReuseIneligible
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
@@ -154,16 +156,53 @@ class _RuntimeGraphBuilderBase:
         self,
         logger: Logger | None = None,
         log_level: LogLevel | None = None,
+        worker_image_digest: str | None = None,
     ) -> None:
         self.logger = init_child_logger("RuntimeGraphBuilder", logger, log_level)
+        self.worker_image_digest = worker_image_digest
+        self.runtime_version = __version__
         # Per-row VLMs over a retrieval, flattened to one embedding + one
         # inference + a regroup step; readers bind to the regrouped output.
         self._flattened_vlm_ids: set[str] = set()
+        self._memoized: set[str] = set()
         # The workflow being built, so every read site describes the same one.
         self._inputs_dict: dict[str, list[str]] = {}
         self._graph_dict: dict[str, Op] = {}
         # Marker answers for one build, so a shared ancestor is walked once.
         self._marker_cache: dict[str, bool] = {}
+
+    def _memo_decision(self, node: RuntimeOp, workflow_reuse: bool) -> RuntimeOp:
+        """Record the shared reuse decision for one lowered node."""
+        if not (workflow_reuse and node.reuse):
+            return node.model_copy(update={"memo": ReuseIneligible.DISABLED})
+        spec = node.data_spec
+        reads: list[NodePathRead] = []
+        if isinstance(spec, DataFrame):
+            reads = [
+                NodePathRead(column.node, column.path)
+                for column in spec.columns
+                if column.node is not None
+            ]
+        elif isinstance(spec, ListData):
+            reads = [NodePathRead(spec.node, spec.path)]
+        proven: list[NodePathRead] = []
+        for read in reads:
+            if read.path is None:
+                continue
+            upstream = self._graph_dict.get(read.node or "")
+            if upstream is None:
+                continue
+            output = self._op_output(upstream)
+            inside_output = read.path == output.path or read.path.startswith(
+                output.path + "."
+            )
+            if output.one_item_per_row and inside_output:
+                proven.append(read)
+        image = self.worker_image_digest
+        if isinstance(spec, PythonData) and spec.image:
+            image = None
+        decision = memo.fingerprint(node, self.runtime_version, image, proven)
+        return node.model_copy(update={"memo": decision})
 
     def _create_runtime_op(
         self,
@@ -198,6 +237,7 @@ class _RuntimeGraphBuilderBase:
             condition=condition,
             skip_when_all_inputs_empty=skip_when_all_inputs_empty,
             samples=source_op.samples if source_op is not None else False,
+            reuse=source_op.reuse if source_op else True,
         )
 
     def _build_model_spec(
@@ -205,12 +245,13 @@ class _RuntimeGraphBuilderBase:
         config: Any,
         backend: str = "vllm",
         backend_config: dict[str, Any] | None = None,
+        revision: str | None = None,
     ) -> dict[str, Any]:
         spec = {
             "source": {
                 "type": "huggingface",
                 "identifier": config.model,
-                "revision": "main",
+                "revision": "main" if revision is None else revision,
             }
         }
         overlay = config.engine_overlay()
@@ -453,5 +494,9 @@ class _RuntimeGraphBuilderBase:
     def _op_output(self, op: Op) -> OpOutput:
         """How a consumer reads the op's values."""
         return op_output(
-            op, self._flattened_vlm_ids, self._inputs_dict, self._graph_dict
+            op,
+            self._flattened_vlm_ids,
+            self._memoized,
+            self._inputs_dict,
+            self._graph_dict,
         )

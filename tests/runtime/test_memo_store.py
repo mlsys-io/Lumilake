@@ -1,0 +1,200 @@
+"""Record reuse across jobs: the SQLite table, dispatch views, receipts, publication."""
+
+import asyncio
+import json
+import sqlite3
+from types import SimpleNamespace
+from urllib.parse import unquote
+
+import pytest
+
+import lumilake_server.runtime.runtime_manager as runtime_manager
+import lumilake_server.utils.job_storage as job_storage
+from lumilake_server.records import JobStatus
+from lumilake_server.runtime import memo, memo_types
+from tests.support.job_storage import MemBlobStore, job_record
+from tests.support.memo_graph import PLAIN, WORKFLOW_HEAD, build, trio, worker
+
+pytestmark = pytest.mark.usefixtures("lumid_envs")
+ALICE = memo_types.Scope("org", "alice")
+REPORT_FIELDS = (
+    "positions_served positions_computed unique_keys_computed engine_calls".split()
+)
+
+
+def flip(items):
+    return [{"output": ["other"] * len(items)}]
+
+
+@pytest.fixture
+def volume(tmp_path, monkeypatch):
+    monkeypatch.setattr(job_storage, "_job_storage", job_storage.InMemoryJobStorage())
+    import lumilake_server.routes.jobs as routes  # reads the storage on import
+
+    blobs = MemBlobStore()
+    monkeypatch.setattr(job_storage.envs, "S3_ARCHIVE_PREFIX", "arc")
+    for name in ("put_blob", "get_blob"):
+        monkeypatch.setattr(job_storage.lumid_data_client, name, getattr(blobs, name))
+
+    def reopen(store=None):
+        """A restarted server on the same volume, or the given store."""
+        store = store or job_storage.SqliteJobStorage(
+            db_path=str(tmp_path / "jobs.sqlite")
+        )
+        monkeypatch.setattr(runtime_manager, "get_job_storage", lambda: store)
+        monkeypatch.setattr(routes, "_job_storage", store)
+        return store
+
+    return SimpleNamespace(reopen=reopen, blobs=blobs.store, routes=routes)
+
+
+def run(volume, pipe, graph, job, scope=ALICE, reply=None, publish=True):
+    """One job's dispatch: mount its view, run the helpers, fold in the results."""
+    state = memo.ReuseState(job, scope)
+    manager = runtime_manager.FlowmeshRuntimeManager()
+    manager.set_reuse(job, state)
+    info = SimpleNamespace(request_id=job, hardware_requirements=None)
+    info.member_request_ids = {job}
+    spec, _, _ = asyncio.run(manager._build_task_spec(info, graph))
+    if not any(node.endswith("__memo") for node in graph.nodes):
+        return state
+    nodes = spec["spec"]["graph"]["nodes"]
+    lookup_spec = next(
+        node["spec"] for node in nodes if node["name"].endswith("__memo")
+    )
+    mount_path = lookup_spec.get("env", {}).get(memo_types.MEMO_MOUNT_ENV)
+    url = next(
+        (
+            blob["url"]
+            for blob in lookup_spec["blobs"]
+            if blob["mountPath"] == mount_path
+        ),
+        None,
+    )
+    key = url and unquote(url.split("/blobs/")[1])
+    entries = key and json.loads(volume.blobs[key][0])["entries"]
+    reply_options = {"reply": reply} if reply else {}
+    lookup, merged = worker(graph, pipe)(entries, **reply_options)
+    _, infer, public = trio(graph)
+    grouped = {"items": [{"output": lookup["items"]}]}
+    state.collect(graph, infer.node_id, job + "i", "wf", grouped)
+    state.collect(graph, public.node_id, job + "m", "wf", {"value": merged})
+    if publish:
+        runtime_manager.get_job_storage().reuse_publish(scope, state.delta())
+    return state
+
+
+def only_op(state):
+    (op,) = state.ops.values()
+    return op
+
+
+def report_counts(state):
+    return tuple(only_op(state).model_dump(include=set(REPORT_FIELDS)).values())
+
+
+def stored_rows(store, graph):
+    digest = memo.fingerprint_id(trio(graph)[2].memo)
+    return store.reuse_read(ALICE, [digest], 1 << 20)[digest]
+
+
+def test_warm_jobs_after_a_restart_keep_the_first_origin_and_the_owner(volume, pipe):
+    graph = build(PLAIN)
+    volume.reopen()
+    assert report_counts(run(volume, pipe, graph, "j1")) == (0, 4, 2, 2)
+    volume.reopen()
+    for job in ("j2", "j3"):
+        warm = run(volume, pipe, graph, job)
+        assert report_counts(warm) == (4, 0, 0, 0)
+        origins = only_op(warm).served.values()
+        assert {origin.job_id for origin in origins} == {"j1"}
+        assert set(only_op(warm).served) == {
+            f"{trio(graph)[2].node_id}:{position}" for position in range(4)
+        }
+    other_scopes = (memo_types.Scope("org", "bob"), memo_types.Scope("o2", "alice"))
+    for other in other_scopes:
+        state = run(volume, pipe, graph, "j4", other)
+        assert only_op(state).positions_served == 0
+
+
+def test_disagreement_tombstones_the_key_and_a_retry_changes_nothing(volume, pipe):
+    store = volume.reopen()
+    graph = build(PLAIN)
+    first = run(volume, pipe, graph, "j1", publish=False)
+    second = run(volume, pipe, graph, "j2", reply=flip, publish=False)
+    for state in (first, second, first):
+        store.reuse_publish(ALICE, state.delta())
+    stored = stored_rows(store, graph).values()
+    assert {stored_value.value for stored_value in stored} == {None}
+    assert only_op(run(volume, pipe, graph, "j3")).positions_served == 0
+    _, other = worker(graph, pipe)({}, reply=flip)
+    first.collect(graph, trio(graph)[2].node_id, "m2", "wf", {"value": other})
+    assert only_op(first).clashes
+    assert {row.value for row in first.delta()} == {None}
+
+
+@pytest.mark.parametrize("bad", [{"_fail": {"op": "A"}}, "Bearer abcdefghijk"])
+def test_failures_and_redacted_values_are_never_stored(bad):
+    graph = build(PLAIN)
+    state = memo.ReuseState("j1", ALICE)
+    node = trio(graph)[2].node_id
+    item = {"index": 0, "output": bad}
+    receipt = {"key": "k", "disposition": "computed"}
+    state.collect(graph, node, "t", "wf", {"items": [item], "receipts": [receipt]})
+    assert state.delta() == []
+    two_receipts = {"items": [item], "receipts": [receipt] * 2}
+    state.collect(graph, node, "u", "wf", two_receipts)
+    assert only_op(state).reuse_unavailable == "invalid receipts"
+
+
+@pytest.mark.parametrize("how", ["mounted", "too big", "blob only", "opted out"])
+def test_a_view_mounts_or_the_op_computes_normally(volume, pipe, monkeypatch, how):
+    volume.reopen()
+    run(volume, pipe, build(PLAIN), "j1")
+    max_bytes = 1 if how == "too big" else 1 << 20
+    monkeypatch.setattr(memo, "VIEW_MAX_BYTES", max_bytes)
+    if how == "blob only":
+        volume.reopen(job_storage.InMemoryJobStorage())
+    head = WORKFLOW_HEAD
+    if how == "opted out":
+        head = WORKFLOW_HEAD.replace("true", "false")
+    graph = build(PLAIN, head=head)
+    ops = list(run(volume, pipe, graph, "j2", publish=False).ops.values())
+    served = sum(op.positions_served for op in ops)
+    unavailable = any(op.reuse_unavailable for op in ops)
+    ineligible = any(op.ineligible for op in ops)
+    expected = {"mounted": (4, False, False), "opted out": (0, False, True)}
+    assert (served, unavailable, ineligible) == expected.get(how, (0, True, False))
+
+
+@pytest.mark.parametrize("status", list(JobStatus)[2:])
+def test_only_a_completed_job_publishes_and_a_failed_commit_leaves_a_warning(
+    volume, pipe, status
+):
+    store = volume.reopen()
+    graph = build(PLAIN)
+    state = run(volume, pipe, graph, "j1", publish=False)
+    record = job_record("j1", status=status)
+    asyncio.run(volume.routes._publish_reuse(record, state))
+    assert bool(stored_rows(store, graph)) is (status is JobStatus.COMPLETED)
+    volume.reopen(job_storage.InMemoryJobStorage())
+    asyncio.run(volume.routes._publish_reuse(record, state))
+    assert bool(record.reuse and record.reuse.warning) is (
+        status is JobStatus.COMPLETED
+    )
+
+
+def test_a_failing_store_read_still_computes_the_job(volume, pipe, monkeypatch):
+    store = volume.reopen()
+
+    def unreadable(scope, fingerprints, limit):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "reuse_read", unreadable)
+    state = run(volume, pipe, build(PLAIN), "j1", publish=False)
+    ops = state.ops.values()
+    assert {op.reuse_unavailable for op in ops} == {
+        "views unavailable: database is locked"
+    }
+    (model_op,) = [op for name, op in state.ops.items() if name.startswith("llm_")]
+    assert (model_op.positions_served, model_op.engine_calls) == (0, 4)

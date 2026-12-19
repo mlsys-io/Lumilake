@@ -185,6 +185,7 @@ def needs_flatten(op: Op) -> bool:
 def op_output(
     op: Op,
     flattened_vlm_ids: set[str],
+    memoized: set[str],
     inputs_dict: dict[str, list[str]],
     graph_dict: dict[str, Op],
 ) -> OpOutput:
@@ -192,6 +193,8 @@ def op_output(
     envelope path, the row count, and what an OutputOp archives."""
     if op.id in flattened_vlm_ids:
         kind = OutputKind.FLATTENED
+    elif op.id in memoized:
+        kind = OutputKind.LIST_LAMBDA
     elif is_api_task(op):
         rowwise = isinstance(op, RowwiseChatOp) and op.spec.rowwise_template is not None
         kind = OutputKind.API_ROW if rowwise else OutputKind.API_ITEM

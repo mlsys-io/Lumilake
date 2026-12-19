@@ -18,6 +18,8 @@ from lumilake_server.data_specs import (
     SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
+    MemoHelper,
+    MemoModel,
     ParseSpec,
     PlanKind,
     PythonData,
@@ -25,7 +27,9 @@ from lumilake_server.data_specs import (
     ReduceOnFail,
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
+from lumilake_server.parser import keyed_seed
 from lumilake_server.runtime import join_step, lambda_task_helpers
+from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.lumid_data_client import encode_blob_key
@@ -140,6 +144,14 @@ def runtime_blob() -> PublishedBlob:
         content_type="text/x-python",
         sha256=digest,
         mount_path=TASK_RUNTIME_MOUNT,
+    )
+
+
+def view_blob(body: bytes) -> PublishedBlob:
+    digest = hashlib.sha256(body).hexdigest()
+    key = f"memo-views/{digest}.json"
+    return PublishedBlob(
+        key, key, body, "application/json", digest, f"/mnt/blobs/{key}"
     )
 
 
@@ -259,12 +271,32 @@ def wrapper_source(
     }
     if mode not in UNSEEDED_MODES:
         slots["__SEED_ROLE__"] = SEED_ROLE
+    if mode is PythonMode.ROW:
+        keyed = [keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME]
+        slots["__KEYED_SEED_FUNCTIONS__"] = json.dumps(keyed)
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
         slots["__ON_FAIL__"] = on_fail.value
     elif mode is PythonMode.EXPAND:
         slots["__ON_EMPTY__"] = on_empty.value
     return render(program(program_name), slots)
+
+
+def memo_source(node_id: str, plan: ColumnPlan, memo: MemoModel) -> str:
+    """The python-task code for a model op's reuse lookup or merge."""
+    slots: dict[str, Any] = {
+        "__OP_ID__": node_id,
+        "__MODULE__": TASK_RUNTIME_MODULE,
+        "__MOUNT__": TASK_RUNTIME_MOUNT,
+        "__PLAN__": plan_json(plan),
+        "__WHOLE__": json.dumps(memo.whole),
+    }
+    if memo.helper is MemoHelper.MERGE:
+        return render(program("memo_merge"), slots)
+    slots["__SEED_ROLE__"] = SEED_ROLE
+    slots["__CONFIG_SEED__"] = json.dumps(memo.seed)
+    slots["__SAMPLED__"] = json.dumps(memo.sampled)
+    return render(program("memo_step"), slots)
 
 
 def _required[T](value: T | None, field: str, mode: PythonMode) -> T:
@@ -278,11 +310,14 @@ def flowmesh_spec(
     node_id: str,
     data_spec: PythonData,
     published_blobs: Mapping[str, PublishedBlob],
+    view: PublishedBlob | None = None,
 ) -> dict[str, Any]:
     """The FlowMesh ``python`` task spec for a runtime python step."""
     plan, literal_mounts = resolve_plan(data_spec.plan, published_blobs)
     mode = data_spec.mode or PythonMode.ROW
-    if mode is PythonMode.JOIN:
+    if data_spec.memo is not None:
+        code = memo_source(node_id, plan, data_spec.memo)
+    elif mode is PythonMode.JOIN:
         code = join_step.join_source(
             node_id,
             _required(data_spec.join, "join", mode),
@@ -326,6 +361,9 @@ def flowmesh_spec(
     spec["blobs"] = [_blob_entry(runtime)] + [
         _blob_entry(blob) for blob in literal_mounts
     ]
+    if view is not None:
+        spec["blobs"].append(_blob_entry(published_blobs[view.key]))
+        spec["env"] = {MEMO_MOUNT_ENV: view.mount_path}
     stages = list(
         dict.fromkeys(entry.node for entry in plan if entry.kind is PlanKind.STAGE)
     )

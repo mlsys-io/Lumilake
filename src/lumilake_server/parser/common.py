@@ -35,6 +35,7 @@ class ParsedGraph:
     ops: dict[str, OpEntry]
     inputs: dict[str, list[str]]
     seed: int = 0
+    reuse: bool = False
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:

@@ -2,7 +2,7 @@
 
 from typing import Any, ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, StrictStr, field_validator, model_validator
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -64,6 +64,12 @@ class LLMSpec(BaseModel):
         return False
 
 
+class TextModelSpec(LLMSpec):
+    """The only model family record reuse admits: local chat and completion."""
+
+    revision: StrictStr | None = None
+
+
 class RowwiseChatSpec(LLMSpec):
     """The chat settings a text and vision op share."""
 
@@ -78,7 +84,7 @@ class RowwiseChatSpec(LLMSpec):
         return [self.rowwise_columns] if self.rowwise_columns is not None else []
 
 
-class LLMChatSpec(RowwiseChatSpec):
+class LLMChatSpec(RowwiseChatSpec, TextModelSpec):
     """A text chat's declared settings."""
 
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
@@ -137,7 +143,7 @@ class LLMChatSpec(RowwiseChatSpec):
         return self.rowwise_messages is not None
 
 
-class LLMCompletionSpec(LLMSpec):
+class LLMCompletionSpec(TextModelSpec):
     """A completion op's declared settings."""
 
     @model_validator(mode="after")
@@ -208,6 +214,7 @@ class LLMOp(Op):
     def __init__(self, inputs: list[Op] | None, spec: LLMSpec) -> None:
         super().__init__(inputs)
         self.spec = spec
+        self.revision = spec.revision if isinstance(spec, TextModelSpec) else None
         if spec.config.output_enforcement is not None and not self.validates_output:
             raise ValueError(
                 f"{type(self).__name__} does not support config.output_enforcement;"
@@ -352,11 +359,13 @@ def llm_chat(
     condition: dict[str, str] | None = None,
     rowwise_seed: NodeRead | None = None,
     rowwise_seed_op: Op | None = None,
+    revision: str | None = None,
 ) -> LLMChatOp:
     """Build a chat op from its settings."""
     spec = LLMChatSpec(
         config=config or GenerationConfig.from_env(),
         cacheable=cacheable,
+        revision=revision,
         return_history=return_history,
         structural_outputs=structural_outputs,
         aggregate_table=aggregate_table,
@@ -410,10 +419,13 @@ def llm_completion(
     prompt: str | list[str] | Op,
     config: GenerationConfig | None = None,
     cacheable: bool = False,
+    revision: str | None = None,
 ) -> LLMCompletionOp:
     """Run rendered string prompts through raw local generation."""
     spec = LLMCompletionSpec(
-        config=config or GenerationConfig.from_env(), cacheable=cacheable
+        config=config or GenerationConfig.from_env(),
+        cacheable=cacheable,
+        revision=revision,
     )
     return LLMCompletionOp(prompt, spec)
 
