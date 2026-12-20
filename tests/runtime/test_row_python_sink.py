@@ -578,3 +578,63 @@ def test_the_worker_watchdog_kills_a_child_that_never_replies(
     assert result.outcome is StepOutcome.UNKNOWN
     assert "watchdog expired" in (result.error or "")
     assert elapsed < 3.0
+
+
+def test_the_watchdog_is_armed_on_send_for_member_one(tmp_path: Path) -> None:
+    import time
+
+    from lumilake_server.runtime.row_python_wire import (
+        InvokeFrame,
+        ReadyFrame,
+    )
+
+    plan = _plan()
+    entry = _entry_id(plan)
+    table = compile_row_python(plan)
+    program = table.program_for(entry)
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+
+    def script(server: Any) -> None:
+        # The child takes the invoke and never starts member one.
+        assert isinstance(_read_frames(server, 1)[0], ReadyFrame)
+        invoke = _read_frames(server, 1)[0]
+        assert isinstance(invoke, InvokeFrame)
+        time.sleep(5.0)
+
+    gate = _ScriptedGate(script)
+    lifecycle = _ScriptedLifecycle()
+    sink = RowPythonSink(
+        plan,
+        placement,
+        {"TopicStrings": ["t1"]},
+        lifecycle,
+        gate,
+        member_slack_s=0.05,
+    )
+    member = program.members[0]
+    program_short = program.model_copy(
+        update={
+            "members": (
+                member.model_copy(update={"timeout_s": 0.05}),
+                *program.members[1:],
+            )
+        }
+    )
+    sink._programs[program.program_id] = program_short
+
+    async def scenario() -> Any:
+        start = time.monotonic()
+        sink.submit(
+            PythonStep(key=_key(0, entry), inputs=([{"node_id": "n0"}], ["t1"]))
+        )
+        result = await sink.next_result()
+        return result, time.monotonic() - start
+
+    result, elapsed = asyncio.run(scenario())
+    assert result.outcome is StepOutcome.UNKNOWN
+    assert "watchdog expired" in (result.error or "")
+    assert elapsed < 3.0

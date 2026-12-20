@@ -8,10 +8,11 @@ that single serial child.
 
 At most 64 submitted steps are outstanding, queued or in flight. The child
 runs each invoke to completion and answers with one ``member_start`` frame per
-member and one reply; the worker-side watchdog starts on the first member and
-advances only on the next member's valid frame, and its expiry fails the child
-closed. Each terminal result is recorded in the result ledger before it is
-released to the caller; the controller owns deadlines and fencing.
+member and one reply; the worker-side watchdog is armed when the invoke is
+sent against member one's budget, advances only on the next member's valid
+frame, and its expiry fails the child closed. Each terminal result is recorded
+in the result ledger before it is released to the caller; the controller owns
+deadlines and fencing.
 
 FlowMesh calls the sink needs go through :class:`RowPythonLifecycle`, so tests
 supply a stand-in without a server or Docker.
@@ -22,6 +23,7 @@ import struct
 import time
 from collections import OrderedDict
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Any, Protocol, Self
 
 from flowmesh import AsyncFlowMesh
@@ -211,6 +213,14 @@ class _SdkLifecycle:
         await self._fm.tasks.stop(task_id)
 
 
+class _EntryState(StrEnum):
+    """Where one submitted step stands in the child's serial register."""
+
+    QUEUED = "queued"
+    IN_FLIGHT = "in_flight"
+    SETTLED = "settled"
+
+
 class _Entry:
     def __init__(
         self,
@@ -223,7 +233,7 @@ class _Entry:
         self.seq = seq
         self.program_id = program_id
         self.slots = slots
-        self.state = "queued"
+        self.state = _EntryState.QUEUED
         self.member = 0
 
 
@@ -394,7 +404,7 @@ class RowPythonSink:
         entry = self._entries.get(seq)
         if entry is None:
             return
-        if entry.state == "queued":
+        if entry.state is _EntryState.QUEUED:
             self._settle_entry(
                 entry,
                 StepOutcome.FAILED,
@@ -453,12 +463,9 @@ class RowPythonSink:
                     await self._read_reply(self._active)
                     continue
                 entry = self._next_queued()
-                if entry is not None:
-                    await self._issue(entry)
-                    continue
-                if not self._has_queued():
+                if entry is None:
                     return
-                await asyncio.sleep(0)
+                await self._issue(entry)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -468,15 +475,12 @@ class RowPythonSink:
     def _next_queued(self) -> _Entry | None:
         while self._queue:
             entry = self._queue.pop(0)
-            if entry.state == "queued" and self._entries.get(entry.seq) is entry:
+            if (
+                entry.state is _EntryState.QUEUED
+                and self._entries.get(entry.seq) is entry
+            ):
                 return entry
         return None
-
-    def _has_queued(self) -> bool:
-        return any(
-            entry.state == "queued" and self._entries.get(entry.seq) is entry
-            for entry in self._queue
-        )
 
     async def _start_child(self) -> None:
         self._started = True
@@ -498,10 +502,15 @@ class RowPythonSink:
         await self._send(ReadyFrame(plan_id=self._table.plan_id))
 
     async def _issue(self, entry: _Entry) -> None:
-        entry.state = "in_flight"
+        entry.state = _EntryState.IN_FLIGHT
         entry.member = 0
         self._active = entry
-        self._watchdog_deadline = None
+        # The watchdog is armed on send, against member one's budget, so a
+        # child that takes the invoke and never starts member one still expires.
+        first = self._programs[entry.program_id].members[0]
+        self._watchdog_deadline = (
+            time.monotonic() + first.timeout_s + self._member_slack_s
+        )
         budget_ms = max(1, int(self._outer_ttl_s * 1000))
         await self._send(
             InvokeFrame(
@@ -536,7 +545,7 @@ class RowPythonSink:
             return None
         remaining = self._watchdog_deadline - time.monotonic()
         if remaining <= 0:
-            raise RowPythonError("worker watchdog expired on the active member")
+            raise RowPythonError("worker watchdog expired")
         return remaining
 
     def _accept_member_start(self, entry: _Entry, frame: MemberStartFrame) -> None:
@@ -604,7 +613,7 @@ class RowPythonSink:
         )
         del self._entries[entry.seq]
         self._by_key.pop(entry.key, None)
-        entry.state = "settled"
+        entry.state = _EntryState.SETTLED
         self._settled += 1
         self._ledger.record(result)
         self._results.put_nowait(result)
@@ -614,7 +623,7 @@ class RowPythonSink:
         for entry in list(self._entries.values()):
             outcome = (
                 StepOutcome.UNKNOWN
-                if entry.state == "in_flight"
+                if entry.state is _EntryState.IN_FLIGHT
                 else StepOutcome.FAILED
             )
             self._settle_entry(entry, outcome, [], reason)
