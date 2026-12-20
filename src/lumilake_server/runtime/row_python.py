@@ -7,7 +7,8 @@ owner factory that returns the Python half of ``StepSink``.
 """
 
 from collections.abc import Callable, Mapping
-from typing import Literal, Protocol, Self
+from enum import StrEnum
+from typing import Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
@@ -25,19 +26,26 @@ MAX_ROW_PYTHON_MEMBERS = 64
 """The most members one compiled program may hold."""
 
 
+class RowPythonMemberInputKind(StrEnum):
+    """Where one member input comes from: a program slot or the previous member."""
+
+    SLOT = "slot"
+    PREV = "prev"
+
+
 class RowPythonMemberInput(BaseModel):
     """Where one member input comes from: a program slot, or the previous member."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: Literal["slot", "prev"]
+    kind: RowPythonMemberInputKind
     slot: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _slot_when_slot(self) -> Self:
-        if self.kind == "slot" and self.slot is None:
+        if self.kind is RowPythonMemberInputKind.SLOT and self.slot is None:
             raise ValueError("a slot member input needs a slot index")
-        if self.kind == "prev" and self.slot is not None:
+        if self.kind is RowPythonMemberInputKind.PREV and self.slot is not None:
             raise ValueError("a prev member input takes no slot index")
         return self
 

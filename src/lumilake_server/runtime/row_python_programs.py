@@ -9,6 +9,7 @@ refused with ``RowPythonRefusal`` naming the repeat and body step.
 """
 
 import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,11 +17,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lumilake_server.data_specs import GpuRequest, PythonMode
 from lumilake_server.parser.constructs import LambdaDoc
+from lumilake_server.runtime import python_step
 from lumilake_server.runtime.row_python import (
     MAX_ROW_PYTHON_MEMBERS,
     MAX_ROW_PYTHON_PROGRAMS,
     RowPythonMember,
     RowPythonMemberInput,
+    RowPythonMemberInputKind,
     RowPythonProgram,
     RowPythonRefusal,
 )
@@ -30,6 +33,7 @@ from lumilake_server.runtime.row_repeat_plan import (
     RowRepeatPlan,
     RowStep,
 )
+from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
 
 DEFAULT_MEMBER_TIMEOUT_S = 600.0
@@ -112,6 +116,12 @@ def _admit_step(plan: RowRepeatPlan, step: RowStep) -> None:
         raise _refuse(plan, step, "a GPU request cannot run in the row sandbox")
     if step.op.seed is not None:
         raise _refuse(plan, step, "a keyed seed is not yet bound in the row sandbox")
+    if _member_kind(plan, step) is PythonMode.ROW and len(step.inputs) != 1:
+        raise _refuse(
+            plan,
+            step,
+            f"a row-mode step takes exactly one input list, got {len(step.inputs)}",
+        )
     lambda_runtime.validate_source(step.op.code, step.op.fn_name)
 
 
@@ -226,7 +236,7 @@ def _member_inputs(
             and slot.kind == "port"
             and slot.name == previous_step_id
         ):
-            out.append(RowPythonMemberInput(kind="prev"))
+            out.append(RowPythonMemberInput(kind=RowPythonMemberInputKind.PREV))
             continue
         lookup: tuple[str, str] = (
             ("port", CARRY_PORT)
@@ -238,7 +248,7 @@ def _member_inputs(
             raise ValueError(
                 f"member {member.authored_id} input {slot.name} has no program slot"
             )
-        out.append(RowPythonMemberInput(kind="slot", slot=index))
+        out.append(RowPythonMemberInput(kind=RowPythonMemberInputKind.SLOT, slot=index))
     return tuple(out)
 
 
@@ -333,13 +343,13 @@ def compile_row_python(plan: RowRepeatPlan) -> RowPythonTable:
 def _staged_programs(table: RowPythonTable) -> dict[str, Any]:
     """The program table the child receives once, with its member sources."""
     programs: dict[str, Any] = {}
-    for program in table.programs:
+    for entry in table.programs:
         members: list[dict[str, Any]] = []
-        for member in program.members:
+        for member in entry.members:
             code = table.sources.get(member.step_id)
             if code is None or code_digest(code) != member.code_sha256:
                 raise RowPythonRefusal(
-                    f"program {program.program_id} member {member.step_id} source is"
+                    f"program {entry.program_id} member {member.step_id} source is"
                     " missing or changed after compiling"
                 )
             members.append(
@@ -350,21 +360,17 @@ def _staged_programs(table: RowPythonTable) -> dict[str, Any]:
                     "timeout_s": member.timeout_s,
                     "code": code,
                     "inputs": [
-                        {"kind": item.kind, "slot": item.slot} for item in member.inputs
+                        {"kind": item.kind.value, "slot": item.slot}
+                        for item in member.inputs
                     ],
                 }
             )
-        programs[program.program_id] = {"members": members}
+        programs[entry.program_id] = {"members": members}
     return programs
 
 
 def child_source(table: RowPythonTable, socket_path: str, challenge: str) -> str:
     """The generated child task source: the plan's table and one-use challenge."""
-    import json
-
-    from lumilake_server.runtime import python_step
-    from lumilake_server.runtime.scripts.render import program, render
-
     return render(
         program("row_python_child"),
         {

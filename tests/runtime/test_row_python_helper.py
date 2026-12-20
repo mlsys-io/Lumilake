@@ -15,16 +15,11 @@ from lumilake_server.runtime.row_python_helper import (
     challenge_digest,
     new_challenge,
 )
+from lumilake_server.runtime.row_python_wire import HelloFrame, encode_body
 
 
 def _hello(challenge: str) -> bytes:
-    import json
-    import struct
-
-    body = json.dumps(
-        {"type": "hello", "challenge": challenge, "pid": 1, "uid": 65534}
-    ).encode()
-    return struct.pack(">I", len(body)) + body
+    return encode_body(HelloFrame(challenge=challenge, pid=1, uid=os.getuid()))
 
 
 def _connect(path: str, challenge: str) -> socket.socket:
@@ -39,19 +34,19 @@ def test_stage_creates_a_fresh_traversable_socket_inode(tmp_path: Path) -> None:
     root = tmp_path / "r" / "c"
     root.parent.mkdir(parents=True)
     first_inode = None
-    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         sock_path = helper.stage()
         assert sock_path == root / SOCKET_NAME
         first_inode = root.stat().st_ino
         assert (root / SOCKET_NAME).is_socket()
         assert os.stat(root / SOCKET_NAME).st_mode & 0o777 == 0o666
-        helper.probe_connectivity()
+        helper.check_socket_permissions()
         door = helper.door()
         assert door.container_socket == "/mnt/ll-row/bridge.sock"
         helper.close()
         assert not root.exists()
     # a second session gets a fresh directory inode at the same path
-    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         helper.stage()
         assert root.stat().st_ino != first_inode
         helper.close()
@@ -63,7 +58,7 @@ def test_one_connection_with_the_right_challenge_then_closed(tmp_path: Path) -> 
     challenge = new_challenge()
     assert len(challenge) == 64
     assert challenge_digest(challenge) != challenge
-    helper = HostIpcHelper(str(root), "/mnt/ll-row")
+    helper = HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid())
     path = str(helper.stage())
     accepted: dict[str, Any] = {}
 
@@ -93,7 +88,7 @@ def test_one_connection_with_the_right_challenge_then_closed(tmp_path: Path) -> 
 def test_mismatched_challenge_is_refused_and_the_door_is_spent(tmp_path: Path) -> None:
     root = tmp_path / "r" / "c"
     root.parent.mkdir(parents=True)
-    helper = HostIpcHelper(str(root), "/mnt/ll-row")
+    helper = HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid())
     path = str(helper.stage())
     err: dict[str, str] = {}
 
@@ -116,20 +111,20 @@ def test_mismatched_challenge_is_refused_and_the_door_is_spent(tmp_path: Path) -
 def test_absent_or_mismatched_bind_is_refused(tmp_path: Path) -> None:
     root = tmp_path / "r" / "c"
     root.parent.mkdir(parents=True)
-    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         helper.stage()
-        helper.probe_connectivity()
+        helper.check_socket_permissions()
         # Simulate an absent bind: socket vanishes under the helper.
         (root / SOCKET_NAME).unlink()
         with pytest.raises(RowHelperError, match="missing"):
-            helper.probe_connectivity()
-    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+            helper.check_socket_permissions()
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         helper.stage()
         os.chmod(root / SOCKET_NAME, 0o600)
         with pytest.raises(RowHelperError, match="not writable"):
-            helper.probe_connectivity()
+            helper.check_socket_permissions()
     with pytest.raises(RowHelperError, match="staged"):
-        HostIpcHelper(str(root), "/mnt/ll-row").door()
+        HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()).door()
 
 
 def test_stale_directory_at_the_host_path_is_replaced(tmp_path: Path) -> None:
@@ -138,7 +133,7 @@ def test_stale_directory_at_the_host_path_is_replaced(tmp_path: Path) -> None:
     root.mkdir()
     (root / "stale-file").write_text("x")
     old_inode = root.stat().st_ino
-    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         helper.stage()
         assert root.stat().st_ino != old_inode
         assert not (root / "stale-file").exists()
@@ -147,10 +142,51 @@ def test_stale_directory_at_the_host_path_is_replaced(tmp_path: Path) -> None:
 
 def test_relative_or_root_roots_are_refused(tmp_path: Path) -> None:
     with pytest.raises(RowHelperError, match="absolute"):
-        HostIpcHelper("run/ll-row", "/mnt/ll-row")
+        HostIpcHelper("run/ll-row", "/mnt/ll-row", expected_uid=os.getuid())
     with pytest.raises(RowHelperError, match="absolute"):
-        HostIpcHelper("/run/ll-row", "mnt/ll-row")
+        HostIpcHelper("/run/ll-row", "mnt/ll-row", expected_uid=os.getuid())
     with pytest.raises(RowHelperError, match="non-root"):
-        HostIpcHelper("/", "/mnt/ll-row")
+        HostIpcHelper("/", "/mnt/ll-row", expected_uid=os.getuid())
     with pytest.raises(RowHelperError, match="parent directory is missing"):
-        HostIpcHelper(str(tmp_path / "absent" / "current"), "/mnt/ll-row")
+        HostIpcHelper(
+            str(tmp_path / "absent" / "current"),
+            "/mnt/ll-row",
+            expected_uid=os.getuid(),
+        )
+
+
+def test_a_second_helper_cannot_stage_over_a_live_one(tmp_path: Path) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as first:
+        first.stage()
+        with pytest.raises(RowHelperError, match="holds the IPC lock"):
+            HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid())
+        assert (root / SOCKET_NAME).is_socket()
+    # Once the first helper closes, the lock is free for a fresh session.
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as again:
+        again.stage()
+        assert (root / SOCKET_NAME).is_socket()
+
+
+def test_a_peer_with_the_wrong_uid_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    expected = os.getuid() + 1
+    helper = HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=expected)
+    path = str(helper.stage())
+    err: dict[str, str] = {}
+
+    def accept() -> None:
+        try:
+            helper.accept_one("chal", timeout_s=5)
+        except RowHelperError as exc:
+            err["msg"] = str(exc)
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    client = _connect(path, "chal")
+    thread.join(timeout=5)
+    client.close()
+    assert "not the dropped uid" in err.get("msg", ""), err
+    helper.close()

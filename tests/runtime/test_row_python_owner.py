@@ -19,12 +19,14 @@ from lumilake_server.runtime.row_python import (
 )
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
+    RowBackend,
     RowInputSlot,
     RowInvariantBinding,
     RowPort,
     RowRepeatPlan,
     RowResourceRequirement,
     RowStep,
+    RowTaskType,
 )
 from lumilake_server.runtime.row_steps import (
     PythonStep,
@@ -118,7 +120,9 @@ def _plan() -> RowRepeatPlan:
             RowInputSlot(kind="invariant", name="Topics"),
         ),
         requirement=RowResourceRequirement(
-            task_type="python", backend="python", mode="list"
+            task_type=RowTaskType.PYTHON,
+            backend=RowBackend.PYTHON,
+            mode=PythonMode.LIST,
         ),
     )
     return RowRepeatPlan(
