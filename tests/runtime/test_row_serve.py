@@ -512,12 +512,12 @@ async def test_cancel_in_flight_keeps_call_and_yields_unknown_once(
     sink.submit(_step(1))
     await asyncio.wait_for(started.wait(), timeout=2.0)
     sink.cancel(_key(1))
-    assert sink.open_calls == 1
-    release.set()
-    result = await sink.next_result()
+    result = await asyncio.wait_for(sink.next_result(), timeout=2.0)
     assert result.outcome is StepOutcome.UNKNOWN
     assert result.usage is None
+    assert result.error == "chat call cancelled while in flight"
     assert sink.open_calls == 0
+    release.set()
     await sink.close()
 
 
@@ -836,3 +836,17 @@ async def test_close_fails_when_task_ended_before_stop(
     await sink.next_result()
     with pytest.raises(RuntimeError, match="ended before stop"):
         await sink.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_result_keeps_reply_and_usage(
+    stand_in: _StandInServer,
+) -> None:
+    sink = _sink(stand_in)
+    sink.submit(_step(1))
+    result = await sink.next_result()
+    sink.cancel(_key(1))
+    assert result.outcome is StepOutcome.SUCCEEDED
+    assert result.usage is not None
+    assert result.value == ["reply-1"]
+    await sink.close()

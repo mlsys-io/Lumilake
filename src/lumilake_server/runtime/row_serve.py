@@ -290,7 +290,6 @@ class _SdkLifecycle(ServeLifecycle):
 class _CallState(StrEnum):
     READY = "ready"
     IN_FLIGHT = "in_flight"
-    CANCELLED = "cancelled"
 
 
 class _OpenCall:
@@ -415,13 +414,7 @@ class ServeChatSink:
             del self._open_calls[call.key]
         self._settled_count += 1
         if done.cancelled():
-            result = StepResult(
-                key=call.key,
-                outcome=StepOutcome.FAILED,
-                value=[],
-                usage=None,
-                error="chat call cancelled before dispatch",
-            )
+            result = _cancelled_result(call)
         else:
             error = done.exception()
             if error is not None:
@@ -434,14 +427,6 @@ class ServeChatSink:
                 )
             else:
                 result = done.result()
-            if call.state is _CallState.CANCELLED:
-                result = StepResult(
-                    key=call.key,
-                    outcome=StepOutcome.UNKNOWN,
-                    value=[],
-                    usage=None,
-                    error="chat call cancelled after dispatch",
-                )
         self._results.put_nowait(result)
 
     async def _bring_up(self) -> None:
@@ -519,14 +504,6 @@ class ServeChatSink:
         call = self._open_calls[step.key]
         if self._ready_task is not None:
             await asyncio.shield(self._ready_task)
-        if call.state is _CallState.CANCELLED:
-            return StepResult(
-                key=step.key,
-                outcome=StepOutcome.FAILED,
-                value=[],
-                usage=None,
-                error="chat call cancelled before dispatch",
-            )
         if self._ready_error is not None:
             return StepResult(
                 key=step.key,
@@ -567,14 +544,16 @@ class ServeChatSink:
         return await self._results.get()
 
     def cancel(self, key: StepKey) -> None:
+        """Request an early end; the call still yields one result.
+
+        Cancelling the call's task aborts its in-flight HTTP request so a job
+        cancel never waits for the longest generation. A reply that had already
+        settled before the cancel keeps its result and usage.
+        """
         call = self._open_calls.get(key)
         if call is None:
             return
-        if call.state is _CallState.READY:
-            call.state = _CallState.CANCELLED
-            call.task.cancel()
-            return
-        call.state = _CallState.CANCELLED
+        call.task.cancel()
 
     async def close(self) -> None:
         if self._closed:
@@ -616,11 +595,30 @@ class ServeChatSink:
             await self._sleep(self._poll_interval)
 
 
+def _cancelled_result(call: _OpenCall) -> StepResult:
+    if call.state is _CallState.READY:
+        return StepResult(
+            key=call.key,
+            outcome=StepOutcome.FAILED,
+            value=[],
+            usage=None,
+            error="chat call cancelled before dispatch",
+        )
+    return StepResult(
+        key=call.key,
+        outcome=StepOutcome.UNKNOWN,
+        value=[],
+        usage=None,
+        error="chat call cancelled while in flight",
+    )
+
+
 def _chat_http_client() -> httpx.AsyncClient:
     """A client sized for the 128-credit cap with no response read timeout.
 
     A late reply still settles and charges, so the read timeout is unbounded;
-    the controller owns deadlines. Redirects are never followed.
+    the controller owns deadlines and cancel aborts an in-flight request.
+    Redirects are never followed.
     """
     return httpx.AsyncClient(
         follow_redirects=False,
