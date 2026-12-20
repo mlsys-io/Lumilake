@@ -259,3 +259,26 @@ def test_a_plan_with_no_python_steps_has_an_empty_table():
     table = compile_row_python(plan)
     assert table.programs == ()
     assert table.by_entry_step == {}
+
+
+def test_a_row_mode_step_with_two_inputs_is_refused():
+    plan = _plan(
+        [
+            {
+                "id": "ProfilePrompt",
+                "op": "LambdaOp",
+                "inputs": ["$in", "TopicStrings"],
+                "mode": "row",
+                "fn_name": "profile_prompt",
+                "uses": ["prompt"],
+            }
+        ]
+    )
+    with pytest.raises(
+        RowPythonRefusal,
+        match=(
+            "row repeat 'Updated' step 'ProfilePrompt': a row-mode step takes"
+            " exactly one input list, got 2"
+        ),
+    ):
+        compile_row_python(plan)

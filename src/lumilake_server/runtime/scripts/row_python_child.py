@@ -48,19 +48,79 @@ def _read_exact(conn: socket.socket, size: int) -> bytes | None:
     return bytes(data)
 
 
+def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise _ProtocolError(f"duplicate JSON key {key!r}")
+        out[key] = value
+    return out
+
+
+def _reject_constant(token: str) -> Any:
+    raise _ProtocolError(f"nonfinite JSON value {token!r}")
+
+
+_FRAME_FIELDS: dict[str, tuple[set[str], set[str]]] = {
+    "ready": ({"plan_id"}, set()),
+    "invoke": ({"seq", "program_id", "slots", "remaining_ms"}, {"seed"}),
+    "cancel": ({"seq"}, set()),
+    "close": (set(), set()),
+}
+
+
+def _check_frame(raw: dict[str, Any]) -> None:
+    kind = raw.get("type")
+    if not isinstance(kind, str) or kind not in _FRAME_FIELDS:
+        raise _ProtocolError(f"unexpected frame {kind!r}")
+    required, optional = _FRAME_FIELDS[kind]
+    keys = set(raw) - {"type"}
+    missing = required - keys
+    extra = keys - required - optional
+    if missing:
+        raise _ProtocolError(f"{kind} frame lacks {sorted(missing)}")
+    if extra:
+        raise _ProtocolError(f"{kind} frame has unexpected {sorted(extra)}")
+    if "seq" in raw and (type(raw["seq"]) is not int or raw["seq"] < 0):
+        raise _ProtocolError(f"{kind} frame has an invalid seq")
+    if "remaining_ms" in raw and (
+        type(raw["remaining_ms"]) is not int or raw["remaining_ms"] < 0
+    ):
+        raise _ProtocolError("invoke frame has an invalid remaining_ms")
+    if "seed" in raw and raw["seed"] is not None and type(raw["seed"]) is not int:
+        raise _ProtocolError("invoke frame has an invalid seed")
+    if "slots" in raw and not isinstance(raw["slots"], list):
+        raise _ProtocolError("invoke frame slots is not a list")
+    for name in ("plan_id", "program_id"):
+        if name in raw and not isinstance(raw[name], str):
+            raise _ProtocolError(f"{kind} frame {name} is not a string")
+
+
 def _recv(conn: socket.socket) -> dict[str, Any] | None:
     header = _read_exact(conn, _HEADER.size)
     if header is None:
         return None
     (size,) = _HEADER.unpack(header)
-    if size > _MAX_REQUEST:
-        raise _ProtocolError(f"frame of {size} bytes exceeds {_MAX_REQUEST}")
+    if size == 0 or size > _MAX_REQUEST:
+        raise _ProtocolError(f"frame of {size} bytes exceeds the bound")
     body = _read_exact(conn, size)
     if body is None:
         raise _ProtocolError("stream ended before a frame body")
-    raw = json.loads(body.decode("utf-8"))
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _ProtocolError("frame is not strict UTF-8") from exc
+    try:
+        raw = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicates,
+            parse_constant=_reject_constant,
+        )
+    except ValueError as exc:
+        raise _ProtocolError(f"frame is not JSON: {exc}") from exc
     if not isinstance(raw, dict):
         raise _ProtocolError("frame is not an object")
+    _check_frame(raw)
     return raw
 
 
@@ -119,7 +179,6 @@ def _run_member(
 
 
 def _reply(conn: socket.socket, payload: dict[str, Any]) -> None:
-    json.dumps(payload, allow_nan=False)
     _send(conn, payload, _MAX_REPLY)
 
 
@@ -148,13 +207,6 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
                 continue
             if frame.get("type") != "invoke":
                 raise _ProtocolError(f"unexpected frame {frame.get('type')!r}")
-            missing = [
-                key
-                for key in ("seq", "program_id", "slots", "remaining_ms")
-                if key not in frame
-            ]
-            if missing:
-                raise _ProtocolError(f"invoke frame lacks {missing}")
             seq = frame["seq"]
             program = _PROGRAMS.get(frame["program_id"])
             if program is None:

@@ -1,6 +1,7 @@
 """Row Python child wrapper: one connection, challenge, invoke, strict replies."""
 
 import socket
+import struct
 import threading
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.row_python_programs import (
+    RowPythonTable,
     child_source,
     compile_row_python,
 )
@@ -22,7 +24,10 @@ from lumilake_server.runtime.row_python_wire import (
     encode_body,
     read_frame,
 )
-from lumilake_server.runtime.row_repeat_plan import plan_from_repeat
+from lumilake_server.runtime.row_repeat_plan import (
+    RowRepeatPlan,
+    plan_from_repeat,
+)
 
 _FUNCTIONS = {
     "prompt": (
@@ -61,7 +66,7 @@ def _body() -> list[dict[str, Any]]:
     ]
 
 
-def _table():
+def _table() -> tuple[RowRepeatPlan, RowPythonTable]:
     document = {
         "name": "t",
         "inputs": {"Touched": [], "TopicStrings": []},
@@ -94,7 +99,7 @@ def _table():
 
 
 def _child_namespace(
-    socket_path: str, challenge: str, table: Any, tmp_path: Path
+    socket_path: str, challenge: str, table: RowPythonTable, tmp_path: Path
 ) -> dict[str, Any]:
     source = child_source(table, socket_path, challenge)
     blob = tmp_path / "lumilake-runtime.py"
@@ -107,8 +112,8 @@ def _child_namespace(
 
 def _worker_script(
     server: socket.socket,
-    table: Any,
-    plan: Any,
+    table: RowPythonTable,
+    plan: RowRepeatPlan,
     seen: dict[str, Any],
 ) -> None:
     conn, _ = server.accept()
@@ -223,3 +228,166 @@ def test_child_refuses_an_unknown_program_and_reports_failed_member(
     reply = seen["reply"]
     assert reply.seq == 1 and reply.ok is False
     assert "unknown program" in (reply.error or "")
+
+
+def test_child_refuses_duplicate_keys_nonfinite_and_unexpected_fields(
+    tmp_path: Path,
+) -> None:
+    plan, table = _table()
+    raw_frames = [
+        b'{"type":"invoke","seq":0,"seq":1,"program_id":"x","slots":[],"remaining_ms":1}',
+        b'{"type":"invoke","seq":0,"program_id":"x","slots":[[NaN]],"remaining_ms":1}',
+        b'{"type":"invoke","seq":0,"program_id":"x","slots":[],"remaining_ms":1,"extra":1}',
+        b'{"type":"invoke","seq":0,"program_id":"x","slots":[]}',
+    ]
+    for raw in raw_frames:
+        seen: dict[str, Any] = {}
+        socket_path = str(tmp_path / "bridge.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(socket_path)
+        server.listen(1)
+
+        def script(raw: bytes = raw) -> None:
+            conn, _ = server.accept()
+            try:
+                read_frame(conn.recv)
+                conn.sendall(encode_body(ReadyFrame(plan_id=table.plan_id)))
+                body = raw
+                conn.sendall(struct.pack(">I", len(body)) + body)
+            finally:
+                conn.close()
+
+        thread = threading.Thread(target=script, daemon=True)
+        thread.start()
+        namespace = _child_namespace(socket_path, "chal-123", table, tmp_path)
+        try:
+            namespace["main"]({})
+            seen["refused"] = False
+        except Exception as exc:
+            seen["refused"] = True
+            seen["error"] = f"{type(exc).__name__}: {exc}"
+        thread.join(timeout=10)
+        server.close()
+        # Remove the socket path for the next case.
+        (tmp_path / "bridge.sock").unlink(missing_ok=True)
+        assert seen["refused"], (raw, seen)
+        assert seen["error"].startswith("_ProtocolError:"), (raw, seen)
+
+
+def test_child_reports_a_member_timeout(tmp_path: Path) -> None:
+    slow = (
+        "def profile_prompt(rows):\n"
+        "    import time\n"
+        "    time.sleep(0.3)\n"
+        "    return []\n"
+    )
+    functions = dict(_FUNCTIONS)
+    functions["prompt"] = slow
+    document = {
+        "name": "t",
+        "inputs": {"Touched": [], "TopicStrings": []},
+        "functions": functions,
+        "ops": [
+            {
+                "id": "Updated",
+                "op": "RepeatOp",
+                "input": "Touched",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 80],
+                "output": "ProfileStep",
+                "body": _body(),
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Updated"}],
+    }
+    workflow = read_workflow(document)
+    repeat = next(op for op in workflow.ops if isinstance(op, RowRepeatOp))
+    plan = plan_from_repeat(
+        repeat,
+        plan_id="llm_updated",
+        input_id="input_touched",
+        gather_id="gather_updated",
+        invariant_nodes={"TopicStrings": "input_topics"},
+    )
+    table = compile_row_python(plan)
+    # A member deadline shorter than the endless loop: remaining_ms bounds it.
+    socket_path = str(tmp_path / "bridge.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(socket_path)
+    server.listen(1)
+    seen: dict[str, Any] = {}
+
+    def script() -> None:
+        conn, _ = server.accept()
+        try:
+            read_frame(conn.recv)
+            conn.sendall(encode_body(ReadyFrame(plan_id=table.plan_id)))
+            program = table.program_for(plan.steps[0].step_id)
+            conn.sendall(
+                encode_body(
+                    InvokeFrame(
+                        seq=3,
+                        program_id=program.program_id,
+                        slots=[[{"node_id": "n1"}], ["t1"]],
+                        remaining_ms=120,
+                    )
+                )
+            )
+            frames: list[Any] = []
+            while True:
+                frame = read_frame(conn.recv)
+                if frame is None:
+                    break
+                frames.append(frame)
+                if isinstance(frame, ReplyFrame):
+                    break
+            seen["frames"] = frames
+            conn.sendall(encode_body(CloseFrame()))
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=script, daemon=True)
+    thread.start()
+    namespace = _child_namespace(socket_path, "chal-123", table, tmp_path)
+    namespace["main"]({})
+    thread.join(timeout=20)
+    server.close()
+    frames = seen["frames"]
+    reply = frames[-1]
+    assert isinstance(reply, ReplyFrame)
+    assert reply.seq == 3
+    assert reply.ok is False
+    assert reply.failed_member == 0
+    assert "TimeoutError" in (reply.error or "")
+
+
+def test_child_refuses_a_partial_frame(tmp_path: Path) -> None:
+    plan, table = _table()
+    socket_path = str(tmp_path / "bridge.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(socket_path)
+    server.listen(1)
+
+    def script() -> None:
+        conn, _ = server.accept()
+        try:
+            read_frame(conn.recv)
+            conn.sendall(encode_body(ReadyFrame(plan_id=table.plan_id)))
+            conn.sendall(struct.pack(">I", 100) + b'{"type":')
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=script, daemon=True)
+    thread.start()
+    namespace = _child_namespace(socket_path, "chal-123", table, tmp_path)
+    error: dict[str, str] = {}
+    try:
+        namespace["main"]({})
+    except Exception as exc:
+        error["msg"] = f"{type(exc).__name__}: {exc}"
+    thread.join(timeout=10)
+    server.close()
+    assert error.get("msg", "").startswith("_ProtocolError:"), error
+    assert "ended inside a frame" in error["msg"], error
