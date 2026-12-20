@@ -1,0 +1,580 @@
+"""Row Python sink: one child over the framed wire, credits, ledger, close."""
+
+import asyncio
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lumilake_server.parser.constructs import RowRepeatOp
+from lumilake_server.parser.yaml_workflow import read_workflow
+from lumilake_server.runtime import python_step
+from lumilake_server.runtime.row_python import RowPythonPlacement
+from lumilake_server.runtime.row_python_programs import compile_row_python
+from lumilake_server.runtime.row_python_sink import (
+    MAX_OUTSTANDING,
+    LocalHostGate,
+    RowPythonSink,
+)
+from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan, plan_from_repeat
+from lumilake_server.runtime.row_steps import (
+    PythonStep,
+    StepKey,
+    StepOutcome,
+)
+from tests.support.lumid_envs import set_lumid_env
+
+
+@pytest.fixture(autouse=True)
+def _lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_lumid_env(monkeypatch)
+
+
+_FUNCTIONS = {
+    "prompt": (
+        "def profile_prompt(rows):\n"
+        "    carry, topics = rows\n"
+        "    return [{'node_id': r['node_id'], 'text': t, 'topics': list(topics)}"
+        " for r, t in zip(carry, topics)]\n"
+    ),
+    "decide": (
+        "def profile_decide(rows):\n"
+        "    carry, prompts, topics = rows\n"
+        "    return [{'node_id': c['node_id'], 'accepted': bool(p['text']),"
+        " 'text': p['text']} for c, p in zip(carry, prompts)]\n"
+    ),
+}
+
+
+def _plan() -> RowRepeatPlan:
+    document = {
+        "name": "t",
+        "inputs": {"Touched": [], "TopicStrings": []},
+        "functions": _FUNCTIONS,
+        "ops": [
+            {
+                "id": "Updated",
+                "op": "RepeatOp",
+                "input": "Touched",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 80],
+                "output": "ProfileStep",
+                "body": [
+                    {
+                        "id": "ProfilePrompt",
+                        "op": "LambdaOp",
+                        "inputs": ["$in", "TopicStrings"],
+                        "mode": "list",
+                        "fn_name": "profile_prompt",
+                        "uses": ["prompt"],
+                    },
+                    {
+                        "id": "ProfileStep",
+                        "op": "LambdaOp",
+                        "inputs": ["$in", "ProfilePrompt", "TopicStrings"],
+                        "mode": "list",
+                        "fn_name": "profile_decide",
+                        "uses": ["decide"],
+                    },
+                ],
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Updated"}],
+    }
+    workflow = read_workflow(document)
+    repeat = next(op for op in workflow.ops if isinstance(op, RowRepeatOp))
+    return plan_from_repeat(
+        repeat,
+        plan_id="llm_updated",
+        input_id="input_touched",
+        gather_id="gather_updated",
+        invariant_nodes={"TopicStrings": "input_topics"},
+    )
+
+
+def _key(seq: int, step_id: str = "") -> StepKey:
+    return StepKey(
+        generation=1,
+        repeat_id="llm_updated",
+        position=seq,
+        attempt=0,
+        iteration=0,
+        step_id=step_id,
+        occurrence=0,
+    )
+
+
+class _Handle:
+    def __init__(self, workflow_id: str, task_id: str) -> None:
+        self.workflow_id = workflow_id
+        self.task_id = task_id
+
+
+class _State:
+    def __init__(self, status: str) -> None:
+        self.status = status
+
+
+class _ChildLifecycle:
+    """Runs the generated child program in a thread when the task starts."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self._tmp_path = tmp_path
+        self._thread: threading.Thread | None = None
+        self._status = "PENDING"
+        self.stopped = False
+        self.workflow: dict[str, Any] | None = None
+        self.errors: list[str] = []
+
+    async def start(self, workflow: dict[str, Any]) -> _Handle:
+        self.workflow = workflow
+        spec = workflow["spec"]["stages"][0]["spec"]
+        source = spec["code"]
+        blob = self._tmp_path / "lumilake-runtime.py"
+        if not blob.exists():
+            blob.write_bytes(python_step.runtime_blob().body)
+        source = source.replace(python_step.TASK_RUNTIME_MOUNT, str(blob))
+
+        def run() -> None:
+            namespace: dict[str, Any] = {"__name__": "__main__"}
+            try:
+                exec(compile(source, "<row_python_child>", "exec"), namespace)
+                namespace["main"]({})
+                self._status = "DONE"
+            except BaseException as exc:
+                self.errors.append(f"{type(exc).__name__}: {exc}")
+                self._status = "FAILED"
+
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+        return _Handle("wf-row", "task-row")
+
+    @property
+    def status(self) -> str:
+        return self._status
+
+    async def retrieve(self, task_id: str) -> _State:
+        return _State(self._status)
+
+    async def stop(self, task_id: str) -> None:
+        self.stopped = True
+        self._status = "CANCELLED"
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+
+class _ScriptedLifecycle:
+    """A lifecycle whose child is the test's socket script."""
+
+    def __init__(self) -> None:
+        self.status = "IDLE"
+        self.workflow: dict[str, Any] | None = None
+        self.stopped = False
+
+    async def start(self, workflow: dict[str, Any]) -> _Handle:
+        self.workflow = workflow
+        return _Handle("wf-row", "task-row")
+
+    async def retrieve(self, task_id: str) -> _State:
+        return _State(self.status)
+
+    async def stop(self, task_id: str) -> None:
+        self.stopped = True
+        self.status = "CANCELLED"
+
+
+def _placement(root: Path) -> RowPythonPlacement:
+    return RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(root),
+        ipc_container_root=str(root),
+    )
+
+
+def _gate(placement: RowPythonPlacement) -> LocalHostGate:
+    return LocalHostGate(placement, expected_uid=os.getuid())
+
+
+def test_one_chain_program_returns_exit_outputs_and_closes_cleanly(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    plan = _plan()
+    placement = _placement(root)
+    lifecycle = _ChildLifecycle(tmp_path)
+    sink = RowPythonSink(
+        plan,
+        placement,
+        {"TopicStrings": ["t1"]},
+        lifecycle,
+        _gate(placement),
+    )
+
+    async def scenario() -> list[Any]:
+        entry_id = plan.steps[0].step_id
+        step = PythonStep(
+            key=_key(0, entry_id),
+            inputs=([{"node_id": "n1"}], ["t1"]),
+        )
+        sink.submit(step)
+        first = await sink.next_result()
+        await sink.close()
+        return [first]
+
+    results = asyncio.run(scenario())
+    assert lifecycle.errors == []
+    result = results[0]
+    assert result.outcome is StepOutcome.SUCCEEDED
+    assert result.value == [{"node_id": "n1", "accepted": True, "text": "t1"}]
+    assert result.usage is None
+    assert sink.submitted == 1 and sink.settled == 1
+    assert lifecycle.status == "DONE"
+    assert lifecycle.workflow is not None
+    spec = lifecycle.workflow["spec"]["stages"][0]["spec"]
+    assert spec["network"] == "none"
+    assert spec["entrypoint"] == "main"
+    assert lifecycle.workflow["metadata"]["annotations"]["schedule_hint"][
+        "selected_worker"
+    ] == {"selected": {"row-python-llm_updated": "wkr-row"}}
+    assert not root.exists()
+
+
+def _entry_id(plan: RowRepeatPlan) -> str:
+    return plan.steps[0].step_id
+
+
+class _ScriptedGate:
+    """A gate over a socket pair: the test's script plays the child."""
+
+    def __init__(self, script: Any) -> None:
+        self._script = script
+        self._client: Any = None
+        self._server: Any = None
+        self._thread: threading.Thread | None = None
+        self.staged = False
+        self.closed = False
+
+    def stage(self) -> str:
+        import socket
+
+        client, server = socket.socketpair()
+        self._client = client
+        self._server = server
+        self.staged = True
+        return "/mnt/ll-row/bridge.sock"
+
+    def accept(self, challenge: str, timeout_s: float) -> Any:
+        from lumilake_server.runtime.row_python_wire import (
+            HelloFrame,
+            encode_body,
+            read_frame,
+        )
+
+        self._client.sendall(
+            encode_body(HelloFrame(challenge=challenge, pid=1, uid=65534))
+        )
+        hello = read_frame(self._server.recv)
+        assert isinstance(hello, HelloFrame)
+        assert hello.challenge == challenge
+        self._thread = threading.Thread(
+            target=self._script, args=(self._server,), daemon=True
+        )
+        self._thread.start()
+        return self._client
+
+    def close(self) -> None:
+        self.closed = True
+        for sock in (self._client, self._server):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
+def test_the_65th_outstanding_submit_is_refused(tmp_path: Path) -> None:
+    plan = _plan()
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+    gate = _ScriptedGate(lambda server: None)
+    lifecycle = _ChildLifecycle(tmp_path)
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+    entry = _entry_id(plan)
+
+    async def scenario() -> None:
+        for i in range(MAX_OUTSTANDING):
+            sink.submit(
+                PythonStep(key=_key(i, entry), inputs=([{"node_id": f"n{i}"}], ["t1"]))
+            )
+        with pytest.raises(RuntimeError, match="cap reached"):
+            sink.submit(PythonStep(key=_key(98, entry), inputs=([], ["t1"])))
+
+    asyncio.run(scenario())
+
+
+def test_a_queued_step_cancelled_before_dispatch_fails_without_running(
+    tmp_path: Path,
+) -> None:
+    plan = _plan()
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+    gate = _ScriptedGate(lambda server: None)
+    lifecycle = _ChildLifecycle(tmp_path)
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+    entry = _entry_id(plan)
+    key = _key(0, entry)
+
+    async def scenario() -> Any:
+        sink.submit(PythonStep(key=key, inputs=([{"node_id": "n0"}], ["t1"])))
+        sink.cancel(key)
+        return await sink.next_result()
+
+    result = asyncio.run(scenario())
+    assert result.outcome is StepOutcome.FAILED
+    assert result.error == "python step cancelled before dispatch"
+    assert sink.ledger.get(key) == result
+
+
+def test_a_step_with_the_wrong_slot_count_is_refused(tmp_path: Path) -> None:
+    plan = _plan()
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+    gate = _ScriptedGate(lambda server: None)
+    lifecycle = _ChildLifecycle(tmp_path)
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+    entry = _entry_id(plan)
+
+    async def scenario() -> None:
+        with pytest.raises(Exception, match="declares 2 slots"):
+            sink.submit(PythonStep(key=_key(0, entry), inputs=([{"node_id": "n0"}],)))
+
+    asyncio.run(scenario())
+
+
+def test_a_missing_invariant_is_refused_before_start(tmp_path: Path) -> None:
+    plan = _plan()
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+    gate = _ScriptedGate(lambda server: None)
+    lifecycle = _ChildLifecycle(tmp_path)
+    with pytest.raises(Exception, match="has no staged values"):
+        RowPythonSink(plan, placement, {}, lifecycle, gate)
+
+
+def _read_frames(server: Any, count: int) -> list[Any]:
+    from lumilake_server.runtime.row_python_wire import read_frame
+
+    frames = []
+    for _ in range(count):
+        frame = read_frame(server.recv)
+        if frame is None:
+            break
+        frames.append(frame)
+    return frames
+
+
+def test_a_protocol_fault_fails_outstanding_steps_and_close_raises(
+    tmp_path: Path,
+) -> None:
+    from lumilake_server.runtime.row_python_wire import (
+        InvokeFrame,
+        ReadyFrame,
+        ReplyFrame,
+        encode_body,
+    )
+
+    plan = _plan()
+    entry = _entry_id(plan)
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+
+    def script(server: Any) -> None:
+        ready = _read_frames(server, 1)
+        assert isinstance(ready[0], ReadyFrame)
+        invoke = _read_frames(server, 1)
+        assert isinstance(invoke[0], InvokeFrame)
+        # Wrong sequence number: the worker must fail closed.
+        server.sendall(
+            encode_body(ReplyFrame(seq=invoke[0].seq + 7, ok=True, output=[{"x": 1}]))
+        )
+        lifecycle.status = "DONE"
+        server.close()
+
+    gate = _ScriptedGate(script)
+    lifecycle = _ScriptedLifecycle()
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+
+    async def scenario() -> Any:
+        key = _key(0, entry)
+        sink.submit(PythonStep(key=key, inputs=([{"node_id": "n0"}], ["t1"])))
+        result = await sink.next_result()
+        with pytest.raises(RuntimeError, match="row python child failed"):
+            await sink.close()
+        return result
+
+    result = asyncio.run(scenario())
+    assert result.outcome is StepOutcome.UNKNOWN
+    assert "reply for seq" in (result.error or "")
+
+
+def test_a_failed_member_reply_names_repeat_position_attempt_and_member(
+    tmp_path: Path,
+) -> None:
+    from lumilake_server.runtime.row_python_wire import (
+        InvokeFrame,
+        MemberStartFrame,
+        ReadyFrame,
+        ReplyFrame,
+        encode_body,
+    )
+
+    plan = _plan()
+    entry = _entry_id(plan)
+    table = compile_row_python(plan)
+    program = table.program_for(entry)
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+
+    def script(server: Any) -> None:
+        assert isinstance(_read_frames(server, 1)[0], ReadyFrame)
+        invoke = _read_frames(server, 1)[0]
+        assert isinstance(invoke, InvokeFrame)
+        server.sendall(
+            encode_body(
+                MemberStartFrame(
+                    seq=invoke.seq,
+                    index=0,
+                    step_id=program.members[0].step_id,
+                )
+            )
+        )
+        server.sendall(
+            encode_body(
+                ReplyFrame(
+                    seq=invoke.seq,
+                    ok=False,
+                    failed_member=0,
+                    error="ValueError: bad row",
+                )
+            )
+        )
+        from lumilake_server.runtime.row_python_wire import CloseFrame
+
+        assert isinstance(_read_frames(server, 1)[0], CloseFrame)
+        server.close()
+        lifecycle.status = "DONE"
+
+    gate = _ScriptedGate(script)
+    lifecycle = _ScriptedLifecycle()
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+
+    async def scenario() -> Any:
+        sink.submit(
+            PythonStep(key=_key(3, entry), inputs=([{"node_id": "n3"}], ["t1"]))
+        )
+        result = await sink.next_result()
+        await sink.close()
+        return result
+
+    result = asyncio.run(scenario())
+    assert result.outcome is StepOutcome.FAILED
+    assert result.error == (
+        "row repeat 'Updated' position 3 attempt 0 iteration 0 member"
+        " 'ProfilePrompt': ValueError: bad row"
+    )
+
+
+def test_the_worker_watchdog_kills_a_child_that_never_replies(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    from lumilake_server.runtime.row_python_wire import (
+        InvokeFrame,
+        MemberStartFrame,
+        ReadyFrame,
+        encode_body,
+    )
+
+    plan = _plan()
+    entry = _entry_id(plan)
+    table = compile_row_python(plan)
+    program = table.program_for(entry)
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+
+    def script(server: Any) -> None:
+        assert isinstance(_read_frames(server, 1)[0], ReadyFrame)
+        invoke = _read_frames(server, 1)[0]
+        assert isinstance(invoke, InvokeFrame)
+        server.sendall(
+            encode_body(
+                MemberStartFrame(
+                    seq=invoke.seq,
+                    index=0,
+                    step_id=program.members[0].step_id,
+                )
+            )
+        )
+        time.sleep(5.0)
+
+    gate = _ScriptedGate(script)
+    lifecycle = _ScriptedLifecycle()
+    sink = RowPythonSink(
+        plan,
+        placement,
+        {"TopicStrings": ["t1"]},
+        lifecycle,
+        gate,
+        member_slack_s=0.05,
+    )
+    # Shorten the member budget so the watchdog expires fast.
+    member = program.members[0]
+    program_short = program.model_copy(
+        update={
+            "members": (
+                member.model_copy(update={"timeout_s": 0.05}),
+                *program.members[1:],
+            )
+        }
+    )
+    sink._programs[program.program_id] = program_short
+
+    async def scenario() -> Any:
+        start = time.monotonic()
+        sink.submit(
+            PythonStep(key=_key(0, entry), inputs=([{"node_id": "n0"}], ["t1"]))
+        )
+        result = await sink.next_result()
+        return result, time.monotonic() - start
+
+    result, elapsed = asyncio.run(scenario())
+    assert result.outcome is StepOutcome.UNKNOWN
+    assert "watchdog expired" in (result.error or "")
+    assert elapsed < 3.0
