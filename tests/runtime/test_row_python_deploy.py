@@ -1,13 +1,12 @@
 """Row Python deployment checks: dedicated worker, exact IPC mount, no peers."""
 
-from typing import Any
-
 import pytest
 from flowmesh.models.workers import Worker, WorkerCapabilities
 
 from lumilake_server.runtime.row_python import RowPythonPlacement
 from lumilake_server.runtime.row_python_deploy import (
     RowPythonDeploymentRefusal,
+    WorkerMountSpec,
     check_deployment,
     check_placement,
     check_shared_mount_env,
@@ -52,28 +51,21 @@ def _placement(worker_id: str = "wkr-row") -> RowPythonPlacement:
     )
 
 
-def _env() -> dict[str, Any]:
-    return {
-        "WORKER_SHARED_RO_MOUNTS": "/run/ll-row/current:/mnt/ll-row",
-        "WORKER_SHARED_RO_MOUNTS_GPU_ONLY": "false",
-    }
-
-
 def test_a_dedicated_worker_with_the_exact_ipc_mount_is_admitted() -> None:
     worker = _worker(tags=["dispatch=dedicated", "pool=row"])
-    check_placement(worker, _placement(), _env())
+    check_placement(worker, _placement())
     check_worker_settings([worker], _placement())
 
 
 def test_a_shared_worker_is_refused() -> None:
     with pytest.raises(RowPythonDeploymentRefusal, match="not tagged"):
-        check_placement(_worker(), _placement(), _env())
+        check_placement(_worker(), _placement())
 
 
 def test_an_occupied_dedicated_worker_is_refused() -> None:
     with pytest.raises(RowPythonDeploymentRefusal, match="competing submission"):
         check_placement(
-            _worker(tags=["dispatch=dedicated"], status="BUSY"), _placement(), _env()
+            _worker(tags=["dispatch=dedicated"], status="BUSY"), _placement()
         )
 
 
@@ -82,21 +74,20 @@ def test_a_worker_without_the_ipc_mount_is_refused() -> None:
         check_placement(
             _worker(tags=["dispatch=dedicated"], mounts=["/models/hf"]),
             _placement(),
-            _env(),
         )
 
 
 def test_a_gpu_only_worker_is_refused() -> None:
     with pytest.raises(RowPythonDeploymentRefusal, match="GPU_ONLY"):
         check_placement(
-            _worker(tags=["dispatch=dedicated"], gpu_only=True), _placement(), _env()
+            _worker(tags=["dispatch=dedicated"], gpu_only=True), _placement()
         )
 
 
 def test_a_worker_that_cannot_run_python_is_refused() -> None:
     with pytest.raises(RowPythonDeploymentRefusal, match="does not run python"):
         check_placement(
-            _worker(tags=["dispatch=dedicated"], python=False), _placement(), _env()
+            _worker(tags=["dispatch=dedicated"], python=False), _placement()
         )
 
 
@@ -110,10 +101,13 @@ def test_mount_env_must_name_only_the_ipc_mount_and_be_cpu_visible() -> None:
         check_shared_mount_env("/run/ll-row/current:/mnt/ll-row", "true", _placement())
 
 
-def test_worker_env_missing_the_mount_report_is_refused() -> None:
-    with pytest.raises(RowPythonDeploymentRefusal, match="does not report"):
+@pytest.mark.parametrize(
+    "status", ["BUSY", "STARTING", "UNKNOWN", "UNAVAILABLE", "RESERVED"]
+)
+def test_only_an_idle_worker_is_admitted(status: str) -> None:
+    with pytest.raises(RowPythonDeploymentRefusal, match="not IDLE"):
         check_placement(
-            _worker(tags=["dispatch=dedicated"]), _placement(), worker_env={}
+            _worker(tags=["dispatch=dedicated"], status=status), _placement()
         )
 
 
@@ -135,9 +129,11 @@ def test_workers_on_other_nodes_or_without_python_are_allowed() -> None:
 
 def test_mount_list_parsing_requires_absolute_host_container_pairs() -> None:
     assert parse_mount_list("/run/ll-row/current:/mnt/ll-row") == (
-        ("/run/ll-row/current", "/mnt/ll-row"),
+        WorkerMountSpec(host_path="/run/ll-row/current", container_path="/mnt/ll-row"),
     )
-    assert parse_mount_list(" /a/:/b/ , ") == (("/a", "/b"),)
+    assert parse_mount_list(" /a/:/b/ , ") == (
+        WorkerMountSpec(host_path="/a", container_path="/b"),
+    )
     with pytest.raises(RowPythonDeploymentRefusal, match="host_path:container_path"):
         parse_mount_list("/run/ll-row/current")
     with pytest.raises(RowPythonDeploymentRefusal, match="absolute paths"):
@@ -146,6 +142,6 @@ def test_mount_list_parsing_requires_absolute_host_container_pairs() -> None:
 
 def test_full_deployment_check_admits_a_single_dedicated_cpu_worker() -> None:
     worker = _worker(tags=["dispatch=dedicated"])
-    check_deployment([worker], _placement(), _env())
+    check_deployment([worker], _placement())
     with pytest.raises(RowPythonDeploymentRefusal, match="not registered"):
-        check_deployment([], _placement(), _env())
+        check_deployment([], _placement())
