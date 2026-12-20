@@ -1,0 +1,125 @@
+"""The combined step sink for the per-row RepeatOp controller.
+
+Chat steps go to the serve client and Python steps to the warm Python child.
+Each side yields one result per submit; this sink returns them in completion
+order, routes cancel to the side that owns the key, and closes both sides only
+after every submitted step has settled.
+"""
+
+import asyncio
+from collections.abc import Callable
+from enum import StrEnum
+
+from lumilake_server.runtime.row_python import PythonStepSink
+from lumilake_server.runtime.row_serve import ServeChatSink
+from lumilake_server.runtime.row_steps import (
+    ChatStep,
+    PythonStep,
+    StepKey,
+    StepResult,
+)
+
+
+class StepSide(StrEnum):
+    """Which half of the sink runs one submitted step."""
+
+    CHAT = "chat"
+    PYTHON = "python"
+
+
+class RowStepSink:
+    """The ``StepSink`` that routes chat steps and Python steps to their sinks."""
+
+    def __init__(
+        self,
+        chat: ServeChatSink,
+        python_sink: Callable[[], PythonStepSink],
+    ) -> None:
+        self._chat = chat
+        self._create_python = python_sink
+        self._python: PythonStepSink | None = None
+        self._side_by_key: dict[StepKey, StepSide] = {}
+        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+        self._pumps: dict[StepSide, asyncio.Task[None]] = {}
+        self._submitted = 0
+        self._settled = 0
+        self._closed = False
+
+    @property
+    def submitted(self) -> int:
+        return self._submitted
+
+    @property
+    def settled(self) -> int:
+        return self._settled
+
+    def submit(self, step: ChatStep | PythonStep) -> None:
+        if self._closed:
+            raise RuntimeError("row step sink is closed")
+        if step.key in self._side_by_key:
+            raise ValueError(f"row step {step.key} is already open")
+        if isinstance(step, ChatStep):
+            self._chat.submit(step)
+            self._side_by_key[step.key] = StepSide.CHAT
+            self._ensure_pump(StepSide.CHAT)
+        else:
+            sink = self._python_sink()
+            sink.submit(step)
+            self._side_by_key[step.key] = StepSide.PYTHON
+            self._ensure_pump(StepSide.PYTHON)
+        self._submitted += 1
+
+    def _python_sink(self) -> PythonStepSink:
+        if self._python is None:
+            self._python = self._create_python()
+        return self._python
+
+    def _ensure_pump(self, side: StepSide) -> None:
+        if side in self._pumps:
+            return
+        self._pumps[side] = asyncio.create_task(self._pump(side))
+
+    async def _pump(self, side: StepSide) -> None:
+        while True:
+            if side is StepSide.CHAT:
+                result = await self._chat.next_result()
+            else:
+                sink = self._python
+                if sink is None:
+                    return
+                result = await sink.next_result()
+            self._results.put_nowait(result)
+
+    async def next_result(self) -> StepResult:
+        result = await self._results.get()
+        if self._side_by_key.pop(result.key, None) is not None:
+            self._settled += 1
+        return result
+
+    def cancel(self, key: StepKey) -> None:
+        side = self._side_by_key.get(key)
+        if side is StepSide.CHAT:
+            self._chat.cancel(key)
+        elif side is StepSide.PYTHON and self._python is not None:
+            self._python.cancel(key)
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        if self._submitted != self._settled:
+            raise RuntimeError(
+                f"close called with {self._submitted - self._settled}"
+                " unsettled row steps"
+            )
+        self._closed = True
+        await self._chat.close()
+        if self._python is not None:
+            await self._python.close()
+        for task in self._pumps.values():
+            task.cancel()
+        for task in self._pumps.values():
+            try:
+                await task
+            except (asyncio.CancelledError, RuntimeError):
+                pass
+        self._pumps.clear()
