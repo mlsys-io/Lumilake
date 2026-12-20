@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from flowmesh.models.tasks import TaskInfo
-from flowmesh.models.workflows import WorkflowSubmitResponse
+from flowmesh.models.workflows import WorkflowSubmitResponse, WorkflowSubmitTaskEntry
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.runtime.row_serve import (
@@ -24,6 +24,7 @@ from lumilake_server.runtime.row_serve import (
     ServeTaskHandle,
     ServeTaskSpec,
     ServeUpdate,
+    serve_access_for_spec,
 )
 from lumilake_server.runtime.row_steps import (
     ChatStep,
@@ -794,7 +795,7 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
                 ok=True,
                 workflow_id="wf-1",
                 count=1,
-                tasks=[{"task_id": "tsk-1"}],
+                tasks=[WorkflowSubmitTaskEntry(task_id="tsk-1")],
             )
 
     class _FakeTasks:
@@ -874,8 +875,6 @@ def test_for_flowmesh_rejects_mode_mismatch(stand_in: _StandInServer) -> None:
 
 
 def test_for_flowmesh_selects_access_from_serve_spec(stand_in: _StandInServer) -> None:
-    from lumilake_server.runtime.row_serve import serve_access_for_spec
-
     proxy_spec = ServeTaskSpec(worker_id="wkr-1", model=_MODEL)
     direct_spec = ServeTaskSpec(
         worker_id="wkr-1", model=_MODEL, access_mode=ServeAccessMode.DIRECT
