@@ -8,6 +8,7 @@ from lumilake_server.dynamic.driver import DriverProtocolError, validate_library
 from lumilake_server.dynamic.library import read_library
 from lumilake_server.graphs import Graph
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
@@ -139,6 +140,8 @@ def test_a_library_template_takes_every_document_op_kind(template: dict) -> None
     entries = read_library({"T": template})
     entry = entries["T"].render("T", "T_r1", ["Rows"])
     assert entry.id == "T_r1"
+    if isinstance(entry, RowRepeatOp):
+        raise AssertionError("a library template may not be a keyed row repeat")
     assert entry.inputs == ["Rows"]
 
 

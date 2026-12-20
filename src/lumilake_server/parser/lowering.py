@@ -53,6 +53,7 @@ from lumilake_server.parser.constructs import (
     HttpFetchDoc,
     ImageGenDoc,
     LambdaDoc,
+    RowRepeatOp,
     VisionDoc,
 )
 from lumilake_server.parser.repeat import CopyIdentity, Scoped, unroll_repeats
@@ -137,6 +138,11 @@ def lower_workflow(
     while pending:
         progress = False
         for user_id, entry in list(pending.items()):
+            if isinstance(entry, RowRepeatOp):
+                raise ValueError(
+                    f"RepeatOp '{entry.id}' is a keyed row repeat, which is not"
+                    " lowered by this path"
+                )
             refs = unrolled.bind(user_id_to_internal, f"op '{user_id}'", user_id)
             missing = [ref for ref in entry.inputs if ref not in refs]
             if missing:
@@ -171,6 +177,11 @@ def lower_workflow(
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     """One document op as its shared entry, its references bound."""
+    if isinstance(entry, RowRepeatOp):
+        raise ValueError(
+            f"RepeatOp '{entry.id}' is a keyed row repeat, which is not lowered by"
+            " this path"
+        )
     internal = lowering.internal(entry.id)
     input_ids = [refs[ref] for ref in entry.inputs]
     if isinstance(entry, DataOpEntry):
