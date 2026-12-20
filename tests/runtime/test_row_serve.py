@@ -2,22 +2,28 @@
 
 import asyncio
 import json
+import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import httpx
 import pytest
+from flowmesh.models.tasks import TaskInfo
+from flowmesh.models.workflows import WorkflowSubmitResponse
 
+from lumilake_server.common import GenerationConfig
 from lumilake_server.runtime.row_serve import (
     MAX_OPEN_CHAT_CALLS,
-    ChatSettings,
-    ServeAccess,
+    PROBE_VLLM_FLAGS,
+    DirectAccess,
+    ProxyAccess,
+    ServeAccessMode,
     ServeChatSink,
     ServeLifecycle,
-    ServeMode,
     ServeTaskHandle,
     ServeTaskSpec,
+    ServeUpdate,
 )
 from lumilake_server.runtime.row_steps import (
     ChatStep,
@@ -31,10 +37,32 @@ _KEY = "secret-serve-key"
 _MODEL = "Qwen/Qwen3.8-27B-FP8"
 
 
-class _Info:
-    def __init__(self, status: str, serve: dict[str, Any] | None = None) -> None:
-        self.status = status
-        self.latest_update = {"serve": serve} if serve else None
+def _info(status: str, serve: dict[str, Any] | None = None) -> TaskInfo:
+    latest = {"serve": serve} if serve else None
+    return TaskInfo.model_validate(
+        {
+            "task_id": "tsk-1",
+            "workflow_id": "wf-1",
+            "owner_id": "o",
+            "org_id": "g",
+            "supplier_id": "s",
+            "source": "",
+            "task": {},
+            "status": status,
+            "submitted_at": "2026-12-21T00:00:00Z",
+            "submitted_ts": 1.0,
+            "usages": [],
+            "attempts": 1,
+            "max_attempts": 3,
+            "load": 0,
+            "depends_on": [],
+            "pending_dependencies": [],
+            "dependents": [],
+            "completed": status == "DONE",
+            "failed": status == "FAILED",
+            "latest_update": latest,
+        }
+    )
 
 
 class _StandInServer:
@@ -44,11 +72,8 @@ class _StandInServer:
         self.requests: list[tuple[str, str, dict[str, str], dict[str, Any]]] = []
         self.reply: Callable[[int], httpx.Response] = self._ok
         self.call_count = 0
-        self.mode = "proxy"
         self.models_override: Callable[[], tuple[int, Any]] | None = None
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
-        import threading
-
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -85,9 +110,6 @@ class _StandInServer:
                 if self.path.endswith("/v1/models") or self.path.startswith(
                     "/v1/models"
                 ):
-                    self._send(200, {"data": [{"id": _MODEL}]})
-                    return
-                if self.path.startswith("/elsewhere"):
                     self._send(200, {"data": [{"id": _MODEL}]})
                     return
                 self._send(404, {"detail": "no"})
@@ -127,7 +149,7 @@ class _StandInServer:
         return self._server.server_port
 
 
-class _StandInLifecycle(ServeLifecycle):
+class _StandInLifecycle:
     """Starts nothing; serves an endpoint update for a fixed task id."""
 
     def __init__(
@@ -152,24 +174,24 @@ class _StandInLifecycle(ServeLifecycle):
         self.started_nodes.append(node_name)
         return ServeTaskHandle(workflow_id="wf-1", task_id="tsk-1")
 
-    async def retrieve(self, task_id: str) -> _Info:
+    async def retrieve(self, task_id: str) -> TaskInfo:
         self.retrieves += 1
         if self._terminal_after and self.stopped:
-            return _Info("DONE")
+            return _info("DONE", self._serve())
         if self.stopped:
-            return _Info("CANCELLING")
+            return _info("CANCELLING", self._serve())
         if self.retrieves < self._ready_after:
-            return _Info("PENDING")
-        return _Info(
-            "DISPATCHED",
-            {
-                "mode": self._mode,
-                "host": "127.0.0.1",
-                "port": self._stand_in.port,
-                "api_key": _KEY,
-                "model": self._model,
-            },
-        )
+            return _info("PENDING")
+        return _info("DISPATCHED", self._serve())
+
+    def _serve(self) -> dict[str, Any]:
+        return {
+            "mode": self._mode,
+            "host": "127.0.0.1",
+            "port": self._stand_in.port,
+            "api_key": _KEY,
+            "model": self._model,
+        }
 
     async def stop(self, task_id: str) -> None:
         self.stopped = True
@@ -195,9 +217,9 @@ def _step(position: int, seed: int | None = None, step_id: str = "chat") -> Chat
     )
 
 
-def _settings() -> dict[str, ChatSettings]:
+def _settings() -> dict[str, GenerationConfig]:
     return {
-        "chat": ChatSettings(
+        "chat": GenerationConfig(
             model=_MODEL,
             temperature=1.0,
             top_p=0.95,
@@ -218,12 +240,12 @@ def stand_in() -> Iterator[_StandInServer]:
 def _sink(
     stand_in: _StandInServer,
     lifecycle: ServeLifecycle | None = None,
-    access: ServeAccess | None = None,
+    access: ProxyAccess | DirectAccess | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> ServeChatSink:
     return ServeChatSink(
         lifecycle=lifecycle or _StandInLifecycle(stand_in),
-        access=access or ServeAccess(ServeMode.DIRECT),
+        access=access or DirectAccess(),
         settings=_settings(),
         poll_interval=0.005,
         stop_timeout=2.0,
@@ -242,6 +264,7 @@ async def test_submit_one_chat_and_map_result(stand_in: _StandInServer) -> None:
     assert result.usage.prompt_tokens == 11
     assert result.usage.completion_tokens == 3
     assert result.error is None
+    assert sink.api_key == _KEY
     post = [r for r in stand_in.requests if r[0] == "POST"]
     assert len(post) == 1
     path, headers, body = post[0][1], post[0][2], post[0][3]
@@ -282,10 +305,9 @@ async def test_proxy_mode_waits_for_ready_and_model_check(
     stand_in: _StandInServer,
 ) -> None:
     lifecycle = _StandInLifecycle(stand_in, mode="proxy", ready_after=2)
-    access = ServeAccess(ServeMode.PROXY, server_url=stand_in.base)
     sink = ServeChatSink(
         lifecycle=lifecycle,
-        access=access,
+        access=ProxyAccess(stand_in.base),
         settings=_settings(),
         poll_interval=0.002,
         stop_timeout=2.0,
@@ -305,7 +327,7 @@ async def test_mode_mismatch_fails_before_any_post(stand_in: _StandInServer) -> 
     lifecycle = _StandInLifecycle(stand_in, mode="forward")
     sink = ServeChatSink(
         lifecycle=lifecycle,
-        access=ServeAccess(ServeMode.PROXY, server_url=stand_in.base),
+        access=ProxyAccess(stand_in.base),
         settings=_settings(),
         poll_interval=0.002,
         stop_timeout=2.0,
@@ -323,7 +345,7 @@ async def test_wrong_model_fails_before_any_post(stand_in: _StandInServer) -> No
     lifecycle = _StandInLifecycle(stand_in, model="other-model")
     sink = ServeChatSink(
         lifecycle=lifecycle,
-        access=ServeAccess(ServeMode.DIRECT),
+        access=DirectAccess(),
         settings=_settings(),
         poll_interval=0.002,
         stop_timeout=2.0,
@@ -349,15 +371,6 @@ async def test_model_check_401_fails(stand_in: _StandInServer) -> None:
 
 @pytest.mark.asyncio
 async def test_cap_refuses_129th_open_call(stand_in: _StandInServer) -> None:
-    gate = asyncio.Event()
-    entered = asyncio.Event()
-
-    async def slow_reply(n: int) -> httpx.Response:
-        if n == 1:
-            entered.set()
-            await gate.wait()
-        return _StandInServer._ok(n)
-
     stand_in.reply = lambda n: httpx.Response(200, json={"choices": [], "usage": {}})
     lifecycle = _StandInLifecycle(stand_in)
     sink = _sink(stand_in, lifecycle)
@@ -381,7 +394,11 @@ async def test_error_and_malformed_responses_map_outcomes(
         httpx.Response(422, json={"detail": "unprocessable"}),
         httpx.Response(500, json={"detail": "boom"}),
         httpx.Response(502, json={"detail": "upstream"}),
-        httpx.Response(409, json={"detail": "not running"}),
+        httpx.Response(404, json={"detail": "serve task not found"}),
+        httpx.Response(409, json={"detail": "serve task is not running"}),
+        httpx.Response(401, json={"detail": "bad key"}),
+        httpx.Response(403, json={"detail": "forbidden"}),
+        httpx.Response(408, json={"detail": "timeout"}),
         httpx.Response(200, json={"choices": [{"message": {"content": "x"}}]}),
         httpx.Response(
             200,
@@ -416,13 +433,17 @@ async def test_error_and_malformed_responses_map_outcomes(
     assert by_pos[3].outcome is StepOutcome.UNKNOWN
     assert by_pos[4].outcome is StepOutcome.UNKNOWN
     assert by_pos[5].outcome is StepOutcome.UNKNOWN
-    assert by_pos[5].usage is None
-    assert by_pos[6].outcome is StepOutcome.FAILED
-    assert by_pos[6].usage is not None
+    assert by_pos[6].outcome is StepOutcome.UNKNOWN
     assert by_pos[7].outcome is StepOutcome.UNKNOWN
-    assert by_pos[8].outcome is StepOutcome.FAILED
-    assert by_pos[8].usage is not None
-    assert by_pos[8].usage.prompt_tokens == 5
+    assert by_pos[8].outcome is StepOutcome.UNKNOWN
+    assert by_pos[9].outcome is StepOutcome.UNKNOWN
+    assert by_pos[9].usage is None
+    assert by_pos[10].outcome is StepOutcome.FAILED
+    assert by_pos[10].usage is not None
+    assert by_pos[11].outcome is StepOutcome.UNKNOWN
+    assert by_pos[12].outcome is StepOutcome.FAILED
+    assert by_pos[12].usage is not None
+    assert by_pos[12].usage.prompt_tokens == 5
     await sink.close()
 
 
@@ -448,12 +469,6 @@ async def test_transport_error_is_unknown_without_retry(
         raise httpx.ReadError("broken connection")
 
     stand_in.reply = reply
-
-    class _DownLifecycle(_StandInLifecycle):
-        async def retrieve(self, task_id: str) -> _Info:
-            info = await super().retrieve(task_id)
-            return info
-
     sink = _sink(stand_in)
     sink.submit(_step(1))
     result = await sink.next_result()
@@ -471,7 +486,7 @@ async def test_cancel_before_dispatch_is_failed_and_still_one_result(
     release = asyncio.Event()
 
     class _BlockedLifecycle(_StandInLifecycle):
-        async def retrieve(self, task_id: str) -> _Info:
+        async def retrieve(self, task_id: str) -> TaskInfo:
             entered.set()
             await release.wait()
             return await super().retrieve(task_id)
@@ -485,22 +500,17 @@ async def test_cancel_before_dispatch_is_failed_and_still_one_result(
     result = await sink.next_result()
     assert result.key == _key(1)
     assert result.outcome is StepOutcome.FAILED
+    assert result.usage is None
     assert not [r for r in stand_in.requests if r[0] == "POST"]
     await sink.close()
 
 
 @pytest.mark.asyncio
-async def test_cancel_in_flight_keeps_call_and_yields_unknown_once(
+async def test_cancel_in_flight_aborts_and_yields_unknown_once(
     stand_in: _StandInServer,
 ) -> None:
     started = asyncio.Event()
     release = asyncio.Event()
-    original = _StandInServer._ok
-
-    def reply(n: int) -> httpx.Response:
-        return original(n)
-
-    stand_in.reply = reply
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda request: _mock_reply(request, started, release)
@@ -511,6 +521,7 @@ async def test_cancel_in_flight_keeps_call_and_yields_unknown_once(
     sink.submit(_step(1))
     await asyncio.wait_for(started.wait(), timeout=2.0)
     sink.cancel(_key(1))
+    # The call settles at once without waiting for the stand-in reply.
     result = await asyncio.wait_for(sink.next_result(), timeout=2.0)
     assert result.outcome is StepOutcome.UNKNOWN
     assert result.usage is None
@@ -534,6 +545,20 @@ async def _mock_reply(
             "usage": {"prompt_tokens": 1, "completion_tokens": 1},
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_result_keeps_reply_and_usage(
+    stand_in: _StandInServer,
+) -> None:
+    sink = _sink(stand_in)
+    sink.submit(_step(1))
+    result = await sink.next_result()
+    sink.cancel(_key(1))
+    assert result.outcome is StepOutcome.SUCCEEDED
+    assert result.usage is not None
+    assert result.value == ["reply-1"]
+    await sink.close()
 
 
 @pytest.mark.asyncio
@@ -564,6 +589,25 @@ async def test_close_stops_and_verifies_terminal(stand_in: _StandInServer) -> No
     await sink.next_result()
     await sink.close()
     assert lifecycle.stopped is True
+
+
+@pytest.mark.asyncio
+async def test_close_fails_when_task_ended_before_stop(
+    stand_in: _StandInServer,
+) -> None:
+    class _EarlyExitLifecycle(_StandInLifecycle):
+        async def retrieve(self, task_id: str) -> TaskInfo:
+            if self.stopped or self.retrieves > 0:
+                return _info("DONE", self._serve())
+            self.retrieves += 1
+            return _info("DISPATCHED", self._serve())
+
+    lifecycle = _EarlyExitLifecycle(stand_in)
+    sink = _sink(stand_in, lifecycle)
+    sink.submit(_step(1))
+    await sink.next_result()
+    with pytest.raises(RuntimeError, match="ended before stop"):
+        await sink.close()
 
 
 @pytest.mark.asyncio
@@ -612,7 +656,7 @@ async def test_twelve_open_calls_all_settle_once(stand_in: _StandInServer) -> No
     await sink.close()
 
 
-def test_serve_task_spec_builds_proxy_workflow() -> None:
+def test_serve_task_spec_builds_pinned_workflow_without_api_key() -> None:
     spec = ServeTaskSpec(
         worker_id="wkr-gpu-1",
         model=_MODEL,
@@ -637,6 +681,7 @@ def test_serve_task_spec_builds_proxy_workflow() -> None:
     assert serve_spec["taskType"] == "serve"
     assert serve_spec["accessMode"] == "proxy"
     assert "apiKey" not in serve_spec
+    assert "port" not in serve_spec
     assert serve_spec["resources"]["hardware"]["gpu"] == {"count": 1, "type": "any"}
     assert serve_spec["model"]["source"] == {"identifier": _MODEL, "revision": "abc123"}
     vllm = serve_spec["model"]["vllm"]
@@ -649,70 +694,88 @@ def test_serve_task_spec_builds_proxy_workflow() -> None:
     }
 
 
+def test_direct_workflow_sets_mode_and_port() -> None:
+    spec = ServeTaskSpec(
+        worker_id="wkr-1",
+        model=_MODEL,
+        access_mode=ServeAccessMode.DIRECT,
+        port=32001,
+    )
+    serve_spec = spec.workflow("row-serve")["spec"]["stages"][0]["spec"]
+    assert serve_spec["accessMode"] == "direct"
+    assert serve_spec["port"] == 32001
+
+
 def test_proxy_and_direct_differ_only_in_access_urls() -> None:
-    spec = ServeTaskSpec(worker_id="wkr-1", model=_MODEL)
     handle = ServeTaskHandle(workflow_id="wf", task_id="tsk")
-    proxy_update = {"mode": "proxy", "api_key": "k", "model": _MODEL}
-    direct_update = {
-        "mode": "direct",
-        "host": "10.0.0.5",
-        "port": 32001,
-        "api_key": "k",
-        "model": _MODEL,
-    }
-    proxy = ServeAccess(ServeMode.PROXY, server_url="http://fm:8000")
-    direct = ServeAccess(ServeMode.DIRECT)
+    proxy_update = ServeUpdate(mode="proxy", api_key="k", model=_MODEL)
+    direct_update = ServeUpdate(
+        mode="direct",
+        host="10.0.0.5",
+        port=32001,
+        api_key="k",
+        model=_MODEL,
+    )
+    proxy = ProxyAccess("http://fm:8000")
+    direct = DirectAccess()
     proxy_ep = proxy.resolve(handle, proxy_update)
     direct_ep = direct.resolve(handle, direct_update)
     assert (
-        proxy.chat_url(proxy_ep)
-        == "http://fm:8000/api/v1/serve/tasks/tsk/v1/chat/completions"
+        proxy_ep.chat_url == "http://fm:8000/api/v1/serve/tasks/tsk/v1/chat/completions"
     )
-    assert direct.chat_url(direct_ep) == "http://10.0.0.5:32001/v1/chat/completions"
-    assert (
-        proxy.models_url(handle, proxy_ep)
-        == "http://fm:8000/api/v1/serve/tasks/tsk/v1/models"
-    )
-    assert direct.models_url(handle, direct_ep) == "http://10.0.0.5:32001/v1/models"
+    assert direct_ep.chat_url == "http://10.0.0.5:32001/v1/chat/completions"
+    assert proxy_ep.models_url == "http://fm:8000/api/v1/serve/tasks/tsk/v1/models"
+    assert direct_ep.models_url == "http://10.0.0.5:32001/v1/models"
     assert proxy_ep.api_key == direct_ep.api_key == "k"
     with pytest.raises(ValueError, match="not proxy"):
         proxy.resolve(handle, direct_update)
     with pytest.raises(ValueError, match="not direct"):
         direct.resolve(handle, proxy_update)
     with pytest.raises(ValueError, match="no host"):
-        direct.resolve(handle, {**direct_update, "host": None})
+        direct.resolve(handle, direct_update.model_copy(update={"host": None}))
     with pytest.raises(ValueError, match="no port"):
-        direct.resolve(handle, {**direct_update, "port": None})
-    assert spec.workflow("n")["spec"]["stages"][0]["spec"]["accessMode"] == "proxy"
-    direct_spec = ServeTaskSpec(
-        worker_id="wkr-1", model=_MODEL, access_mode=ServeMode.DIRECT, port=32001
-    )
-    direct_spec_json = direct_spec.workflow("n")["spec"]["stages"][0]["spec"]
-    assert direct_spec_json["accessMode"] == "direct"
-    assert direct_spec_json["port"] == 32001
+        direct.resolve(handle, direct_update.model_copy(update={"port": None}))
 
 
-def test_chat_settings_conflict_and_body() -> None:
-    with pytest.raises(ValueError, match="conflict"):
-        ChatSettings(
-            model=_MODEL, temperature=1.0, extra_sampling_params={"temperature": 0.5}
-        )
-    settings = ChatSettings(
+def test_plan_config_body_and_probe_flags() -> None:
+    spec = ServeTaskSpec(worker_id="wkr-gpu-1", model=_MODEL, vllm=PROBE_VLLM_FLAGS)
+    vllm = spec.workflow("row-serve")["spec"]["stages"][0]["spec"]["model"]["vllm"]
+    assert vllm["prefix_match_unit"] == 32
+    assert vllm["enable_mamba_shared_prefix_checkpoint"] is True
+    assert vllm["cudagraph_metrics"] is True
+    assert json.loads(vllm["default_chat_template_kwargs"]) == {
+        "enable_thinking": False
+    }
+    config = GenerationConfig(
         model=_MODEL,
-        max_tokens=100,
-        stop=["a"],
+        temperature=1.0,
+        top_p=0.95,
+        top_k=20,
+        chat_template_kwargs={"enable_thinking": False},
+        seed=11,
+        max_model_len=4096,
+        gpu_memory_utilization=0.9,
         extra_sampling_params={"spaces_between_special_tokens": False},
     )
-    body = settings.request_body((StepMessage(role="system", content="s"),), seed=4)
+    sink = _sink_holder(config)
+    body = sink((StepMessage(role="system", content="s"),), seed=None)
     assert body == {
         "model": _MODEL,
-        "stream": False,
-        "max_tokens": 100,
-        "stop": ["a"],
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "chat_template_kwargs": {"enable_thinking": False},
         "spaces_between_special_tokens": False,
+        "stream": False,
         "messages": [{"role": "system", "content": "s"}],
-        "seed": 4,
     }
+    assert sink((StepMessage(role="user", content="u"),), seed=4)["seed"] == 4
+
+
+def _sink_holder(config: GenerationConfig) -> Callable[..., dict[str, Any]]:
+    from lumilake_server.runtime.row_serve import _chat_body
+
+    return lambda messages, seed: _chat_body(config, messages, seed)
 
 
 @pytest.mark.asyncio
@@ -725,37 +788,39 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
     stop_calls: list[str] = []
 
     class _FakeWorkflows:
-        async def submit(self, workflow: dict[str, Any]) -> Any:
+        async def submit(self, workflow: dict[str, Any]) -> WorkflowSubmitResponse:
             submitted.append(workflow)
-            return SimpleNamespace(
+            return WorkflowSubmitResponse(
+                ok=True,
                 workflow_id="wf-1",
-                tasks=[SimpleNamespace(task_id="tsk-1")],
+                count=1,
+                tasks=[{"task_id": "tsk-1"}],
             )
 
     class _FakeTasks:
         stopped = False
 
-        async def retrieve(self, task_id: str) -> Any:
+        async def retrieve(self, task_id: str) -> TaskInfo:
             if self.stopped:
-                return _Info("DONE")
-            return _Info(
-                "DISPATCHED",
-                {
-                    "mode": "direct",
-                    "host": "127.0.0.1",
-                    "port": stand_in.port,
-                    "api_key": _KEY,
-                    "model": _MODEL,
-                },
-            )
+                return _info("DONE", _served())
+            return _info("DISPATCHED", _served())
 
         async def stop(self, task_id: str) -> None:
             self.stopped = True
             stop_calls.append(task_id)
 
+    def _served() -> dict[str, Any]:
+        return {
+            "mode": "direct",
+            "host": "127.0.0.1",
+            "port": stand_in.port,
+            "api_key": _KEY,
+            "model": _MODEL,
+        }
+
     fake_fm = SimpleNamespace(workflows=_FakeWorkflows(), tasks=_FakeTasks())
     spec = ServeTaskSpec(
-        worker_id="wkr-gpu-1", model=_MODEL, access_mode=ServeMode.DIRECT
+        worker_id="wkr-gpu-1", model=_MODEL, access_mode=ServeAccessMode.DIRECT
     )
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(
@@ -774,12 +839,10 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
         follow_redirects=False,
     )
     sink = ServeChatSink.for_flowmesh(
-        fm=fake_fm,
-        spec=spec,
-        settings=_settings(),
-        mode=ServeMode.DIRECT,
-        direct_host="127.0.0.1",
-        direct_port=stand_in.port,
+        fake_fm,  # type: ignore[arg-type]
+        spec,
+        _settings(),
+        DirectAccess(),
         http_client=client,
         poll_interval=0.002,
         stop_timeout=2.0,
@@ -794,81 +857,17 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
         "selected": {"row-serve": "wkr-gpu-1"}
     }
     assert sink.handle == ServeTaskHandle(workflow_id="wf-1", task_id="tsk-1")
+    assert sink.api_key == _KEY
     await sink.close()
     assert stop_calls == ["tsk-1"]
     assert isinstance(sink._lifecycle, _SdkLifecycle)
 
 
-@pytest.mark.asyncio
-async def test_api_key_comes_from_worker_update_and_no_replacement_adopted(
-    stand_in: _StandInServer,
-) -> None:
-    sink = _sink(stand_in)
-    assert sink.api_key is None
-    sink.submit(_step(1))
-    result = await sink.next_result()
-    assert result.outcome is StepOutcome.SUCCEEDED
-    assert sink.api_key == _KEY
-    await sink.close()
-
-
-@pytest.mark.asyncio
-async def test_lost_or_changed_service_is_unknown(stand_in: _StandInServer) -> None:
-    codes = [401, 403, 404, 409]
-    counter = {"n": 0}
-
-    def reply(n: int) -> httpx.Response:
-        code = codes[counter["n"]]
-        counter["n"] += 1
-        return httpx.Response(code, json={"detail": "lost"})
-
-    stand_in.reply = reply
-    sink = _sink(stand_in)
-    for position in range(len(codes)):
-        sink.submit(_step(position))
-    results = [await sink.next_result() for _ in codes]
-    assert all(r.outcome is StepOutcome.UNKNOWN for r in results)
-    assert all(r.usage is None for r in results)
-    await sink.close()
-
-
-@pytest.mark.asyncio
-async def test_close_fails_when_task_ended_before_stop(
-    stand_in: _StandInServer,
-) -> None:
-    class _EarlyExitLifecycle(_StandInLifecycle):
-        async def retrieve(self, task_id: str) -> _Info:
-            if self.stopped or self.retrieves > 0:
-                return _Info("DONE")
-            self.retrieves += 1
-            return _Info(
-                "DISPATCHED",
-                {
-                    "mode": self._mode,
-                    "host": "127.0.0.1",
-                    "port": self._stand_in.port,
-                    "api_key": _KEY,
-                    "model": self._model,
-                },
-            )
-
-    lifecycle = _EarlyExitLifecycle(stand_in)
-    sink = _sink(stand_in, lifecycle)
-    sink.submit(_step(1))
-    await sink.next_result()
-    with pytest.raises(RuntimeError, match="ended before stop"):
-        await sink.close()
-
-
-@pytest.mark.asyncio
-async def test_cancel_after_result_keeps_reply_and_usage(
-    stand_in: _StandInServer,
-) -> None:
-    sink = _sink(stand_in)
-    sink.submit(_step(1))
-    result = await sink.next_result()
-    sink.cancel(_key(1))
-    assert result.outcome is StepOutcome.SUCCEEDED
-    assert result.usage is not None
-    assert result.value == ["reply-1"]
-    await sink.close()
+def test_for_flowmesh_rejects_mode_mismatch(stand_in: _StandInServer) -> None:
+    with pytest.raises(ValueError, match="does not match"):
+        ServeChatSink.for_flowmesh(
+            None,  # type: ignore[arg-type]
+            ServeTaskSpec(worker_id="wkr-1", model=_MODEL),
+            _settings(),
+            DirectAccess(),
+        )

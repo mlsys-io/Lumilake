@@ -1,21 +1,25 @@
 """Serve-route chat step sink for the per-row RepeatOp controller.
 
-One dedicated FlowMesh ``serve`` task runs in proxy mode on the planned GPU
-worker. The sink submits one non-streaming chat request per :class:`ChatStep`,
-keeps at most 128 calls open, never retries or redirects a POST and maps every
-submitted step to exactly one :class:`StepResult`. Proxy and direct access
-differ only in the :class:`ServeMode` that :class:`ServeAccess` carries.
+One dedicated FlowMesh ``serve`` task runs on the planned GPU worker, reached
+through the FlowMesh proxy or directly on the worker's own endpoint. The sink
+submits one non-streaming chat request per :class:`ChatStep`, keeps at most 128
+calls open over one shared connection pool, never retries or redirects a POST
+and maps every submitted step to exactly one :class:`StepResult`. Proxy and
+direct access differ only in the :class:`ServeAccess` subclass.
 """
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
-from typing import Any, Self
+from typing import Any, Protocol, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from flowmesh import AsyncFlowMesh
+from flowmesh.models.tasks import TaskInfo
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from lumilake_server.common import GenerationConfig
 from lumilake_server.runtime.row_steps import (
     ChatStep,
     PythonStep,
@@ -53,66 +57,48 @@ TERMINAL_SERVE_STATUSES: frozenset[str] = frozenset(
 )
 
 
-class ServeMode(StrEnum):
-    """How the sink reaches the serve task's vLLM server."""
+class ServeAccessMode(StrEnum):
+    """How the sink starts and reaches the serve task's vLLM server."""
 
     PROXY = "proxy"
     DIRECT = "direct"
 
 
-class ChatSettings(BaseModel):
-    """Fixed settings of one plan chat step; ``seed`` arrives per step."""
+# The prefix-cache probe flags for the serve task's vLLM server: unit 32
+# prefix matching with the shared Mamba checkpoint, default graph capture and
+# the release's thinking-off template default. Structured arguments become
+# JSON strings because the executor passes non-boolean values through str().
+PROBE_VLLM_FLAGS: dict[str, Any] = {
+    "max_num_batched_tokens": 2048,
+    "cudagraph_metrics": True,
+    "prefix_match_unit": 32,
+    "enable_mamba_shared_prefix_checkpoint": True,
+    "default_chat_template_kwargs": {"enable_thinking": False},
+}
 
-    model_config = ConfigDict(extra="forbid")
 
-    model: str = Field(min_length=1)
-    temperature: float | None = None
-    top_p: float | None = None
-    top_k: int | None = None
-    max_tokens: int | None = None
-    min_tokens: int | None = None
-    stop: str | list[str] | None = None
-    frequency_penalty: float | None = None
-    presence_penalty: float | None = None
-    repetition_penalty: float | None = None
-    logprobs: int | None = None
-    logit_bias: dict[str, int] | None = None
-    n: int | None = None
-    min_p: float | None = None
-    ignore_eos: bool | None = None
-    chat_template_kwargs: dict[str, Any] | None = None
-    extra_sampling_params: dict[str, Any] | None = None
-
-    @model_validator(mode="after")
-    def _extras_do_not_override_typed(self) -> Self:
-        if self.extra_sampling_params is None:
-            return self
-        typed = set(type(self).model_fields) - {"model", "extra_sampling_params"}
-        conflicts = sorted(set(self.extra_sampling_params) & typed)
-        if conflicts:
-            raise ValueError(
-                f"extra_sampling_params conflict with typed fields: {conflicts}"
-            )
-        return self
-
-    def request_body(
-        self, messages: tuple[StepMessage, ...], seed: int | None
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"model": self.model, "stream": False}
-        for name in type(self).model_fields:
-            if name in {"model", "extra_sampling_params"}:
-                continue
-            value = getattr(self, name)
-            if value is not None:
-                body[name] = value
-        if self.extra_sampling_params is not None:
-            body.update(self.extra_sampling_params)
-        body["messages"] = [
-            {"role": message.role, "content": message.content} for message in messages
-        ]
-        if seed is not None:
-            body["seed"] = seed
-        return body
+def _chat_body(
+    config: GenerationConfig,
+    messages: tuple[StepMessage, ...],
+    seed: int | None,
+) -> dict[str, Any]:
+    """The non-streaming chat body from the plan step's fixed settings."""
+    sampling = config.inference_spec()
+    sampling.pop("seed", None)
+    chat_template = sampling.pop("chat_template_kwargs", None)
+    body: dict[str, Any] = {
+        "model": config.model,
+        "stream": False,
+        **sampling,
+    }
+    if chat_template is not None:
+        body["chat_template_kwargs"] = chat_template
+    if seed is not None:
+        body["seed"] = seed
+    body["messages"] = [
+        {"role": message.role, "content": message.content} for message in messages
+    ]
+    return body
 
 
 class ServeTaskSpec(BaseModel):
@@ -126,7 +112,7 @@ class ServeTaskSpec(BaseModel):
     vllm: dict[str, Any] = Field(default_factory=dict)
     gpu_count: int = Field(default=1, ge=1)
     gpu_type: str | None = None
-    access_mode: ServeMode = ServeMode.PROXY
+    access_mode: ServeAccessMode = ServeAccessMode.PROXY
     port: int | None = Field(default=None, ge=1, le=65535)
     ttl_seconds: float = Field(default=_DEFAULT_TTL_SECONDS, gt=0)
     readiness_timeout_seconds: float = Field(
@@ -145,7 +131,7 @@ class ServeTaskSpec(BaseModel):
         return rendered
 
     def workflow(self, node_name: str) -> dict[str, Any]:
-        """One serve workflow pinned to the planned worker.
+        """One proxy- or direct-mode serve workflow pinned to the worker.
 
         No ``apiKey`` is set: the worker generates a fresh random key each
         start, so a redispatched replacement serves with a different key.
@@ -204,78 +190,109 @@ class ServeEndpoint(BaseModel):
     api_key: str
     model: str
 
+    @property
+    def models_url(self) -> str:
+        return f"{self.base_url}/v1/models"
+
+    @property
+    def chat_url(self) -> str:
+        return f"{self.base_url}/v1/chat/completions"
+
+
+class ServeUpdate(BaseModel):
+    """The ``serve`` block of a task's ``latest_update``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    mode: str | None = None
+    host: str | None = None
+    port: int | None = None
+    api_key: str | None = None
+    model: str | None = None
+
 
 class ServeAccess:
-    """Where the serve task's endpoint is reached; only the mode differs."""
+    """Resolve a serve task's endpoint; subclasses differ only here."""
 
-    def __init__(
-        self,
-        mode: ServeMode,
-        *,
-        server_url: str | None = None,
-        host: str | None = None,
-        port: int | None = None,
-    ) -> None:
-        if mode is ServeMode.PROXY and not server_url:
-            raise ValueError("proxy access needs a FlowMesh server URL")
-        self.mode = mode
-        self._server_url = server_url.rstrip("/") if server_url else ""
-        self._host = host
-        self._port = port
-
-    def _base_url(self, handle: ServeTaskHandle, serve_update: dict[str, Any]) -> str:
-        if self.mode is ServeMode.PROXY:
-            return f"{self._server_url}{_PROXY_PREFIX}/{handle.task_id}"
-        host = serve_update.get("host")
-        port = serve_update.get("port")
-        if not isinstance(host, str) or not host:
-            raise ValueError("serve update has no host")
-        if not isinstance(port, int) or isinstance(port, bool):
-            raise ValueError("serve update has no port")
-        return f"http://{host}:{port}"
-
-    def models_url(self, handle: ServeTaskHandle, endpoint: "ServeEndpoint") -> str:
-        return f"{endpoint.base_url}/v1/models"
-
-    def chat_url(self, endpoint: "ServeEndpoint") -> str:
-        return f"{endpoint.base_url}/v1/chat/completions"
+    mode: ServeAccessMode
 
     def resolve(
-        self, handle: ServeTaskHandle, serve_update: dict[str, Any]
+        self, handle: ServeTaskHandle, serve_update: ServeUpdate
     ) -> ServeEndpoint:
-        published = serve_update.get("mode")
-        if published != self.mode.value:
+        raise NotImplementedError
+
+
+class ProxyAccess(ServeAccess):
+    """Reach the serve task through the FlowMesh server proxy."""
+
+    mode = ServeAccessMode.PROXY
+
+    def __init__(self, server_url: str) -> None:
+        self._server_url = server_url.rstrip("/")
+
+    def resolve(
+        self, handle: ServeTaskHandle, serve_update: ServeUpdate
+    ) -> ServeEndpoint:
+        if serve_update.mode != ServeAccessMode.PROXY:
             raise ValueError(
-                f"serve update is in mode {published!r}, not {self.mode.value}"
+                f"serve update is in mode {serve_update.mode!r}, not proxy"
             )
-        key = serve_update.get("api_key")
-        if not isinstance(key, str) or not key:
+        if not serve_update.api_key:
             raise ValueError("serve update has no api_key")
-        model = serve_update.get("model")
-        if not isinstance(model, str) or not model:
+        if not serve_update.model:
             raise ValueError("serve update has no model")
         return ServeEndpoint(
-            base_url=self._base_url(handle, serve_update),
-            api_key=key,
-            model=model,
+            base_url=f"{self._server_url}{_PROXY_PREFIX}/{handle.task_id}",
+            api_key=serve_update.api_key,
+            model=serve_update.model,
         )
 
 
-class ServeLifecycle:
+class DirectAccess(ServeAccess):
+    """Reach the serve task's worker-bound endpoint with its key directly."""
+
+    mode = ServeAccessMode.DIRECT
+
+    def resolve(
+        self, handle: ServeTaskHandle, serve_update: ServeUpdate
+    ) -> ServeEndpoint:
+        if serve_update.mode != ServeAccessMode.DIRECT:
+            raise ValueError(
+                f"serve update is in mode {serve_update.mode!r}, not direct"
+            )
+        if not serve_update.host:
+            raise ValueError("serve update has no host")
+        if serve_update.port is None:
+            raise ValueError("serve update has no port")
+        if not serve_update.api_key:
+            raise ValueError("serve update has no api_key")
+        if not serve_update.model:
+            raise ValueError("serve update has no model")
+        return ServeEndpoint(
+            base_url=f"http://{serve_update.host}:{serve_update.port}",
+            api_key=serve_update.api_key,
+            model=serve_update.model,
+        )
+
+
+class ServeLifecycle(Protocol):
     """FlowMesh calls the sink needs; tests supply a local stand-in."""
 
     async def start(self, node_name: str) -> ServeTaskHandle:
-        raise NotImplementedError
+        """Start the one serve task of this sink."""
+        ...
 
-    async def retrieve(self, task_id: str) -> Any:
-        raise NotImplementedError
+    async def retrieve(self, task_id: str) -> TaskInfo:
+        """Read the serve task's current state and latest update."""
+        ...
 
     async def stop(self, task_id: str) -> None:
-        raise NotImplementedError
+        """Request the worker stop the serve task."""
+        ...
 
 
-class _SdkLifecycle(ServeLifecycle):
-    def __init__(self, fm: Any, spec: ServeTaskSpec) -> None:
+class _SdkLifecycle:
+    def __init__(self, fm: AsyncFlowMesh, spec: ServeTaskSpec) -> None:
         self._fm = fm
         self._spec = spec
 
@@ -285,7 +302,7 @@ class _SdkLifecycle(ServeLifecycle):
             workflow_id=response.workflow_id, task_id=response.tasks[0].task_id
         )
 
-    async def retrieve(self, task_id: str) -> Any:
+    async def retrieve(self, task_id: str) -> TaskInfo:
         return await self._fm.tasks.retrieve(task_id)
 
     async def stop(self, task_id: str) -> None:
@@ -309,10 +326,9 @@ class ServeChatSink:
 
     def __init__(
         self,
-        *,
         lifecycle: ServeLifecycle,
         access: ServeAccess,
-        settings: dict[str, ChatSettings],
+        settings: Mapping[str, GenerationConfig],
         node_name: str = "row-serve",
         http_client: httpx.AsyncClient | None = None,
         poll_interval: float = 0.05,
@@ -322,6 +338,7 @@ class ServeChatSink:
         self._lifecycle = lifecycle
         self._access = access
         self._settings = dict(settings)
+        self._expected_model = _single_model(self._settings)
         self._node_name = node_name
         self._poll_interval = poll_interval
         self._stop_timeout = stop_timeout
@@ -341,24 +358,14 @@ class ServeChatSink:
     @classmethod
     def for_flowmesh(
         cls,
-        *,
-        fm: Any,
+        fm: AsyncFlowMesh,
         spec: ServeTaskSpec,
-        settings: dict[str, ChatSettings],
-        mode: ServeMode = ServeMode.PROXY,
-        server_url: str | None = None,
-        direct_host: str | None = None,
-        direct_port: int | None = None,
+        settings: Mapping[str, GenerationConfig],
+        access: ServeAccess,
         http_client: httpx.AsyncClient | None = None,
         poll_interval: float = 0.05,
         stop_timeout: float = 120.0,
     ) -> Self:
-        access = ServeAccess(
-            mode,
-            server_url=server_url,
-            host=direct_host,
-            port=direct_port,
-        )
         if spec.access_mode is not access.mode:
             raise ValueError(
                 f"serve task access mode {spec.access_mode.value!r} does not match"
@@ -407,14 +414,14 @@ class ServeChatSink:
             raise RuntimeError(
                 f"open chat call cap reached ({MAX_OPEN_CHAT_CALLS}); refusing 129th"
             )
-        settings = self._settings.get(step.key.step_id)
-        if settings is None:
+        config = self._settings.get(step.key.step_id)
+        if config is None:
             raise KeyError(f"no chat settings for step {step.key.step_id!r}")
         if self._ready_task is None:
             self._ready_task = asyncio.create_task(self._bring_up())
         self._submitted += 1
         loop = asyncio.get_running_loop()
-        task = loop.create_task(self._run_call(step, settings))
+        task = loop.create_task(self._run_call(step, config))
         call = _OpenCall(key=step.key, task=task)
         self._open_calls[step.key] = call
         task.add_done_callback(lambda done: self._settled(call, done))
@@ -443,7 +450,6 @@ class ServeChatSink:
         try:
             handle = await self._lifecycle.start(self._node_name)
             self._handle = handle
-            expected_model = self._expected_model()
             while True:
                 info = await self._lifecycle.retrieve(handle.task_id)
                 status = str(info.status)
@@ -459,13 +465,13 @@ class ServeChatSink:
                     except ValueError as exc:
                         self._ready_error = exc
                         return
-                    if endpoint.model != expected_model:
+                    if endpoint.model != self._expected_model:
                         self._ready_error = RuntimeError(
                             f"serve task publishes model {endpoint.model!r},"
-                            f" plan needs {expected_model!r}"
+                            f" plan needs {self._expected_model!r}"
                         )
                         return
-                    error = await self._check_model(handle, endpoint)
+                    error = await self._check_model(endpoint)
                     if error is not None:
                         self._ready_error = error
                         return
@@ -479,18 +485,10 @@ class ServeChatSink:
                 f"serve task start failed: {type(exc).__name__}: {exc}"
             )
 
-    def _expected_model(self) -> str:
-        models = {setting.model for setting in self._settings.values()}
-        if len(models) != 1:
-            raise ValueError("serve settings must name one model")
-        return next(iter(models))
-
-    async def _check_model(
-        self, handle: ServeTaskHandle, endpoint: ServeEndpoint
-    ) -> RuntimeError | None:
+    async def _check_model(self, endpoint: ServeEndpoint) -> RuntimeError | None:
         try:
             response = await self._client.get(
-                self._access.models_url(handle, endpoint),
+                endpoint.models_url,
                 headers={"Authorization": f"Bearer {endpoint.api_key}"},
                 follow_redirects=False,
             )
@@ -510,7 +508,7 @@ class ServeChatSink:
             return RuntimeError(f"model {endpoint.model!r} not served; got {ids}")
         return None
 
-    async def _run_call(self, step: ChatStep, settings: ChatSettings) -> StepResult:
+    async def _run_call(self, step: ChatStep, config: GenerationConfig) -> StepResult:
         call = self._open_calls[step.key]
         if self._ready_task is not None:
             await asyncio.shield(self._ready_task)
@@ -530,12 +528,11 @@ class ServeChatSink:
                 usage=None,
                 error="serve endpoint not ready",
             )
-        body = settings.request_body(step.messages, step.seed)
-        url = self._access.chat_url(self._endpoint)
+        body = _chat_body(config, step.messages, step.seed)
         call.state = _CallState.IN_FLIGHT
         try:
             response = await self._client.post(
-                url,
+                self._endpoint.chat_url,
                 json=body,
                 headers={"Authorization": f"Bearer {self._endpoint.api_key}"},
                 follow_redirects=False,
@@ -605,6 +602,13 @@ class ServeChatSink:
             await self._sleep(self._poll_interval)
 
 
+def _single_model(settings: Mapping[str, GenerationConfig]) -> str:
+    models = {config.model for config in settings.values()}
+    if len(models) != 1:
+        raise ValueError("serve settings must name one model")
+    return next(iter(models))
+
+
 def _cancelled_result(call: _OpenCall) -> StepResult:
     if call.state is _CallState.READY:
         return StepResult(
@@ -635,7 +639,7 @@ def _chat_http_client() -> httpx.AsyncClient:
         timeout=httpx.Timeout(None, connect=_CONNECT_TIMEOUT_SECONDS),
         limits=httpx.Limits(
             max_connections=MAX_OPEN_CHAT_CALLS,
-            max_keepalive_connections=16,
+            max_keepalive_connections=MAX_OPEN_CHAT_CALLS,
         ),
     )
 
@@ -721,8 +725,10 @@ def _map_chat_response(key: StepKey, response: httpx.Response) -> StepResult:
     )
 
 
-def _serve_update(latest_update: Any) -> dict[str, Any] | None:
+def _serve_update(latest_update: dict[str, Any] | None) -> ServeUpdate | None:
     if not isinstance(latest_update, dict):
         return None
     serve = latest_update.get("serve")
-    return serve if isinstance(serve, dict) else None
+    if not isinstance(serve, dict):
+        return None
+    return ServeUpdate.model_validate(serve)
