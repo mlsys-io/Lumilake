@@ -871,3 +871,18 @@ def test_for_flowmesh_rejects_mode_mismatch(stand_in: _StandInServer) -> None:
             _settings(),
             DirectAccess(),
         )
+
+
+def test_for_flowmesh_selects_access_from_serve_spec(stand_in: _StandInServer) -> None:
+    from lumilake_server.runtime.row_serve import serve_access_for_spec
+
+    proxy_spec = ServeTaskSpec(worker_id="wkr-1", model=_MODEL)
+    direct_spec = ServeTaskSpec(
+        worker_id="wkr-1", model=_MODEL, access_mode=ServeAccessMode.DIRECT
+    )
+    proxy_access = serve_access_for_spec(proxy_spec, "http://fm:8000")
+    direct_access = serve_access_for_spec(direct_spec, "http://fm:8000")
+    assert isinstance(proxy_access, ProxyAccess)
+    assert proxy_access.mode is ServeAccessMode.PROXY
+    assert isinstance(direct_access, DirectAccess)
+    assert direct_access.mode is ServeAccessMode.DIRECT

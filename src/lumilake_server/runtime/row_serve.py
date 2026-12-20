@@ -275,6 +275,13 @@ class DirectAccess(ServeAccess):
         )
 
 
+def serve_access_for_spec(spec: ServeTaskSpec, server_url: str) -> ServeAccess:
+    """The access for a serve spec: proxy through the server, or direct."""
+    if spec.access_mode is ServeAccessMode.DIRECT:
+        return DirectAccess()
+    return ProxyAccess(server_url)
+
+
 class ServeLifecycle(Protocol):
     """FlowMesh calls the sink needs; tests supply a local stand-in."""
 
@@ -361,11 +368,13 @@ class ServeChatSink:
         fm: AsyncFlowMesh,
         spec: ServeTaskSpec,
         settings: Mapping[str, GenerationConfig],
-        access: ServeAccess,
+        access: ServeAccess | None = None,
         http_client: httpx.AsyncClient | None = None,
         poll_interval: float = 0.05,
         stop_timeout: float = 120.0,
     ) -> Self:
+        if access is None:
+            access = serve_access_for_spec(spec, fm.base_url)
         if spec.access_mode is not access.mode:
             raise ValueError(
                 f"serve task access mode {spec.access_mode.value!r} does not match"
