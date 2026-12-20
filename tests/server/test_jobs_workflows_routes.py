@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from flowmesh import AsyncFlowMesh
 from flowmesh.exceptions import APIError, FlowMeshConnectionError, NotFoundError
 from flowmesh.models.result import ResultEnvelope
 
@@ -211,6 +212,58 @@ class _FakeFlowMesh:
             method=method,
             url=path,
         )
+
+
+def _fake_flowmesh_client(
+    workflows: _FakeWorkflows,
+    task_results: dict[str, Any] | None = None,
+    task_result_errors: dict[str, Exception] | None = None,
+) -> AsyncFlowMesh:
+    """A real AsyncFlowMesh client serving the fake workflows and task results.
+
+    The mock transport answers workflow lookups and result fetches the way the
+    FlowMesh server does; a recorded task error is raised from the transport as
+    the error the server or connection would produce.
+    """
+    results = task_results or {}
+    errors = task_result_errors or {}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.startswith("/workflows/"):
+            workflow_id = path.split("/workflows/", 1)[-1]
+            wf = workflows._workflows.get(workflow_id)
+            if wf is None:
+                return httpx.Response(
+                    404, json={"detail": f"workflow {workflow_id} not found"}
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "workflow_id": wf.workflow_id,
+                    "status": "DONE" if wf.status == "COMPLETED" else wf.status,
+                    "submitted_at": wf.submitted_at,
+                    "updated_at": wf.submitted_at,
+                    "task_ids": wf.task_ids,
+                    "dispatched_tasks": [],
+                    "completed_tasks": wf.completed_tasks,
+                    "failed_tasks": wf.failed_tasks,
+                    "cancelled_tasks": [],
+                },
+            )
+        if path.startswith("/results/"):
+            task_id = path.split("/results/", 1)[-1]
+            if task_id in errors:
+                raise errors[task_id]
+            if task_id in results:
+                return httpx.Response(200, json=results[task_id])
+            return httpx.Response(404, json={"detail": f"task {task_id} not found"})
+        return httpx.Response(404, json={"detail": f"unknown path {path}"})
+
+    return AsyncFlowMesh(
+        base_url="http://fm",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
 
 
 def _api_result(
@@ -1226,7 +1279,7 @@ async def test_persist_terminal_usage_null_on_fetch_error(
         workflows={"wf-1": wf1, "wf-2": wf2},
         logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
     )
-    fake_fm = _FakeFlowMesh(
+    fake_fm = _fake_flowmesh_client(
         workflows=fake_workflows,
         task_results={
             "tsk-00000001": _api_result(
@@ -1263,7 +1316,7 @@ async def test_persist_terminal_usage_null_on_not_found(
         workflows={"wf-1": wf1, "wf-2": wf2},
         logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
     )
-    fake_fm = _FakeFlowMesh(
+    fake_fm = _fake_flowmesh_client(
         workflows=fake_workflows,
         task_results={
             "tsk-00000001": _api_result(
@@ -1377,7 +1430,7 @@ async def test_persist_terminal_usage_null_when_api_task_usage_missing(
         workflows={"wf-1": wf1, "wf-2": wf2},
         logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
     )
-    fake_fm = _FakeFlowMesh(
+    fake_fm = _fake_flowmesh_client(
         workflows=fake_workflows,
         task_results={
             "tsk-00000001": _api_result(
@@ -1547,7 +1600,7 @@ async def test_persist_terminal_usage_null_on_connection_error(
         workflows={"wf-1": wf1},
         logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
     )
-    fake_fm = _FakeFlowMesh(
+    fake_fm = _fake_flowmesh_client(
         workflows=fake_workflows,
         task_result_errors={"tsk-00000001": FlowMeshConnectionError("down")},
     )
@@ -1605,7 +1658,7 @@ async def test_persist_terminal_usage_null_on_read_timeout(
         workflows={"wf-1": wf1},
         logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
     )
-    fake_fm = _FakeFlowMesh(
+    fake_fm = _fake_flowmesh_client(
         workflows=fake_workflows,
         task_result_errors={"tsk-00000001": httpx.ReadTimeout("timed out")},
     )
