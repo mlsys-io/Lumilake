@@ -346,9 +346,11 @@ def test_the_union_tags_cover_every_document_op_model() -> None:
 
     from lumilake_server.parser import constructs
 
+    models = get_args(constructs.DocumentOpKind.__value__)
     union_tags = {
         tag
-        for arg in get_args(constructs.DocumentOpKindField.__origin__)
-        if (tag := getattr(getattr(arg, "__metadata__", [None])[0], "tag", None))
+        for model in models
+        if model is not constructs.RowRepeatOp
+        for tag in get_args(model.model_fields["op"].annotation)
     }
-    assert union_tags - {"RowRepeatOp"} == set(constructs._OP_TAGS)
+    assert union_tags == set(constructs._OP_TAGS)
