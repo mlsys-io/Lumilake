@@ -1,0 +1,156 @@
+"""CPU host helper: fresh socket inode, one-use challenge, cleanup on exit."""
+
+import os
+import socket
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lumilake_server.runtime.row_python_helper import (
+    SOCKET_NAME,
+    HostIpcHelper,
+    RowHelperError,
+    challenge_digest,
+    new_challenge,
+)
+
+
+def _hello(challenge: str) -> bytes:
+    import json
+    import struct
+
+    body = json.dumps(
+        {"type": "hello", "challenge": challenge, "pid": 1, "uid": 65534}
+    ).encode()
+    return struct.pack(">I", len(body)) + body
+
+
+def _connect(path: str, challenge: str) -> socket.socket:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(3)
+    client.connect(path)
+    client.sendall(_hello(challenge))
+    return client
+
+
+def test_stage_creates_a_fresh_traversable_socket_inode(tmp_path: Path) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    first_inode = None
+    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+        sock_path = helper.stage()
+        assert sock_path == root / SOCKET_NAME
+        first_inode = root.stat().st_ino
+        assert (root / SOCKET_NAME).is_socket()
+        assert os.stat(root / SOCKET_NAME).st_mode & 0o777 == 0o666
+        helper.probe_connectivity()
+        door = helper.door()
+        assert door.container_socket == "/mnt/ll-row/bridge.sock"
+        helper.close()
+        assert not root.exists()
+    # a second session gets a fresh directory inode at the same path
+    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+        helper.stage()
+        assert root.stat().st_ino != first_inode
+        helper.close()
+
+
+def test_one_connection_with_the_right_challenge_then_closed(tmp_path: Path) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    challenge = new_challenge()
+    assert len(challenge) == 64
+    assert challenge_digest(challenge) != challenge
+    helper = HostIpcHelper(str(root), "/mnt/ll-row")
+    path = str(helper.stage())
+    accepted: dict[str, Any] = {}
+
+    def accept() -> None:
+        accepted["conn"] = helper.accept_one(challenge, timeout_s=5)
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    client = _connect(path, challenge)
+    thread.join(timeout=5)
+    assert "conn" in accepted
+    srv = accepted["conn"]
+    # The socket path is unlinked on the first connection: a second client fails.
+    second = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    second.settimeout(1)
+    with pytest.raises(OSError):
+        second.connect(path)
+    second.close()
+    with pytest.raises(RowHelperError, match="one connection"):
+        helper.accept_one(challenge, timeout_s=1)
+    client.close()
+    srv.close()
+    helper.close()
+    assert not root.exists()
+
+
+def test_mismatched_challenge_is_refused_and_the_door_is_spent(tmp_path: Path) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    helper = HostIpcHelper(str(root), "/mnt/ll-row")
+    path = str(helper.stage())
+    err: dict[str, str] = {}
+
+    def accept() -> None:
+        try:
+            helper.accept_one("right-challenge", timeout_s=5)
+        except RowHelperError as exc:
+            err["msg"] = str(exc)
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    client = _connect(path, "wrong-challenge")
+    thread.join(timeout=5)
+    client.close()
+    assert "mismatched" in err.get("msg", ""), err
+    assert not (root / SOCKET_NAME).exists()
+    helper.close()
+
+
+def test_absent_or_mismatched_bind_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+        helper.stage()
+        helper.probe_connectivity()
+        # Simulate an absent bind: socket vanishes under the helper.
+        (root / SOCKET_NAME).unlink()
+        with pytest.raises(RowHelperError, match="missing"):
+            helper.probe_connectivity()
+    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+        helper.stage()
+        os.chmod(root / SOCKET_NAME, 0o600)
+        with pytest.raises(RowHelperError, match="not writable"):
+            helper.probe_connectivity()
+    with pytest.raises(RowHelperError, match="staged"):
+        HostIpcHelper(str(root), "/mnt/ll-row").door()
+
+
+def test_stale_directory_at_the_host_path_is_replaced(tmp_path: Path) -> None:
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    root.mkdir()
+    (root / "stale-file").write_text("x")
+    old_inode = root.stat().st_ino
+    with HostIpcHelper(str(root), "/mnt/ll-row") as helper:
+        helper.stage()
+        assert root.stat().st_ino != old_inode
+        assert not (root / "stale-file").exists()
+        assert (root / SOCKET_NAME).is_socket()
+
+
+def test_relative_or_root_roots_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(RowHelperError, match="absolute"):
+        HostIpcHelper("run/ll-row", "/mnt/ll-row")
+    with pytest.raises(RowHelperError, match="absolute"):
+        HostIpcHelper("/run/ll-row", "mnt/ll-row")
+    with pytest.raises(RowHelperError, match="non-root"):
+        HostIpcHelper("/", "/mnt/ll-row")
+    with pytest.raises(RowHelperError, match="parent directory is missing"):
+        HostIpcHelper(str(tmp_path / "absent" / "current"), "/mnt/ll-row")
