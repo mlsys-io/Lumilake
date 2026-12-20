@@ -693,3 +693,86 @@ def test_chat_settings_conflict_and_body() -> None:
         "messages": [{"role": "system", "content": "s"}],
         "seed": 4,
     }
+
+
+@pytest.mark.asyncio
+async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None:
+    from types import SimpleNamespace
+
+    from lumilake_server.runtime.row_serve import _SdkLifecycle
+
+    submitted: list[dict[str, Any]] = []
+    stop_calls: list[str] = []
+
+    class _FakeWorkflows:
+        async def submit(self, workflow: dict[str, Any]) -> Any:
+            submitted.append(workflow)
+            return SimpleNamespace(
+                workflow_id="wf-1",
+                tasks=[SimpleNamespace(task_id="tsk-1")],
+            )
+
+    class _FakeTasks:
+        stopped = False
+
+        async def retrieve(self, task_id: str) -> Any:
+            if self.stopped:
+                return _Info("DONE")
+            return _Info(
+                "DISPATCHED",
+                {
+                    "mode": "proxy",
+                    "host": "127.0.0.1",
+                    "port": stand_in.port,
+                    "api_key": _KEY,
+                    "model": _MODEL,
+                },
+            )
+
+        async def stop(self, task_id: str) -> None:
+            self.stopped = True
+            stop_calls.append(task_id)
+
+    fake_fm = SimpleNamespace(workflows=_FakeWorkflows(), tasks=_FakeTasks())
+    spec = ServeTaskSpec(worker_id="wkr-gpu-1", model=_MODEL)
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: (
+                httpx.Response(200, json={"data": [{"id": _MODEL}]})
+                if request.method == "GET"
+                else httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": "hi"}}],
+                        "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+                    },
+                )
+            )
+        ),
+        follow_redirects=False,
+    )
+    sink = ServeChatSink.for_flowmesh(
+        fm=fake_fm,
+        spec=spec,
+        settings=_settings(),
+        mode=ServeMode.DIRECT,
+        direct_host="127.0.0.1",
+        direct_port=stand_in.port,
+        http_client=client,
+        poll_interval=0.002,
+        stop_timeout=2.0,
+    )
+    sink.submit(_step(1))
+    result = await sink.next_result()
+    assert result.outcome is StepOutcome.SUCCEEDED
+    assert len(submitted) == 1
+    workflow = submitted[0]
+    api_key = workflow["spec"]["stages"][0]["spec"]["apiKey"]
+    assert isinstance(api_key, str) and api_key
+    assert workflow["metadata"]["annotations"]["schedule_hint"]["selected_worker"] == {
+        "row-serve": "wkr-gpu-1"
+    }
+    assert sink.handle == ServeTaskHandle(workflow_id="wf-1", task_id="tsk-1")
+    await sink.close()
+    assert stop_calls == ["tsk-1"]
+    assert isinstance(sink._lifecycle, _SdkLifecycle)
