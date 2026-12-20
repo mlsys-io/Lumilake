@@ -508,3 +508,217 @@ def test_second_admit_is_refused() -> None:
     controller.admit([{"node_id": "k0"}])
     with pytest.raises(RowRepeatError, match="admit is called once per gather"):
         controller.admit([{"node_id": "k1"}])
+
+
+def test_first_and_later_admissions_use_the_two_attempt_seconds() -> None:
+    controller, sink, clock, _plan_ = _controller(_single_step_doc())
+    clock.advance(10.0)
+    controller.admit([{"node_id": "a"}, {"node_id": "b"}])
+    assert controller.next_deadline() == 50.0
+    clock.advance(40.0)
+    admitted = controller.expire_due()
+    assert admitted == [0, 1]
+    assert [step.key.attempt for step in sink.submitted] == [0, 0, 1, 1]
+    assert controller.next_deadline() == 130.0
+    clock.advance(79.9)
+    assert controller.expire_due() == []
+    clock.advance(0.1)
+    admitted = controller.expire_due()
+    assert admitted == [0, 1]
+    assert [step.key.attempt for step in sink.submitted] == [0, 0, 1, 1, 2, 2]
+    assert controller.next_deadline() == 210.0
+
+
+def test_expiry_requeues_at_tail_and_old_result_is_late() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    step_id = plan.steps[0].step_id
+    controller.admit(_rows(2))
+    old_key = sink.last_key(0, step_id)
+    old_key_one = sink.submitted[1].key
+    clock.advance(40.0)
+    admitted = controller.expire_due()
+    # both positions expired at the same time; position 0 is requeued first
+    assert admitted == [0, 1]
+    assert controller.active == 2
+    assert controller.queued == 0
+    retry_key = sink.last_key(0, step_id, attempt=1)
+    retry_key_one = sink.last_key(1, step_id, attempt=1)
+    assert retry_key.attempt == 1 and retry_key_one.attempt == 1
+    assert retry_key != old_key
+    assert retry_key_one != old_key_one
+    assert controller.open_calls == 2
+    # the expired attempt's results arrive late and change nothing
+    assert (
+        controller.on_result(
+            StepResult(old_key, StepOutcome.SUCCEEDED, [_row("u0")], None, None)
+        )
+        == []
+    )
+    assert (
+        controller.on_result(
+            StepResult(old_key_one, StepOutcome.SUCCEEDED, [_row("u1")], None, None)
+        )
+        == []
+    )
+    assert controller.active == 2
+    assert controller.committed[0] is None
+    # late duplicate is still a broken sink
+    with pytest.raises(RowRepeatError, match="duplicate result"):
+        controller.on_result(
+            StepResult(old_key, StepOutcome.SUCCEEDED, [_row("u0")], None, None)
+        )
+    # the new attempts complete
+    controller.on_result(
+        StepResult(
+            retry_key,
+            StepOutcome.SUCCEEDED,
+            [_row("u0", accepted=True, n=7)],
+            None,
+            None,
+        )
+    )
+    controller.on_result(
+        StepResult(
+            retry_key_one,
+            StepOutcome.SUCCEEDED,
+            [_row("u1", accepted=True, n=8)],
+            None,
+            None,
+        )
+    )
+    assert controller.active == 0
+    assert controller.queued == 0
+    assert controller.completed is True
+    assert controller.output == [
+        _row("u0", accepted=True, n=7),
+        _row("u1", accepted=True, n=8),
+    ]
+
+
+def test_expiry_during_second_step_does_not_issue_continuation() -> None:
+    controller, sink, clock, plan = _controller(_two_step_doc())
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    controller.admit([{"node_id": "k0"}])
+    _ok(controller, sink, 0, ids["Prompt"], ["rendered"])
+    assert len(sink.submitted) == 2
+    clock.advance(40.0)
+    controller.expire_due()
+    # the expired attempt's Decide continuation was never issued; the retry
+    # starts again at Prompt
+    assert len(sink.submitted) == 3
+    retry = sink.submitted[2]
+    assert isinstance(retry, PythonStep)
+    assert retry.key.step_id == ids["Prompt"]
+    assert retry.key.attempt == 1
+    assert retry.key.iteration == 0
+    assert controller.queued == 0
+    assert controller.active == 1
+
+
+def test_repeated_expiries_advance_attempt_ordinal_and_keep_timer() -> None:
+    controller, sink, clock, _plan_ = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    clock.advance(40.0)
+    controller.expire_due()
+    first_retry = sink.submitted[-1].key
+    assert first_retry.attempt == 1
+    clock.advance(80.0)
+    controller.expire_due()
+    second_retry = sink.submitted[-1].key
+    assert second_retry.attempt == 2
+    clock.advance(80.0)
+    controller.expire_due()
+    assert sink.submitted[-1].key.attempt == 3
+
+
+def test_completion_fed_before_expiry_wins_the_tie() -> None:
+    controller, sink, clock, _plan_ = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    key = sink.submitted[0].key
+    clock.advance(40.0)
+    controller.on_result(
+        StepResult(key, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+    )
+    assert controller.completed is True
+    assert controller.expire_due() == []
+    assert controller.output == [_row("k0")]
+
+
+def test_late_success_after_slot_reuse_cannot_change_the_new_attempt() -> None:
+    controller, sink, clock, _plan_ = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    old = sink.submitted[0].key
+    clock.advance(40.0)
+    controller.expire_due()
+    new = sink.submitted[1].key
+    assert new.position == old.position and new.attempt == 1
+    # a late reply from the old attempt is acknowledged and charged, not used
+    controller.on_result(
+        StepResult(old, StepOutcome.SUCCEEDED, [_row("k0", accepted=True)], None, None)
+    )
+    assert controller.completed is False
+    assert controller.committed[0] is None
+    assert controller.active == 1
+    controller.on_result(
+        StepResult(new, StepOutcome.SUCCEEDED, [_row("k0", accepted=True)], None, None)
+    )
+    assert controller.completed is True
+    assert controller.output == [_row("k0", accepted=True)]
+
+
+def test_result_with_wrong_attempt_or_iteration_is_fenced() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    key = sink.submitted[0].key
+    wrong = StepKey(
+        generation=key.generation,
+        repeat_id=key.repeat_id,
+        position=key.position,
+        attempt=key.attempt + 1,
+        iteration=key.iteration,
+        step_id=key.step_id,
+        occurrence=key.occurrence,
+    )
+    with pytest.raises(RowRepeatError, match="unknown step"):
+        controller.on_result(
+            StepResult(wrong, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+        )
+    assert controller.completed is False
+
+
+def test_result_for_a_different_position_is_refused() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    key = sink.submitted[0].key
+    moved = StepKey(
+        generation=key.generation,
+        repeat_id=key.repeat_id,
+        position=1,
+        attempt=key.attempt,
+        iteration=key.iteration,
+        step_id=key.step_id,
+        occurrence=key.occurrence,
+    )
+    with pytest.raises(RowRepeatError, match="unknown step"):
+        controller.on_result(
+            StepResult(moved, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+        )
+
+
+def test_expiry_never_renews_the_job_deadline() -> None:
+    plan = _plan(_single_step_doc())
+    sink = _FakeSink()
+    clock = _FakeClock()
+    controller = RowRepeatController(
+        plan, sink, clock, {"Topics": []}, job_deadline=50.0
+    )
+    controller.admit([{"node_id": "k0"}])
+    assert controller.next_deadline() == 40.0
+    clock.advance(40.0)
+    controller.expire_due()
+    # first admission deadline was 10+40=50 = job deadline, so expiry at 40
+    # leaves the retry bounded by the job deadline 50, not 40+80
+    assert controller.next_deadline() == 50.0
+    clock.advance(10.0)
+    with pytest.raises(RowRepeatError, match="job deadline"):
+        controller.expire_due()
