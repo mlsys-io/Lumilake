@@ -630,7 +630,7 @@ def test_serve_task_spec_builds_proxy_workflow() -> None:
     )
     workflow = spec.workflow("key-1", "row-serve")
     hint = workflow["metadata"]["annotations"]["schedule_hint"]
-    assert hint["selected_worker"] == {"row-serve": "wkr-gpu-1"}
+    assert hint["selected_worker"] == {"selected": {"row-serve": "wkr-gpu-1"}}
     assert hint["allow_worker_fallback"] is False
     stage = workflow["spec"]["stages"][0]
     assert stage["name"] == "row-serve"
@@ -770,7 +770,7 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
     api_key = workflow["spec"]["stages"][0]["spec"]["apiKey"]
     assert isinstance(api_key, str) and api_key
     assert workflow["metadata"]["annotations"]["schedule_hint"]["selected_worker"] == {
-        "row-serve": "wkr-gpu-1"
+        "selected": {"row-serve": "wkr-gpu-1"}
     }
     assert sink.handle == ServeTaskHandle(workflow_id="wf-1", task_id="tsk-1")
     await sink.close()

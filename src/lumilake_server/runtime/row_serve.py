@@ -158,7 +158,7 @@ class ServeTaskSpec(BaseModel):
                 "annotations": {
                     "schedule_hint": {
                         "node_execution_order": [node_name],
-                        "selected_worker": {node_name: self.worker_id},
+                        "selected_worker": {"selected": {node_name: self.worker_id}},
                         "allow_worker_fallback": False,
                     }
                 },
