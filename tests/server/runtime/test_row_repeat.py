@@ -852,3 +852,102 @@ def test_no_success_before_late_calls_drain() -> None:
     assert controller.drained is True
     assert controller.completed is True
     assert controller.output == [_row("a", accepted=True)]
+
+
+def test_cancel_closes_admission_first_and_requests_cancellation() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    controller.admit(_rows(66))
+    assert controller.active == 64
+    assert controller.queued == 2
+    cancelled = controller.cancel()
+    assert len(cancelled) == 64
+    assert cancelled == sink.cancelled
+    assert controller.cancelled is True
+    assert controller.active == 0
+    assert controller.queued == 0
+    with pytest.raises(RowRepeatError, match="admission is closed"):
+        controller.admit([{"node_id": "x"}])
+    with pytest.raises(RowRepeatError, match="admission is closed"):
+        controller.admit([])
+    assert controller.cancel() == []
+    assert len(sink.cancelled) == 64
+
+
+def test_cancel_drains_each_settled_call_without_changing_state() -> None:
+    controller, sink, clock, plan = _controller(_two_step_doc())
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    controller.admit([{"node_id": "a"}])
+    prompt = sink.submitted[0].key
+    one = StepUsage(prompt_tokens=5, completion_tokens=2)
+    controller.on_result(
+        StepResult(prompt, StepOutcome.SUCCEEDED, ["rendered"], one, None)
+    )
+    assert len(sink.submitted) == 2
+    cancelled = controller.cancel()
+    assert cancelled == [sink.submitted[1].key]
+    assert sink.cancelled == cancelled
+    assert controller.drained is False
+    assert controller.outstanding_calls == 1
+    controller.on_result(
+        StepResult(cancelled[0], StepOutcome.FAILED, [], None, "cancelled")
+    )
+    assert controller.drained is True
+    assert controller.outstanding_calls == 0
+    assert controller.completed is False
+    assert controller.output is None
+    assert controller.committed == [None]
+    assert controller.usage == one
+    assert ids["Decide"] == cancelled[0].step_id
+
+
+def test_ambiguous_execution_fails_closed_without_resampling() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    key = sink.submitted[0].key
+    submitted_before = len(sink.submitted)
+    with pytest.raises(RowRepeatError) as excinfo:
+        controller.on_result(
+            StepResult(key, StepOutcome.UNKNOWN, [], None, "lost reply")
+        )
+    message = str(excinfo.value)
+    assert "repeat 'Updated'" in message
+    assert "position 0" in message
+    assert "attempt 0" in message
+    assert "iteration 0" in message
+    assert key.step_id in message
+    assert "ambiguous" in message
+    assert controller.failed is True
+    assert len(sink.submitted) == submitted_before
+    assert controller.completed is False
+    assert controller.output is None
+    assert controller.open_calls == 0
+
+
+def test_unknown_late_result_is_settled_charged_and_ignored() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    step_id = plan.steps[0].step_id
+    controller.admit([{"node_id": "k0"}])
+    old = sink.submitted[0].key
+    clock.advance(40.0)
+    controller.expire_due()
+    controller.on_result(StepResult(old, StepOutcome.UNKNOWN, [], None, "lost"))
+    assert controller.failed is False
+    assert controller.drained is False
+    new = sink.last_key(0, step_id, attempt=1)
+    controller.on_result(
+        StepResult(new, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+    )
+    assert controller.completed is True
+
+
+def test_conflicting_duplicate_result_fails_closed() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    key = sink.submitted[0].key
+    controller.on_result(
+        StepResult(key, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+    )
+    with pytest.raises(RowRepeatError, match="conflicting duplicate"):
+        controller.on_result(
+            StepResult(key, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+        )
