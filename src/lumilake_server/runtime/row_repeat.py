@@ -92,6 +92,7 @@ class RowRepeatController:
         self._generation = generation
         self._job_deadline = job_deadline
         self._steps: dict[str, RowStep] = {step.step_id: step for step in plan.steps}
+        self._outstanding = 0
         self._originals: list[JsonValue] = []
         self._keys: list[JsonValue] = []
         self._committed: list[JsonValue] = []
@@ -122,11 +123,20 @@ class RowRepeatController:
                     f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
                     " condition is not yet supported in the row controller"
                 )
-        for route in plan.routes:
+        if plan.routes:
+            route = plan.routes[0]
             raise RowRepeatError(
                 f"repeat '{plan.authored_id}' router '{route.authored_id}': a"
                 " routed body is not yet supported in the row controller"
             )
+        reachable = _steps_reaching_output(plan)
+        for step in plan.steps:
+            if step.step_id not in reachable:
+                raise RowRepeatError(
+                    f"repeat '{plan.authored_id}' step '{step.authored_id}': the"
+                    " step does not reach the output; a non-output observer is not"
+                    " admitted in a row body"
+                )
 
     @property
     def active(self) -> int:
@@ -143,7 +153,7 @@ class RowRepeatController:
     @property
     def outstanding_calls(self) -> int:
         """Issued and unsettled calls (open, late or cancelled), the cap count."""
-        return len(self._issued_keys - self._settled_keys)
+        return self._outstanding
 
     @property
     def cancelled(self) -> bool:
@@ -406,6 +416,7 @@ class RowRepeatController:
         attempt.issued.add(step.step_id)
         self._open[key] = _OpenCall(key=key, position=attempt.position)
         self._issued_keys.add(key)
+        self._outstanding += 1
         self._sink.submit(PythonStep(key=key, inputs=inputs))
 
     def _flush_deferred(self) -> None:
@@ -467,10 +478,12 @@ class RowRepeatController:
         if key in self._ignored_keys:
             self._settled_keys.add(key)
             self._ignored_keys.discard(key)
+            self._outstanding -= 1
             self._charge(result)
             self._flush_deferred()
             return []
         self._settled_keys.add(key)
+        self._outstanding -= 1
         self._charge(result)
         if result.outcome is StepOutcome.UNKNOWN:
             self._open.pop(key, None)
@@ -624,6 +637,24 @@ class RowRepeatController:
             and all(row is not None for row in self._committed)
         )
         return finished and self.drained
+
+
+def _steps_reaching_output(plan: RowRepeatPlan) -> set[str]:
+    """The private step ids that are ancestors of the output port."""
+    by_id = {step.step_id: step for step in plan.steps}
+    reaching: set[str] = set()
+    pending: list[str] = []
+    if plan.output.port in by_id:
+        pending.append(plan.output.port)
+    while pending:
+        step_id = pending.pop()
+        if step_id in reaching:
+            continue
+        reaching.add(step_id)
+        for dep in by_id[step_id].dependencies:
+            if dep not in reaching:
+                pending.append(dep)
+    return reaching
 
 
 def _typed_identity(key: JsonValue) -> str:

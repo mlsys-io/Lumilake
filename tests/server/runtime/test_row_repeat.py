@@ -951,3 +951,29 @@ def test_conflicting_duplicate_result_fails_closed() -> None:
         controller.on_result(
             StepResult(key, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
         )
+
+
+def test_non_output_observer_step_is_refused() -> None:
+    document = _document(
+        [
+            {
+                "id": "Side",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Topics"],
+                "mode": "list",
+                "fn_name": "prompt",
+                "uses": ["prompt"],
+            },
+            {
+                "id": "Decide",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Topics"],
+                "mode": "list",
+                "fn_name": "decide",
+                "uses": ["decide"],
+            },
+        ]
+    )
+    plan = _plan(document)
+    with pytest.raises(RowRepeatError, match="does not reach the output"):
+        RowRepeatController(plan, _FakeSink(), _FakeClock(), {"Topics": []})
