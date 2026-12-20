@@ -50,12 +50,17 @@ class RowPythonContract(BaseModel):
 
 @dataclass(frozen=True)
 class RowPythonTable:
-    """The compiled Python programs of one repeat plan."""
+    """The compiled Python programs of one repeat plan.
+
+    ``programs`` hold the code digests; ``sources`` maps each member step id
+    of the repeat to its spliced lambda source, sent once in the staged table.
+    """
 
     plan_id: str
     programs: tuple[RowPythonProgram, ...]
     contract: RowPythonContract
     by_entry_step: dict[str, str]
+    sources: dict[str, str]
 
     def program_for(self, step_id: str) -> RowPythonProgram:
         """The program entered by ``step_id``."""
@@ -266,6 +271,7 @@ def compile_row_python(plan: RowRepeatPlan) -> RowPythonTable:
     }
     programs: list[RowPythonProgram] = []
     by_entry: dict[str, str] = {}
+    sources: dict[str, str] = {}
     for step_id in python_ids:
         if step_id in chained_into:
             continue
@@ -278,29 +284,33 @@ def compile_row_python(plan: RowRepeatPlan) -> RowPythonTable:
             members.append(steps[successor])
             current = successor
         if len(members) > MAX_ROW_PYTHON_MEMBERS:
+            head = steps[step_id].authored_id
             raise RowPythonRefusal(
                 f"row repeat '{plan.authored_id}' chain of step"
-                f" '{steps[step_id].authored_id}'"
-                f" has {len(members)} members, above"
+                f" '{head}' has {len(members)} members, above"
                 f" {MAX_ROW_PYTHON_MEMBERS}"
             )
         program_id = f"{plan.authored_id}:{step_id}"
         slots = _merge_slots(members)
-        compiled_members = tuple(
-            _member(
+        compiled_members: list[RowPythonMember] = []
+        for index, member in enumerate(members):
+            compiled = _member(
                 plan,
                 member,
                 members[index - 1].step_id if index > 0 else None,
                 slots,
             )
-            for index, member in enumerate(members)
-        )
+            compiled_members.append(compiled)
+            if isinstance(member.op, LambdaDoc):
+                if sources.get(member.step_id, member.op.code) != member.op.code:
+                    raise _refuse(plan, member, "two lambdas share one step id")
+                sources[member.step_id] = member.op.code
         programs.append(
             RowPythonProgram(
                 program_id=program_id,
                 entry_step_id=step_id,
                 exit_step_id=members[-1].step_id,
-                members=compiled_members,
+                members=tuple(compiled_members),
                 slots=slots,
                 outputs=(members[-1].step_id,),
             )
@@ -316,4 +326,56 @@ def compile_row_python(plan: RowRepeatPlan) -> RowPythonTable:
         programs=tuple(programs),
         contract=contract,
         by_entry_step=by_entry,
+        sources=sources,
+    )
+
+
+def _staged_programs(table: RowPythonTable) -> dict[str, Any]:
+    """The program table the child receives once, with its member sources."""
+    programs: dict[str, Any] = {}
+    for program in table.programs:
+        members: list[dict[str, Any]] = []
+        for member in program.members:
+            code = table.sources.get(member.step_id)
+            if code is None or code_digest(code) != member.code_sha256:
+                raise RowPythonRefusal(
+                    f"program {program.program_id} member {member.step_id} source is"
+                    " missing or changed after compiling"
+                )
+            members.append(
+                {
+                    "step_id": member.step_id,
+                    "fn_name": member.fn_name,
+                    "kind": member.kind.value,
+                    "timeout_s": member.timeout_s,
+                    "code": code,
+                    "inputs": [
+                        {"kind": item.kind, "slot": item.slot} for item in member.inputs
+                    ],
+                }
+            )
+        programs[program.program_id] = {"members": members}
+    return programs
+
+
+def child_source(table: RowPythonTable, socket_path: str, challenge: str) -> str:
+    """The generated child task source: the plan's table and one-use challenge."""
+    import json
+
+    from lumilake_server.runtime import python_step
+    from lumilake_server.runtime.scripts.render import program, render
+
+    return render(
+        program("row_python_child"),
+        {
+            "__SOCKET_PATH__": socket_path,
+            "__CHALLENGE__": challenge,
+            "__PROGRAMS__": json.dumps(
+                _staged_programs(table),
+                allow_nan=False,
+                separators=(",", ":"),
+            ),
+            "__MODULE__": python_step.TASK_RUNTIME_MODULE,
+            "__MOUNT__": python_step.TASK_RUNTIME_MOUNT,
+        },
     )
