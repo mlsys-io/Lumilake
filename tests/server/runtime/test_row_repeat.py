@@ -177,6 +177,23 @@ def _rows(count: int) -> list[JsonValue]:
     return [{"node_id": f"u{index}", "n": index} for index in range(count)]
 
 
+def _row(key: str, accepted: bool = True, **extra: Any) -> dict[str, Any]:
+    return {"node_id": key, "accepted": accepted, **extra}
+
+
+def _ok(
+    controller: RowRepeatController,
+    sink: _FakeSink,
+    position: int,
+    step_id: str,
+    value: list[Any],
+) -> list[int]:
+    key = sink.last_key(position, step_id)
+    return controller.on_result(
+        StepResult(key, StepOutcome.SUCCEEDED, value, None, None)
+    )
+
+
 def test_empty_input_closes_with_empty_output() -> None:
     controller, sink, _clock, _plan_ = _controller(_single_step_doc())
     assert controller.admit([]) == []
@@ -231,21 +248,14 @@ def test_freed_position_refills_immediately_in_input_order() -> None:
     controller, sink, _clock, plan = _controller(_single_step_doc())
     controller.admit(_rows(66))
     step_id = plan.steps[0].step_id
-    first = sink.last_key(0, step_id)
-    sink.deliver(first, ["done0"])
-    admitted = controller.on_result(
-        StepResult(first, StepOutcome.SUCCEEDED, ["done0"], None, None)
-    )
+    admitted = _ok(controller, sink, 0, step_id, [_row("u0")])
     assert admitted == [64]
     assert controller.active == 64
     assert controller.queued == 1
     assert sink.submitted[-1].key.position == 64
-    second = sink.last_key(1, step_id)
-    controller.on_result(
-        StepResult(second, StepOutcome.SUCCEEDED, ["done1"], None, None)
-    )
-    assert controller.committed[0] == ["done0"]
-    assert controller.committed[1] == ["done1"]
+    _ok(controller, sink, 1, step_id, [_row("u1")])
+    assert controller.committed[0] == _row("u0")
+    assert controller.committed[1] == _row("u1")
     assert controller.completed is False
 
 
@@ -255,10 +265,7 @@ def test_slow_sibling_does_not_block_the_65th_user() -> None:
     step_id = plan.steps[0].step_id
     slow = sink.last_key(0, step_id)
     assert sink.submitted[-1].key.position == 63
-    fast = sink.last_key(1, step_id)
-    admitted = controller.on_result(
-        StepResult(fast, StepOutcome.SUCCEEDED, ["fast"], None, None)
-    )
+    admitted = _ok(controller, sink, 1, step_id, [_row("u1")])
     assert admitted == [64]
     assert sink.submitted[-1].key.position == 64
     assert slow in {step.key for step in sink.submitted}
@@ -280,7 +287,6 @@ def test_step_issued_when_its_dependencies_complete_and_slots_carry_values() -> 
         [{"node_id": "k0", "n": 7}],
         ["t0", "t1"],
     )
-    sink.deliver(prompt.key, ["rendered"])
     controller.on_result(
         StepResult(prompt.key, StepOutcome.SUCCEEDED, ["rendered"], None, None)
     )
@@ -324,13 +330,13 @@ def test_one_current_owner_per_key_and_issued_keys_unique() -> None:
     assert {key.position for key in keys} == set(range(64))
     step_id = plan.steps[0].step_id
     first = sink.last_key(0, step_id)
-    controller.on_result(StepResult(first, StepOutcome.SUCCEEDED, ["r0"], None, None))
+    _ok(controller, sink, 0, step_id, [_row("u0")])
     assert sink.submitted[-1].key.position == 64
     assert sink.submitted[-1].key != first
 
 
 def test_failed_step_names_repeat_position_attempt_iteration_and_step() -> None:
-    controller, sink, _clock, plan = _controller(_single_step_doc())
+    controller, sink, _clock, plan = _controller(_two_step_doc())
     controller.admit([{"node_id": "k0"}])
     step = sink.submitted[0]
     with pytest.raises(RowRepeatError) as excinfo:
@@ -341,3 +347,164 @@ def test_failed_step_names_repeat_position_attempt_iteration_and_step() -> None:
     assert "attempt 0" in message
     assert "iteration 0" in message
     assert plan.steps[0].step_id in message
+
+
+def test_unsupported_body_steps_are_refused_before_any_issue() -> None:
+    chat_doc = _document([_chat_body_entry()])
+    plan = _plan(chat_doc)
+    with pytest.raises(RowRepeatError, match="ChatDoc is not yet supported"):
+        RowRepeatController(plan, _FakeSink(), _FakeClock(), {"Topics": []})
+    cond_plan = _plan_with_condition(_single_step_doc())
+    with pytest.raises(RowRepeatError, match="condition is not yet supported"):
+        RowRepeatController(cond_plan, _FakeSink(), _FakeClock(), {"Topics": []})
+    router = _document(
+        [
+            {
+                "id": "Route",
+                "op": "RouterOp",
+                "inputs": ["$in"],
+                "default_branch": "ok",
+                "rules": [{"branch": "retry", "match": "equals", "value": "retry"}],
+            },
+            {
+                "id": "Decide",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Route.ok"],
+                "mode": "list",
+                "fn_name": "decide",
+                "uses": ["decide"],
+            },
+        ]
+    )
+    router["ops"][0]["output"] = "Decide"
+    with pytest.raises(RowRepeatError, match="routed body is not yet supported"):
+        RowRepeatController(_plan(router), _FakeSink(), _FakeClock(), {"Topics": []})
+
+
+def _chat_body_entry() -> dict[str, Any]:
+    return {
+        "id": "Decide",
+        "op": "LLMChatOp",
+        "inputs": ["Topics"],
+        "messages": [{"role": "user", "content": "{p}"}],
+        "rowwise_template": "{p}",
+        "rowwise_columns": [{"label": "p", "node": "Topics"}],
+        "config": {"model": "m"},
+    }
+
+
+def _plan_with_condition(document: dict[str, Any]) -> RowRepeatPlan:
+    plan = _plan(document)
+    step = plan.steps[0]
+    return plan.model_copy(
+        update={
+            "steps": (step.model_copy(update={"condition": {"node": step.step_id}}),)
+        }
+    )
+
+
+def test_output_row_is_checked_for_count_key_and_boolean_stop() -> None:
+    cases: list[tuple[list[JsonValue], str]] = [
+        ([], "exactly one row, got 0"),
+        ([_row("k0"), _row("k0")], "exactly one row, got 2"),
+        (["text"], "not an object"),
+        ([{"node_id": "k0"}], "has no stop field 'accepted'"),
+        ([{"node_id": "k0", "accepted": "yes"}], "must be a boolean"),
+        ([{"accepted": True}], "has no key 'node_id'"),
+        ([_row("other")], "key changed"),
+    ]
+    for value, match in cases:
+        controller, sink, _clock, plan = _controller(_single_step_doc())
+        controller.admit([{"node_id": "k0"}])
+        key = sink.submitted[0].key
+        with pytest.raises(RowRepeatError, match=match):
+            controller.on_result(
+                StepResult(key, StepOutcome.SUCCEEDED, value, None, None)
+            )
+        assert controller.completed is False
+
+
+def test_false_stop_flag_retains_row_and_reruns_the_body() -> None:
+    controller, sink, _clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0", "accepted": False}])
+    step_id = plan.steps[0].step_id
+    assert len(sink.submitted) == 1
+    _ok(controller, sink, 0, step_id, [_row("k0", accepted=False, n=1)])
+    assert controller.completed is False
+    assert controller.active == 1
+    assert len(sink.submitted) == 2
+    second = sink.submitted[1]
+    assert isinstance(second, PythonStep)
+    assert second.key.iteration == 1
+    assert second.key.attempt == 0
+    assert second.inputs == (
+        [_row("k0", accepted=False, n=1)],
+        ["t0", "t1"],
+    )
+    _ok(controller, sink, 0, step_id, [_row("k0", accepted=True, n=2)])
+    assert controller.completed is True
+    assert controller.output == [_row("k0", accepted=True, n=2)]
+
+
+def test_false_stop_flag_on_last_allowed_iteration_fails() -> None:
+    document = _single_step_doc()
+    document["ops"][0]["max_iter"] = 2
+    controller, sink, _clock, plan = _controller(document)
+    controller.admit([{"node_id": "k0"}])
+    step_id = plan.steps[0].step_id
+    _ok(controller, sink, 0, step_id, [_row("k0", accepted=False)])
+    assert len(sink.submitted) == 2
+    key = sink.submitted[1].key
+    with pytest.raises(RowRepeatError, match="last allowed iteration"):
+        controller.on_result(
+            StepResult(
+                key,
+                StepOutcome.SUCCEEDED,
+                [_row("k0", accepted=False)],
+                None,
+                None,
+            )
+        )
+
+
+def test_true_stop_flag_on_last_allowed_iteration_succeeds() -> None:
+    document = _single_step_doc()
+    document["ops"][0]["max_iter"] = 1
+    controller, sink, _clock, plan = _controller(document)
+    controller.admit([{"node_id": "k0"}])
+    _ok(controller, sink, 0, plan.steps[0].step_id, [_row("k0", accepted=True)])
+    assert controller.completed is True
+    assert controller.output == [_row("k0", accepted=True)]
+
+
+def test_unknown_or_duplicate_result_fails_closed() -> None:
+    controller, sink, _clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    known = sink.submitted[0].key
+    bogus = known.__class__(
+        generation=known.generation,
+        repeat_id=known.repeat_id,
+        position=known.position,
+        attempt=known.attempt,
+        iteration=known.iteration,
+        step_id=known.step_id,
+        occurrence=99,
+    )
+    with pytest.raises(RowRepeatError, match="unknown step"):
+        controller.on_result(
+            StepResult(bogus, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+        )
+    controller.on_result(
+        StepResult(known, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+    )
+    with pytest.raises(RowRepeatError, match="duplicate result"):
+        controller.on_result(
+            StepResult(known, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+        )
+
+
+def test_second_admit_is_refused() -> None:
+    controller, selector, _clock, _plan_ = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    with pytest.raises(RowRepeatError, match="admit is called once per gather"):
+        controller.admit([{"node_id": "k1"}])
