@@ -8,6 +8,8 @@ the proxy answers the model check and chats. The sink is built with
 """
 
 import json
+import os
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -40,10 +42,19 @@ from lumilake_server.runtime.row_steps import (
 _MODEL = "Qwen/Qwen3.8-27B-FP8"
 _WORKER = "wkr-gpu-1"
 _KEY = "worker-generated-key"
-_FLOWMESH_SRC = Path("/home/zhengyuan/lumilake/FlowMesh-row-settlement/src")
-
-
-_FLOWMESH_PY = Path("/home/zhengyuan/lumilake/FlowMesh/.venv/bin/python")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_FLOWMESH_SRC = Path(
+    os.environ.get(
+        "ROW_SERVE_FLOWMESH_SRC",
+        str(_REPO_ROOT.parent / "FlowMesh-row-settlement" / "src"),
+    )
+)
+_FLOWMESH_PY = Path(
+    os.environ.get(
+        "ROW_SERVE_FLOWMESH_PY",
+        str(_REPO_ROOT.parent / "FlowMesh" / ".venv" / "bin" / "python"),
+    )
+)
 _PARSER_CHECK = """
 import sys, yaml
 from server.task.parser import parse_workflow
@@ -63,12 +74,11 @@ def _validate_with_pinned_parser(workflow: dict[str, Any]) -> None:
 
     Runs the FlowMesh parser in the FlowMesh venv so its server dependencies
     stay out of this test environment; skips when that venv or worktree is
-    absent.
+    absent. Override the locations with ROW_SERVE_FLOWMESH_SRC and
+    ROW_SERVE_FLOWMESH_PY.
     """
     if not _FLOWMESH_SRC.is_dir() or not _FLOWMESH_PY.is_file():
         return
-    import subprocess
-
     result = subprocess.run(
         [str(_FLOWMESH_PY), "-c", _PARSER_CHECK],
         input=yaml.safe_dump(workflow, sort_keys=False),
