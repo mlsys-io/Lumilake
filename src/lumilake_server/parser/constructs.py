@@ -274,10 +274,6 @@ class RowRepeatOp(_RepeatBase):
             raise ValueError("key and until must name different row fields")
         return self
 
-    @property
-    def attempt_seconds_pair(self) -> tuple[float, float]:
-        return float(self.attempt_seconds[0]), float(self.attempt_seconds[1])
-
 
 type DocumentOpKind = (
     DataOpEntry
@@ -332,6 +328,8 @@ _ROW_REPEAT_FIELDS: tuple[str, ...] = ("key", "until", "attempt_seconds")
 
 def _document_op_form(value: Any) -> Any:
     """Refuse an op entry that is not a mapping or names an unsupported op."""
+    if isinstance(value, BaseModel):
+        return value
     if not isinstance(value, dict):
         raise PydanticCustomError(
             "model_attributes_type",
@@ -358,6 +356,8 @@ def _document_op_tag(value: Any) -> str:
         return "RowRepeatOp"
     if isinstance(value, RepeatOp):
         return "RepeatOp"
+    if isinstance(value, (OpEntry, RouterOp)):
+        return value.op
     if isinstance(value, dict):
         op = value.get("op")
         if op == "RepeatOp":
@@ -366,7 +366,7 @@ def _document_op_tag(value: Any) -> str:
             return "RepeatOp"
         if isinstance(op, str):
             return op
-    return getattr(value, "op", "")
+    return ""
 
 
 DocumentOpKindField = Annotated[

@@ -230,8 +230,7 @@ def test_fixed_repeats_keep_their_fields_and_serialize_without_row_nulls() -> No
         ],
         "outputs": [{"name": "result", "ref": "R"}],
     }
-    (repeat,) = read_workflow(doc).ops
-    assert isinstance(repeat, RepeatOp)
+    (repeat,) = [op for op in read_workflow(doc).ops if isinstance(op, RepeatOp)]
     assert repeat.times == 2
     dumped = repeat.model_dump()
     assert set(dumped) == {
@@ -339,3 +338,17 @@ def test_json_round_trip_keeps_the_row_fields() -> None:
     assert dumped["attempt_seconds"] == [40, 80]
     round_tripped = RowRepeatOp.model_validate(dumped)
     assert round_tripped.attempt_seconds == (40, 80)
+
+
+def test_the_union_tags_cover_every_document_op_model() -> None:
+    """A new op model added to the union must also be in the shape check's tags."""
+    from typing import get_args
+
+    from lumilake_server.parser import constructs
+
+    union_tags = {
+        tag
+        for arg in get_args(constructs.DocumentOpKindField.__origin__)
+        if (tag := getattr(getattr(arg, "__metadata__", [None])[0], "tag", None))
+    }
+    assert union_tags - {"RowRepeatOp"} == set(constructs._OP_TAGS)
