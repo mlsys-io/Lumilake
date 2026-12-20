@@ -9,7 +9,6 @@ differ only in the :class:`ServeMode` that :class:`ServeAccess` carries.
 
 import asyncio
 import json
-import secrets
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from typing import Any, Self
@@ -143,7 +142,12 @@ class ServeTaskSpec(BaseModel):
                 rendered[key] = item
         return rendered
 
-    def workflow(self, api_key: str, node_name: str) -> dict[str, Any]:
+    def workflow(self, node_name: str) -> dict[str, Any]:
+        """One serve workflow pinned to the planned worker.
+
+        No ``apiKey`` is set: the worker generates a fresh random key each
+        start, so a redispatched replacement serves with a different key.
+        """
         source: dict[str, Any] = {"identifier": self.model}
         if self.revision is not None:
             source["revision"] = self.revision
@@ -170,7 +174,6 @@ class ServeTaskSpec(BaseModel):
                         "spec": {
                             "taskType": "serve",
                             "accessMode": "proxy",
-                            "apiKey": api_key,
                             "ttlSeconds": self.ttl_seconds,
                             "readinessTimeoutSeconds": self.readiness_timeout_seconds,
                             "resources": {"hardware": {"gpu": gpu}},
@@ -256,7 +259,7 @@ class ServeAccess:
 class ServeLifecycle:
     """FlowMesh calls the sink needs; tests supply a local stand-in."""
 
-    async def start(self, api_key: str, node_name: str) -> ServeTaskHandle:
+    async def start(self, node_name: str) -> ServeTaskHandle:
         raise NotImplementedError
 
     async def retrieve(self, task_id: str) -> Any:
@@ -271,10 +274,8 @@ class _SdkLifecycle(ServeLifecycle):
         self._fm = fm
         self._spec = spec
 
-    async def start(self, api_key: str, node_name: str) -> ServeTaskHandle:
-        response = await self._fm.workflows.submit(
-            self._spec.workflow(api_key, node_name)
-        )
+    async def start(self, node_name: str) -> ServeTaskHandle:
+        response = await self._fm.workflows.submit(self._spec.workflow(node_name))
         return ServeTaskHandle(
             workflow_id=response.workflow_id, task_id=response.tasks[0].task_id
         )
@@ -323,7 +324,6 @@ class ServeChatSink:
         self._sleep = sleep
         self._owns_client = http_client is None
         self._client = http_client or _chat_http_client()
-        self._api_key = secrets.token_hex(32)
         self._open_calls: dict[StepKey, _OpenCall] = {}
         self._results: asyncio.Queue[StepResult] = asyncio.Queue()
         self._submitted = 0
@@ -365,8 +365,11 @@ class ServeChatSink:
         )
 
     @property
-    def api_key(self) -> str:
-        return self._api_key
+    def api_key(self) -> str | None:
+        """The worker-generated key of the ready endpoint, once ready."""
+        if self._endpoint is None:
+            return None
+        return self._endpoint.api_key
 
     @property
     def handle(self) -> ServeTaskHandle | None:
@@ -443,7 +446,7 @@ class ServeChatSink:
 
     async def _bring_up(self) -> None:
         try:
-            handle = await self._lifecycle.start(self._api_key, self._node_name)
+            handle = await self._lifecycle.start(self._node_name)
             self._handle = handle
             expected_model = self._expected_model()
             while True:
@@ -472,7 +475,6 @@ class ServeChatSink:
                         self._ready_error = error
                         return
                     self._endpoint = endpoint
-                    self._api_key = endpoint.api_key
                     return
                 await self._sleep(self._poll_interval)
         except asyncio.CancelledError:

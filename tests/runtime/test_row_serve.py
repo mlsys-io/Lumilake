@@ -147,10 +147,10 @@ class _StandInLifecycle(ServeLifecycle):
         self._terminal_after = terminal_after
         self.retrieves = 0
         self.stopped = False
-        self.started_with: list[str] = []
+        self.started_nodes: list[str] = []
 
-    async def start(self, api_key: str, node_name: str) -> ServeTaskHandle:
-        self.started_with.append(api_key)
+    async def start(self, node_name: str) -> ServeTaskHandle:
+        self.started_nodes.append(node_name)
         return ServeTaskHandle(workflow_id="wf-1", task_id="tsk-1")
 
     async def retrieve(self, task_id: str) -> _Info:
@@ -628,7 +628,7 @@ def test_serve_task_spec_builds_proxy_workflow() -> None:
         gpu_count=1,
         gpu_type="any",
     )
-    workflow = spec.workflow("key-1", "row-serve")
+    workflow = spec.workflow("row-serve")
     hint = workflow["metadata"]["annotations"]["schedule_hint"]
     assert hint["selected_worker"] == {"selected": {"row-serve": "wkr-gpu-1"}}
     assert hint["allow_worker_fallback"] is False
@@ -637,7 +637,7 @@ def test_serve_task_spec_builds_proxy_workflow() -> None:
     serve_spec = stage["spec"]
     assert serve_spec["taskType"] == "serve"
     assert serve_spec["accessMode"] == "proxy"
-    assert serve_spec["apiKey"] == "key-1"
+    assert "apiKey" not in serve_spec
     assert serve_spec["resources"]["hardware"]["gpu"] == {"count": 1, "type": "any"}
     assert serve_spec["model"]["source"] == {"identifier": _MODEL, "revision": "abc123"}
     vllm = serve_spec["model"]["vllm"]
@@ -669,7 +669,7 @@ def test_proxy_and_direct_differ_only_in_access_urls() -> None:
     assert direct.resolve(handle, update) == ServeEndpoint(
         base_url="http://10.0.0.5:32001", api_key="k", model=_MODEL
     )
-    assert spec.workflow("k", "n")["spec"]["stages"][0]["spec"]["accessMode"] == "proxy"
+    assert spec.workflow("n")["spec"]["stages"][0]["spec"]["accessMode"] == "proxy"
 
 
 def test_chat_settings_conflict_and_body() -> None:
@@ -767,8 +767,7 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
     assert result.outcome is StepOutcome.SUCCEEDED
     assert len(submitted) == 1
     workflow = submitted[0]
-    api_key = workflow["spec"]["stages"][0]["spec"]["apiKey"]
-    assert isinstance(api_key, str) and api_key
+    assert "apiKey" not in workflow["spec"]["stages"][0]["spec"]
     assert workflow["metadata"]["annotations"]["schedule_hint"]["selected_worker"] == {
         "selected": {"row-serve": "wkr-gpu-1"}
     }
@@ -776,3 +775,16 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
     await sink.close()
     assert stop_calls == ["tsk-1"]
     assert isinstance(sink._lifecycle, _SdkLifecycle)
+
+
+@pytest.mark.asyncio
+async def test_api_key_comes_from_worker_update_and_no_replacement_adopted(
+    stand_in: _StandInServer,
+) -> None:
+    sink = _sink(stand_in)
+    assert sink.api_key is None
+    sink.submit(_step(1))
+    result = await sink.next_result()
+    assert result.outcome is StepOutcome.SUCCEEDED
+    assert sink.api_key == _KEY
+    await sink.close()
