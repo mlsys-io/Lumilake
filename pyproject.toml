@@ -113,7 +113,7 @@ server-runtime = [
     "dill==0.4.1",
     "sqlparse==0.6.1",
     "lumid-hooks==0.2.0",
-    "flowmesh-sdk==0.1.15rc1",
+    "flowmesh-sdk==0.1.15",
     "huggingface-hub==2.3.0",
     "httpx2==2.16.0",
     # Security floors for transitive dependencies.
@@ -148,14 +148,8 @@ files = [
 ]
 
 [[tool.mypy.overrides]]
-# flowmesh* and dill ship without type stubs or py.typed markers.
-module = [
-    "flowmesh",
-    "flowmesh.*",
-    "flowmesh_cli_stack.*",
-    "flowmesh_stack.*",
-    "dill",
-]
+# dill ships without type stubs or a py.typed marker.
+module = ["dill"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

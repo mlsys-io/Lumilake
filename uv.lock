@@ -423,7 +423,7 @@ wheels = [
 
 [[package]]
 name = "flowmesh-cli"
-version = "0.1.15rc1"
+version = "0.1.15"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flowmesh-sdk" },
@@ -432,14 +432,14 @@ dependencies = [
     { name = "typer" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/02/5e/a6d5f7ff5121671a3b6076d3758d270b801bc308f1d2c8e493dfa7d30373/flowmesh_cli-0.1.15rc1.tar.gz", hash = "sha256:2fde7cc94b87e4d8e87451701215fe803404968742fd9da3c988a896969441f3", size = 23432, upload-time = "2026-11-27T03:20:21.048Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/2a/7fb56f0cbad628a7ed58a48e217afadac7c8be56196e448200c7bcbb7457/flowmesh_cli-0.1.15.tar.gz", hash = "sha256:fe21462609521a1e4d74e8e11a7581802858afbe5b0da0b4562dbd3efb7b1a34", size = 23417, upload-time = "2026-12-20T05:50:48.426Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bc/e9/8c3fe9f94b05388027add859cccff8a0e0df3b64ce681e252cfc1b8aead8/flowmesh_cli-0.1.15rc1-py3-none-any.whl", hash = "sha256:e17909baa12fb8a98929072dc94318e7d03bffaa0531be3b2f831b514018624b", size = 30671, upload-time = "2026-11-27T03:20:12.473Z" },
+    { url = "https://files.pythonhosted.org/packages/36/5a/af6ccf46f0947dbb0e5c2c8e6e578a341619414c72a40b3fa794cfee2a62/flowmesh_cli-0.1.15-py3-none-any.whl", hash = "sha256:710769a85dda3b6c348306bfb6544d1a7073dd89e2d2c7f043b7040d6f315847", size = 30790, upload-time = "2026-12-20T05:50:38.926Z" },
 ]
 
 [[package]]
 name = "flowmesh-cli-stack"
-version = "0.1.15rc1"
+version = "0.1.15"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docker" },
@@ -448,14 +448,14 @@ dependencies = [
     { name = "packaging" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/d7/6dc5ec623431a9373ab58d7d11f567abaa088744a6ab7b47a8b997835723/flowmesh_cli_stack-0.1.15rc1.tar.gz", hash = "sha256:63caa9a8be632482fe5e9aef1ceabd9b10bb3bc67546a7c02b0ab807a780ad0a", size = 34595, upload-time = "2026-11-27T03:20:22.442Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d1/af/a3b430b8a51296194a923020f305d4c5e366b3a66c420c58f6bac9056bcf/flowmesh_cli_stack-0.1.15.tar.gz", hash = "sha256:ea50b831e9c36245f2b75f6b1e70c5e747afe62fb66192b3725c578d49a5a13a", size = 35505, upload-time = "2026-12-20T05:50:49.873Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/fc/ad6d80ae3008bf899346b35a1e95eba47bf9da21bd0a2de459768ce43fa3/flowmesh_cli_stack-0.1.15rc1-py3-none-any.whl", hash = "sha256:6eb525888b08da2e0db37e9c7ad347e7caa15dd2dee4c1d458de88d79f66f7b7", size = 38690, upload-time = "2026-11-27T03:20:14.145Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/1b/79060fbe55125b3f959ac88269089cc9748dd606b9fc73a12302afec41a1/flowmesh_cli_stack-0.1.15-py3-none-any.whl", hash = "sha256:7b68b70c763f483c66dc252830b2f3c002770393a8005eed5bfbeb6766ad8640", size = 39814, upload-time = "2026-12-20T05:50:40.657Z" },
 ]
 
 [[package]]
 name = "flowmesh-sdk"
-version = "0.1.15rc1"
+version = "0.1.15"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -463,14 +463,14 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5d/f6/d340012d8035db8af31273c6323cd941937616585807167ab5026afea5b3/flowmesh_sdk-0.1.15rc1.tar.gz", hash = "sha256:0b08d9b6a722e49714273569e52bcfa888840a680e3341d0ed50a6e3768c6d8c", size = 34048, upload-time = "2026-11-27T03:20:24.873Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cc/6a/6464c4ea5780ffd9ca1fcaaa49e87854d9ba0df7085ce46d5bb0ed616cd4/flowmesh_sdk-0.1.15.tar.gz", hash = "sha256:a4441cf63d14483c2c6e4ac37ebaec46a42f2dbed10f0abd23fb7d95eb4eac6a", size = 34169, upload-time = "2026-12-20T05:50:52.353Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/05/d7/7b407a8aa12bf4d070e9e173e67fcb0f61e14dcc4b250b194677772e0864/flowmesh_sdk-0.1.15rc1-py3-none-any.whl", hash = "sha256:32ea69d019763aa2794790b30064a732cabd2fc5beab292d417daed2e680dc73", size = 46489, upload-time = "2026-11-27T03:20:17.105Z" },
+    { url = "https://files.pythonhosted.org/packages/81/da/d58d05ed94713dbcfc604a1d2f29177cdc30ff94b44dd54944423165e5e4/flowmesh_sdk-0.1.15-py3-none-any.whl", hash = "sha256:b2bd9e08d11e13f098586ce8f0aa5cf61a90bf7830dd869795d00d3aa9e7fd1f", size = 46689, upload-time = "2026-12-20T05:50:44.009Z" },
 ]
 
 [[package]]
 name = "flowmesh-sdk-stack"
-version = "0.1.15rc1"
+version = "0.1.15"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docker" },
@@ -478,9 +478,9 @@ dependencies = [
     { name = "httpx" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4b/ab/49556141e25be2fabf2fa9704d111b5f6d5df646487e6fb131d0a67b05af/flowmesh_sdk_stack-0.1.15rc1.tar.gz", hash = "sha256:78437b25a8b34f86cb4da821cbf883d2285f0303ee354a2a0b11fa13c270caa1", size = 23124, upload-time = "2026-11-27T03:20:26.063Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3f/77/754292e8167260ee92c5d9a17b29853654dd993b7949c8fa1024a7f1b702/flowmesh_sdk_stack-0.1.15.tar.gz", hash = "sha256:bee62f1b8345c3b8d516488b04c431ba660ac8c38468397139e21afadd099eb0", size = 25395, upload-time = "2026-12-20T05:50:53.705Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5f/73/5a84f34b4a63c36928efe174ae2e91d99eb09c5268ac93d18a3567857d4c/flowmesh_sdk_stack-0.1.15rc1-py3-none-any.whl", hash = "sha256:ae5d9899c311dc8c8584638c3e65baf8ee3c462f248cbddf785423961598f817", size = 26984, upload-time = "2026-11-27T03:20:18.507Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/cf/8134f10fb1419c7a351a8e656fa1d69745708478669da152a6ba15fa18e6/flowmesh_sdk_stack-0.1.15-py3-none-any.whl", hash = "sha256:18d16709119f169f1ea4f62d3161dd3011c824b5f57ef67e14ba8789a3823e5e", size = 30096, upload-time = "2026-12-20T05:50:45.602Z" },
 ]
 
 [[package]]
@@ -967,7 +967,7 @@ server-runtime = [
     { name = "certifi", specifier = "==2026.10.23" },
     { name = "dill", specifier = "==0.4.1" },
     { name = "fastapi", specifier = "==0.142.2" },
-    { name = "flowmesh-sdk", specifier = "==0.1.15rc1" },
+    { name = "flowmesh-sdk", specifier = "==0.1.15" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "httpx2", specifier = "==2.16.0" },
     { name = "huggingface-hub", specifier = "==2.3.0" },
@@ -1007,7 +1007,7 @@ deploy = [
 
 [package.metadata]
 requires-dist = [
-    { name = "flowmesh-sdk", specifier = ">=0.1.15rc1" },
+    { name = "flowmesh-sdk", specifier = ">=0.1.15" },
     { name = "lumilake-deploy", marker = "extra == 'deploy'", editable = "packages/deploy" },
     { name = "lumilake-sdk", editable = "packages/sdk" },
     { name = "requests", specifier = ">=2.32.3" },
@@ -1032,9 +1032,9 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "docker", specifier = ">=7.1.0" },
-    { name = "flowmesh-cli", specifier = "==0.1.15rc1" },
-    { name = "flowmesh-cli-stack", specifier = "==0.1.15rc1" },
-    { name = "flowmesh-sdk-stack", specifier = "==0.1.15rc1" },
+    { name = "flowmesh-cli", specifier = "==0.1.15" },
+    { name = "flowmesh-cli-stack", specifier = "==0.1.15" },
+    { name = "flowmesh-sdk-stack", specifier = "==0.1.15" },
     { name = "lumilake-sdk", editable = "packages/sdk" },
     { name = "pydantic", specifier = ">=2.0.0" },
     { name = "pyyaml", specifier = ">=6.0" },
