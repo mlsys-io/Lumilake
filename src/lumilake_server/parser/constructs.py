@@ -4,16 +4,20 @@ Each is rewritten into ordinary entries before any graph is built, so no
 shared entry names them and nothing after the parser sees them.
 """
 
-import math
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
+    Discriminator,
     Field,
     StrictBool,
+    StrictFloat,
     StrictInt,
     StrictStr,
+    StringConstraints,
+    Tag,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -194,76 +198,20 @@ class FormatDoc(FormatOpEntry):
     format_kwargs: dict[StrictStr, StrictStr] = Field(default_factory=dict)
 
 
-_ROW_REPEAT_FIELDS: tuple[str, ...] = ("key", "until", "attempt_seconds")
+_KEY_NAME = Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1)]
+_SECONDS = Annotated[StrictInt | StrictFloat, Field(gt=0, allow_inf_nan=False)]
 
 
-def _not_none(value: Any) -> bool:
-    return value is None
-
-
-class RepeatOp(BaseModel):
-    """A repeat over the op union: fixed-count, or keyed per row with a deadline.
-
-    A fixed-count repeat holds a router but no nested repeat and unrolls before
-    any id. A keyed repeat names a row key, a stop flag and two attempt
-    deadlines; it holds a router but no nested repeat and keeps its body as one
-    per-row plan.
-    """
+class _RepeatBase(BaseModel):
+    """The fields a fixed-count or keyed repeat shares."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     id: StrictStr
     op: Literal["RepeatOp"]
-    inputs: list[StrictStr] = Field(default_factory=list)
-    max_iter: StrictInt | None = None
-    times: StrictInt | None = Field(default=None, exclude_if=_not_none)
-    key: StrictStr | None = Field(default=None, exclude_if=_not_none)
-    until: StrictStr | None = Field(default=None, exclude_if=_not_none)
-    attempt_seconds: list[float] | None = Field(default=None, exclude_if=_not_none)
     input: StrictStr
     output: StrictStr
     body: list["DocumentOpKindField"]
-
-    @model_validator(mode="before")
-    @classmethod
-    def _form(cls, value: Any) -> Any:
-        if not isinstance(value, dict):
-            return value
-        if not any(field in value for field in _ROW_REPEAT_FIELDS):
-            if "times" not in value or value["times"] is None:
-                raise ValueError("times: Field required")
-            return value
-        if "times" in value:
-            raise ValueError("may not set 'times' beside keyed row fields")
-        for field in _ROW_REPEAT_FIELDS:
-            if field not in value:
-                raise ValueError(f"{field}: Field required")
-            if value[field] is None:
-                raise ValueError(f"{field}: must not be null")
-        if value.get("inputs"):
-            raise ValueError("inputs: not permitted; a body op lists its own inputs")
-        normalized = dict(value)
-        limit = normalized.get("max_iter")
-        if limit is None:
-            raise ValueError("max_iter: Field required")
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            raise ValueError("max_iter: must be a positive integer")
-        for field in ("key", "until"):
-            named = normalized[field]
-            if not isinstance(named, str) or not named.strip():
-                raise ValueError(f"{field}: must be a non-empty string")
-            normalized[field] = named.strip()
-        if normalized["key"] == normalized["until"]:
-            raise ValueError("key and until must name different row fields")
-        normalized["attempt_seconds"] = _attempt_seconds(normalized["attempt_seconds"])
-        return normalized
-
-    @field_validator("times", mode="before")
-    @classmethod
-    def _times(cls, value: Any) -> Any:
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError("must be a positive integer")
-        return value
 
     @field_validator("body", mode="before")
     @classmethod
@@ -296,29 +244,39 @@ class RepeatOp(BaseModel):
     def body_ids(self) -> list[str]:
         return [entry.id for entry in self.body]
 
+
+class RepeatOp(_RepeatBase):
+    """A fixed-count repeat over the op union, holding a router but no nested repeat."""
+
+    inputs: list[StrictStr] = Field(default_factory=list)
+    max_iter: StrictInt | None = None
+    times: StrictInt
+
+    @field_validator("times", mode="before")
+    @classmethod
+    def _times(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("must be a positive integer")
+        return value
+
+
+class RowRepeatOp(_RepeatBase):
+    """A keyed repeat: one bounded loop per row, with a stop flag and deadlines."""
+
+    key: _KEY_NAME
+    until: _KEY_NAME
+    max_iter: StrictInt = Field(ge=1)
+    attempt_seconds: tuple[_SECONDS, _SECONDS]
+
+    @model_validator(mode="after")
+    def _distinct_columns(self) -> Self:
+        if self.key == self.until:
+            raise ValueError("key and until must name different row fields")
+        return self
+
     @property
-    def keyed(self) -> bool:
-        """Whether the repeat runs one bounded loop per keyed row."""
-        return self.key is not None
-
-
-def _attempt_seconds(value: Any) -> list[float]:
-    """The two positive finite attempt deadlines, initial then subsequent."""
-    if not isinstance(value, list) or len(value) != 2:
-        raise ValueError(
-            "attempt_seconds: must be a list of two positive numbers, "
-            "initial then subsequent"
-        )
-    seconds: list[float] = []
-    for item in value:
-        if isinstance(item, bool) or not isinstance(item, (int, float)):
-            raise ValueError("attempt_seconds: each deadline must be a number")
-        if not math.isfinite(item) or item <= 0:
-            raise ValueError(
-                "attempt_seconds: each deadline must be finite and positive"
-            )
-        seconds.append(float(item))
-    return seconds
+    def attempt_seconds_pair(self) -> tuple[float, float]:
+        return float(self.attempt_seconds[0]), float(self.attempt_seconds[1])
 
 
 type DocumentOpKind = (
@@ -338,6 +296,7 @@ type DocumentOpKind = (
     | ParseOpEntry
     | RouterOp
     | RepeatOp
+    | RowRepeatOp
 )
 """Every op a YAML document holds: a typed entry, a router, or a repeat.
 
@@ -345,11 +304,94 @@ It is `OpEntryKind` with its Lambda entry carrying the document's ``uses``
 block, plus the two constructs the parser rewrites before a graph is built.
 """
 
-type DocumentOp = OpEntry | RouterOp | RepeatOp
+type DocumentOp = OpEntry | RouterOp | RepeatOp | RowRepeatOp
 """Every op a YAML document holds, for annotating a parser's sequences."""
 
-DocumentOpKindField = Annotated[DocumentOpKind, Field(discriminator="op")]
+_OP_TAGS: frozenset[str] = frozenset(
+    {
+        "DataOp",
+        "DataRetrievalOp",
+        "MessageOp",
+        "LLMChatOp",
+        "LLMCompletionOp",
+        "LLMVisionOp",
+        "ImageGenerationOp",
+        "EmbeddingOp",
+        "ClassificationOp",
+        "HttpFetchOp",
+        "FormatOp",
+        "LambdaOp",
+        "JoinOp",
+        "ParseOp",
+        "RouterOp",
+        "RepeatOp",
+    }
+)
+_ROW_REPEAT_FIELDS: tuple[str, ...] = ("key", "until", "attempt_seconds")
+
+
+def _document_op_form(value: Any) -> Any:
+    """Refuse an op entry that is not a mapping or names an unsupported op."""
+    if not isinstance(value, dict):
+        raise PydanticCustomError(
+            "model_attributes_type",
+            "Input should be a valid dictionary or object to extract fields from",
+        )
+    op = value.get("op")
+    if op is None:
+        raise PydanticCustomError(
+            "union_tag_not_found", "Unable to extract tag using discriminator 'op'"
+        )
+    if not isinstance(op, str) or op not in _OP_TAGS:
+        raise PydanticCustomError(
+            "union_tag_invalid",
+            "Input tag '{tag}' found using 'op' does not match any of the "
+            "expected tags: {expected}",
+            {"tag": str(op), "expected": sorted(_OP_TAGS)},
+        )
+    return value
+
+
+def _document_op_tag(value: Any) -> str:
+    """The choice tag of one op entry, keyed on its ``op`` and repeat form."""
+    if isinstance(value, RowRepeatOp):
+        return "RowRepeatOp"
+    if isinstance(value, RepeatOp):
+        return "RepeatOp"
+    if isinstance(value, dict):
+        op = value.get("op")
+        if op == "RepeatOp":
+            if any(field in value for field in _ROW_REPEAT_FIELDS):
+                return "RowRepeatOp"
+            return "RepeatOp"
+        if isinstance(op, str):
+            return op
+    return getattr(value, "op", "")
+
+
+DocumentOpKindField = Annotated[
+    Annotated[DataOpEntry, Tag("DataOp")]
+    | Annotated[RetrievalOpEntry, Tag("DataRetrievalOp")]
+    | Annotated[MessageOpEntry, Tag("MessageOp")]
+    | Annotated[ChatDoc, Tag("LLMChatOp")]
+    | Annotated[CompletionDoc, Tag("LLMCompletionOp")]
+    | Annotated[VisionDoc, Tag("LLMVisionOp")]
+    | Annotated[ImageGenDoc, Tag("ImageGenerationOp")]
+    | Annotated[EmbeddingDoc, Tag("EmbeddingOp")]
+    | Annotated[ClassificationDoc, Tag("ClassificationOp")]
+    | Annotated[HttpFetchDoc, Tag("HttpFetchOp")]
+    | Annotated[FormatDoc, Tag("FormatOp")]
+    | Annotated[LambdaDoc, Tag("LambdaOp")]
+    | Annotated[JoinOpEntry, Tag("JoinOp")]
+    | Annotated[ParseOpEntry, Tag("ParseOp")]
+    | Annotated[RouterOp, Tag("RouterOp")]
+    | Annotated[RepeatOp, Tag("RepeatOp")]
+    | Annotated[RowRepeatOp, Tag("RowRepeatOp")],
+    Discriminator(_document_op_tag),
+    BeforeValidator(_document_op_form),
+]
 """The document union as a field validates it, told apart on ``op``."""
 
 
-RepeatOp.model_rebuild()
+RepeatOp.model_rebuild(_types_namespace={"DocumentOpKindField": DocumentOpKindField})
+RowRepeatOp.model_rebuild(_types_namespace={"DocumentOpKindField": DocumentOpKindField})

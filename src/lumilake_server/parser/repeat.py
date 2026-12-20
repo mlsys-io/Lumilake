@@ -15,6 +15,7 @@ from .constructs import (
     ImageGenDoc,
     RepeatOp,
     RouterOp,
+    RowRepeatOp,
     VisionDoc,
 )
 
@@ -110,13 +111,6 @@ class _Repeat(NamedTuple):
         return self.entry.id
 
     @property
-    def times(self) -> int:
-        times = self.entry.times
-        if times is None:
-            raise ValueError(f"RepeatOp '{self.id}' requires 'times'")
-        return times
-
-    @property
     def body_ids(self) -> list[str]:
         return self.entry.body_ids
 
@@ -174,13 +168,13 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
     plain = {entry.id for entry in ops if not isinstance(entry, RepeatOp)}
     repeats: dict[str, _Repeat] = {}
     for entry in ops:
-        if not isinstance(entry, RepeatOp):
-            continue
-        if entry.keyed:
+        if isinstance(entry, RowRepeatOp):
             raise ValueError(
                 f"RepeatOp '{entry.id}' runs one loop per keyed row, which this"
                 " server cannot execute yet; use a fixed-count repeat with 'times'"
             )
+        if not isinstance(entry, RepeatOp):
+            continue
         spec = _Repeat(entry)
         if spec.id in repeats or spec.id in known_ids or spec.id in plain:
             raise ValueError(f"duplicate id '{spec.id}'")
@@ -209,8 +203,8 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
     total = 0
     for spec in ordered:
         sources[spec.id] = outside.get(spec.entry.input, spec.entry.input)
-        outside[spec.id] = spec.at(spec.times, spec.entry.output)
-        total += spec.times * len(spec.entry.body)
+        outside[spec.id] = spec.at(spec.entry.times, spec.entry.output)
+        total += spec.entry.times * len(spec.entry.body)
         if total > MAX_UNROLLED:
             raise ValueError(
                 f"RepeatOp '{spec.id}' would unroll {total} entries, over the limit of"
@@ -224,7 +218,7 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
     copied_routers: set[str] = set()
     for spec in ordered:
         iterations[spec.id] = []
-        for index in range(1, spec.times + 1):
+        for index in range(1, spec.entry.times + 1):
             iteration = spec.names(index, sources[spec.id])
             frames.update(
                 (spec.at(index, name), {**outside, **iteration})

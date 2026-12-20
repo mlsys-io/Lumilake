@@ -56,6 +56,7 @@ from lumilake_server.parser.constructs import (
     DocumentOpKindField,
     RepeatOp,
     RouterOp,
+    RowRepeatOp,
 )
 from lumilake_server.parser.forwarding import forward_document_op
 from lumilake_server.parser.lowering import lower_workflow
@@ -159,7 +160,7 @@ def _route_plan_op(value: Any, _handler: Any) -> OpEntry | RouterOp | LibraryRef
         op = _PLAN_OP.validate_python(value)
     except ValidationError as exc:
         raise ValueError(_entry_error(value, exc)) from None
-    if isinstance(op, RepeatOp):
+    if isinstance(op, (RepeatOp, RowRepeatOp)):
         raise ValueError("a plan op may not be a RepeatOp")
     return op
 

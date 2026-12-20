@@ -1,12 +1,14 @@
 """``RepeatOp`` per-row form: the document reads key, until and attempt deadlines."""
 
 import json
+from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.constructs import RepeatOp
-from lumilake_server.parser.yaml_workflow import read_workflow
+from lumilake_server.parser.constructs import RepeatOp, RowRepeatOp
+from lumilake_server.parser.yaml_workflow import YamlWorkflow, read_workflow
 
 _FUNCTIONS = {
     "row": "\n".join(
@@ -15,7 +17,7 @@ _FUNCTIONS = {
     )
 }
 
-_BODY = [
+_BODY: list[dict[str, Any]] = [
     {
         "id": "ProfilePrompt",
         "op": "LambdaOp",
@@ -120,14 +122,14 @@ def _document(**updates: object) -> dict:
 
 def test_the_approved_example_is_one_keyed_repeat() -> None:
     workflow = read_workflow(_payload())
-    repeat = next(op for op in workflow.ops if isinstance(op, RepeatOp))
+    repeats = [op for op in workflow.ops if isinstance(op, RowRepeatOp)]
+    assert len(repeats) == 1
+    repeat = repeats[0]
     assert repeat.id == "Updated"
-    assert repeat.keyed
     assert repeat.key == "node_id"
     assert repeat.until == "accepted"
     assert repeat.max_iter == 1_000_000
-    assert repeat.attempt_seconds == [40.0, 80.0]
-    assert repeat.times is None
+    assert repeat.attempt_seconds == (40, 80)
     assert repeat.input == "Touched"
     assert repeat.output == "ProfileStep"
     assert repeat.body_ids == [
@@ -142,41 +144,41 @@ def test_the_approved_example_is_one_keyed_repeat() -> None:
 
 
 @pytest.mark.parametrize("limit", [1_000_000, 5_000_000])
-@pytest.mark.parametrize("seconds", [[40, 80], [30, 30], [1.5, 2.25]])
+@pytest.mark.parametrize("seconds", [[40, 80], [30, 30], [1.5, 2.25], [40.0, 80.0]])
 def test_a_keyed_repeat_accepts_posed_limits_and_deadlines(
-    limit: int, seconds: list[float]
+    limit: int, seconds: list[int | float]
 ) -> None:
     workflow = read_workflow(_document(max_iter=limit, attempt_seconds=seconds))
-    repeat = next(op for op in workflow.ops if isinstance(op, RepeatOp))
+    (repeat,) = [op for op in workflow.ops if isinstance(op, RowRepeatOp)]
     assert repeat.max_iter == limit
-    assert repeat.attempt_seconds == [float(s) for s in seconds]
+    assert repeat.attempt_seconds == tuple(seconds)
 
 
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
-        ({"attempt_seconds": None}, "attempt_seconds: must not be null"),
-        ({"key": None}, "key: must not be null"),
-        ({"until": None}, "until: must not be null"),
-        ({"max_iter": None}, "max_iter: Field required"),
-        ({"times": 2}, "may not set 'times' beside keyed row fields"),
-        ({"max_iter": 0}, "max_iter: must be a positive integer"),
-        ({"max_iter": True}, "max_iter: must be a positive integer"),
-        ({"key": "  "}, "key: must be a non-empty string"),
+        ({"attempt_seconds": None}, "attempt_seconds: Input should be a valid tuple"),
+        ({"key": None}, "key: Input should be a valid string"),
+        ({"until": None}, "until: Input should be a valid string"),
+        ({"max_iter": None}, "max_iter: Input should be a valid integer"),
+        ({"times": 2}, "times: Extra inputs are not permitted"),
+        ({"max_iter": 0}, "max_iter: Input should be greater than or equal to 1"),
+        ({"max_iter": True}, "max_iter: Input should be a valid integer"),
+        ({"key": "  "}, "key: String should have at least 1 character"),
         ({"until": "node_id"}, "key and until must name different row fields"),
-        ({"attempt_seconds": [40]}, "list of two positive numbers"),
-        ({"attempt_seconds": [40, 80, 120]}, "list of two positive numbers"),
-        ({"attempt_seconds": ["40", 80]}, "each deadline must be a number"),
-        ({"attempt_seconds": [True, 80]}, "each deadline must be a number"),
-        ({"attempt_seconds": [0, 80]}, "finite and positive"),
-        ({"attempt_seconds": [40, -1]}, "finite and positive"),
-        ({"attempt_seconds": [float("inf"), 80]}, "finite and positive"),
-        ({"attempt_seconds": [float("nan"), 80]}, "finite and positive"),
-        ({"inputs": ["TopicStrings"]}, "inputs: not permitted"),
+        ({"attempt_seconds": [40]}, r"attempt_seconds\[1\]: Field required"),
+        ({"attempt_seconds": [40, 80, 120]}, "at most 2 items"),
+        ({"attempt_seconds": ["40", 80]}, r"attempt_seconds\[0\]"),
+        ({"attempt_seconds": [True, 80]}, r"attempt_seconds\[0\]"),
+        ({"attempt_seconds": [0, 80]}, "greater than 0"),
+        ({"attempt_seconds": [40, -1]}, "greater than 0"),
+        ({"attempt_seconds": [float("inf"), 80]}, "finite number"),
+        ({"attempt_seconds": [float("nan"), 80]}, r"attempt_seconds\[0\]"),
+        ({"inputs": ["TopicStrings"]}, "inputs: Extra inputs are not permitted"),
     ],
 )
 def test_a_keyed_repeat_with_an_invalid_field_is_refused(
-    updates: dict, message: str
+    updates: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         read_workflow(_document(**updates))
@@ -228,14 +230,20 @@ def test_fixed_repeats_keep_their_fields_and_serialize_without_row_nulls() -> No
         ],
         "outputs": [{"name": "result", "ref": "R"}],
     }
-    repeat = read_workflow(doc).ops[0]
+    (repeat,) = read_workflow(doc).ops
     assert isinstance(repeat, RepeatOp)
-    assert not repeat.keyed
     assert repeat.times == 2
     dumped = repeat.model_dump()
-    assert "key" not in dumped
-    assert "until" not in dumped
-    assert "attempt_seconds" not in dumped
+    assert set(dumped) == {
+        "id",
+        "op",
+        "inputs",
+        "max_iter",
+        "times",
+        "input",
+        "output",
+        "body",
+    }
     graph = parse_yaml_payload(doc)["fixed"]
     lambdas = [op for op in graph.ops.values() if op.op == "LambdaOp"]
     assert len(lambdas) == 2
@@ -264,8 +272,7 @@ def test_a_fixed_repeat_accepts_max_iter_as_before() -> None:
             {"id": "s", "op": "DataOp", "data": ["x"]},
         ],
     }
-    repeat = read_workflow(doc).ops[0]
-    assert isinstance(repeat, RepeatOp)
+    (repeat,) = [op for op in read_workflow(doc).ops if isinstance(op, RepeatOp)]
     assert repeat.max_iter == 3
 
 
@@ -278,36 +285,57 @@ def test_a_keyed_submission_fails_explicitly_before_scheduling() -> None:
         parse_yaml_payload(_approved())
 
 
-def test_a_times_null_only_form_is_refused() -> None:
-    doc = {
-        "ops": [
+_MISSING: Any = object()
+
+
+def _legacy_repeat_doc(times: Any = _MISSING) -> dict[str, Any]:
+    repeat: dict[str, Any] = {
+        "id": "R",
+        "op": "RepeatOp",
+        "input": "s",
+        "output": "Step",
+        "body": [
             {
-                "id": "R",
-                "op": "RepeatOp",
-                "times": None,
-                "input": "s",
-                "output": "Step",
-                "body": [
-                    {
-                        "id": "Step",
-                        "op": "LambdaOp",
-                        "inputs": ["$in"],
-                        "fn_name": "f",
-                        "code": "def f(x): return x",
-                    }
-                ],
+                "id": "Step",
+                "op": "LambdaOp",
+                "inputs": ["$in"],
+                "fn_name": "f",
+                "code": "def f(x): return x",
             }
         ],
     }
-    with pytest.raises(ValueError, match="times: Field required"):
-        read_workflow(doc)
+    if times is not _MISSING:
+        repeat["times"] = times
+    return {"ops": [{"id": "s", "op": "DataOp", "data": ["x"]}, repeat]}
+
+
+def test_legacy_missing_times_keeps_main_location_and_type() -> None:
+    doc = _legacy_repeat_doc()
+    with pytest.raises(ValidationError) as info:
+        YamlWorkflow.model_validate(doc)
+    (error,) = [e for e in info.value.errors() if e["loc"][-1] == "times"]
+    assert error["loc"] == ("ops", 1, "RepeatOp", "times")
+    assert error["type"] == "missing"
+    assert "Field required" in error["msg"]
+
+
+def test_legacy_null_times_keeps_main_location_and_type() -> None:
+    doc = _legacy_repeat_doc(None)
+    with pytest.raises(ValidationError) as info:
+        YamlWorkflow.model_validate(doc)
+    (error,) = [e for e in info.value.errors() if e["loc"][-1] == "times"]
+    assert error["loc"] == ("ops", 1, "RepeatOp", "times")
+    assert error["type"] == "value_error"
+    assert "must be a positive integer" in error["msg"]
 
 
 def test_json_round_trip_keeps_the_row_fields() -> None:
-    repeat = read_workflow(_payload()).ops[0]
-    assert isinstance(repeat, RepeatOp)
+    (repeat,) = [
+        op for op in read_workflow(_payload()).ops if isinstance(op, RowRepeatOp)
+    ]
     dumped = json.loads(repeat.model_dump_json())
     assert dumped["key"] == "node_id"
     assert dumped["until"] == "accepted"
-    assert dumped["attempt_seconds"] == [40.0, 80.0]
-    assert RepeatOp.model_validate(dumped).keyed
+    assert dumped["attempt_seconds"] == [40, 80]
+    round_tripped = RowRepeatOp.model_validate(dumped)
+    assert round_tripped.attempt_seconds == (40, 80)
