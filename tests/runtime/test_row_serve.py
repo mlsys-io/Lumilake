@@ -14,7 +14,6 @@ from lumilake_server.runtime.row_serve import (
     ChatSettings,
     ServeAccess,
     ServeChatSink,
-    ServeEndpoint,
     ServeLifecycle,
     ServeMode,
     ServeTaskHandle,
@@ -135,7 +134,7 @@ class _StandInLifecycle(ServeLifecycle):
         self,
         stand_in: _StandInServer,
         *,
-        mode: str = "proxy",
+        mode: str = "direct",
         model: str = _MODEL,
         ready_after: int = 1,
         terminal_after: int = 1,
@@ -166,7 +165,7 @@ class _StandInLifecycle(ServeLifecycle):
             {
                 "mode": self._mode,
                 "host": "127.0.0.1",
-                "port": 1,
+                "port": self._stand_in.port,
                 "api_key": _KEY,
                 "model": self._model,
             },
@@ -224,8 +223,7 @@ def _sink(
 ) -> ServeChatSink:
     return ServeChatSink(
         lifecycle=lifecycle or _StandInLifecycle(stand_in),
-        access=access
-        or ServeAccess(ServeMode.DIRECT, host="127.0.0.1", port=stand_in.port),
+        access=access or ServeAccess(ServeMode.DIRECT),
         settings=_settings(),
         poll_interval=0.005,
         stop_timeout=2.0,
@@ -283,7 +281,7 @@ async def test_seed_passed_unchanged_and_absent_when_none(
 async def test_proxy_mode_waits_for_ready_and_model_check(
     stand_in: _StandInServer,
 ) -> None:
-    lifecycle = _StandInLifecycle(stand_in, ready_after=2)
+    lifecycle = _StandInLifecycle(stand_in, mode="proxy", ready_after=2)
     access = ServeAccess(ServeMode.PROXY, server_url=stand_in.base)
     sink = ServeChatSink(
         lifecycle=lifecycle,
@@ -325,7 +323,7 @@ async def test_wrong_model_fails_before_any_post(stand_in: _StandInServer) -> No
     lifecycle = _StandInLifecycle(stand_in, model="other-model")
     sink = ServeChatSink(
         lifecycle=lifecycle,
-        access=ServeAccess(ServeMode.DIRECT, host="127.0.0.1", port=stand_in.port),
+        access=ServeAccess(ServeMode.DIRECT),
         settings=_settings(),
         poll_interval=0.002,
         stop_timeout=2.0,
@@ -653,23 +651,44 @@ def test_serve_task_spec_builds_proxy_workflow() -> None:
 def test_proxy_and_direct_differ_only_in_access_urls() -> None:
     spec = ServeTaskSpec(worker_id="wkr-1", model=_MODEL)
     handle = ServeTaskHandle(workflow_id="wf", task_id="tsk")
-    update = {"mode": "proxy", "api_key": "k", "model": _MODEL}
+    proxy_update = {"mode": "proxy", "api_key": "k", "model": _MODEL}
+    direct_update = {
+        "mode": "direct",
+        "host": "10.0.0.5",
+        "port": 32001,
+        "api_key": "k",
+        "model": _MODEL,
+    }
     proxy = ServeAccess(ServeMode.PROXY, server_url="http://fm:8000")
-    direct = ServeAccess(ServeMode.DIRECT, host="10.0.0.5", port=32001)
+    direct = ServeAccess(ServeMode.DIRECT)
+    proxy_ep = proxy.resolve(handle, proxy_update)
+    direct_ep = direct.resolve(handle, direct_update)
     assert (
-        proxy.chat_url(handle)
+        proxy.chat_url(proxy_ep)
         == "http://fm:8000/api/v1/serve/tasks/tsk/v1/chat/completions"
     )
-    assert direct.chat_url(handle) == "http://10.0.0.5:32001/v1/chat/completions"
-    assert proxy.models_url(handle) == "http://fm:8000/api/v1/serve/tasks/tsk/v1/models"
-    assert direct.models_url(handle) == "http://10.0.0.5:32001/v1/models"
-    assert proxy.resolve(handle, update) == ServeEndpoint(
-        base_url="http://fm:8000/api/v1/serve/tasks/tsk", api_key="k", model=_MODEL
+    assert direct.chat_url(direct_ep) == "http://10.0.0.5:32001/v1/chat/completions"
+    assert (
+        proxy.models_url(handle, proxy_ep)
+        == "http://fm:8000/api/v1/serve/tasks/tsk/v1/models"
     )
-    assert direct.resolve(handle, update) == ServeEndpoint(
-        base_url="http://10.0.0.5:32001", api_key="k", model=_MODEL
-    )
+    assert direct.models_url(handle, direct_ep) == "http://10.0.0.5:32001/v1/models"
+    assert proxy_ep.api_key == direct_ep.api_key == "k"
+    with pytest.raises(ValueError, match="not proxy"):
+        proxy.resolve(handle, direct_update)
+    with pytest.raises(ValueError, match="not direct"):
+        direct.resolve(handle, proxy_update)
+    with pytest.raises(ValueError, match="no host"):
+        direct.resolve(handle, {**direct_update, "host": None})
+    with pytest.raises(ValueError, match="no port"):
+        direct.resolve(handle, {**direct_update, "port": None})
     assert spec.workflow("n")["spec"]["stages"][0]["spec"]["accessMode"] == "proxy"
+    direct_spec = ServeTaskSpec(
+        worker_id="wkr-1", model=_MODEL, access_mode=ServeMode.DIRECT, port=32001
+    )
+    direct_spec_json = direct_spec.workflow("n")["spec"]["stages"][0]["spec"]
+    assert direct_spec_json["accessMode"] == "direct"
+    assert direct_spec_json["port"] == 32001
 
 
 def test_chat_settings_conflict_and_body() -> None:
@@ -721,7 +740,7 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
             return _Info(
                 "DISPATCHED",
                 {
-                    "mode": "proxy",
+                    "mode": "direct",
                     "host": "127.0.0.1",
                     "port": stand_in.port,
                     "api_key": _KEY,
@@ -734,7 +753,9 @@ async def test_for_flowmesh_uses_sdk_lifecycle(stand_in: _StandInServer) -> None
             stop_calls.append(task_id)
 
     fake_fm = SimpleNamespace(workflows=_FakeWorkflows(), tasks=_FakeTasks())
-    spec = ServeTaskSpec(worker_id="wkr-gpu-1", model=_MODEL)
+    spec = ServeTaskSpec(
+        worker_id="wkr-gpu-1", model=_MODEL, access_mode=ServeMode.DIRECT
+    )
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda request: (

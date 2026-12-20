@@ -126,6 +126,8 @@ class ServeTaskSpec(BaseModel):
     vllm: dict[str, Any] = Field(default_factory=dict)
     gpu_count: int = Field(default=1, ge=1)
     gpu_type: str | None = None
+    access_mode: ServeMode = ServeMode.PROXY
+    port: int | None = Field(default=None, ge=1, le=65535)
     ttl_seconds: float = Field(default=_DEFAULT_TTL_SECONDS, gt=0)
     readiness_timeout_seconds: float = Field(
         default=_DEFAULT_READINESS_TIMEOUT_SECONDS, gt=0
@@ -154,6 +156,19 @@ class ServeTaskSpec(BaseModel):
         gpu: dict[str, Any] = {"count": self.gpu_count}
         if self.gpu_type is not None:
             gpu["type"] = self.gpu_type
+        spec: dict[str, Any] = {
+            "taskType": "serve",
+            "accessMode": self.access_mode.value,
+            "ttlSeconds": self.ttl_seconds,
+            "readinessTimeoutSeconds": self.readiness_timeout_seconds,
+            "resources": {"hardware": {"gpu": gpu}},
+            "model": {
+                "source": source,
+                "vllm": dict(self.vllm),
+            },
+        }
+        if self.port is not None:
+            spec["port"] = self.port
         return {
             "apiVersion": "flowmesh/v1",
             "kind": "Workflow",
@@ -167,24 +182,7 @@ class ServeTaskSpec(BaseModel):
                     }
                 },
             },
-            "spec": {
-                "stages": [
-                    {
-                        "name": node_name,
-                        "spec": {
-                            "taskType": "serve",
-                            "accessMode": "proxy",
-                            "ttlSeconds": self.ttl_seconds,
-                            "readinessTimeoutSeconds": self.readiness_timeout_seconds,
-                            "resources": {"hardware": {"gpu": gpu}},
-                            "model": {
-                                "source": source,
-                                "vllm": dict(self.vllm),
-                            },
-                        },
-                    }
-                ]
-            },
+            "spec": {"stages": [{"name": node_name, "spec": spec}]},
         }
 
 
@@ -220,30 +218,35 @@ class ServeAccess:
     ) -> None:
         if mode is ServeMode.PROXY and not server_url:
             raise ValueError("proxy access needs a FlowMesh server URL")
-        if mode is ServeMode.DIRECT and (not host or port is None):
-            raise ValueError("direct access needs a host and port")
         self.mode = mode
         self._server_url = server_url.rstrip("/") if server_url else ""
         self._host = host
         self._port = port
 
-    def _task_prefix(self, handle: ServeTaskHandle) -> str:
+    def _base_url(self, handle: ServeTaskHandle, serve_update: dict[str, Any]) -> str:
         if self.mode is ServeMode.PROXY:
             return f"{self._server_url}{_PROXY_PREFIX}/{handle.task_id}"
-        return f"http://{self._host}:{self._port}"
+        host = serve_update.get("host")
+        port = serve_update.get("port")
+        if not isinstance(host, str) or not host:
+            raise ValueError("serve update has no host")
+        if not isinstance(port, int) or isinstance(port, bool):
+            raise ValueError("serve update has no port")
+        return f"http://{host}:{port}"
 
-    def models_url(self, handle: ServeTaskHandle) -> str:
-        return f"{self._task_prefix(handle)}/v1/models"
+    def models_url(self, handle: ServeTaskHandle, endpoint: "ServeEndpoint") -> str:
+        return f"{endpoint.base_url}/v1/models"
 
-    def chat_url(self, handle: ServeTaskHandle) -> str:
-        return f"{self._task_prefix(handle)}/v1/chat/completions"
+    def chat_url(self, endpoint: "ServeEndpoint") -> str:
+        return f"{endpoint.base_url}/v1/chat/completions"
 
     def resolve(
         self, handle: ServeTaskHandle, serve_update: dict[str, Any]
     ) -> ServeEndpoint:
-        if self.mode is ServeMode.PROXY and serve_update.get("mode") != "proxy":
+        published = serve_update.get("mode")
+        if published != self.mode.value:
             raise ValueError(
-                f"serve update is in mode {serve_update.get('mode')!r}, not proxy"
+                f"serve update is in mode {published!r}, not {self.mode.value}"
             )
         key = serve_update.get("api_key")
         if not isinstance(key, str) or not key:
@@ -252,7 +255,9 @@ class ServeAccess:
         if not isinstance(model, str) or not model:
             raise ValueError("serve update has no model")
         return ServeEndpoint(
-            base_url=self._task_prefix(handle), api_key=key, model=model
+            base_url=self._base_url(handle, serve_update),
+            api_key=key,
+            model=model,
         )
 
 
@@ -354,6 +359,11 @@ class ServeChatSink:
             host=direct_host,
             port=direct_port,
         )
+        if spec.access_mode is not access.mode:
+            raise ValueError(
+                f"serve task access mode {spec.access_mode.value!r} does not match"
+                f" {access.mode.value!r} access"
+            )
         return cls(
             lifecycle=_SdkLifecycle(fm, spec),
             access=access,
@@ -480,7 +490,7 @@ class ServeChatSink:
     ) -> RuntimeError | None:
         try:
             response = await self._client.get(
-                self._access.models_url(handle),
+                self._access.models_url(handle, endpoint),
                 headers={"Authorization": f"Bearer {endpoint.api_key}"},
                 follow_redirects=False,
             )
@@ -521,7 +531,7 @@ class ServeChatSink:
                 error="serve endpoint not ready",
             )
         body = settings.request_body(step.messages, step.seed)
-        url = self._access.chat_url(self._handle)
+        url = self._access.chat_url(self._endpoint)
         call.state = _CallState.IN_FLIGHT
         try:
             response = await self._client.post(
