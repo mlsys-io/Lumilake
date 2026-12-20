@@ -59,6 +59,16 @@ class _OpenCall:
     position: int
 
 
+@dataclass(frozen=True)
+class _DeferredStep:
+    """A ready step held back by the outstanding-call cap."""
+
+    position: int
+    ordinal: int
+    iteration: int
+    step_id: str
+
+
 class RowRepeatError(RuntimeError):
     """A row repeat refused or failed, naming repeat, position and step."""
 
@@ -81,6 +91,7 @@ class RowRepeatController:
         self._invariants = invariants
         self._generation = generation
         self._job_deadline = job_deadline
+        self._steps: dict[str, RowStep] = {step.step_id: step for step in plan.steps}
         self._originals: list[JsonValue] = []
         self._keys: list[JsonValue] = []
         self._committed: list[JsonValue] = []
@@ -94,8 +105,10 @@ class RowRepeatController:
         self._settled_keys: set[StepKey] = set()
         self._late_keys: set[StepKey] = set()
         self._late_settled: set[StepKey] = set()
-        self._late_usage: list[StepUsage] = []
-        self._expired_positions: list[int] = []
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+        self._charged_calls = 0
+        self._deferred: deque[_DeferredStep] = deque()
         for step in plan.steps:
             if not isinstance(step.op, LambdaDoc):
                 raise RowRepeatError(
@@ -125,6 +138,23 @@ class RowRepeatController:
     @property
     def open_calls(self) -> int:
         return len(self._open)
+
+    @property
+    def outstanding_calls(self) -> int:
+        """Open and unsettled late calls, the count the cap bounds."""
+        return len(self._open) + len(self._late_keys - self._late_settled)
+
+    @property
+    def usage(self) -> StepUsage:
+        """Total usage of every settled call, live or late, charged once."""
+        return StepUsage(
+            prompt_tokens=self._prompt_tokens,
+            completion_tokens=self._completion_tokens,
+        )
+
+    @property
+    def charged_calls(self) -> int:
+        return self._charged_calls
 
     def admit(self, rows: Sequence[JsonValue]) -> list[int]:
         """Validate the whole input list, then admit in input order.
@@ -247,8 +277,8 @@ class RowRepeatController:
                     " reached"
                 )
             self._expire(attempt)
-            self._expired_positions.append(position)
             admitted.extend(self._refill())
+        self._flush_deferred()
         return admitted
 
     def _expire(self, attempt: _Attempt) -> None:
@@ -263,6 +293,15 @@ class RowRepeatController:
             if call.position == attempt.position and key.attempt == attempt.ordinal:
                 del self._open[key]
                 self._late_keys.add(key)
+        self._deferred = deque(
+            item
+            for item in self._deferred
+            if not (
+                item.position == attempt.position
+                and item.ordinal == attempt.ordinal
+                and item.iteration == attempt.iteration
+            )
+        )
         self._queue.append(attempt.position)
 
     def _release_ready(self, attempt: _Attempt) -> None:
@@ -274,6 +313,28 @@ class RowRepeatController:
             self._issue(attempt, step)
 
     def _issue(self, attempt: _Attempt, step: RowStep) -> None:
+        """Issue a ready step, or queue it behind earlier deferred steps."""
+        if self._deferred or self.outstanding_calls >= self._plan.outstanding_cap:
+            already = any(
+                item.position == attempt.position
+                and item.ordinal == attempt.ordinal
+                and item.iteration == attempt.iteration
+                and item.step_id == step.step_id
+                for item in self._deferred
+            )
+            if not already:
+                self._deferred.append(
+                    _DeferredStep(
+                        position=attempt.position,
+                        ordinal=attempt.ordinal,
+                        iteration=attempt.iteration,
+                        step_id=step.step_id,
+                    )
+                )
+            return
+        self._issue_now(attempt, step)
+
+    def _issue_now(self, attempt: _Attempt, step: RowStep) -> None:
         occurrence = attempt.occurrences.get(step.step_id, 0)
         attempt.occurrences[step.step_id] = occurrence + 1
         key = StepKey(
@@ -290,6 +351,30 @@ class RowRepeatController:
         self._open[key] = _OpenCall(key=key, position=attempt.position)
         self._issued_keys.add(key)
         self._sink.submit(PythonStep(key=key, inputs=inputs))
+
+    def _flush_deferred(self) -> None:
+        """Issue held-back steps in readiness order while credits remain."""
+        while self._deferred and self.outstanding_calls < self._plan.outstanding_cap:
+            item = self._deferred.popleft()
+            attempt = self._active.get(item.position)
+            if attempt is None:
+                continue
+            if attempt.ordinal != item.ordinal or attempt.iteration != item.iteration:
+                continue
+            step = self._steps[item.step_id]
+            if step.step_id in attempt.issued:
+                continue
+            if not all(dep in attempt.values for dep in step.dependencies):
+                continue
+            self._issue_now(attempt, step)
+
+    def _charge(self, result: StepResult) -> None:
+        """Charge one settled call's usage once."""
+        if result.usage is None:
+            return
+        self._charged_calls += 1
+        self._prompt_tokens += result.usage.prompt_tokens
+        self._completion_tokens += result.usage.completion_tokens
 
     def _slot_values(
         self, attempt: _Attempt, step: RowStep
@@ -318,8 +403,8 @@ class RowRepeatController:
                     f" '{key.step_id}' at position {key.position}: duplicate result"
                 )
             self._late_settled.add(key)
-            if result.usage is not None:
-                self._late_usage.append(result.usage)
+            self._charge(result)
+            self._flush_deferred()
             return []
         if key not in self._issued_keys:
             raise RowRepeatError(
@@ -335,6 +420,7 @@ class RowRepeatController:
             )
         self._settled_keys.add(key)
         call = self._open.pop(key)
+        self._charge(result)
         attempt = self._active.get(call.position)
         if (
             attempt is None
@@ -359,11 +445,14 @@ class RowRepeatController:
                 )
             attempt.values[step_id] = list(result.value)
             self._release_ready(attempt)
+            self._flush_deferred()
             return []
         stop = self._output_row(attempt, result)
         if stop:
             self._commit(attempt, row=result.value[0])
-            return self._refill()
+            admitted = self._refill()
+            self._flush_deferred()
+            return admitted
         if attempt.iteration + 1 >= self._plan.max_iter:
             raise RowRepeatError(
                 f"repeat '{self._plan.authored_id}' position {attempt.position} key"
@@ -373,6 +462,7 @@ class RowRepeatController:
                 f" max_iter {self._plan.max_iter}"
             )
         self._next_iteration(attempt, result.value[0])
+        self._flush_deferred()
         return []
 
     def _next_iteration(self, attempt: _Attempt, row: JsonValue) -> None:
@@ -384,7 +474,17 @@ class RowRepeatController:
         attempt.iteration += 1
         attempt.values = {}
         attempt.issued = set()
+        self._deferred = deque(
+            item
+            for item in self._deferred
+            if not (
+                item.position == attempt.position
+                and item.ordinal == attempt.ordinal
+                and item.iteration == attempt.iteration - 1
+            )
+        )
         self._release_ready(attempt)
+        self._flush_deferred()
 
     def _output_step_id(self) -> str:
         return self._plan.output.port
@@ -445,15 +545,21 @@ class RowRepeatController:
         return [row for row in self._committed if row is not None]
 
     @property
+    def drained(self) -> bool:
+        """No open live call and no unsettled late call."""
+        return not self._open and not (self._late_keys - self._late_settled)
+
+    @property
     def completed(self) -> bool:
-        """Every position committed and nothing left queued or open."""
+        """Every position committed, nothing queued, and every call drained."""
         finished = self._empty or (
             bool(self._originals)
             and not self._active
             and not self._queue
+            and not self._deferred
             and all(row is not None for row in self._committed)
         )
-        return finished and not self._open
+        return finished and self.drained
 
 
 def _typed_identity(key: JsonValue) -> str:

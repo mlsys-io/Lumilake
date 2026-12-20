@@ -22,6 +22,7 @@ from lumilake_server.runtime.row_steps import (
     StepKey,
     StepOutcome,
     StepResult,
+    StepUsage,
 )
 
 _FUNCTIONS = {
@@ -722,3 +723,132 @@ def test_expiry_never_renews_the_job_deadline() -> None:
     clock.advance(10.0)
     with pytest.raises(RowRepeatError, match="job deadline"):
         controller.expire_due()
+
+
+def _fork_doc() -> dict[str, Any]:
+    """Two independent first steps, then the output step."""
+    return _document(
+        [
+            {
+                "id": "Left",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Topics"],
+                "mode": "list",
+                "fn_name": "prompt",
+                "uses": ["prompt"],
+            },
+            {
+                "id": "Right",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Topics"],
+                "mode": "list",
+                "fn_name": "prompt",
+                "uses": ["prompt"],
+            },
+            {
+                "id": "Decide",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Left", "Right"],
+                "mode": "list",
+                "fn_name": "decide",
+                "uses": ["decide"],
+            },
+        ]
+    )
+
+
+def test_outstanding_cap_blocks_the_129th_and_backpressures_129() -> None:
+    controller, sink, clock, plan = _controller(_fork_doc())
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    controller.admit(_rows(65))
+    assert controller.active == 64
+    assert controller.queued == 1
+    assert controller.outstanding_calls == 128
+    assert len(sink.submitted) == 128
+    clock.advance(40.0)
+    admitted = controller.expire_due()
+    # the first expiry frees a slot that admits position 64; the remaining 63
+    # expire into the tail and are admitted as their slots free
+    assert admitted == [64, *range(63)]
+    # the 129th call is never issued: 128 late calls hold every credit
+    assert len(sink.submitted) == 128
+    # the 128 calls of the expired attempts are late and still hold the cap;
+    # every ready step of the retries is held back, the 129th never issues
+    assert controller.outstanding_calls == 128
+    assert len(sink.submitted) == 128
+    late = sink.submitted[0].key
+    controller.on_result(StepResult(late, StepOutcome.SUCCEEDED, ["late"], None, None))
+    # one late settlement frees one credit for exactly one ready step
+    assert len(sink.submitted) == 129
+    assert controller.outstanding_calls == 128
+    issued = sink.submitted[-1].key
+    assert issued.position == 64
+    assert issued.attempt == 0
+    assert issued.step_id == ids["Left"]
+
+
+def test_late_calls_count_toward_the_cap_until_settled() -> None:
+    controller, sink, clock, _plan_ = _controller(_fork_doc())
+    controller.admit(_rows(64))
+    assert controller.outstanding_calls == 128
+    clock.advance(40.0)
+    admitted = controller.expire_due()
+    assert admitted == list(range(64))
+    # the 128 calls of the expired attempts are late and still outstanding;
+    # the retries are admitted but their steps are held back at the cap
+    assert controller.outstanding_calls == 128
+    assert controller.active == 64
+    assert len(sink.submitted) == 128
+    late_keys = [step.key for step in sink.submitted]
+    # settle one late call; one retry step is then issued at the cap
+    controller.on_result(
+        StepResult(late_keys[0], StepOutcome.SUCCEEDED, ["late"], None, None)
+    )
+    assert controller.outstanding_calls == 128
+    assert len(sink.submitted) == 129
+    assert sink.submitted[-1].key.attempt == 1
+    assert sink.submitted[-1].key.position in range(64)
+
+
+def test_usage_is_charged_once_for_live_and_late_calls() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    step_id = plan.steps[0].step_id
+    controller.admit([{"node_id": "a"}, {"node_id": "b"}])
+    first = sink.submitted[0].key
+    clock.advance(40.0)
+    controller.expire_due()
+    retry = sink.last_key(0, step_id, attempt=1)
+    one = StepUsage(prompt_tokens=10, completion_tokens=3)
+    two = StepUsage(prompt_tokens=20, completion_tokens=7)
+    controller.on_result(
+        StepResult(first, StepOutcome.SUCCEEDED, [_row("a")], one, None)
+    )
+    controller.on_result(
+        StepResult(retry, StepOutcome.SUCCEEDED, [_row("a", n=1)], two, None)
+    )
+    assert controller.usage == StepUsage(prompt_tokens=30, completion_tokens=10)
+    assert controller.charged_calls == 2
+    assert controller.usage.prompt_tokens == 30
+
+
+def test_no_success_before_late_calls_drain() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    step_id = plan.steps[0].step_id
+    controller.admit([{"node_id": "a"}])
+    old = sink.submitted[0].key
+    clock.advance(40.0)
+    controller.expire_due()
+    new = sink.last_key(0, step_id, attempt=1)
+    controller.on_result(
+        StepResult(new, StepOutcome.SUCCEEDED, [_row("a", accepted=True)], None, None)
+    )
+    assert controller.committed[0] == _row("a", accepted=True)
+    assert controller.completed is False
+    assert controller.drained is False
+    assert controller.output is None
+    controller.on_result(
+        StepResult(old, StepOutcome.SUCCEEDED, [_row("a")], None, None)
+    )
+    assert controller.drained is True
+    assert controller.completed is True
+    assert controller.output == [_row("a", accepted=True)]
