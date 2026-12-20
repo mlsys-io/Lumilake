@@ -10,13 +10,18 @@ Anything that is specific to the n8n wire format lives in
 :mod:`lumilake_server.parser.n8n` — this module stays neutral.
 """
 
+from __future__ import annotations
+
 import hashlib
 import re
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lumilake_server.ops.entries import OpEntry
+
+if TYPE_CHECKING:
+    from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 
 
 @dataclass
@@ -35,6 +40,8 @@ class ParsedGraph:
     ops: dict[str, OpEntry]
     inputs: dict[str, list[str]]
     seed: int = 0
+    row_repeats: dict[str, RowRepeatPlan] = dataclass_field(default_factory=dict)
+    """The keyed row-repeat plans, keyed by each repeat's internal id."""
 
 
 def make_id(scope: str, prefix: str, name: str) -> str:
