@@ -12,9 +12,8 @@ The parser builds the plan and threads it through the compiled job; the
 runtime controller executes it. Serialization keeps the plan unchanged.
 """
 
-from __future__ import annotations
-
-from typing import Annotated, Any, Literal, Self
+from enum import StrEnum
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -57,6 +56,27 @@ type BodyStep = (
 """One typed executable body op; a router is expanded into branch steps."""
 
 type PlanBodyOp = BodyStep | RouterOp
+
+
+class RowTaskType(StrEnum):
+    """The FlowMesh task type a row body step runs as."""
+
+    PYTHON = "python"
+    INFERENCE = "inference"
+    API = "api"
+    EMBEDDING = "embedding"
+    CLASSIFICATION = "classification"
+    OMNI_TEXT2IMAGE = "omni_text2image"
+
+
+class RowBackend(StrEnum):
+    """The executor backend a row body step runs on."""
+
+    PYTHON = "python"
+    VLLM = "vllm"
+    API = "api"
+    OMNI = "omni"
+    TRANSFORMERS = "transformers"
 
 
 class RowPort(BaseModel):
@@ -121,13 +141,11 @@ class RowResourceRequirement(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    task_type: str = "python"
-    backend: str = "python"
+    task_type: RowTaskType = RowTaskType.PYTHON
+    backend: RowBackend = RowBackend.PYTHON
     model: str | None = None
-    mode: str | None = None
+    mode: PythonMode | None = None
     """The Lambda mode (``list``, ``row``, ...), or None for a non-Lambda step."""
-    config: dict[str, Any] = Field(default_factory=dict)
-    """The step's fixed generation settings (model, sampling, limits, seed policy)."""
     gpu: GpuRequest | None = None
     gpu_memory_utilization: float | None = None
     memory_mb: int | None = None
@@ -281,31 +299,38 @@ def body_step_ids(repeat_id: str, body: tuple[DocumentOp, ...]) -> dict[str, str
                     repeat_id, entry.id, branch
                 )
         elif isinstance(entry, (RepeatOp, RowRepeatOp)):
-            continue
+            raise ValueError(
+                f"repeat '{repeat_id}' body op '{entry.id}' is a nested"
+                " RepeatOp, which a row body does not admit"
+            )
         else:
             ids[entry.id] = row_step_id(repeat_id, entry.id)
     return ids
 
 
-def _body_step(repeat_id: str, entry: DocumentOp) -> BodyStep | None:
-    """``entry`` as a typed executable body step, or None for any other op."""
-    if isinstance(entry, LambdaDoc):
-        return entry
+_BODY_STEP_TYPES = (
+    LambdaDoc,
+    ChatDoc,
+    CompletionDoc,
+    VisionDoc,
+    ClassificationDoc,
+    EmbeddingDoc,
+    ImageGenDoc,
+    FormatDoc,
+    HttpFetchDoc,
+)
+
+
+def _condition_of(entry: BodyStep) -> dict[str, str] | None:
+    """The body condition a chat step carries, or ``None``."""
     if isinstance(entry, ChatDoc):
-        return entry
-    if isinstance(entry, CompletionDoc):
-        return entry
-    if isinstance(entry, VisionDoc):
-        return entry
-    if isinstance(entry, ClassificationDoc):
-        return entry
-    if isinstance(entry, EmbeddingDoc):
-        return entry
-    if isinstance(entry, ImageGenDoc):
-        return entry
-    if isinstance(entry, FormatDoc):
-        return entry
-    if isinstance(entry, HttpFetchDoc):
+        return entry.condition
+    return None
+
+
+def _body_step(entry: DocumentOp) -> BodyStep | None:
+    """``entry`` as a typed executable body step, or None for any other op."""
+    if isinstance(entry, _BODY_STEP_TYPES):
         return entry
     return None
 
@@ -314,30 +339,56 @@ def requirement_for(entry: BodyStep) -> RowResourceRequirement:
     """The existing resource facts of one typed body op as a typed requirement."""
     if isinstance(entry, LambdaDoc):
         return RowResourceRequirement(
-            task_type="python",
-            backend="python",
-            mode=entry.mode.value,
+            task_type=RowTaskType.PYTHON,
+            backend=RowBackend.PYTHON,
+            mode=entry.mode,
             memory_mb=entry.memory_mb,
             timeout_s=entry.timeout_s,
             image=entry.image,
             gpu=entry.gpu,
         )
-    config = getattr(entry, "config", None)
-    if not isinstance(config, BaseModel):
-        return RowResourceRequirement(task_type="api", backend="api")
-    model = getattr(config, "model", None)
-    api = getattr(config, "api", None)
-    external = api is not None
-    utilization = getattr(config, "gpu_memory_utilization", None)
-    return RowResourceRequirement(
-        task_type="api" if external else "inference",
-        backend="api" if external else "vllm",
-        model=model if isinstance(model, str) else None,
-        config=config.model_dump(mode="json", exclude_none=True),
-        gpu_memory_utilization=(
-            utilization if isinstance(utilization, float) and not external else None
-        ),
-    )
+    if isinstance(entry, (ChatDoc, VisionDoc, CompletionDoc)):
+        external = entry.config.api is not None
+        return RowResourceRequirement(
+            task_type=RowTaskType.API if external else RowTaskType.INFERENCE,
+            backend=RowBackend.API if external else RowBackend.VLLM,
+            model=entry.config.model,
+            gpu_memory_utilization=(
+                None if external else entry.config.gpu_memory_utilization
+            ),
+        )
+    if isinstance(entry, ImageGenDoc):
+        return RowResourceRequirement(
+            task_type=RowTaskType.OMNI_TEXT2IMAGE,
+            backend=RowBackend.OMNI,
+            model=entry.config.model,
+            gpu_memory_utilization=entry.config.gpu_memory_utilization,
+        )
+    if isinstance(entry, EmbeddingDoc):
+        return RowResourceRequirement(
+            task_type=RowTaskType.EMBEDDING,
+            backend=RowBackend.VLLM,
+            model=entry.config.model,
+            gpu_memory_utilization=entry.config.gpu_memory_utilization,
+        )
+    if isinstance(entry, ClassificationDoc):
+        backend = (
+            RowBackend.VLLM
+            if entry.config.backend.value == RowBackend.VLLM.value
+            else RowBackend.TRANSFORMERS
+        )
+        return RowResourceRequirement(
+            task_type=RowTaskType.CLASSIFICATION,
+            backend=backend,
+            model=entry.config.model,
+        )
+    if isinstance(entry, HttpFetchDoc):
+        return RowResourceRequirement(
+            task_type=RowTaskType.API,
+            backend=RowBackend.API,
+            timeout_s=float(entry.config.timeout_sec),
+        )
+    return RowResourceRequirement()
 
 
 def plan_from_repeat(
@@ -348,16 +399,17 @@ def plan_from_repeat(
     invariant_nodes: dict[str, str],
 ) -> RowRepeatPlan:
     """Build the deterministic plan skeleton of one keyed repeat."""
-    limit = repeat.max_iter
-    key = repeat.key
-    until = repeat.until
     first_s, second_s = repeat.attempt_seconds
-    seconds = (float(first_s), float(second_s))
     body = tuple(repeat.body)
     ids = body_step_ids(plan_id, body)
     steps: list[RowStep] = []
     routes: list[RowRouteClosure] = []
     for entry in body:
+        if isinstance(entry, (RepeatOp, RowRepeatOp)):
+            raise ValueError(
+                f"RepeatOp '{repeat.id}' body op '{entry.id}' is a nested RepeatOp,"
+                " which a row body does not admit"
+            )
         if isinstance(entry, RouterOp):
             source = entry.inputs[0] if entry.inputs else "$in"
             source_port = CARRY_PORT if source == "$in" else ids.get(source, "")
@@ -366,11 +418,8 @@ def plan_from_repeat(
                     f"RepeatOp '{repeat.id}' router '{entry.id}' reads unknown"
                     f" body op '{source}'"
                 )
-            source_slot = RowInputSlot(
-                kind="port" if source == "$in" or source in ids else "invariant",
-                name=source_port if source == "$in" or source in ids else source,
-            )
-            source_deps = () if source == "$in" or source not in ids else (source_port,)
+            source_slot = RowInputSlot(kind="port", name=source_port)
+            source_deps = () if source == "$in" else (source_port,)
             routes.append(
                 RowRouteClosure(
                     authored_id=entry.id,
@@ -407,9 +456,7 @@ def plan_from_repeat(
                     )
                 )
             continue
-        if isinstance(entry, (RepeatOp, RowRepeatOp)):
-            continue
-        step_op = _body_step(repeat.id, entry)
+        step_op = _body_step(entry)
         if step_op is None:
             raise ValueError(
                 f"RepeatOp '{repeat.id}' body op '{entry.id}' is not a supported"
@@ -425,9 +472,9 @@ def plan_from_repeat(
                 deps.append(ids[ref])
             else:
                 slots.append(RowInputSlot(kind="invariant", name=ref))
-        condition = getattr(entry, "condition", None)
+        condition = _condition_of(step_op)
         rewritten: dict[str, str] | None = None
-        if isinstance(condition, dict):
+        if condition is not None:
             node = condition.get("node")
             if isinstance(node, str):
                 rewritten = {**condition, "node": ids.get(node, node)}
@@ -450,6 +497,7 @@ def plan_from_repeat(
             f"RepeatOp '{repeat.id}' output '{repeat.output}' is not an executable"
             " body op"
         )
+    closed_routes: list[RowRouteClosure] = []
     for route in routes:
         closure: dict[str, list[str]] = {b.branch: [] for b in route.branches}
         for step in steps:
@@ -457,13 +505,18 @@ def plan_from_repeat(
                 for branch_item in route.branches:
                     if slot.name == branch_item.step_id:
                         closure[branch_item.branch].append(step.step_id)
-        rebuilt = tuple(
-            branch_item.model_copy(
-                update={"closure": tuple(closure[branch_item.branch])}
+        closed_routes.append(
+            route.model_copy(
+                update={
+                    "branches": tuple(
+                        branch_item.model_copy(
+                            update={"closure": tuple(closure[branch_item.branch])}
+                        )
+                        for branch_item in route.branches
+                    )
+                }
             )
-            for branch_item in route.branches
         )
-        routes[routes.index(route)] = route.model_copy(update={"branches": rebuilt})
     invariants = tuple(
         RowInvariantBinding(name=name, node=node)
         for name, node in invariant_nodes.items()
@@ -474,12 +527,12 @@ def plan_from_repeat(
         input_id=input_id,
         gather_id=gather_id,
         invariants=invariants,
-        key=key,
-        until=until,
-        max_iter=limit,
-        attempt_seconds=(seconds[0], seconds[1]),
+        key=repeat.key,
+        until=repeat.until,
+        max_iter=repeat.max_iter,
+        attempt_seconds=(float(first_s), float(second_s)),
         steps=tuple(steps),
-        routes=tuple(routes),
+        routes=tuple(closed_routes),
         output=RowPort(port=output),
     )
 
