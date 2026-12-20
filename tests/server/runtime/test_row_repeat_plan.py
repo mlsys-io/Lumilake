@@ -4,11 +4,14 @@ from typing import Any
 
 import pytest
 
+from lumilake_server.data_specs import PythonMode
 from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
+    RowBackend,
     RowRepeatPlan,
+    RowTaskType,
     body_step_ids,
     plan_from_repeat,
     row_branch_step_id,
@@ -182,7 +185,49 @@ def test_plan_rejects_bad_ports() -> None:
 def test_requirement_carries_existing_resource_facts() -> None:
     plan = _plan()
     prompt = next(step for step in plan.steps if step.authored_id == "ProfilePrompt")
-    assert prompt.requirement.task_type == "python"
-    assert prompt.requirement.backend == "python"
-    assert prompt.requirement.mode == "list"
+    assert prompt.requirement.task_type is RowTaskType.PYTHON
+    assert prompt.requirement.backend is RowBackend.PYTHON
+    assert prompt.requirement.mode is PythonMode.LIST
     assert prompt.requirement.gpu is None
+
+
+def test_nested_repeat_body_is_refused() -> None:
+    document = _document()
+    nested_doc = {
+        "id": "Inner",
+        "op": "RepeatOp",
+        "input": "Touched",
+        "key": "node_id",
+        "until": "accepted",
+        "max_iter": 4,
+        "attempt_seconds": [1, 2],
+        "output": "InnerStep",
+        "body": [
+            {
+                "id": "InnerStep",
+                "op": "LambdaOp",
+                "inputs": ["$in"],
+                "mode": "list",
+                "fn_name": "profile_prompt",
+                "uses": ["profile_prompt"],
+            }
+        ],
+    }
+    document["ops"][0]["body"].append(nested_doc)
+    with pytest.raises(ValueError, match="may not hold a 'RepeatOp'"):
+        read_workflow(document)
+    nested = RowRepeatOp.model_validate(
+        {
+            **document["ops"][0],
+            "body": document["ops"][0]["body"][:-1],
+        }
+    )
+    hand_built = nested.model_copy(update={"body": [*nested.body, nested]})
+    with pytest.raises(ValueError, match="nested RepeatOp"):
+        plan_from_repeat(
+            hand_built,
+            plan_id="llm_t_Updated_1",
+            input_id="input_t_Touched_2",
+            gather_id="gather_t_Updated_3",
+            invariant_nodes={"TopicStrings": "input_t_TopicStrings_4"},
+        )
