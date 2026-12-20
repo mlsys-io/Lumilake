@@ -598,8 +598,11 @@ class ServeChatSink:
 
     async def _stop_and_verify(self, task_id: str) -> None:
         info = await self._lifecycle.retrieve(task_id)
-        if str(info.status) in TERMINAL_SERVE_STATUSES:
-            return
+        status = str(info.status)
+        if status in TERMINAL_SERVE_STATUSES:
+            raise RuntimeError(
+                f"serve task {task_id} ended before stop was requested: {status}"
+            )
         await self._lifecycle.stop(task_id)
         deadline = asyncio.get_running_loop().time() + self._stop_timeout
         while True:
@@ -634,7 +637,7 @@ def _map_chat_response(key: StepKey, response: httpx.Response) -> StepResult:
         status = response.status_code
         outcome = (
             StepOutcome.FAILED
-            if 400 <= status < 500 and status != 408
+            if 400 <= status < 500 and status not in {401, 403, 404, 408, 409}
             else StepOutcome.UNKNOWN
         )
         return StepResult(

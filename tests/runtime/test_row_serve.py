@@ -416,7 +416,7 @@ async def test_error_and_malformed_responses_map_outcomes(
     assert by_pos[1].outcome is StepOutcome.FAILED
     assert by_pos[2].outcome is StepOutcome.UNKNOWN
     assert by_pos[3].outcome is StepOutcome.UNKNOWN
-    assert by_pos[4].outcome is StepOutcome.FAILED
+    assert by_pos[4].outcome is StepOutcome.UNKNOWN
     assert by_pos[5].outcome is StepOutcome.UNKNOWN
     assert by_pos[5].usage is None
     assert by_pos[6].outcome is StepOutcome.UNKNOWN
@@ -788,3 +788,51 @@ async def test_api_key_comes_from_worker_update_and_no_replacement_adopted(
     assert result.outcome is StepOutcome.SUCCEEDED
     assert sink.api_key == _KEY
     await sink.close()
+
+
+@pytest.mark.asyncio
+async def test_lost_or_changed_service_is_unknown(stand_in: _StandInServer) -> None:
+    codes = [401, 403, 404, 409]
+    counter = {"n": 0}
+
+    def reply(n: int) -> httpx.Response:
+        code = codes[counter["n"]]
+        counter["n"] += 1
+        return httpx.Response(code, json={"detail": "lost"})
+
+    stand_in.reply = reply
+    sink = _sink(stand_in)
+    for position in range(len(codes)):
+        sink.submit(_step(position))
+    results = [await sink.next_result() for _ in codes]
+    assert all(r.outcome is StepOutcome.UNKNOWN for r in results)
+    assert all(r.usage is None for r in results)
+    await sink.close()
+
+
+@pytest.mark.asyncio
+async def test_close_fails_when_task_ended_before_stop(
+    stand_in: _StandInServer,
+) -> None:
+    class _EarlyExitLifecycle(_StandInLifecycle):
+        async def retrieve(self, task_id: str) -> _Info:
+            if self.stopped or self.retrieves > 0:
+                return _Info("DONE")
+            self.retrieves += 1
+            return _Info(
+                "DISPATCHED",
+                {
+                    "mode": self._mode,
+                    "host": "127.0.0.1",
+                    "port": self._stand_in.port,
+                    "api_key": _KEY,
+                    "model": self._model,
+                },
+            )
+
+    lifecycle = _EarlyExitLifecycle(stand_in)
+    sink = _sink(stand_in, lifecycle)
+    sink.submit(_step(1))
+    await sink.next_result()
+    with pytest.raises(RuntimeError, match="ended before stop"):
+        await sink.close()
