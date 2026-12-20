@@ -7,13 +7,12 @@ owner factory that returns the Python half of ``StepSink``.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from enum import StrEnum
-from typing import Protocol
+from typing import Literal, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
+from lumilake_server.data_specs import PythonMode
+from lumilake_server.runtime.row_repeat_plan import RowInputSlot, RowRepeatPlan
 from lumilake_server.runtime.row_steps import (
     PythonStep,
     StepKey,
@@ -26,11 +25,21 @@ MAX_ROW_PYTHON_MEMBERS = 64
 """The most members one compiled program may hold."""
 
 
-class RowPythonProgramKind(StrEnum):
-    """How a compiled program feeds its member functions."""
+class RowPythonMemberInput(BaseModel):
+    """Where one member input comes from: a program slot, or the previous member."""
 
-    ROW = "row"
-    LIST = "list"
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["slot", "prev"]
+    slot: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _slot_when_slot(self) -> Self:
+        if self.kind == "slot" and self.slot is None:
+            raise ValueError("a slot member input needs a slot index")
+        if self.kind == "prev" and self.slot is not None:
+            raise ValueError("a prev member input takes no slot index")
+        return self
 
 
 class RowPythonMember(BaseModel):
@@ -41,9 +50,10 @@ class RowPythonMember(BaseModel):
     step_id: str = Field(min_length=1)
     authored_id: str = Field(min_length=1)
     fn_name: str = Field(min_length=1)
-    kind: RowPythonProgramKind
+    kind: PythonMode
     code_sha256: str = Field(min_length=64, max_length=64)
     timeout_s: float = Field(gt=0)
+    inputs: tuple[RowPythonMemberInput, ...] = ()
 
 
 class RowPythonProgram(BaseModel):
@@ -60,7 +70,7 @@ class RowPythonProgram(BaseModel):
     entry_step_id: str = Field(min_length=1)
     exit_step_id: str = Field(min_length=1)
     members: tuple[RowPythonMember, ...] = Field(min_length=1)
-    slots: tuple[tuple[str, str], ...] = ()
+    slots: tuple[RowInputSlot, ...] = ()
     outputs: tuple[str, ...] = ()
 
     def member(self, step_id: str) -> RowPythonMember | None:
@@ -117,19 +127,6 @@ class PythonStepSink(Protocol):
         ...
 
 
-class RowPythonOwner(Protocol):
-    """What the controller side calls once per job to get its Python sink."""
-
-    def create(
-        self,
-        plan: RowRepeatPlan,
-        placement: RowPythonPlacement,
-        invariant_values: Mapping[str, list[JsonValue]],
-    ) -> PythonStepSink:
-        """Bind one plan once; refuse incompatible plans before starting."""
-        ...
-
-
 type RowPythonOwnerFactory = Callable[
     [RowRepeatPlan, RowPythonPlacement, Mapping[str, list[JsonValue]]],
     PythonStepSink,
@@ -155,19 +152,11 @@ def register_row_python_owner(factory: RowPythonOwnerFactory) -> None:
     _OWNER_FACTORY = factory
 
 
-def row_python_owner() -> RowPythonOwner:
-    """The registered row Python owner the controller side calls."""
-    return _RegisteredOwner()
-
-
-@dataclass(frozen=True)
-class _RegisteredOwner:
-    """Adapts the registered factory to the :class:`RowPythonOwner` protocol."""
-
-    def create(
-        self,
-        plan: RowRepeatPlan,
-        placement: RowPythonPlacement,
-        invariant_values: Mapping[str, list[JsonValue]],
-    ) -> PythonStepSink:
-        return _OWNER_FACTORY(plan, placement, invariant_values)
+def create_row_python_sink(
+    plan: RowRepeatPlan,
+    placement: RowPythonPlacement,
+    invariant_values: Mapping[str, list[JsonValue]],
+) -> PythonStepSink:
+    """The controller's one call: validate the placement, then start the owner."""
+    validate_placement(placement)
+    return _OWNER_FACTORY(plan, placement, invariant_values)

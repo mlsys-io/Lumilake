@@ -1,20 +1,31 @@
 """Row Python owner registration and factory signatures, with a fake sink."""
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Iterator, Mapping
 
 import pytest
 from pydantic import JsonValue
 
+from lumilake_server.data_specs import PythonMode
+from lumilake_server.parser.constructs import LambdaDoc
 from lumilake_server.runtime import row_python
 from lumilake_server.runtime.row_python import (
     PythonStepSink,
     RowPythonPlacement,
     RowPythonRefusal,
+    create_row_python_sink,
     register_row_python_owner,
-    row_python_owner,
     validate_placement,
 )
-from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
+from lumilake_server.runtime.row_repeat_plan import (
+    CARRY_PORT,
+    RowInputSlot,
+    RowInvariantBinding,
+    RowPort,
+    RowRepeatPlan,
+    RowResourceRequirement,
+    RowStep,
+)
 from lumilake_server.runtime.row_steps import (
     PythonStep,
     StepKey,
@@ -42,8 +53,6 @@ class _FakeSink:
     """A stand-in Python step sink recording submit, cancel and close."""
 
     def __init__(self) -> None:
-        import asyncio
-
         self._results: asyncio.Queue[StepResult] = asyncio.Queue()
         self.submitted: list[PythonStep] = []
         self.cancelled: list[StepKey] = []
@@ -93,15 +102,6 @@ class _RecordingOwner:
 
 
 def _plan() -> RowRepeatPlan:
-    from lumilake_server.parser.constructs import LambdaDoc
-    from lumilake_server.runtime.row_repeat_plan import (
-        CARRY_PORT,
-        RowInputSlot,
-        RowPort,
-        RowResourceRequirement,
-        RowStep,
-    )
-
     step = RowStep(
         step_id="rowstep_prompt",
         authored_id="ProfilePrompt",
@@ -109,7 +109,7 @@ def _plan() -> RowRepeatPlan:
             id="ProfilePrompt",
             op="LambdaOp",
             inputs=["$in", "Topics"],
-            mode="list",
+            mode=PythonMode.LIST,
             fn_name="profile_prompt",
             code="def profile_prompt(inputs):\n    return inputs",
         ),
@@ -126,7 +126,7 @@ def _plan() -> RowRepeatPlan:
         authored_id="Updated",
         input_id="input_touched",
         gather_id="gather_updated",
-        invariants=({"name": "Topics", "node": "input_topics"},),
+        invariants=(RowInvariantBinding(name="Topics", node="input_topics"),),
         key="node_id",
         until="accepted",
         max_iter=16,
@@ -137,22 +137,46 @@ def _plan() -> RowRepeatPlan:
 
 
 @pytest.fixture
-def restore_owner():
+def restore_owner() -> Iterator[None]:
     original = row_python._OWNER_FACTORY
     yield
     row_python._OWNER_FACTORY = original
 
 
-def test_unregistered_owner_refuses_before_starting(restore_owner):
+def test_unregistered_owner_refuses_before_starting(restore_owner: None) -> None:
     with pytest.raises(RowPythonRefusal, match="no row Python owner backend"):
-        row_python_owner().create(_plan(), _PLACEMENT, {"Topics": []})
+        create_row_python_sink(_plan(), _PLACEMENT, {"Topics": []})
 
 
-def test_registered_owner_factory_receives_plan_placement_and_invariants(restore_owner):
+def test_placement_is_checked_before_the_registered_factory(
+    restore_owner: None,
+) -> None:
+    fake = _RecordingOwner()
+    register_row_python_owner(fake)
+    for placement in (
+        RowPythonPlacement(
+            worker_id="w",
+            ipc_host_root="run/ll-row",
+            ipc_container_root="/mnt/ll-row",
+        ),
+        RowPythonPlacement(
+            worker_id="w",
+            ipc_host_root="/",
+            ipc_container_root="/mnt/ll-row",
+        ),
+    ):
+        with pytest.raises(RowPythonRefusal):
+            create_row_python_sink(_plan(), placement, {})
+    assert fake.calls == []
+
+
+def test_registered_owner_factory_receives_plan_placement_and_invariants(
+    restore_owner: None,
+) -> None:
     fake = _RecordingOwner()
     register_row_python_owner(fake)
     invariants: dict[str, list[JsonValue]] = {"Topics": ["a", "b"]}
-    sink = row_python_owner().create(_plan(), _PLACEMENT, invariants)
+    sink = create_row_python_sink(_plan(), _PLACEMENT, invariants)
     assert sink is fake.sink
     assert len(fake.calls) == 1
     plan, placement, passed = fake.calls[0]
@@ -161,12 +185,14 @@ def test_registered_owner_factory_receives_plan_placement_and_invariants(restore
     assert passed == {"Topics": ["a", "b"]}
 
 
-def test_fake_sink_follows_the_step_sink_protocol(restore_owner):
-    import asyncio
+async def _next(sink: PythonStepSink) -> StepResult:
+    return await sink.next_result()
 
+
+def test_fake_sink_follows_the_step_sink_protocol(restore_owner: None) -> None:
     fake = _RecordingOwner()
     register_row_python_owner(fake)
-    sink = row_python_owner().create(_plan(), _PLACEMENT, {})
+    sink = create_row_python_sink(_plan(), _PLACEMENT, {})
     step = PythonStep(key=_KEY, inputs=([{"node_id": "n1"}], ["topic"]))
     sink.submit(step)
     result = asyncio.run(_next(sink))
@@ -182,11 +208,7 @@ def test_fake_sink_follows_the_step_sink_protocol(restore_owner):
         sink.submit(step)
 
 
-async def _next(sink: PythonStepSink) -> StepResult:
-    return await sink.next_result()
-
-
-def test_placement_refuses_relative_or_root_ipc_roots():
+def test_placement_refuses_relative_or_root_ipc_roots() -> None:
     with pytest.raises(RowPythonRefusal, match="absolute path"):
         validate_placement(
             RowPythonPlacement(
@@ -198,7 +220,9 @@ def test_placement_refuses_relative_or_root_ipc_roots():
     with pytest.raises(RowPythonRefusal, match="filesystem root"):
         validate_placement(
             RowPythonPlacement(
-                worker_id="w", ipc_host_root="/", ipc_container_root="/mnt/ll-row"
+                worker_id="w",
+                ipc_host_root="/",
+                ipc_container_root="/mnt/ll-row",
             )
         )
     validate_placement(_PLACEMENT)

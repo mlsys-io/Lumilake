@@ -5,6 +5,7 @@ import json
 import struct
 
 import pytest
+from pydantic import JsonValue
 
 from lumilake_server.runtime.row_python_wire import (
     MAX_CONTROL_BYTES,
@@ -66,7 +67,7 @@ def test_oversize_bodies_are_refused_per_class() -> None:
     assert limit_for("reply") == MAX_REPLY_BYTES
     assert limit_for("cancel") == MAX_CONTROL_BYTES
     assert limit_for("hello") == MAX_CONTROL_BYTES
-    big_slots = [["x" * MAX_REQUEST_BYTES]]
+    big_slots: list[list[JsonValue]] = [["x" * MAX_REQUEST_BYTES]]
     with pytest.raises(RowWireError, match="exceeds"):
         encode_body(InvokeFrame(seq=0, program_id="p", slots=big_slots, remaining_ms=1))
     with pytest.raises(RowWireError, match="exceeds"):

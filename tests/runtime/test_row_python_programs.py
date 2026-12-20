@@ -4,9 +4,10 @@ from typing import Any
 
 import pytest
 
+from lumilake_server.data_specs import PythonMode
 from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
-from lumilake_server.runtime.row_python import RowPythonProgramKind, RowPythonRefusal
+from lumilake_server.runtime.row_python import RowPythonRefusal
 from lumilake_server.runtime.row_python_programs import (
     code_digest,
     compile_row_python,
@@ -95,8 +96,11 @@ def test_two_independent_lambdas_compile_to_two_singletons():
     assert len(table.programs) == 2
     prompt = table.program_for(plan.steps[0].step_id)
     assert [m.authored_id for m in prompt.members] == ["ProfilePrompt"]
-    assert prompt.slots == (("carry", "carry"), ("invariant", "TopicStrings"))
-    assert prompt.members[0].kind is RowPythonProgramKind.LIST
+    assert [(slot.kind, slot.name) for slot in prompt.slots] == [
+        ("port", "carry"),
+        ("invariant", "TopicStrings"),
+    ]
+    assert prompt.members[0].kind is PythonMode.LIST
     assert prompt.members[0].code_sha256 == code_digest(plan.steps[0].op.code)
     assert prompt.members[0].timeout_s == 600.0
 
@@ -126,7 +130,10 @@ def test_a_chain_of_lambdas_is_one_program_with_one_entry_and_exit():
         "Conv",
         "ProfileStep",
     ]
-    assert program.slots == (("carry", "carry"), ("invariant", "TopicStrings"))
+    assert [(slot.kind, slot.name) for slot in program.slots] == [
+        ("port", "carry"),
+        ("invariant", "TopicStrings"),
+    ]
     assert program.outputs == (plan.steps[2].step_id,)
 
 
@@ -232,7 +239,7 @@ def test_a_row_mode_step_uses_row_kind():
         ]
     )
     table = compile_row_python(plan)
-    assert table.programs[0].members[0].kind is RowPythonProgramKind.ROW
+    assert table.programs[0].members[0].kind is PythonMode.ROW
 
 
 def test_a_plan_with_no_python_steps_has_an_empty_table():
