@@ -14,11 +14,13 @@ from lumilake_hook import (
     WorkerProfile,
 )
 from lumilake_hook.optimizer import RemoteOptimizer as HookRemoteOptimizer
+from lumilake_server.data_specs import PythonData
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from tests.support.data_specs import runtime_op
+from tests.support.memo_graph import COMPLETION, PINNED_REVISION, build
 from tests.support.worker_profiles import worker_profile
 
 
@@ -127,6 +129,36 @@ def test_remote_optimizer_posts_each_node_spec(
         mode="json", exclude_none=True
     )
     assert "node_id" not in posted
+
+
+@respx.mock
+def test_remote_optimizer_omits_reuse_fields_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
+    )
+    route = respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").respond(
+        json={"worker_assignment": {}}
+    )
+    unshared = (
+        "- {id: U, op: LambdaOp, inputs: [Z], reuse: false, fn_name: u,"
+        " code: 'def u(c): return c[0]'}\n"
+    )
+    graph = build(COMPLETION % PINNED_REVISION + unshared)
+    specs = [node.data_spec for node in graph.nodes.values()]
+    assert any(isinstance(spec, PythonData) and spec.memo for spec in specs)
+    assert any(not node.reuse for node in graph.nodes.values())
+
+    RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
+        graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
+    )
+
+    posted = json.loads(route.calls.last.request.content)["graph"]["nodes"]
+    assert posted.keys() == graph.nodes.keys()
+    for node in posted.values():
+        assert "reuse" not in node
+        assert "memo" not in node["data_spec"]
 
 
 @respx.mock
