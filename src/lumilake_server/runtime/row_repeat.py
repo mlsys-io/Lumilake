@@ -92,6 +92,7 @@ class RowRepeatController:
         self._generation = generation
         self._job_deadline = job_deadline
         self._steps: dict[str, RowStep] = {step.step_id: step for step in plan.steps}
+        self._outstanding = 0
         self._originals: list[JsonValue] = []
         self._keys: list[JsonValue] = []
         self._committed: list[JsonValue] = []
@@ -103,8 +104,10 @@ class RowRepeatController:
         self._admitted = False
         self._issued_keys: set[StepKey] = set()
         self._settled_keys: set[StepKey] = set()
-        self._late_keys: set[StepKey] = set()
-        self._late_settled: set[StepKey] = set()
+        self._ignored_keys: set[StepKey] = set()
+        self._cancelled_keys: set[StepKey] = set()
+        self._cancelled = False
+        self._failed = False
         self._prompt_tokens = 0
         self._completion_tokens = 0
         self._charged_calls = 0
@@ -121,11 +124,20 @@ class RowRepeatController:
                     f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
                     " condition is not yet supported in the row controller"
                 )
-        for route in plan.routes:
+        if plan.routes:
+            route = plan.routes[0]
             raise RowRepeatError(
                 f"repeat '{plan.authored_id}' router '{route.authored_id}': a"
                 " routed body is not yet supported in the row controller"
             )
+        reachable = _steps_reaching_output(plan)
+        for step in plan.steps:
+            if step.step_id not in reachable:
+                raise RowRepeatError(
+                    f"repeat '{plan.authored_id}' step '{step.authored_id}': the"
+                    " step does not reach the output; a non-output observer is not"
+                    " admitted in a row body"
+                )
 
     @property
     def active(self) -> int:
@@ -141,8 +153,16 @@ class RowRepeatController:
 
     @property
     def outstanding_calls(self) -> int:
-        """Open and unsettled late calls, the count the cap bounds."""
-        return len(self._open) + len(self._late_keys - self._late_settled)
+        """Issued and unsettled calls (open, late or cancelled), the cap count."""
+        return self._outstanding
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled
+
+    @property
+    def failed(self) -> bool:
+        return self._failed
 
     @property
     def usage(self) -> StepUsage:
@@ -162,6 +182,10 @@ class RowRepeatController:
         Returns the admitted positions in admission order. An empty list
         admits nothing and completes with an empty output.
         """
+        if self._cancelled or self._failed:
+            raise RowRepeatError(
+                f"repeat '{self._plan.authored_id}': admission is closed"
+            )
         if self._admitted:
             raise RowRepeatError(
                 f"repeat '{self._plan.authored_id}': admit is called once per"
@@ -175,6 +199,36 @@ class RowRepeatController:
         self._committed = [None for _ in self._originals]
         self._queue = deque(range(len(self._originals)))
         return self._refill()
+
+    def cancel(self) -> list[StepKey]:
+        """Close admission first, fence every live attempt, request cancels.
+
+        Every submitted step still yields its one result; a cancelled result
+        is settled, charged and drained without changing row state. Returns
+        the keys the sink was asked to cancel, in a stable order.
+        """
+        if self._cancelled:
+            return []
+        self._cancelled = True
+        self._queue.clear()
+        self._deferred.clear()
+        self._active.clear()
+        self._open.clear()
+        outstanding = sorted(
+            self._issued_keys - self._settled_keys,
+            key=lambda k: (
+                k.position,
+                k.attempt,
+                k.iteration,
+                k.step_id,
+                k.occurrence,
+            ),
+        )
+        self._ignored_keys |= set(outstanding)
+        self._cancelled_keys |= set(outstanding)
+        for key in outstanding:
+            self._sink.cancel(key)
+        return outstanding
 
     def _input_key(self, position: int, row: JsonValue) -> JsonValue:
         if not isinstance(row, dict):
@@ -206,6 +260,16 @@ class RowRepeatController:
                     f" key '{self._plan.key}' duplicates position {earlier}"
                 )
             seen[identity] = position
+
+    def _fail(self, message: str) -> RowRepeatError:
+        """Mark the repeat failed closed and return the error to raise."""
+        self._failed = True
+        return RowRepeatError(message)
+
+    def _key_at(self, key: StepKey) -> JsonValue:
+        if 0 <= key.position < len(self._keys):
+            return self._keys[key.position]
+        return None
 
     def _refill(self) -> list[int]:
         admitted: list[int] = []
@@ -256,6 +320,8 @@ class RowRepeatController:
         deadline wins the tie. Returns the positions admitted while refilling
         the freed logical slots.
         """
+        if self._cancelled:
+            return []
         now = self._clock.now()
         due = sorted(
             (
@@ -292,7 +358,7 @@ class RowRepeatController:
         for key, call in list(self._open.items()):
             if call.position == attempt.position and key.attempt == attempt.ordinal:
                 del self._open[key]
-                self._late_keys.add(key)
+                self._ignored_keys.add(key)
         self._deferred = deque(
             item
             for item in self._deferred
@@ -314,6 +380,8 @@ class RowRepeatController:
 
     def _issue(self, attempt: _Attempt, step: RowStep) -> None:
         """Issue a ready step, or queue it behind earlier deferred steps."""
+        if self._cancelled:
+            return
         if self._deferred or self.outstanding_calls >= self._plan.outstanding_cap:
             already = any(
                 item.position == attempt.position
@@ -350,6 +418,7 @@ class RowRepeatController:
         attempt.issued.add(step.step_id)
         self._open[key] = _OpenCall(key=key, position=attempt.position)
         self._issued_keys.add(key)
+        self._outstanding += 1
         self._sink.submit(PythonStep(key=key, inputs=inputs))
 
     def _flush_deferred(self) -> None:
@@ -396,31 +465,50 @@ class RowRepeatController:
         contract and raises. Returns the positions admitted while refilling.
         """
         key = result.key
-        if key in self._late_keys:
-            if key in self._late_settled:
-                raise RowRepeatError(
-                    f"repeat '{self._plan.authored_id}' result for late step"
-                    f" '{key.step_id}' at position {key.position}: duplicate result"
-                )
-            self._late_settled.add(key)
-            self._charge(result)
-            self._flush_deferred()
-            return []
         if key not in self._issued_keys:
-            raise RowRepeatError(
+            raise self._fail(
                 f"repeat '{self._plan.authored_id}' result for unknown step"
                 f" '{key.step_id}' at position {key.position}: no such step was"
                 " issued"
             )
-        if key in self._settled_keys or key not in self._open:
-            raise RowRepeatError(
+        if key in self._settled_keys:
+            raise self._fail(
                 f"repeat '{self._plan.authored_id}' result for step"
-                f" '{key.step_id}' at position {key.position}: duplicate result for"
-                " an already settled step"
+                f" '{key.step_id}' at position {key.position}: conflicting duplicate"
+                " result for an already settled step"
             )
+        if key in self._ignored_keys:
+            self._settled_keys.add(key)
+            self._ignored_keys.discard(key)
+            self._outstanding -= 1
+            self._charge(result)
+            if result.outcome is StepOutcome.UNKNOWN and (
+                key not in self._cancelled_keys
+            ):
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {key.position} key"
+                    f" {self._key_at(key)!r}: attempt {key.attempt} iteration"
+                    f" {key.iteration} step '{key.step_id}': expired call returned"
+                    f" UNKNOWN ({result.error or 'reply or usage unavailable'});"
+                    " failing closed without resampling"
+                )
+            self._cancelled_keys.discard(key)
+            self._flush_deferred()
+            return []
         self._settled_keys.add(key)
-        call = self._open.pop(key)
+        self._outstanding -= 1
         self._charge(result)
+        if result.outcome is StepOutcome.UNKNOWN:
+            self._open.pop(key, None)
+            self._ignored_keys.discard(key)
+            raise self._fail(
+                f"repeat '{self._plan.authored_id}' position {key.position} key"
+                f" {self._key_at(key)!r}: attempt {key.attempt} iteration"
+                f" {key.iteration} step '{key.step_id}': ambiguous execution"
+                f" ({result.error or 'reply or usage unavailable'}); failing closed"
+                " without resampling"
+            )
+        call = self._open.pop(key)
         attempt = self._active.get(call.position)
         if (
             attempt is None
@@ -429,7 +517,7 @@ class RowRepeatController:
             or key.generation != self._generation
             or key.repeat_id != self._plan.plan_id
         ):
-            raise RowRepeatError(
+            raise self._fail(
                 f"repeat '{self._plan.authored_id}' result for step"
                 f" '{key.step_id}' at position {key.position}: key fences do not"
                 " match the current attempt"
@@ -437,7 +525,7 @@ class RowRepeatController:
         step_id = key.step_id
         if step_id != self._output_step_id():
             if result.outcome is not StepOutcome.SUCCEEDED:
-                raise RowRepeatError(
+                raise self._fail(
                     f"repeat '{self._plan.authored_id}' position {attempt.position}"
                     f" key {attempt.key!r}: attempt {attempt.ordinal} iteration"
                     f" {attempt.iteration} step '{step_id}' {result.outcome.value}"
@@ -454,7 +542,7 @@ class RowRepeatController:
             self._flush_deferred()
             return admitted
         if attempt.iteration + 1 >= self._plan.max_iter:
-            raise RowRepeatError(
+            raise self._fail(
                 f"repeat '{self._plan.authored_id}' position {attempt.position} key"
                 f" {attempt.key!r}: attempt {attempt.ordinal} iteration"
                 f" {attempt.iteration} step '{result.key.step_id}' stop field"
@@ -497,30 +585,30 @@ class RowRepeatController:
             f" {attempt.iteration} step '{result.key.step_id}'"
         )
         if result.outcome is not StepOutcome.SUCCEEDED:
-            raise RowRepeatError(
+            raise self._fail(
                 f"{where} {result.outcome.value}"
                 + (f" ({result.error})" if result.error else "")
             )
         if len(result.value) != 1:
-            raise RowRepeatError(
+            raise self._fail(
                 f"{where} output must be exactly one row, got {len(result.value)}"
             )
         row = result.value[0]
         if not isinstance(row, dict):
-            raise RowRepeatError(f"{where} output row is not an object")
+            raise self._fail(f"{where} output row is not an object")
         if self._plan.until not in row:
-            raise RowRepeatError(
+            raise self._fail(
                 f"{where} output row has no stop field '{self._plan.until}'"
             )
         stop = row[self._plan.until]
         if not isinstance(stop, bool):
-            raise RowRepeatError(
+            raise self._fail(
                 f"{where} stop field '{self._plan.until}' must be a boolean"
             )
         if self._plan.key not in row:
-            raise RowRepeatError(f"{where} output row has no key '{self._plan.key}'")
+            raise self._fail(f"{where} output row has no key '{self._plan.key}'")
         if _typed_identity(row[self._plan.key]) != _typed_identity(attempt.key):
-            raise RowRepeatError(
+            raise self._fail(
                 f"{where} output row key changed from {attempt.key!r} to"
                 f" {row[self._plan.key]!r}"
             )
@@ -546,12 +634,14 @@ class RowRepeatController:
 
     @property
     def drained(self) -> bool:
-        """No open live call and no unsettled late call."""
-        return not self._open and not (self._late_keys - self._late_settled)
+        """No issued call is still unsettled (open, late or cancelled)."""
+        return not (self._issued_keys - self._settled_keys)
 
     @property
     def completed(self) -> bool:
         """Every position committed, nothing queued, and every call drained."""
+        if self._cancelled or self._failed:
+            return False
         finished = self._empty or (
             bool(self._originals)
             and not self._active
@@ -560,6 +650,24 @@ class RowRepeatController:
             and all(row is not None for row in self._committed)
         )
         return finished and self.drained
+
+
+def _steps_reaching_output(plan: RowRepeatPlan) -> set[str]:
+    """The private step ids that are ancestors of the output port."""
+    by_id = {step.step_id: step for step in plan.steps}
+    reaching: set[str] = set()
+    pending: list[str] = []
+    if plan.output.port in by_id:
+        pending.append(plan.output.port)
+    while pending:
+        step_id = pending.pop()
+        if step_id in reaching:
+            continue
+        reaching.add(step_id)
+        for dep in by_id[step_id].dependencies:
+            if dep not in reaching:
+                pending.append(dep)
+    return reaching
 
 
 def _typed_identity(key: JsonValue) -> str:
