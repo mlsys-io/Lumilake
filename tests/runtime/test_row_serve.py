@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -208,7 +208,7 @@ def _settings() -> dict[str, ChatSettings]:
 
 
 @pytest.fixture
-def stand_in() -> _StandInServer:
+def stand_in() -> Iterator[_StandInServer]:
     server = _StandInServer()
     yield server
     server._server.shutdown()
@@ -417,9 +417,10 @@ async def test_error_and_malformed_responses_map_outcomes(
     assert by_pos[4].outcome is StepOutcome.UNKNOWN
     assert by_pos[5].outcome is StepOutcome.UNKNOWN
     assert by_pos[5].usage is None
-    assert by_pos[6].outcome is StepOutcome.UNKNOWN
+    assert by_pos[6].outcome is StepOutcome.FAILED
+    assert by_pos[6].usage is not None
     assert by_pos[7].outcome is StepOutcome.UNKNOWN
-    assert by_pos[8].outcome is StepOutcome.UNKNOWN
+    assert by_pos[8].outcome is StepOutcome.FAILED
     assert by_pos[8].usage is not None
     assert by_pos[8].usage.prompt_tokens == 5
     await sink.close()
@@ -589,7 +590,7 @@ async def test_close_without_submit_does_nothing(stand_in: _StandInServer) -> No
 def test_python_step_is_rejected(stand_in: _StandInServer) -> None:
     sink = _sink(stand_in)
     with pytest.raises(TypeError):
-        sink.submit(PythonStep(key=_key(1), inputs=((1,),)))
+        sink.submit(PythonStep(key=_key(1), inputs=([1],)))
 
 
 @pytest.mark.asyncio

@@ -707,7 +707,7 @@ def _map_chat_response(key: StepKey, response: httpx.Response) -> StepResult:
     if not isinstance(content, str):
         return StepResult(
             key=key,
-            outcome=StepOutcome.UNKNOWN,
+            outcome=StepOutcome.FAILED,
             value=[],
             usage=usage_value,
             error="chat response has no text content",
