@@ -537,5 +537,15 @@ def plan_from_repeat(
     )
 
 
+class RowPlacement(BaseModel):
+    """The worker each typed step of one plan runs on, bound once per job."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    plan_id: str
+    step_workers: dict[str, str]
+    """Private step id to worker id, every step and conditional branch included."""
+
+
 PlanMap = Annotated[dict[str, RowRepeatPlan], Field(default_factory=dict)]
 """The row-repeat plans of one job, keyed by each repeat's internal id."""
