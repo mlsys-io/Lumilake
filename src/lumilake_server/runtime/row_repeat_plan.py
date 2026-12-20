@@ -33,6 +33,7 @@ from lumilake_server.parser.constructs import (
     LambdaDoc,
     RepeatOp,
     RouterOp,
+    RowRepeatOp,
     VisionDoc,
 )
 
@@ -279,7 +280,7 @@ def body_step_ids(repeat_id: str, body: tuple[DocumentOp, ...]) -> dict[str, str
                 ids[f"{entry.id}.{branch}"] = row_branch_step_id(
                     repeat_id, entry.id, branch
                 )
-        elif isinstance(entry, RepeatOp):
+        elif isinstance(entry, (RepeatOp, RowRepeatOp)):
             continue
         else:
             ids[entry.id] = row_step_id(repeat_id, entry.id)
@@ -340,25 +341,18 @@ def requirement_for(entry: BodyStep) -> RowResourceRequirement:
 
 
 def plan_from_repeat(
-    repeat: RepeatOp,
+    repeat: RowRepeatOp,
     plan_id: str,
     input_id: str,
     gather_id: str,
     invariant_nodes: dict[str, str],
 ) -> RowRepeatPlan:
     """Build the deterministic plan skeleton of one keyed repeat."""
-    if not repeat.keyed:
-        raise ValueError(f"RepeatOp '{repeat.id}' is not a keyed row repeat")
     limit = repeat.max_iter
-    if limit is None:
-        raise ValueError(f"RepeatOp '{repeat.id}' lacks max_iter")
     key = repeat.key
     until = repeat.until
-    if key is None or until is None:
-        raise ValueError(f"RepeatOp '{repeat.id}' lacks key or until")
-    seconds = repeat.attempt_seconds
-    if seconds is None or len(seconds) != 2:
-        raise ValueError(f"RepeatOp '{repeat.id}' lacks attempt_seconds")
+    first_s, second_s = repeat.attempt_seconds
+    seconds = (float(first_s), float(second_s))
     body = tuple(repeat.body)
     ids = body_step_ids(plan_id, body)
     steps: list[RowStep] = []
@@ -412,6 +406,8 @@ def plan_from_repeat(
                         clears_markers=branch_doc.clears_markers,
                     )
                 )
+            continue
+        if isinstance(entry, (RepeatOp, RowRepeatOp)):
             continue
         step_op = _body_step(repeat.id, entry)
         if step_op is None:

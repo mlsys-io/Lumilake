@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from lumilake_server.parser.constructs import RepeatOp
+from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
@@ -87,7 +87,7 @@ def _document() -> dict[str, Any]:
 
 def _repeat():
     workflow = read_workflow(_document())
-    repeats = [op for op in workflow.ops if isinstance(op, RepeatOp)]
+    repeats = [op for op in workflow.ops if isinstance(op, RowRepeatOp)]
     assert len(repeats) == 1
     return repeats[0]
 

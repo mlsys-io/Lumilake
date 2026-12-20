@@ -16,6 +16,7 @@ from lumilake_server.parser.constructs import (
     DocumentOp,
     LambdaDoc,
     PromptSpec,
+    RowRepeatOp,
     VisionDoc,
 )
 
@@ -27,6 +28,11 @@ def forward_document_op(
     results: dict[str, list[dict[str, Any]]],
 ) -> DocumentOp:
     """One document op with its inputs and references rewritten."""
+    if isinstance(op, RowRepeatOp):
+        raise ValueError(
+            f"RepeatOp '{op.id}' is a keyed row repeat, which a round does not"
+            " forward"
+        )
     consumer = op.id
     update: dict[str, Any] = {
         "inputs": [bind_implicit(ref, consumer) or ref for ref in op.inputs]
