@@ -231,3 +231,19 @@ def test_nested_repeat_body_is_refused() -> None:
             gather_id="gather_t_Updated_3",
             invariant_nodes={"TopicStrings": "input_t_TopicStrings_4"},
         )
+
+
+def test_row_placement_maps_every_step_and_round_trips() -> None:
+    from lumilake_server.runtime.row_repeat_plan import RowPlacement
+
+    plan = _plan()
+    placement = RowPlacement(
+        plan_id=plan.plan_id,
+        step_workers={step.step_id: "wkr-1" for step in plan.steps},
+    )
+    assert set(placement.step_workers) == {step.step_id for step in plan.steps}
+    assert RowPlacement.model_validate_json(placement.model_dump_json()) == placement
+    with pytest.raises(ValueError):
+        RowPlacement.model_validate(
+            {"plan_id": plan.plan_id, "step_workers": {}, "extra": 1}
+        )
