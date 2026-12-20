@@ -105,8 +105,9 @@ class RowRepeatController:
         self._issued_keys: set[StepKey] = set()
         self._settled_keys: set[StepKey] = set()
         self._ignored_keys: set[StepKey] = set()
+        self._cancelled_keys: set[StepKey] = set()
         self._cancelled = False
-        self._failed: bool = False
+        self._failed = False
         self._prompt_tokens = 0
         self._completion_tokens = 0
         self._charged_calls = 0
@@ -224,6 +225,7 @@ class RowRepeatController:
             ),
         )
         self._ignored_keys |= set(outstanding)
+        self._cancelled_keys |= set(outstanding)
         for key in outstanding:
             self._sink.cancel(key)
         return outstanding
@@ -311,8 +313,6 @@ class RowRepeatController:
         return min(attempt.deadline for attempt in self._active.values())
 
     def expire_due(self) -> list[int]:
-        if self._cancelled:
-            return []
         """Expire every active attempt whose deadline has passed.
 
         Call this only after every result already available has been fed to
@@ -320,6 +320,8 @@ class RowRepeatController:
         deadline wins the tie. Returns the positions admitted while refilling
         the freed logical slots.
         """
+        if self._cancelled:
+            return []
         now = self._clock.now()
         due = sorted(
             (
@@ -480,6 +482,17 @@ class RowRepeatController:
             self._ignored_keys.discard(key)
             self._outstanding -= 1
             self._charge(result)
+            if result.outcome is StepOutcome.UNKNOWN and (
+                key not in self._cancelled_keys
+            ):
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {key.position} key"
+                    f" {self._key_at(key)!r}: attempt {key.attempt} iteration"
+                    f" {key.iteration} step '{key.step_id}': expired call returned"
+                    f" UNKNOWN ({result.error or 'reply or usage unavailable'});"
+                    " failing closed without resampling"
+                )
+            self._cancelled_keys.discard(key)
             self._flush_deferred()
             return []
         self._settled_keys.add(key)
@@ -627,7 +640,7 @@ class RowRepeatController:
     @property
     def completed(self) -> bool:
         """Every position committed, nothing queued, and every call drained."""
-        if self._cancelled:
+        if self._cancelled or self._failed:
             return False
         finished = self._empty or (
             bool(self._originals)

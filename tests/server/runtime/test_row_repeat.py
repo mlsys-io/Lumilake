@@ -563,11 +563,6 @@ def test_expiry_requeues_at_tail_and_old_result_is_late() -> None:
     )
     assert controller.active == 2
     assert controller.committed[0] is None
-    # late duplicate is still a broken sink
-    with pytest.raises(RowRepeatError, match="duplicate result"):
-        controller.on_result(
-            StepResult(old_key, StepOutcome.SUCCEEDED, [_row("u0")], None, None)
-        )
     # the new attempts complete
     controller.on_result(
         StepResult(
@@ -923,21 +918,67 @@ def test_ambiguous_execution_fails_closed_without_resampling() -> None:
     assert controller.open_calls == 0
 
 
-def test_unknown_late_result_is_settled_charged_and_ignored() -> None:
+def test_expired_call_returning_unknown_fails_closed() -> None:
     controller, sink, clock, plan = _controller(_single_step_doc())
     step_id = plan.steps[0].step_id
     controller.admit([{"node_id": "k0"}])
     old = sink.submitted[0].key
     clock.advance(40.0)
     controller.expire_due()
-    controller.on_result(StepResult(old, StepOutcome.UNKNOWN, [], None, "lost"))
-    assert controller.failed is False
-    assert controller.drained is False
+    with pytest.raises(RowRepeatError) as excinfo:
+        controller.on_result(StepResult(old, StepOutcome.UNKNOWN, [], None, "lost"))
+    message = str(excinfo.value)
+    assert "expired call returned UNKNOWN" in message
+    assert "repeat 'Updated'" in message
+    assert "position 0" in message
+    assert "attempt 0" in message
+    assert old.step_id in message
+    assert controller.failed is True
+    assert controller.completed is False
+    assert controller.output is None
     new = sink.last_key(0, step_id, attempt=1)
     controller.on_result(
-        StepResult(new, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+        StepResult(
+            new,
+            StepOutcome.SUCCEEDED,
+            [_row("k0", accepted=True)],
+            None,
+            None,
+        )
     )
-    assert controller.completed is True
+    assert controller.completed is False
+    assert controller.output is None
+
+
+def test_cancelled_call_returning_unknown_drains_without_failing() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    key = sink.submitted[0].key
+    cancelled = controller.cancel()
+    assert cancelled == [key]
+    controller.on_result(StepResult(key, StepOutcome.UNKNOWN, [], None, "lost"))
+    assert controller.failed is False
+    assert controller.drained is True
+    assert controller.outstanding_calls == 0
+    assert controller.completed is False
+    assert controller.output is None
+
+
+def test_duplicate_late_result_fails_closed() -> None:
+    controller, sink, clock, plan = _controller(_single_step_doc())
+    controller.admit([{"node_id": "k0"}])
+    old = sink.submitted[0].key
+    clock.advance(40.0)
+    controller.expire_due()
+    controller.on_result(
+        StepResult(old, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+    )
+    with pytest.raises(RowRepeatError, match="conflicting duplicate"):
+        controller.on_result(
+            StepResult(old, StepOutcome.SUCCEEDED, [_row("k0")], None, None)
+        )
+    assert controller.failed is True
+    assert controller.completed is False
 
 
 def test_conflicting_duplicate_result_fails_closed() -> None:
