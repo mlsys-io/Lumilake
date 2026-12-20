@@ -16,6 +16,7 @@ from typing import Protocol
 
 from pydantic import JsonValue
 
+from lumilake_server.parser.constructs import LambdaDoc
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
     RowRepeatPlan,
@@ -27,6 +28,7 @@ from lumilake_server.runtime.row_steps import (
     StepOutcome,
     StepResult,
     StepSink,
+    StepUsage,
 )
 
 
@@ -43,9 +45,12 @@ class _Attempt:
     position: int
     key: JsonValue
     ordinal: int
+    carry: JsonValue
+    deadline: float
     iteration: int = 0
     values: dict[str, list[JsonValue]] = field(default_factory=dict)
     issued: set[str] = field(default_factory=set)
+    occurrences: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -68,20 +73,46 @@ class RowRepeatController:
         clock: Clock,
         invariants: Mapping[str, list[JsonValue]],
         generation: int = 0,
+        job_deadline: float | None = None,
     ) -> None:
         self._plan = plan
         self._sink = sink
         self._clock = clock
         self._invariants = invariants
         self._generation = generation
+        self._job_deadline = job_deadline
         self._originals: list[JsonValue] = []
         self._keys: list[JsonValue] = []
-        self._committed: list[list[JsonValue] | None] = []
+        self._committed: list[JsonValue] = []
         self._queue: deque[int] = deque()
         self._active: dict[int, _Attempt] = {}
         self._open: dict[StepKey, _OpenCall] = {}
         self._ordinals: dict[int, int] = {}
         self._empty = False
+        self._admitted = False
+        self._issued_keys: set[StepKey] = set()
+        self._settled_keys: set[StepKey] = set()
+        self._late_keys: set[StepKey] = set()
+        self._late_settled: set[StepKey] = set()
+        self._late_usage: list[StepUsage] = []
+        self._expired_positions: list[int] = []
+        for step in plan.steps:
+            if not isinstance(step.op, LambdaDoc):
+                raise RowRepeatError(
+                    f"repeat '{plan.authored_id}' step '{step.authored_id}':"
+                    f" {type(step.op).__name__} is not yet supported in the row"
+                    " controller; only LambdaOp steps run"
+                )
+            if step.condition is not None:
+                raise RowRepeatError(
+                    f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
+                    " condition is not yet supported in the row controller"
+                )
+        for route in plan.routes:
+            raise RowRepeatError(
+                f"repeat '{plan.authored_id}' router '{route.authored_id}': a"
+                " routed body is not yet supported in the row controller"
+            )
 
     @property
     def active(self) -> int:
@@ -95,36 +126,18 @@ class RowRepeatController:
     def open_calls(self) -> int:
         return len(self._open)
 
-    @property
-    def committed(self) -> list[list[JsonValue] | None]:
-        return list(self._committed)
-
-    @property
-    def output(self) -> list[list[JsonValue]] | None:
-        """The ordered committed list once every position committed, else None."""
-        if not self.completed:
-            return None
-        if self._empty:
-            return []
-        return [row for row in self._committed if row is not None]
-
-    @property
-    def completed(self) -> bool:
-        """Every position committed and nothing left queued or open."""
-        finished = self._empty or (
-            bool(self._originals)
-            and not self._active
-            and not self._queue
-            and all(row is not None for row in self._committed)
-        )
-        return finished and not self._open
-
     def admit(self, rows: Sequence[JsonValue]) -> list[int]:
         """Validate the whole input list, then admit in input order.
 
         Returns the admitted positions in admission order. An empty list
         admits nothing and completes with an empty output.
         """
+        if self._admitted:
+            raise RowRepeatError(
+                f"repeat '{self._plan.authored_id}': admit is called once per"
+                " gather; this controller already admitted its input"
+            )
+        self._admitted = True
         self._originals = list(rows)
         self._empty = not self._originals
         self._keys = [self._input_key(pos, row) for pos, row in enumerate(rows)]
@@ -173,11 +186,84 @@ class RowRepeatController:
     def _admit_next(self) -> int:
         position = self._queue.popleft()
         ordinal = self._ordinals.get(position, 0)
+        now = self._clock.now()
+        if self._job_deadline is not None and now >= self._job_deadline:
+            raise RowRepeatError(
+                f"repeat '{self._plan.authored_id}' position {position}: job"
+                f" deadline {self._job_deadline} reached before admission"
+            )
+        seconds = (
+            self._plan.attempt_seconds[0]
+            if ordinal == 0
+            else self._plan.attempt_seconds[1]
+        )
+        deadline = now + seconds
+        if self._job_deadline is not None:
+            deadline = min(deadline, self._job_deadline)
         self._ordinals[position] = ordinal + 1
-        attempt = _Attempt(position=position, key=self._keys[position], ordinal=ordinal)
+        attempt = _Attempt(
+            position=position,
+            key=self._keys[position],
+            ordinal=ordinal,
+            carry=self._originals[position],
+            deadline=deadline,
+        )
         self._active[position] = attempt
         self._release_ready(attempt)
         return position
+
+    def next_deadline(self) -> float | None:
+        """The earliest active attempt deadline, or None when none is active."""
+        if not self._active:
+            return None
+        return min(attempt.deadline for attempt in self._active.values())
+
+    def expire_due(self) -> list[int]:
+        """Expire every active attempt whose deadline has passed.
+
+        Call this only after every result already available has been fed to
+        :meth:`on_result`: a completion observed at the same instant as the
+        deadline wins the tie. Returns the positions admitted while refilling
+        the freed logical slots.
+        """
+        now = self._clock.now()
+        due = sorted(
+            (
+                (attempt.deadline, position)
+                for position, attempt in self._active.items()
+                if attempt.deadline <= now
+            )
+        )
+        admitted: list[int] = []
+        for deadline, position in due:
+            attempt = self._active.get(position)
+            if attempt is None or attempt.deadline != deadline:
+                continue
+            if self._job_deadline is not None and now >= self._job_deadline:
+                raise RowRepeatError(
+                    f"repeat '{self._plan.authored_id}' position {position} key"
+                    f" {attempt.key!r}: attempt {attempt.ordinal} iteration"
+                    f" {attempt.iteration}: job deadline {self._job_deadline}"
+                    " reached"
+                )
+            self._expire(attempt)
+            self._expired_positions.append(position)
+            admitted.extend(self._refill())
+        return admitted
+
+    def _expire(self, attempt: _Attempt) -> None:
+        """Free the logical slot and requeue the original at the tail.
+
+        Unissued continuations are discarded, the private state is dropped and
+        the attempt ordinal advances on the next admission. Calls already
+        issued stay open as late work and cannot change this row's state.
+        """
+        del self._active[attempt.position]
+        for key, call in list(self._open.items()):
+            if call.position == attempt.position and key.attempt == attempt.ordinal:
+                del self._open[key]
+                self._late_keys.add(key)
+        self._queue.append(attempt.position)
 
     def _release_ready(self, attempt: _Attempt) -> None:
         for step in self._plan.steps:
@@ -188,6 +274,8 @@ class RowRepeatController:
             self._issue(attempt, step)
 
     def _issue(self, attempt: _Attempt, step: RowStep) -> None:
+        occurrence = attempt.occurrences.get(step.step_id, 0)
+        attempt.occurrences[step.step_id] = occurrence + 1
         key = StepKey(
             generation=self._generation,
             repeat_id=self._plan.plan_id,
@@ -195,11 +283,12 @@ class RowRepeatController:
             attempt=attempt.ordinal,
             iteration=attempt.iteration,
             step_id=step.step_id,
-            occurrence=0,
+            occurrence=occurrence,
         )
         inputs = self._slot_values(attempt, step)
         attempt.issued.add(step.step_id)
         self._open[key] = _OpenCall(key=key, position=attempt.position)
+        self._issued_keys.add(key)
         self._sink.submit(PythonStep(key=key, inputs=inputs))
 
     def _slot_values(
@@ -210,7 +299,7 @@ class RowRepeatController:
             if slot.kind == "invariant":
                 values.append(list(self._invariants[slot.name]))
             elif slot.name == CARRY_PORT:
-                values.append([self._originals[attempt.position]])
+                values.append([attempt.carry])
             else:
                 values.append(list(attempt.values[slot.name]))
         return tuple(values)
@@ -218,28 +307,153 @@ class RowRepeatController:
     def on_result(self, result: StepResult) -> list[int]:
         """Apply one finished step and refill every position it freed.
 
-        Returns the positions admitted while refilling, in admission order.
+        A result whose key was never issued or already settled is a broken sink
+        contract and raises. Returns the positions admitted while refilling.
         """
-        call = self._open.pop(result.key, None)
-        if call is None:
+        key = result.key
+        if key in self._late_keys:
+            if key in self._late_settled:
+                raise RowRepeatError(
+                    f"repeat '{self._plan.authored_id}' result for late step"
+                    f" '{key.step_id}' at position {key.position}: duplicate result"
+                )
+            self._late_settled.add(key)
+            if result.usage is not None:
+                self._late_usage.append(result.usage)
             return []
+        if key not in self._issued_keys:
+            raise RowRepeatError(
+                f"repeat '{self._plan.authored_id}' result for unknown step"
+                f" '{key.step_id}' at position {key.position}: no such step was"
+                " issued"
+            )
+        if key in self._settled_keys or key not in self._open:
+            raise RowRepeatError(
+                f"repeat '{self._plan.authored_id}' result for step"
+                f" '{key.step_id}' at position {key.position}: duplicate result for"
+                " an already settled step"
+            )
+        self._settled_keys.add(key)
+        call = self._open.pop(key)
         attempt = self._active.get(call.position)
-        if attempt is None:
+        if (
+            attempt is None
+            or attempt.ordinal != key.attempt
+            or attempt.iteration != key.iteration
+            or key.generation != self._generation
+            or key.repeat_id != self._plan.plan_id
+        ):
+            raise RowRepeatError(
+                f"repeat '{self._plan.authored_id}' result for step"
+                f" '{key.step_id}' at position {key.position}: key fences do not"
+                " match the current attempt"
+            )
+        step_id = key.step_id
+        if step_id != self._output_step_id():
+            if result.outcome is not StepOutcome.SUCCEEDED:
+                raise RowRepeatError(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" key {attempt.key!r}: attempt {attempt.ordinal} iteration"
+                    f" {attempt.iteration} step '{step_id}' {result.outcome.value}"
+                    + (f" ({result.error})" if result.error else "")
+                )
+            attempt.values[step_id] = list(result.value)
+            self._release_ready(attempt)
             return []
-        step_id = result.key.step_id
-        if result.outcome is not StepOutcome.SUCCEEDED:
+        stop = self._output_row(attempt, result)
+        if stop:
+            self._commit(attempt, row=result.value[0])
+            return self._refill()
+        if attempt.iteration + 1 >= self._plan.max_iter:
             raise RowRepeatError(
                 f"repeat '{self._plan.authored_id}' position {attempt.position} key"
                 f" {attempt.key!r}: attempt {attempt.ordinal} iteration"
-                f" {attempt.iteration} step '{step_id}' {result.outcome.value}"
+                f" {attempt.iteration} step '{result.key.step_id}' stop field"
+                f" '{self._plan.until}' is false on the last allowed iteration of"
+                f" max_iter {self._plan.max_iter}"
             )
-        attempt.values[step_id] = list(result.value)
-        if step_id == self._plan.output.port:
-            del self._active[attempt.position]
-            self._committed[attempt.position] = list(result.value)
-            return self._refill()
-        self._release_ready(attempt)
+        self._next_iteration(attempt, result.value[0])
         return []
+
+    def _next_iteration(self, attempt: _Attempt, row: JsonValue) -> None:
+        """Retain the stopped row as carry and start the next iteration.
+
+        The attempt ordinal and the attempt's deadline stay as they are.
+        """
+        attempt.carry = row
+        attempt.iteration += 1
+        attempt.values = {}
+        attempt.issued = set()
+        self._release_ready(attempt)
+
+    def _output_step_id(self) -> str:
+        return self._plan.output.port
+
+    def _output_row(self, attempt: _Attempt, result: StepResult) -> bool:
+        """Validate the output step's single row and return its stop flag."""
+        where = (
+            f"repeat '{self._plan.authored_id}' position {attempt.position} key"
+            f" {attempt.key!r}: attempt {attempt.ordinal} iteration"
+            f" {attempt.iteration} step '{result.key.step_id}'"
+        )
+        if result.outcome is not StepOutcome.SUCCEEDED:
+            raise RowRepeatError(
+                f"{where} {result.outcome.value}"
+                + (f" ({result.error})" if result.error else "")
+            )
+        if len(result.value) != 1:
+            raise RowRepeatError(
+                f"{where} output must be exactly one row, got {len(result.value)}"
+            )
+        row = result.value[0]
+        if not isinstance(row, dict):
+            raise RowRepeatError(f"{where} output row is not an object")
+        if self._plan.until not in row:
+            raise RowRepeatError(
+                f"{where} output row has no stop field '{self._plan.until}'"
+            )
+        stop = row[self._plan.until]
+        if not isinstance(stop, bool):
+            raise RowRepeatError(
+                f"{where} stop field '{self._plan.until}' must be a boolean"
+            )
+        if self._plan.key not in row:
+            raise RowRepeatError(f"{where} output row has no key '{self._plan.key}'")
+        if _typed_identity(row[self._plan.key]) != _typed_identity(attempt.key):
+            raise RowRepeatError(
+                f"{where} output row key changed from {attempt.key!r} to"
+                f" {row[self._plan.key]!r}"
+            )
+        return stop
+
+    def _commit(self, attempt: _Attempt, row: JsonValue) -> None:
+        del self._active[attempt.position]
+        self._committed[attempt.position] = row
+
+    @property
+    def committed(self) -> list[JsonValue]:
+        """Committed rows by input position; None where not committed yet."""
+        return list(self._committed)
+
+    @property
+    def output(self) -> list[JsonValue] | None:
+        """The ordered committed list once every position committed, else None."""
+        if not self.completed:
+            return None
+        if self._empty:
+            return []
+        return [row for row in self._committed if row is not None]
+
+    @property
+    def completed(self) -> bool:
+        """Every position committed and nothing left queued or open."""
+        finished = self._empty or (
+            bool(self._originals)
+            and not self._active
+            and not self._queue
+            and all(row is not None for row in self._committed)
+        )
+        return finished and not self._open
 
 
 def _typed_identity(key: JsonValue) -> str:
