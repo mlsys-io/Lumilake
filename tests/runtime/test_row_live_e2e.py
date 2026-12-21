@@ -29,7 +29,6 @@ import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import envs
 from lumilake_server import hooks as hook_registry
 from lumilake_server.records import JobRecord
-from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime import row_placement
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.row_journal import (
@@ -213,11 +212,13 @@ class _Gate:
         stand_in: FlowMeshStandIn,
         storage: InMemoryJobStorage,
         clock: VirtualClock,
+        job_routes: Any,
     ) -> None:
         self.tmp_path = tmp_path
         self.stand_in = stand_in
         self.storage = storage
         self.clock = clock
+        self.job_routes = job_routes
         self.spans: list[dict[str, Any]] = []
         self.server = LumilakeServer(
             config=LumilakeServerConfig(
@@ -232,7 +233,7 @@ class _Gate:
         self.app = FastAPI()
         self.app.state.logger = _LOGGER
         self.app.state.background_tasks = set()
-        self.app.include_router(job_routes_module.router)
+        self.app.include_router(job_routes.router)
 
     def start(self) -> None:
         self.server.start()
@@ -290,6 +291,11 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
         ready_delay=0.01,
     )
     monkeypatch.setattr(job_storage_module, "_job_storage", storage)
+    monkeypatch.setattr(envs, "S3_ARCHIVE_PREFIX", "test-bucket/archive")
+    # The jobs route binds its storage at import time; import it after the
+    # fixture has installed the in-memory store and the archive prefix.
+    from lumilake_server.routes import jobs as job_routes_module
+
     monkeypatch.setattr(job_routes_module, "_job_storage", storage)
     monkeypatch.setattr(job_routes_module, "jobs", {})
     monkeypatch.setattr(envs, "RUNTIME_ORCHESTRATOR_URL", stand_in.base)
@@ -333,7 +339,7 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
     hook_registry.RESOURCE_REGISTRARS.clear()
     hook_registry.USAGE_SINKS.clear()
 
-    harness = _Gate(tmp_path, stand_in, storage, clock)
+    harness = _Gate(tmp_path, stand_in, storage, clock, job_routes_module)
 
     async def _fake_schedule(**kwargs: Any) -> Schedule:
         graph = kwargs["runtime_graph"]
@@ -407,13 +413,14 @@ def _outputs(record: JobRecord) -> dict[str, Any]:
 
 
 async def _wait_job(
+    gate: _Gate,
     job_id: str,
     *,
     timeout: float = 30.0,
 ) -> JobRecord:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        record = await job_routes_module._load_job_record(job_id)
+        record = await gate.job_routes._load_job_record(job_id)
         if record is not None and record.status in {"completed", "failed", "cancelled"}:
             return record
         await asyncio.sleep(0.02)
@@ -430,7 +437,7 @@ async def _submit(
     tasks = list(gate.app.state.background_tasks)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    record = await _wait_job(job_id)
+    record = await _wait_job(gate, job_id)
     return job_id, record
 
 
@@ -748,7 +755,7 @@ async def test_cancelled_job_stops_services_and_leaves_no_result(gate: _Gate) ->
     tasks = list(gate.app.state.background_tasks)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    record = await _wait_job(job_id)
+    record = await _wait_job(gate, job_id)
     assert record.status == "cancelled", record.error
     assert record.result is None
     assert gate.stand_in.stop_calls, "serve task was not stopped"
@@ -831,7 +838,7 @@ async def test_late_reply_after_expiry_settles_once_and_charges_once(
     tasks = list(gate.app.state.background_tasks)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    record = await _wait_job(job_id)
+    record = await _wait_job(gate, job_id)
     assert record.status == "completed", record.error
     rows = json.loads(_outputs(record)["rows"]["result"][0])
     assert [row["node_id"] for row in rows] == ["a", "b"]
@@ -1149,7 +1156,7 @@ async def test_chat_credit_holds_at_128_and_issues_the_129th_after_release(
     tasks = list(gate.app.state.background_tasks)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    record = await _wait_job(job_id)
+    record = await _wait_job(gate, job_id)
     assert record.status == "completed", record.error
     outputs = _outputs(record)
     rows = json.loads(outputs["credit"]["result"][0])
