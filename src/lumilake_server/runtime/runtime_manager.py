@@ -91,7 +91,6 @@ from lumilake_server.schemas.progress import (
 )
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
-from lumilake_server.utils.spans import span
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error", "attempts"]
@@ -1562,19 +1561,17 @@ class FlowmeshRuntimeManager:
     ) -> AnyExecutorResult:
         """Archive a task's redacted FlowMesh response and return the result."""
         try:
-            with span("result_fetch", logger=self.logger, task=tid):
-                result = await _retry_transient_read(
-                    lambda: self.fm.results.retrieve(tid), f"task {tid}"
-                )
+            result = await _retry_transient_read(
+                lambda: self.fm.results.retrieve(tid), f"task {tid}"
+            )
         except APIError as e:
             raise _sanitize_flowmesh_api_error(e) from None
         response_data = result.model_dump(mode="json")
-        with span("blob_write", logger=self.logger, kind="task_response"):
-            response_uri = await self._save_json_artifact(
-                request_info,
-                f"per-task-response/{tid}.json",
-                redact_sensitive(response_data),
-            )
+        response_uri = await self._save_json_artifact(
+            request_info,
+            f"per-task-response/{tid}.json",
+            redact_sensitive(response_data),
+        )
         self.logger.info(
             "Archived response for task %s (%s) to %s",
             tid,
@@ -1983,11 +1980,10 @@ class FlowmeshRuntimeManager:
             output_result = archived_outputs.get(output_task_id)
             if output_result is None:
                 try:
-                    with span("result_fetch", logger=self.logger, task=output_task_id):
-                        output_result = await _retry_transient_read(
-                            lambda: self.fm.results.retrieve(output_task_id),
-                            f"task {output_task_id}",
-                        )
+                    output_result = await _retry_transient_read(
+                        lambda: self.fm.results.retrieve(output_task_id),
+                        f"task {output_task_id}",
+                    )
                 except APIError as e:
                     raise _sanitize_flowmesh_api_error(e) from None
             output_node = request_info.runtime_graph.nodes.get(output_op_id)

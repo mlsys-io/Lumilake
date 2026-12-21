@@ -15,7 +15,6 @@ from pydantic import ValidationError
 from lumilake import envs
 from lumilake_server.records import JobRecord, JobSummary
 from lumilake_server.utils import lumid_data_client
-from lumilake_server.utils.spans import span
 
 
 class ArchiveNotFound(Exception):
@@ -400,13 +399,7 @@ class PersistentJobStorage(JobStorage):
         return object_name
 
     def _put_json(self, object_name: str, body: bytes) -> None:
-        with span(
-            "blob_write",
-            logger=self.logger,
-            kind="json",
-            bytes=len(body),
-        ):
-            self._put_blob(object_name, body, "application/json")
+        self._put_blob(object_name, body, "application/json")
 
     def _put_json_once(self, object_name: str, body: bytes) -> None:
         """Upload ``body`` unless this storage already wrote ``body`` there."""

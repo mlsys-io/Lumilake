@@ -9,7 +9,6 @@ import json
 import re
 import tarfile
 import tempfile
-import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Self
@@ -170,7 +169,6 @@ from lumilake_server.utils.lumid_data_client import (
     put_blob,
 )
 from lumilake_server.utils.parsing import split_bucket_prefix
-from lumilake_server.utils.spans import span, span_since
 from lumilake_server.utils.utils import unique_id
 
 _SLICE_REMEDY = (
@@ -1681,7 +1679,6 @@ async def _submit_dynamic_child(
     The caller must check the child record's status after this returns,
     because ``_run_job`` swallows failures.
     """
-    submit_started = time.monotonic()
     child_job_id = f"req-{unique_id()}"
     graph_name = f"round_{round_index}"
     inputs = {INPUT_NODE_ID: list(symbols)}
@@ -1799,7 +1796,6 @@ async def _submit_dynamic_child(
             chain_round=round_index,
         )
     )
-    span_since("next_child_submit", submit_started, logger=logger, round=round_index)
     try:
         await asyncio.wait_for(task, timeout=job_timeout)
     except TimeoutError:
@@ -2824,11 +2820,10 @@ async def _run_job(
         if do_dump:
             try:
                 result_outputs = record.result.outputs if record.result else {}
-                with span("output_dump", logger=logger, job=job_id):
-                    await _dump_output_locations(
-                        output_locations=record.output_location,
-                        response_outputs=result_outputs,
-                    )
+                await _dump_output_locations(
+                    output_locations=record.output_location,
+                    response_outputs=result_outputs,
+                )
             except Exception:
                 logger.exception(
                     "Failed to write outputs for job %s",
@@ -4339,8 +4334,7 @@ async def _fetch_task_results(
                 ) from exc
             return task_id, result
 
-    with span("result_fetch", logger=logger, tasks=len(task_ids)):
-        return await asyncio.gather(*(_fetch(t) for t in task_ids))
+    return await asyncio.gather(*(_fetch(t) for t in task_ids))
 
 
 async def _compute_job_usage(
@@ -4396,31 +4390,30 @@ async def _persist_terminal_usage(
     """Persist the summed usage onto a terminal job's progress; ``None`` when
     it cannot be read, never a partial sum. A record a progress read already
     finalized keeps that usage if this read fails."""
-    with span("terminal_accounting", logger=logger, job=record.job_id):
-        computed = _child_usage_sum(record, logger)
-        if computed is None:
-            try:
-                computed = await _compute_job_usage(
-                    fm,
-                    _job_workflow_ids(record),
-                    logger,
-                    task_ids_by_workflow=record.job_task_ids or None,
-                )
-            except HTTPException:
-                logger.exception(
-                    "Failed to read workflow usage at terminal time; storing null"
-                    " job usage"
-                )
-                computed = None
-        async with jobs_lock:
-            if (
-                computed is None
-                and record.terminal_usage_finalized
-                and record.progress.usage is not None
-            ):
-                return
-            record.progress.usage = computed
-            record.terminal_usage_finalized = True
+    computed = _child_usage_sum(record, logger)
+    if computed is None:
+        try:
+            computed = await _compute_job_usage(
+                fm,
+                _job_workflow_ids(record),
+                logger,
+                task_ids_by_workflow=record.job_task_ids or None,
+            )
+        except HTTPException:
+            logger.exception(
+                "Failed to read workflow usage at terminal time; storing null"
+                " job usage"
+            )
+            computed = None
+    async with jobs_lock:
+        if (
+            computed is None
+            and record.terminal_usage_finalized
+            and record.progress.usage is not None
+        ):
+            return
+        record.progress.usage = computed
+        record.terminal_usage_finalized = True
 
 
 def _child_usage_sum(record: JobRecord, logger: Logger) -> WorkflowUsage | None:
