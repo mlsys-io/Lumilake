@@ -988,3 +988,97 @@ def test_seeded_python_refuses_multiple_cells_from_its_source() -> None:
         )
     assert controller.failed
     assert [s for s in sink.pythons() if s.key.step_id == ids["Decide"]] == []
+
+
+def test_rejection_without_expiry_keeps_one_eligibility_draw() -> None:
+    doc = _expiry_doc()
+    decide = doc["ops"][0]["body"][0]
+    decide["code"] = (
+        "def eligibility(row, seed):\n"
+        "    import random\n"
+        "    user = dict(row[0])\n"
+        "    if 'eligible' in user:\n"
+        "        user['accepted'] = True\n"
+        "        return user\n"
+        "    user['seed'] = seed\n"
+        "    user['draws'] = 1\n"
+        "    user['eligible'] = random.Random(seed).random() > 0.9\n"
+        "    user['accepted'] = False\n"
+        "    return user\n"
+    )
+    plan = _plan_for(doc)
+    ops = {step.step_id: step.op for step in plan.steps}
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, _Clock(), {})
+    controller.admit([{"node_id": 172}])
+    first = sink.last_python(0, ids["Decide"])
+    assert first.key.attempt == 0 and first.key.iteration == 0
+    assert first.seed == 1029829618
+    rejected = _run_python_step(ops[ids["Decide"]], first)[0]
+    assert rejected["accepted"] is False
+    assert rejected["draws"] == 1
+    _ok(controller, first.key, [rejected])
+    assert controller.committed == [None]
+    # The same admission continues on its next logical iteration with that
+    # iteration's seed; the carried marker keeps the eligibility draw at one.
+    second = sink.last_python(0, ids["Decide"])
+    assert second.key.attempt == 0 and second.key.iteration == 1
+    assert second.key != first.key
+    assert second.seed == 1392010770
+    assert second.seed != first.seed
+    assert len(sink.pythons()) == 2
+    _ok(controller, second.key, _run_python_step(ops[ids["Decide"]], second))
+    assert controller.completed is True
+    output = controller.output
+    assert output is not None and len(output) == 1
+    assert output[0]["draws"] == 1
+    assert output[0]["seed"] == 1029829618
+    assert output[0]["accepted"] is True
+
+
+def test_one_row_expiring_twice_draws_three_times_and_no_fourth() -> None:
+    plan = _plan_for(_expiry_doc())
+    ops = {step.step_id: step.op for step in plan.steps}
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    clock = _Clock()
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, clock, {})
+    controller.admit([{"node_id": 172}])
+    first = sink.last_python(0, ids["Decide"])
+    assert first.key.attempt == 0 and first.seed == 1029829618
+    clock.advance(40.0)
+    assert controller.expire_due() == [0]
+    second = sink.last_python(0, ids["Decide"])
+    assert second.key.attempt == 1 and second.key.iteration == 0
+    assert second.seed == 77514615
+    clock.advance(40.0)
+    assert controller.expire_due() == [0]
+    third = sink.last_python(0, ids["Decide"])
+    assert third.key.attempt == 2 and third.key.iteration == 0
+    assert third.seed == keyed_seed(20261104, ids["Decide"], 1, [172, 3])
+    assert len(sink.pythons()) == 3
+    # Both expired calls settle late once: charged, no commit, no new draw.
+    _ok(
+        controller,
+        first.key,
+        [{"node_id": 172, "accepted": True}],
+        StepUsage(prompt_tokens=5, completion_tokens=2),
+    )
+    _ok(
+        controller,
+        second.key,
+        [{"node_id": 172, "accepted": True}],
+        StepUsage(prompt_tokens=3, completion_tokens=1),
+    )
+    assert controller.committed == [None]
+    assert controller.charged_calls == 2
+    assert controller.usage.prompt_tokens == 8
+    assert controller.usage.completion_tokens == 3
+    assert len(sink.pythons()) == 3
+    _ok(controller, third.key, _run_python_step(ops[ids["Decide"]], third))
+    assert controller.completed is True
+    output = controller.output
+    assert output is not None and len(output) == 1
+    assert output[0]["seed"] == third.seed
+    assert len(sink.pythons()) == 3
