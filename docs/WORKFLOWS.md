@@ -86,6 +86,8 @@ A body may route its rows with a `RouterOp`, and a later body op reads a branch 
 
 `$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a nested `RepeatOp`, a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
 
+Inside a per-row `RepeatOp`, a seeded body op derives its seed from the row key, the iteration and the admission, so a retry of the same invocation keeps its seed and an expired row re-admitted later draws a new one.
+
 ### Per-row repeat (`key`, `until`, `attempt_seconds`)
 
 A `RepeatOp` that names `key`, `until` and `attempt_seconds` runs the body once per keyed row instead of a fixed number of times. All three fields are required together, with a positive integer `max_iter` and no `times`:
