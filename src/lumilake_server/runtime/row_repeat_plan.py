@@ -14,10 +14,11 @@ runtime controller executes it. Serialization keeps the plan unchanged.
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     GpuRequest,
     JoinCardinality,
@@ -27,10 +28,13 @@ from lumilake_server.data_specs import (
     NodeColumn,
     NodeRead,
     OnMissing,
+    Pairing,
     PythonMode,
 )
 from lumilake_server.ops.router_ops import ERROR_BRANCH, branch_lambda_code
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.constructs import (
+    INPUT_REF,
     ChatDoc,
     ClassificationDoc,
     CompletionDoc,
@@ -249,6 +253,11 @@ class RowRepeatPlan(BaseModel):
     joins: tuple[RowJoinAttach, ...] = ()
     carry_port: RowPort = RowPort(port=CARRY_PORT)
     output: RowPort
+    job_seed: StrictInt | None = None
+    """The job seed the plan's keyed body steps draw under.
+
+    ``None`` is admitted only when no body step declares a keyed seed.
+    """
     active_attempts: int = 64
     outstanding_cap: int = 128
 
@@ -259,6 +268,14 @@ class RowRepeatPlan(BaseModel):
             raise ValueError(f"row repeat '{self.authored_id}' has duplicate step ids")
         known = set(step_ids)
         invariant_names = {item.name for item in self.invariants}
+        by_authored: dict[str, RowStep] = {}
+        for step in self.steps:
+            if step.authored_id in by_authored:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' has duplicate authored step"
+                    f" ids '{step.authored_id}'"
+                )
+            by_authored[step.authored_id] = step
         seen: set[str] = set()
         for step in self.steps:
             for dep in step.dependencies:
@@ -295,6 +312,12 @@ class RowRepeatPlan(BaseModel):
                             f" reads port '{slot.name}' before it is ordered"
                         )
             seen.add(step.step_id)
+            check_keyed_step(self, step, by_authored)
+        if any(_seeded_op(step.op) for step in self.steps) and self.job_seed is None:
+            raise ValueError(
+                f"row repeat '{self.authored_id}' declares a keyed seed but its"
+                " plan carries no job seed"
+            )
         if self.output.port != CARRY_PORT and self.output.port not in known:
             raise ValueError(
                 f"row repeat '{self.authored_id}' output port '{self.output.port}'"
@@ -373,7 +396,7 @@ class RowRepeatPlan(BaseModel):
             authored_branch = (
                 f"{selector.authored_id}{ROW_BRANCH_SEPARATOR}{chat.branch}"
             )
-            sources = _chat_row_sources(step.op)
+            sources = chat_row_sources(step.op)
             if sources not in ([authored_branch], [chat.branch_port]):
                 raise ValueError(
                     f"row repeat '{self.authored_id}' route chat step"
@@ -406,6 +429,166 @@ class RowRepeatPlan(BaseModel):
                     " port the join does not list"
                 )
         return self
+
+
+def _seeded_op(op: PlanBodyOp) -> KeySeed | None:
+    """The key form ``op`` carries, or ``None`` when it declares none."""
+    if isinstance(op, LambdaDoc):
+        seed = op.seed
+    elif isinstance(op, ChatDoc):
+        seed = op.rowwise_seed
+    else:
+        return None
+    return seed if isinstance(seed, KeySeed) else None
+
+
+def check_keyed_step(
+    plan: RowRepeatPlan, step: RowStep, by_authored: dict[str, RowStep]
+) -> None:
+    """Validate a keyed seed against the step's actual bound row source."""
+    spec = _seeded_op(step.op)
+    if spec is None:
+        return
+    where = f"row repeat '{plan.authored_id}' step '{step.authored_id}'"
+    if spec.pairing is not Pairing.UNIQUE:
+        raise ValueError(
+            f"{where}: a keyed seed in a row body must pair uniquely per row;"
+            f" pairing '{spec.pairing.value}' is not admitted"
+        )
+    parts = _key_parts_or_refuse(spec, where)
+    if parts != [plan.key]:
+        raise ValueError(
+            f"{where}: keyed seed path '{spec.key.path}' must read the repeat"
+            f" key '{plan.key}'"
+        )
+    if isinstance(step.op, LambdaDoc):
+        _check_seeded_lambda(step.op, step, spec, by_authored, where)
+        return
+    if isinstance(step.op, ChatDoc):
+        _check_seeded_chat(step, spec, by_authored, where)
+
+
+def _key_parts_or_refuse(spec: KeySeed, where: str) -> list[str | int]:
+    """The key path's parts below ``items``, refusing a malformed path."""
+    try:
+        return keyed_seed.key_parts(spec.key.path)
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+
+
+def _check_bound_source(
+    step: RowStep,
+    spec: KeySeed,
+    by_authored: dict[str, RowStep],
+    where: str,
+) -> None:
+    """The sole input slot must bind the declared key source, not a substitute."""
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        raise ValueError(
+            f"{where}: a keyed step reads exactly one row source port, got"
+            f" {[(slot.kind, slot.name) for slot in step.inputs]!r}"
+        )
+    source = spec.key.node
+    slot = step.inputs[0]
+    if source == INPUT_REF:
+        if slot.name != CARRY_PORT:
+            raise ValueError(
+                f"{where}: keyed seed reads '{source}', but its slot reads port"
+                f" '{slot.name}'"
+            )
+        if step.dependencies:
+            raise ValueError(
+                f"{where}: a carry-bound keyed seed takes no step dependency, got"
+                f" {list(step.dependencies)!r}"
+            )
+        return
+    producer = by_authored.get(source)
+    if producer is None:
+        raise ValueError(f"{where}: keyed seed reads unknown body source '{source}'")
+    if slot.name != producer.step_id:
+        raise ValueError(
+            f"{where}: keyed seed reads '{source}', but its slot reads port"
+            f" '{slot.name}'"
+        )
+    if producer.step_id not in step.dependencies:
+        raise ValueError(
+            f"{where}: keyed seed reads '{source}' without a dependency on its"
+            " private port"
+        )
+
+
+def _check_seeded_lambda(
+    op: LambdaDoc,
+    step: RowStep,
+    spec: KeySeed,
+    by_authored: dict[str, RowStep],
+    where: str,
+) -> None:
+    """A seeded row-mode Lambda reads one input list, the key's source."""
+    if op.mode is not PythonMode.ROW:
+        raise ValueError(
+            f"{where}: a keyed seed needs a row-mode LambdaOp, got mode"
+            f" '{op.mode.value}'"
+        )
+    authored = list(op.inputs)
+    if len(authored) != 1:
+        raise ValueError(
+            f"{where}: a seeded row-mode LambdaOp takes exactly one row input,"
+            f" got {len(authored)}"
+        )
+    if spec.key.node != authored[0]:
+        raise ValueError(
+            f"{where}: keyed seed reads '{spec.key.node}', which is not the"
+            f" step's sole row source '{authored[0]}'"
+        )
+    _check_bound_source(step, spec, by_authored, where)
+
+
+def _effective_sampling(config: GenerationConfig, where: str) -> dict[str, Any]:
+    """The merged sampler options one keyed chat request would carry."""
+    try:
+        return config.inference_spec()
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+
+
+def _check_seeded_chat(
+    step: RowStep,
+    spec: KeySeed,
+    by_authored: dict[str, RowStep],
+    where: str,
+) -> None:
+    """A seeded chat reads one row source carrying its key, one sample per row."""
+    op = step.op
+    if not isinstance(op, ChatDoc):
+        return
+    if op.rowwise_messages is not None:
+        raise ValueError(
+            f"{where}: a keyed seed is not admitted beside rowwise_messages"
+        )
+    sampling = _effective_sampling(op.config, where)
+    samples = sampling.get("n")
+    if samples is not None and (isinstance(samples, bool) or samples != 1):
+        raise ValueError(f"{where}: a keyed seed needs n 1, got {samples!r}")
+    beams = sampling.get("num_beams")
+    if beams is not None and (isinstance(beams, bool) or beams > 1):
+        raise ValueError(
+            f"{where}: a keyed seed is not admitted with num_beams {beams!r}"
+        )
+    if sampling.get("use_beam_search"):
+        raise ValueError(f"{where}: a keyed seed is not admitted with beam search")
+    sources = chat_row_sources(op)
+    if len(sources) != 1:
+        raise ValueError(
+            f"{where}: a keyed chat reads exactly one row source, got {sources!r}"
+        )
+    source = sources[0]
+    if spec.key.node != source:
+        raise ValueError(
+            f"{where}: keyed seed reads '{spec.key.node}', which is not the"
+            f" chat's row source '{source}'"
+        )
+    _check_bound_source(step, spec, by_authored, where)
 
 
 def row_step_id(repeat_id: str, authored_id: str) -> str:
@@ -464,7 +647,7 @@ def _body_step(entry: DocumentOp) -> BodyStep | None:
     return None
 
 
-def _chat_row_sources(op: ChatDoc) -> list[str]:
+def chat_row_sources(op: ChatDoc) -> list[str]:
     """The distinct nodes a rowwise chat reads its row set from, in order."""
     nodes: list[str] = []
     messages = op.rowwise_messages
@@ -562,6 +745,7 @@ def plan_from_repeat(
     input_id: str,
     gather_id: str,
     invariant_nodes: dict[str, str],
+    job_seed: int = 0,
 ) -> RowRepeatPlan:
     """Build the deterministic plan skeleton of one keyed repeat."""
     first_s, second_s = repeat.attempt_seconds
@@ -720,7 +904,7 @@ def plan_from_repeat(
             sources = [slot.name for slot in step.inputs if slot.kind == "port"]
             if len(sources) != 1 or sources[0] not in branches:
                 continue
-            authored_sources = _chat_row_sources(step.op)
+            authored_sources = chat_row_sources(step.op)
             if [ids.get(ref) for ref in authored_sources] != [sources[0]]:
                 continue
             route_chats.append(
@@ -750,6 +934,7 @@ def plan_from_repeat(
         route_chats=tuple(route_chats),
         joins=tuple(joins),
         output=RowPort(port=output),
+        job_seed=job_seed,
     )
 
 
@@ -834,7 +1019,7 @@ def _join_attaches(
                 f"{where} attach field {field!r}: target '{target}' is not a direct"
                 " rowwise chat over one row column"
             )
-        sources = _chat_row_sources(op)
+        sources = chat_row_sources(op)
         if len(sources) != 1:
             raise ValueError(
                 f"{where} attach field {field!r}: target '{target}' reads ambiguous"

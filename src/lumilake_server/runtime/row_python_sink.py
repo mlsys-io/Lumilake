@@ -228,11 +228,13 @@ class _Entry:
         seq: int,
         program_id: str,
         slots: list[list[JsonValue]],
+        seed: int | None = None,
     ) -> None:
         self.key = key
         self.seq = seq
         self.program_id = program_id
         self.slots = slots
+        self.seed = seed
         self.state = _EntryState.QUEUED
         self.member = 0
 
@@ -415,6 +417,7 @@ class RowPythonSink:
             seq=seq,
             program_id=program.program_id,
             slots=[list(values) for values in step.inputs],
+            seed=step.seed,
         )
         self._submitted += 1
         self._entries[seq] = entry
@@ -546,6 +549,7 @@ class RowPythonSink:
                 seq=entry.seq,
                 program_id=entry.program_id,
                 slots=entry.slots,
+                seed=entry.seed,
                 remaining_ms=budget_ms,
             )
         )

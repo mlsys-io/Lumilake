@@ -41,6 +41,7 @@ class PythonStep:
 
     key: StepKey
     inputs: tuple[list[JsonValue], ...]
+    seed: int | None = None
 
 
 class StepOutcome(StrEnum):

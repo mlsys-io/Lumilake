@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from lumilake_server.data_specs import PythonMode
+from lumilake_server.data_specs import KeySeed, PythonMode, SeedKey
 from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.runtime.row_python import RowPythonRefusal
@@ -12,7 +12,7 @@ from lumilake_server.runtime.row_python_programs import (
     code_digest,
     compile_row_python,
 )
-from lumilake_server.runtime.row_repeat_plan import plan_from_repeat
+from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan, plan_from_repeat
 
 _FUNCTIONS = {
     "prompt": "def profile_prompt(inputs):\n    return inputs",
@@ -282,3 +282,233 @@ def test_a_row_mode_step_with_two_inputs_is_refused():
         ),
     ):
         compile_row_python(plan)
+
+
+def _seeded_document(body: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "name": "rows",
+        "seed": 20261104,
+        "inputs": {"Rows": [], "Topics": []},
+        "functions": _FUNCTIONS,
+        "ops": [
+            {
+                "id": "Create",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 80],
+                "output": body[-1]["id"],
+                "body": body,
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Create"}],
+    }
+
+
+def _seeded_plan(body: list[dict[str, Any]]):
+    workflow = read_workflow(_seeded_document(body))
+    repeat = next(op for op in workflow.ops if isinstance(op, RowRepeatOp))
+    return plan_from_repeat(
+        repeat,
+        plan_id="llm_rows_Create_1",
+        input_id="input_rows_2",
+        gather_id="gather_rows_3",
+        invariant_nodes={"Topics": "input_topics_4"},
+        job_seed=20261104,
+    )
+
+
+def _seeded_lambda(step_id: str, inputs: list[str]) -> dict[str, Any]:
+    return {
+        "id": step_id,
+        "op": "LambdaOp",
+        "inputs": inputs,
+        "mode": "row",
+        "seed": {"key": {"node": inputs[0], "path": "items.output.node_id"}},
+        "fn_name": "eligibility",
+        "code": "def eligibility(row, seed):\n    return row[0]\n",
+    }
+
+
+def test_a_seeded_row_member_compiles_as_a_singleton_between_unseeded_members():
+    body = [
+        {
+            "id": "Head",
+            "op": "LambdaOp",
+            "inputs": ["$in", "Topics"],
+            "mode": "list",
+            "fn_name": "profile_prompt",
+            "uses": ["prompt"],
+        },
+        _seeded_lambda("Eligibility", ["Head"]),
+        {
+            "id": "Tail",
+            "op": "LambdaOp",
+            "inputs": ["Eligibility"],
+            "mode": "list",
+            "fn_name": "profile_decide",
+            "uses": ["decide"],
+        },
+    ]
+    plan = _seeded_plan(body)
+    table = compile_row_python(plan)
+    assert [p.members[0].authored_id for p in table.programs] == [
+        "Head",
+        "Eligibility",
+        "Tail",
+    ]
+    assert all(len(p.members) == 1 for p in table.programs)
+    by_name = {p.members[0].authored_id: p.members[0] for p in table.programs}
+    assert by_name["Head"].seeded is False
+    assert by_name["Eligibility"].seeded is True
+    assert by_name["Eligibility"].kind is PythonMode.ROW
+    assert by_name["Tail"].seeded is False
+
+
+def test_a_seeded_row_unseeded_chain_is_unchanged():
+    body = [
+        {
+            "id": "Head",
+            "op": "LambdaOp",
+            "inputs": ["$in", "Topics"],
+            "mode": "list",
+            "fn_name": "profile_prompt",
+            "uses": ["prompt"],
+        },
+        {
+            "id": "Tail",
+            "op": "LambdaOp",
+            "inputs": ["Head", "Topics"],
+            "mode": "list",
+            "fn_name": "profile_decide",
+            "uses": ["decide"],
+        },
+    ]
+    plan = _seeded_plan(body)
+    table = compile_row_python(plan)
+    assert len(table.programs) == 1
+    assert [m.authored_id for m in table.programs[0].members] == ["Head", "Tail"]
+    assert all(m.seeded is False for m in table.programs[0].members)
+
+
+def test_a_seeded_row_member_with_one_argument_is_refused():
+    body = [
+        {
+            "id": "Eligibility",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "row",
+            "seed": {"key": {"node": "$in", "path": "items.output.node_id"}},
+            "fn_name": "profile_prompt",
+            "code": "def profile_prompt(row):\n    return row[0]\n",
+        }
+    ]
+    plan = _seeded_plan(body)
+    with pytest.raises(ValueError, match="exactly 2 parameter"):
+        compile_row_python(plan)
+
+
+def test_an_unseeded_row_member_with_two_arguments_is_refused():
+    body = [
+        {
+            "id": "Eligibility",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "row",
+            "fn_name": "eligibility",
+            "code": "def eligibility(row, seed):\n    return row[0]\n",
+        }
+    ]
+    plan = _seeded_plan(body)
+    with pytest.raises(ValueError, match="exactly 1 parameter"):
+        compile_row_python(plan)
+
+
+def test_a_seeded_list_mode_step_is_refused_at_planning():
+    body = [
+        {
+            "id": "Eligibility",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "list",
+            "seed": {"key": {"node": "$in", "path": "items.output.node_id"}},
+            "fn_name": "eligibility",
+            "code": "def eligibility(row, seed):\n    return row\n",
+        }
+    ]
+    with pytest.raises(ValueError, match="needs a row-mode LambdaOp"):
+        _seeded_plan(body)
+
+
+def test_a_seeded_malformed_key_path_is_refused_at_lowering():
+    body = [
+        {
+            "id": "Eligibility",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "row",
+            "seed": {"key": {"node": "$in", "path": "node_id"}},
+            "fn_name": "eligibility",
+            "code": "def eligibility(row, seed):\n    return row[0]\n",
+        }
+    ]
+    with pytest.raises(ValueError, match="key path must start with 'items.'"):
+        _seeded_plan(body)
+
+
+def test_a_seeded_wrong_source_is_refused_at_planning():
+    body = [
+        {
+            "id": "Eligibility",
+            "op": "LambdaOp",
+            "inputs": ["$in", "Topics"],
+            "mode": "row",
+            "seed": {"key": {"node": "$in", "path": "items.output.node_id"}},
+            "fn_name": "eligibility",
+            "code": "def eligibility(row, seed):\n    return row[0]\n",
+        }
+    ]
+    with pytest.raises(ValueError, match="takes exactly one row input"):
+        _seeded_plan(body)
+
+
+def test_seeded_member_refuses_a_malformed_key_shape_on_restore():
+    body = [_seeded_lambda("Decide", ["$in"])]
+    plan = _seeded_plan(body)
+    step = plan.steps[0]
+    bad = step.op.model_copy(
+        update={"seed": KeySeed(key=SeedKey(node="$in", path="items.output.other"))}
+    )
+    broken = plan.model_copy(update={"steps": (step.model_copy(update={"op": bad}),)})
+    with pytest.raises(ValueError, match="must read the repeat key 'node_id'"):
+        RowRepeatPlan.model_validate(broken.model_dump())
+
+
+def test_a_seeded_plan_restore_without_job_seed_is_refused():
+    body = [_seeded_lambda("Decide", ["$in"])]
+    plan = _seeded_plan(body)
+    payload = plan.model_dump()
+    payload["job_seed"] = None
+    with pytest.raises(ValueError, match="carries no job seed"):
+        RowRepeatPlan.model_validate(payload)
+
+
+def test_an_old_unseeded_plan_restore_without_job_seed_is_admitted():
+    plan = _plan(
+        [
+            {
+                "id": "ProfilePrompt",
+                "op": "LambdaOp",
+                "inputs": ["$in"],
+                "mode": "row",
+                "fn_name": "profile_prompt",
+                "uses": ["prompt"],
+            }
+        ]
+    )
+    payload = plan.model_dump()
+    payload.pop("job_seed")
+    restored = RowRepeatPlan.model_validate(payload)
+    assert restored.job_seed is None
