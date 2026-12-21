@@ -593,12 +593,3 @@ def require_no_row_repeats(graphs: Iterable[RuntimeGraph], entry: str) -> None:
     """Refuse any graph with row repeats at an entry that cannot run them."""
     for graph in graphs:
         require_row_execution(graph, entry)
-
-
-def graph_row_repeats(graphs: Iterable[RuntimeGraph]) -> dict[str, RowRepeatPlan]:
-    """The row-repeat plans of every graph, keyed by plan id."""
-    plans: dict[str, RowRepeatPlan] = {}
-    for graph in graphs:
-        for plan_id, plan in graph.row_repeats.items():
-            plans[plan_id] = plan
-    return plans

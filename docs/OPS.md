@@ -20,7 +20,7 @@ Lumilake workflows are DAGs of operation types. YAML `op:` values and native gra
 | `LambdaOp` | Execute a serialized Python function over upstream values. |
 | `RouterOp` | Partition one source op's rows into named branches, one ordinary node per branch. |
 | `JoinOp` | Merge keyed row columns and 1:1 outputs back onto the rows they came from. |
-| `RepeatOp` | Run an op body a fixed number of times. |
+| `RepeatOp` | Run an op body a fixed number of times, or once per keyed row when `key`, `until` and `attempt_seconds` are set. |
 
 ## YAML Use
 
@@ -433,6 +433,12 @@ These fields apply to the standalone task only:
 A `LambdaOp` with `gpu` is placed on a GPU worker that advertises the `python` task type by HALO and by `topological-sort`; every other `python` step runs on a CPU worker. The job waits while every GPU worker that can carry the step is busy and fails when the cluster has none; when the claimed GPU workers cannot carry it, HALO and `topological-sort` fail the job naming the node, and a remote optimizer refuses such a graph before submitting it. The step's own `gpu` request decides the workers it may land on, so `count`, `type` and `memory` choose the device; the job-level `hardware.gpu` hint does not override it. `memory` is a per-device floor in `Ki`, `Mi`, `Gi` or `Ti` units, so `24Gi` accepts a 24 GiB card or larger; a bare `24G` or `24GB` is rejected at submit. `type` is a case-insensitive substring of the device name, and `any`, `auto` or `*` means no type constraint. Use an `image` that provides the GPU libraries the code imports, for example `gpu: {count: 1, memory: 24Gi}` with a CUDA image.
 
 When a job's input slices run as one workflow, the task runs their rows in sequence, so slices are combined only while `expected_runtime_s` times the rows stays within `timeout_s`; the rest run separately in the same batch. When `expected_runtime_s` is set, a slice whose row count is unknown before it runs is never combined.
+
+### RepeatOp
+
+With `times` a `RepeatOp` repeats its body a fixed number of times; see [`docs/WORKFLOWS.md`](WORKFLOWS.md#per-row-repeat-key-until-attempt_seconds) for the per-row form.
+
+The runtime gate: a workflow whose `RepeatOp` names `key`, `until` and `attempt_seconds` compiles to one `RowRepeatPlan` per repeat, a single local DAG with ordered input slots. Only its input and invariant nodes are ordinary ancestors and its gather node is the only ordinary node that resumes after it; the body's private steps are never submitted as whole-list tasks. The job is placed once at schedule validation: every non-Python step shares one compatible GPU worker and model placement, and every Python step shares one CPU worker and sandbox, including conditional branches. The template hash, preview slice and plan cache key include the plans, so two repetitions that differ only in their deadlines or stop field never alias one cache entry. A graph with a per-row repeat is refused at any execution entry other than the row execution path (the scheduler, preview, FlowMesh runtime manager and batch dispatch), and no model is called at plan time. A step with no eligible selected worker fails before dispatch, naming the repeat and step.
 
 ### RouterOp
 

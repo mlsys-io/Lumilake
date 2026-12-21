@@ -67,11 +67,7 @@ def row_step_data_spec(step: RowStep) -> DataSpecModel:
 def row_plan_gated_nodes(
     plans: Mapping[str, RowRepeatPlan],
 ) -> list[tuple[str, DataSpecModel]]:
-    """The ``(task_type, data_spec)`` pairs of every step of every plan.
-
-    The shape the scheduler's eligibility helpers read per runtime node, so a
-    representative body step is gated exactly like an ordinary node.
-    """
+    """The ``(task_type, data_spec)`` pairs of every step of every plan."""
     return [
         (step.requirement.task_type.value, row_step_data_spec(step))
         for plan in plans.values()

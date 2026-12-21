@@ -86,6 +86,32 @@ A body may route its rows with a `RouterOp`, and a later body op reads a branch 
 
 `$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a nested `RepeatOp`, a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
 
+### Per-row repeat (`key`, `until`, `attempt_seconds`)
+
+A `RepeatOp` that names `key`, `until` and `attempt_seconds` runs the body once per keyed row instead of a fixed number of times. All three fields are required together, with a positive integer `max_iter` and no `times`:
+
+```yaml
+ops:
+  - id: Updated
+    op: RepeatOp
+    input: Touched
+    key: node_id
+    until: accepted
+    max_iter: 1000000
+    attempt_seconds: [40, 80]
+    output: ProfileStep
+    body:
+      - {id: ProfilePrompt, op: LambdaOp, inputs: [$in, TopicStrings], mode: list, fn_name: profile_prompt}
+      - {id: ProfileChat, op: LLMChatOp, inputs: [ProfilePrompt], messages: [...], config: {model: ...}}
+      - {id: ProfileReplyRow, op: LambdaOp, inputs: [ProfileChat], mode: row, fn_name: reply_row, code: ...}
+      - {id: ProfileStep, op: LambdaOp, inputs: [$in, ProfileReplyRow, ProfileConfirmRow, TopicStrings], mode: list, fn_name: profile_decide}
+  - {id: Endpoints, op: LambdaOp, inputs: [EpochZero, Updated], mode: list, fn_name: endpoints}
+```
+
+Each input row enters the body as its own carry row, `$in`. `key` names the field that identifies a row, `until` names the boolean stop field a finished body row carries, and `attempt_seconds` gives the first and every later attempt deadline in seconds. A false stop field feeds the row back into another iteration; true commits it. The gathered output is one list in input order, and the repeat id reads that list when the gather finishes. Submit lowers one body template per repeat and binds the body's references through the ordinary lowering: body ids resolve to private steps, `$in` is the carry port, and outer ids become read-only whole invariant lists. Submit refuses a nested repeat, a body id read from outside the repeat, an output that is not a body op, an output disconnected from the carry, a non-output observer in the body, an unknown reference, a cycle and a bare router output, naming the repeat and body op.
+
+A graph with a per-row repeat is planned and placed once per job before execution: its schedule, template length and worker placement do not grow with the row count or `max_iter`. Until row execution is enabled, submitting one is refused with a clear error before any work starts.
+
 `LLMChatOp` supports output validation and local beam search; see [`docs/OPS.md`](OPS.md#llmchatop-output-enforcement-and-beam-search).
 
 ### Shared functions (`functions:` and `uses:`)

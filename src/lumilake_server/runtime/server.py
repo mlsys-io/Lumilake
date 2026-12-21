@@ -1466,15 +1466,7 @@ class LumilakeServer:
 
     @classmethod
     def _batch_requires_gpu(cls, batch: BatchSelection) -> bool:
-        for runtime_graph in batch.runtime_graphs.values():
-            for op in runtime_graph.nodes.values():
-                if cls._requires_gpu(op):
-                    return True
-            if isinstance(runtime_graph, RuntimeGraph) and graph_requires_gpu(
-                runtime_graph
-            ):
-                return True
-        return False
+        return any(graph_requires_gpu(g) for g in batch.runtime_graphs.values())
 
     @classmethod
     def _batch_gated_nodes(
@@ -1488,7 +1480,7 @@ class LumilakeServer:
             for op in runtime_graph.nodes.values()
         ]
         for runtime_graph in batch.runtime_graphs.values():
-            if isinstance(runtime_graph, RuntimeGraph) and runtime_graph.row_repeats:
+            if runtime_graph.row_repeats:
                 nodes.extend(row_plan_gated_nodes(runtime_graph.row_repeats))
         return nodes
 
@@ -1502,7 +1494,7 @@ class LumilakeServer:
             if cls._requires_gpu(op) and op.gpu_memory_utilization is not None
         }
         for runtime_graph in batch.runtime_graphs.values():
-            if isinstance(runtime_graph, RuntimeGraph) and runtime_graph.row_repeats:
+            if runtime_graph.row_repeats:
                 utilizations |= row_plan_gpu_utilizations(runtime_graph.row_repeats)
         return frozenset(utilizations)
 
