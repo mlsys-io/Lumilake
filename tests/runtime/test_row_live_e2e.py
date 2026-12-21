@@ -920,3 +920,72 @@ async def test_replacement_key_fails_closed_without_refresh(gate: _Gate) -> None
         if "stages" in entry["workflow"]["spec"]
     ]
     assert sum(spec["taskType"] == "serve" for spec in stages) == 1
+
+
+_CRASHING_MAIN = """
+
+def main(inputs):
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.connect(_SOCKET_PATH)
+    _send(
+        conn,
+        {
+            "type": "hello",
+            "challenge": _CHALLENGE,
+            "pid": os.getpid(),
+            "uid": os.getuid(),
+        },
+        _MAX_CONTROL,
+    )
+    ready = _recv(conn)
+    if ready is None or ready.get("type") != "ready":
+        raise _ProtocolError("worker did not accept the challenge")
+    _recv(conn)
+    conn.close()
+    raise RuntimeError("row child crashed mid-step")
+"""
+
+
+@pytest.mark.asyncio
+async def test_row_child_crash_fails_closed_without_replay(gate: _Gate) -> None:
+    def crash_row_child(
+        node_name: str, spec: dict[str, Any], _stand_in: FlowMeshStandIn
+    ) -> tuple[int, Any] | None:
+        if node_name.startswith("row-python-"):
+            spec["code"] = spec["code"] + _CRASHING_MAIN
+        return None
+
+    gate.stand_in._python_hook = crash_row_child
+    job_id, record = await _submit(gate, _four_stage_document())
+    assert record.status == "failed", record.error
+    assert record.result is not None and record.result.outputs == {}
+    assert gate.stand_in.child_errors
+    assert any("row child crashed" in err for err in gate.stand_in.child_errors)
+    records = gate.records(job_id)
+    assert not any(r.kind.value == "row_commit" for r in records)
+    unknown = [
+        r
+        for r in records
+        if r.kind.value == "step_result" and r.outcome.value == "unknown"
+    ]
+    assert len(unknown) == 1
+    assert all(r.usage is None for r in unknown)
+    assert not any(key.startswith("data/out/") for key in gate.storage._blobs)
+    stages = [
+        entry["workflow"]["spec"]["stages"][0]["spec"]
+        for entry in gate.stand_in.workflow_submissions
+        if "stages" in entry["workflow"]["spec"]
+    ]
+    assert [spec["taskType"] for spec in stages] == ["python"]
+    assert len(gate.stand_in.workflow_submissions) == 2
+    assert not gate.stand_in.cancel_calls
+    assert gate.records(job_id)
+    assert len(gate.stand_in.chat_requests) == 0
+    child_task = [
+        task
+        for task in gate.stand_in._tasks.values()
+        if task.node_name.startswith("row-python-")
+    ]
+    assert len(child_task) == 1
+    assert child_task[0].status == "FAILED"
+    assert child_task[0].error and "row child crashed" in child_task[0].error
