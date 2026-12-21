@@ -8,6 +8,7 @@ from lumilake_server.runtime.protocol import (
     LumilakeResponse,
     WorkflowSliceMeta,
 )
+from lumilake_server.runtime.row_repeat_plan import RowPlacement
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.utils.queue import TSQueue
 
@@ -41,6 +42,10 @@ class RequestInfo:
     """The selected workers whose profile has a GPU, read from the same
     profiles the optimizer scheduled with. CPU nodes offer every other
     selected worker, so an idle GPU worker never takes a CPU step."""
+
+    row_placements: dict[str, RowPlacement] = field(default_factory=dict)
+    """The worker each typed step of every row-repeat plan runs on, bound once
+    at schedule validation of this batch."""
 
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)

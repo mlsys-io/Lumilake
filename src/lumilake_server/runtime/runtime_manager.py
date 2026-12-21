@@ -69,6 +69,7 @@ from lumilake_server.runtime.lambda_task_helpers import serialized_table, table_
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import HardwareRequirements, RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.row_execution import require_row_execution
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     Roles,
@@ -1638,6 +1639,9 @@ class FlowmeshRuntimeManager:
             - flat_outputs: dict[op_id, output_text] for optimizer remapping
             - prompts: dict[op_id, prompt_metadata] for history tracking
         """
+        require_row_execution(
+            request_info.runtime_graph, "FlowmeshRuntimeManager.process_request"
+        )
         submitted: list[str] = []
         try:
             return await self._process_request(

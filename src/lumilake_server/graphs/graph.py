@@ -7,6 +7,7 @@ from lumilake_server.graphs.build import build_op
 from lumilake_server.ops import InputOp, Op, OutputOp
 from lumilake_server.ops.entries import OpEntry
 from lumilake_server.parser.common import ParsedGraph
+from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 from lumilake_server.utils.graph import topological_sort
 
 OpType = TypeVar("OpType", bound=Op)
@@ -14,8 +15,15 @@ type Compiled = CompiledGraph
 
 
 class Graph:
-    def __init__(self, graph: dict[str, Op]) -> None:
+    def __init__(
+        self,
+        graph: dict[str, Op],
+        row_repeats: dict[str, RowRepeatPlan] | None = None,
+    ) -> None:
         self._graph = graph
+        self._row_repeats: dict[str, RowRepeatPlan] = (
+            {} if row_repeats is None else dict(row_repeats)
+        )
 
         # Build input and output op mappings.
         self._input_ops: dict[str, InputOp] = {}
@@ -36,6 +44,11 @@ class Graph:
     def as_dict(self) -> dict[str, Op]:
         """Mapping from op ID to op"""
         return self._graph
+
+    @property
+    def row_repeats(self) -> dict[str, RowRepeatPlan]:
+        """The keyed row-repeat plans of the graph, keyed by plan id."""
+        return self._row_repeats
 
     @property
     def input_ops(self) -> dict[str, InputOp]:
@@ -83,18 +96,22 @@ class Graph:
                 if not isinstance(v, str):
                     raise ValueError(f"Input {name} contains a non-string value")
 
-        return CompiledGraph(self, inputs)
+        return CompiledGraph(self, inputs, self._row_repeats)
 
     def serialize(self) -> dict[str, Any]:
         serialized_graph = {op_id: op.serialize() for op_id, op in self._graph.items()}
         return serialized_graph
 
     @classmethod
-    def from_ops(cls, ops: list[OutputOp]) -> Self:
+    def from_ops(
+        cls,
+        ops: list[OutputOp],
+        row_repeats: dict[str, RowRepeatPlan] | None = None,
+    ) -> Self:
         graph: dict[str, Op] = {}
         for op in ops:
             op.traverse_graph(graph)
-        return cls(graph)
+        return cls(graph, row_repeats)
 
     @classmethod
     def from_entries(cls, parsed: ParsedGraph) -> Self:
@@ -105,7 +122,7 @@ class Graph:
             op.id = entry.id
             op.set_looping(entry.max_iter is not None, entry.max_iter)
             graph[op.id] = op
-        return cls(graph)
+        return cls(graph, parsed.row_repeats)
 
     def copy(self, new_ids: bool = True) -> Self:
         node_map = {op: op.copy(new_ids) for op in self.iter_ops()}
@@ -117,7 +134,12 @@ class Graph:
             if isinstance(new_op, OutputOp):
                 output_ops.append(new_op)
 
-        return type(self).from_ops(output_ops)
+        id_map = {old.id: new.id for old, new in node_map.items()}
+        copied_plans = {
+            plan_id: _remap_plan_nodes(plan, id_map)
+            for plan_id, plan in self._row_repeats.items()
+        }
+        return type(self).from_ops(output_ops, copied_plans)
 
     def dependencies(self) -> dict[Op, set[Op]]:
         """Returns a dependency mapping from op to a set of dependent ops"""
@@ -137,9 +159,19 @@ class Graph:
 
 
 class CompiledGraph:
-    def __init__(self, graph: Graph, inputs: dict[str, list[str]]) -> None:
+    def __init__(
+        self,
+        graph: Graph,
+        inputs: dict[str, list[str]],
+        row_repeats: dict[str, RowRepeatPlan] | None = None,
+    ) -> None:
         self.graph = graph
         self.inputs = inputs
+        self.row_repeats: dict[str, RowRepeatPlan] = (
+            dict(graph.row_repeats)
+            if row_repeats is None
+            else {plan_id: plan.model_copy() for plan_id, plan in row_repeats.items()}
+        )
 
         self._coalesce_rewrite_hits: dict[str, int] | None = None
         self._coalesce_rewrite_skipped: bool | None = None
@@ -156,10 +188,26 @@ class CompiledGraph:
         return copied
 
     def serialize(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "graph": self.graph.serialize(),
             "inputs": self.inputs,
         }
+        if self.row_repeats:
+            payload["row_repeats"] = {
+                plan_id: plan.model_dump(mode="json")
+                for plan_id, plan in self.row_repeats.items()
+            }
+        return payload
+
+    def template_payload(self) -> dict[str, Any]:
+        """The template payload this compiled graph hashes for its preview slices."""
+        payload: dict[str, Any] = {"graph": self.graph.serialize()}
+        if self.row_repeats:
+            payload["row_repeats"] = {
+                plan_id: plan.model_dump(mode="json")
+                for plan_id, plan in self.row_repeats.items()
+            }
+        return payload
 
     @overload
     def iter_ops(self, op_type: None = None) -> Iterable[Op]: ...
@@ -172,6 +220,22 @@ class CompiledGraph:
 
     def dependencies(self) -> dict[Op, set[Op]]:
         return self.graph.dependencies()
+
+
+def _remap_plan_nodes(plan: RowRepeatPlan, mapping: dict[str, str]) -> RowRepeatPlan:
+    """``plan`` with the graph node refs it names remapped by ``mapping``."""
+    return plan.model_copy(
+        update={
+            "input_id": mapping.get(plan.input_id, plan.input_id),
+            "gather_id": mapping.get(plan.gather_id, plan.gather_id),
+            "invariants": tuple(
+                binding.model_copy(
+                    update={"node": mapping.get(binding.node, binding.node)}
+                )
+                for binding in plan.invariants
+            ),
+        }
+    )
 
 
 def _in_dependency_order(ops: dict[str, OpEntry]) -> list[OpEntry]:

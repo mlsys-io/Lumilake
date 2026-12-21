@@ -5,6 +5,8 @@ A job whose runtime graph carries keyed row-repeat plans is executed by
 repeat's template nodes are never submitted as ordinary whole-list tasks.
 """
 
+from collections.abc import Iterable
+
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
@@ -30,3 +32,18 @@ def require_row_execution(graph: RuntimeGraph, entry: str) -> None:
         f"runtime graph has row repeats [{names}] but reached {entry} outside"
         " RowExecution; a keyed RepeatOp runs only through the row execution"
     )
+
+
+def require_no_row_repeats(graphs: Iterable[RuntimeGraph], entry: str) -> None:
+    """Refuse any graph with row repeats at an entry that cannot run them."""
+    for graph in graphs:
+        require_row_execution(graph, entry)
+
+
+def graph_row_repeats(graphs: Iterable[RuntimeGraph]) -> dict[str, RowRepeatPlan]:
+    """The row-repeat plans of every graph, keyed by plan id."""
+    plans: dict[str, RowRepeatPlan] = {}
+    for graph in graphs:
+        for plan_id, plan in graph.row_repeats.items():
+            plans[plan_id] = plan
+    return plans
