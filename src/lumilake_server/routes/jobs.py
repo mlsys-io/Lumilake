@@ -211,6 +211,55 @@ def _chunk_inputs(
     return batches
 
 
+_ROW_REPEAT_SLICE_REFUSAL = (
+    "Workflow '{name}' contains a keyed RepeatOp, which runs one row execution"
+    " for the whole input set and cannot be split into {count} slice(s). Submit"
+    " one input value per job, or set input_batch_size to at least {total_length}"
+    " so the job runs in one slice."
+)
+
+
+def _refuse_row_repeat_slices(
+    workflow_payload: Any,
+    *,
+    name: str,
+    count: int,
+    total_length: int,
+) -> None:
+    """Refuse a keyed RepeatOp submission that would slice its input."""
+    if count <= 1:
+        return
+    if not _payload_has_keyed_repeat(workflow_payload):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=_ROW_REPEAT_SLICE_REFUSAL.format(
+            name=name, count=count, total_length=total_length
+        ),
+    )
+
+
+def _payload_has_keyed_repeat(workflow_payload: Any) -> bool:
+    """True when a decoded workflow payload declares a keyed RepeatOp."""
+    if isinstance(workflow_payload, ParsedGraph):
+        return bool(workflow_payload.row_repeats)
+    if not isinstance(workflow_payload, dict):
+        return False
+    ops = workflow_payload.get("ops")
+    if isinstance(ops, list):
+        return any(
+            isinstance(op, dict) and op.get("op") == "RepeatOp" and "key" in op
+            for op in ops
+        )
+    graph = workflow_payload.get("graph")
+    if isinstance(graph, dict):
+        return any(
+            isinstance(op, dict) and op.get("op") == "RepeatOp" and "key" in op
+            for op in graph.values()
+        )
+    return False
+
+
 def _input_shape(inputs: dict[str, list[str]]) -> tuple[int, tuple[str, ...]]:
     lengths = [len(v) for v in inputs.values()]
     max_len = max(lengths) if lengths else 0
@@ -3168,6 +3217,12 @@ async def preview_job(
                 detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
+        _refuse_row_repeat_slices(
+            workflow_payload,
+            name=name,
+            count=len(input_batches),
+            total_length=total_length,
+        )
         first_batch = input_batches[0]
         graph_name = name
         if graph_name in graph_specs:
@@ -3652,6 +3707,12 @@ async def submit_job(
                 detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
             ) from exc
 
+        _refuse_row_repeat_slices(
+            workflow_payload,
+            name=name,
+            count=len(input_batches),
+            total_length=total_length,
+        )
         resolved_inputs[name] = inputs
         output_locations[name] = output_location
 
