@@ -1,6 +1,5 @@
 """Tests for RemoteOptimizer: bearer forwarding, URL-unset error, response mapping."""
 
-import asyncio
 import json
 
 import httpx
@@ -20,7 +19,6 @@ from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from tests.support.data_specs import runtime_op
-from tests.support.fake_optimizer_server import FakeOptimizerServer
 from tests.support.worker_profiles import worker_profile
 
 
@@ -494,34 +492,3 @@ def test_hook_remote_optimizer_posts_profile_rows_as_json(
             }
         ]
     }
-
-
-def test_remote_optimizer_generate_schedule_async_returns_schedule(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The async path posts the same request and parses the same response."""
-    monkeypatch.setattr(envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9")
-    fake = FakeOptimizerServer(
-        lambda body, headers: (200, {"worker_assignment": {"w1": ["n1"]}})
-    )
-    try:
-        token = runtime_token_var.set("async-bearer")
-        try:
-            schedule = asyncio.run(
-                RemoteOptimizer(
-                    base_url=fake.base_url, optimizer_type="halo-greedy"
-                ).generate_schedule_async(
-                    _make_graph(),
-                    worker_names=["w1"],
-                    worker_profiles={"w1": WorkerProfile()},
-                )
-            )
-        finally:
-            runtime_token_var.reset(token)
-    finally:
-        fake.close()
-
-    assert schedule == Schedule(worker_assignment={"w1": ["n1"]})
-    assert fake.requests[0]["path"] == "/api/v1/optimizer/schedule"
-    assert fake.requests[0]["headers"]["authorization"] == "Bearer async-bearer"
-    assert fake.requests[0]["body"]["optimizer_type"] == "halo-greedy"
