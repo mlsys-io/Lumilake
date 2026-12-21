@@ -75,6 +75,13 @@ from lumilake_server.runtime.request import (
     RequestInfo,
     WorkflowSliceMeta,
 )
+from lumilake_server.runtime.row_execution import require_no_row_repeats
+from lumilake_server.runtime.row_placement import (
+    compute_row_placements,
+    graph_requires_gpu,
+    row_plan_gated_nodes,
+    row_plan_gpu_utilizations,
+)
 from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
     RuntimeGraphBuilder,
@@ -859,9 +866,7 @@ class LumilakeServer:
             data_credential_digest=self._data_credential_digest(data_credential),
             data_token=data_credential.token if data_credential is not None else None,
             requires_gpu={
-                graph_name: any(
-                    self._requires_gpu(op) for op in runtime_graph.nodes.values()
-                )
+                graph_name: graph_requires_gpu(runtime_graph)
                 for graph_name, runtime_graph in request.query.items()
             },
         )
@@ -1255,10 +1260,9 @@ class LumilakeServer:
         if not workers:
             raise RuntimeError("No workers available for schedule preview")
 
-        requires_gpu = any(
-            self._requires_gpu(op) for op in runtime_graph.nodes.values()
-        )
+        requires_gpu = graph_requires_gpu(runtime_graph)
         nodes = [(op.task_type, op.data_spec) for op in runtime_graph.nodes.values()]
+        nodes.extend(row_plan_gated_nodes(runtime_graph.row_repeats))
         session_lane = python_step_session_lane(nodes)
         requires_cpu = requires_cpu_worker(nodes)
         needed_cpu_task_types = cpu_required_task_types(nodes)
@@ -1290,7 +1294,7 @@ class LumilakeServer:
                 op.gpu_memory_utilization
                 for op in runtime_graph.nodes.values()
                 if self._requires_gpu(op) and op.gpu_memory_utilization is not None
-            )
+            ) | row_plan_gpu_utilizations(runtime_graph.row_repeats)
             holding = [
                 worker
                 for worker in gpu_workers
@@ -1466,28 +1470,41 @@ class LumilakeServer:
             for op in runtime_graph.nodes.values():
                 if cls._requires_gpu(op):
                     return True
+            if isinstance(runtime_graph, RuntimeGraph) and graph_requires_gpu(
+                runtime_graph
+            ):
+                return True
         return False
 
     @classmethod
     def _batch_gated_nodes(
         cls, batch: BatchSelection
     ) -> list[tuple[str, DataSpecModel]]:
-        """The batch's ``(task_type, data_spec)`` pairs, one per runtime node."""
-        return [
+        """The batch's ``(task_type, data_spec)`` pairs, one per runtime node
+        and one per row-repeat body step."""
+        nodes = [
             (op.task_type, op.data_spec)
             for runtime_graph in batch.runtime_graphs.values()
             for op in runtime_graph.nodes.values()
         ]
+        for runtime_graph in batch.runtime_graphs.values():
+            if isinstance(runtime_graph, RuntimeGraph) and runtime_graph.row_repeats:
+                nodes.extend(row_plan_gated_nodes(runtime_graph.row_repeats))
+        return nodes
 
     @classmethod
     def _batch_gpu_utilizations(cls, batch: BatchSelection) -> frozenset[float]:
         """The card fractions the batch's GPU nodes reserve for their engines."""
-        return frozenset(
+        utilizations = {
             op.gpu_memory_utilization
             for runtime_graph in batch.runtime_graphs.values()
             for op in runtime_graph.nodes.values()
             if cls._requires_gpu(op) and op.gpu_memory_utilization is not None
-        )
+        }
+        for runtime_graph in batch.runtime_graphs.values():
+            if isinstance(runtime_graph, RuntimeGraph) and runtime_graph.row_repeats:
+                utilizations |= row_plan_gpu_utilizations(runtime_graph.row_repeats)
+        return frozenset(utilizations)
 
     @staticmethod
     def _request_workflow_parent_id(workflow: Any) -> str:
@@ -3251,6 +3268,17 @@ class LumilakeServer:
                 "Schedule generation failed to produce schedule/data profile results"
             )
 
+        batch_request_info.row_placements = compute_row_placements(
+            merged_graph.row_repeats,
+            selected_workers,
+            worker_profiles,
+            batch.config.hardware_requirements,
+        )
+        # A row-repeat graph runs through RowExecution only.
+        require_no_row_repeats(
+            batch_request_info.runtime_graphs.values(),
+            "LumilakeServer._process_batch",
+        )
         # Step 3: Submit to runtime backend with schedule hint and worker assignment
         if await self._should_cancel_execution(
             execution_request_id,
@@ -3897,6 +3925,12 @@ class LumilakeServer:
             )
         optimizer_elapsed = time.perf_counter() - optimize_start
         self._validate_schedule(schedule, resolved_workers, merged_nodes)
+        compute_row_placements(
+            merged_graph.row_repeats,
+            resolved_workers,
+            resolved_worker_profiles,
+            resolved_config.hardware_requirements,
+        )
 
         return JobPreviewPayload(
             request_id=resolved_request_id,
@@ -3925,7 +3959,7 @@ class LumilakeServer:
                     if len(values) > 1
                 )
             )
-            template_payload = {"graph": compiled_graph.graph.serialize()}
+            template_payload = compiled_graph.template_payload()
             template_hash = hashlib.sha256(
                 json.dumps(
                     template_payload,
@@ -3978,9 +4012,7 @@ class LumilakeServer:
                         if len(values) > 1
                     )
                 )
-                template_payload = {
-                    "graph": compiled_graph.graph.serialize(),
-                }
+                template_payload = compiled_graph.template_payload()
                 template_hash = hashlib.sha256(
                     json.dumps(
                         template_payload,
@@ -4003,6 +4035,7 @@ class LumilakeServer:
             name: self._runtime_builder.build(graph, node_prefix=name)
             for name, graph in graphs.items()
         }
+        require_no_row_repeats(runtime_graphs.values(), "LumilakeServer.execute")
         data_profile_graphs = (
             {
                 name: self._runtime_builder.build(
