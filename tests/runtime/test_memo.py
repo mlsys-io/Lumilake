@@ -7,7 +7,11 @@ from pydantic import ValidationError
 
 from lumilake_server.parser.native import read_native_payload
 from lumilake_server.runtime import memo, memo_types
-from lumilake_server.runtime.memo_types import NodePathRead, ReuseIneligible
+from lumilake_server.runtime.memo_types import (
+    MemoFingerprint,
+    NodePathRead,
+    ReuseIneligible,
+)
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
@@ -65,6 +69,7 @@ MODEL = model_node(CHAT)
 SEEDED = model_node(CHAT, inference={"seed": 1})
 DONE = model_node(COMPLETION, inference={"seed": 1})
 KEYED = python_node({"fn_name": "seed_for_row"})
+Eligibility = ReuseIneligible | None
 RETRIEVAL = runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {})
 API = runtime_op("r", "api", "api", "m", {}, {}, {})
 UNPINNED_MODEL = model_node(CHAT, revision="main")
@@ -90,7 +95,7 @@ def fp(
     version: str | None = RUNTIME_VERSION,
     image: str | None = IMAGE_DIGEST,
     reads: tuple[NodePathRead, ...] = PROVEN,
-) -> memo_types.MemoFingerprint | ReuseIneligible:
+) -> MemoFingerprint | ReuseIneligible:
     return memo.fingerprint(node, version, image, reads)
 
 
@@ -118,9 +123,7 @@ def fp(
         pytest.param(admit(DONE, reads=()), UNSUPPORTED, id="unproven-completion-read"),
     ],
 )
-def test_eligibility(
-    result: ReuseIneligible | None, expected: ReuseIneligible | None
-) -> None:
+def test_eligibility(result: Eligibility, expected: Eligibility) -> None:
     assert result is expected
 
 
@@ -167,13 +170,12 @@ def test_admission_and_fingerprints() -> None:
     ]
     variant_fingerprints = [fp(variant) for variant in variants]
     assert all(
-        isinstance(fingerprint, memo_types.MemoFingerprint)
-        for fingerprint in variant_fingerprints
+        isinstance(fingerprint, MemoFingerprint) for fingerprint in variant_fingerprints
     )
     assert all(fingerprint != first for fingerprint in variant_fingerprints)
     moved = model_node(CHAT | {"columns": [COLUMN | {"path": "x"}]}, inference=seeded)
     moved_fingerprint = fp(moved, reads=(NodePathRead("up", "x"),))
-    assert isinstance(moved_fingerprint, memo_types.MemoFingerprint)
+    assert isinstance(moved_fingerprint, MemoFingerprint)
     assert moved_fingerprint != first
     aggregate = fp(model_node(GRAPH_TEMPLATE, inference=seeded))
     assert aggregate is ReuseIneligible.AGGREGATE
@@ -215,12 +217,7 @@ ops:
 """
     nodes = build_nodes(workflow)
     decisions = {node.memo for node in nodes.values()}
-    admitted = [
-        decision
-        for decision in decisions
-        if isinstance(decision, memo_types.MemoFingerprint)
-    ]
-    assert len(admitted) == 2
+    assert sum(isinstance(decision, MemoFingerprint) for decision in decisions) == 2
     custom_image = """\
 reuse: true
 ops:
@@ -240,9 +237,7 @@ ops:
         ReuseIneligible.UNSUPPORTED_INPUT,
     }
     lookup = next(
-        node
-        for node in nodes.values()
-        if isinstance(node.memo, memo_types.MemoFingerprint)
+        node for node in nodes.values() if isinstance(node.memo, MemoFingerprint)
     )
     op_id = lookup.node_id.removesuffix("__memo")
     infer = nodes[op_id + "__infer"]
