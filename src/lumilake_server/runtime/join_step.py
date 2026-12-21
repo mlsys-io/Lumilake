@@ -33,9 +33,12 @@ def join_source(
     )
 
 
+SINGLETON_JOIN_FN = "join_singleton"
+"""The fixed function name of every generated singleton join step."""
+
+
 def join_singleton_code(
     node_id: str,
-    fn_name: str,
     by: str,
     inputs: Sequence[str],
     columns: Sequence[str],
@@ -55,6 +58,6 @@ def join_singleton_code(
     return (
         body.rstrip()
         + "\n\n\ndef "
-        + fn_name
+        + SINGLETON_JOIN_FN
         + "(inputs):\n    return _join_singleton(inputs)\n"
     )

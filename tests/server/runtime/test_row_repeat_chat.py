@@ -273,6 +273,43 @@ def test_zero_row_lane_issues_nothing_and_two_row_lane_issues_in_order() -> None
     assert two_replies == ["reply-0", "reply-1"]
 
 
+def test_system_messages_render_per_row_and_keep_unknown_fields() -> None:
+    document = _two_lane_document()
+    for entry in document["ops"][0]["body"]:
+        if entry["id"] == "TwoLane":
+            entry["system_messages"] = ["row {k} for {unknown}"]
+    plan = _plan_from_document(document)
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    sink = _RecordingSink()
+    controller = RowRepeatController(plan, sink, _FakeClock(), {})
+    controller.admit([{"row_id": "a"}])
+    wave = sink.submitted[0]
+    assert isinstance(wave, PythonStep)
+    _results(controller, sink, wave.key, [{"row_id": "a"}])
+    prompt = next(
+        step
+        for step in sink.submitted
+        if isinstance(step, PythonStep) and step.key.step_id == ids["TwoPrompt"]
+    )
+    _results(
+        controller,
+        sink,
+        prompt.key,
+        [{"prompt": "alpha-0", "seed": 100}, {"prompt": "alpha-1", "seed": 101}],
+    )
+    chats = sink.chats()
+    assert [[(m.role, m.content) for m in chat.messages] for chat in chats] == [
+        [
+            ("system", "row 100 for {unknown}"),
+            ("user", "R:alpha-0/100"),
+        ],
+        [
+            ("system", "row 101 for {unknown}"),
+            ("user", "R:alpha-1/101"),
+        ],
+    ]
+
+
 def test_empty_lane_alone_settles_without_any_chat_call() -> None:
     document = _two_lane_document()
     body = document["ops"][0]["body"]

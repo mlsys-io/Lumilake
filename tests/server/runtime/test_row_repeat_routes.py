@@ -9,7 +9,7 @@ import pytest
 
 from lumilake_server.parser.constructs import LambdaDoc, RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
-from lumilake_server.runtime.join_step import join_singleton_code
+from lumilake_server.runtime.join_step import SINGLETON_JOIN_FN, join_singleton_code
 from lumilake_server.runtime.row_repeat import RowRepeatController, RowRepeatError
 from lumilake_server.runtime.row_repeat_plan import (
     RowRepeatPlan,
@@ -280,7 +280,7 @@ def test_plan_lowers_one_singleton_join_and_records_route_chats() -> None:
     merge = next(step for step in plan.steps if step.authored_id == "Merge")
     assert isinstance(merge.op, LambdaDoc)
     assert merge.op.mode.value == "list"
-    assert merge.op.fn_name == "join_Merge"
+    assert merge.op.fn_name == SINGLETON_JOIN_FN
     assert [slot.name for slot in merge.inputs] == [
         ids["Norm"],
         ids["Route.patient"],
@@ -616,7 +616,6 @@ def test_selected_chat_failure_fails_the_repeat() -> None:
 def test_join_code_fails_on_wrong_counts_missing_key_and_conflict() -> None:
     code = join_singleton_code(
         "Merge",
-        "join_Merge",
         "case_id",
         ["Base", "Other", "Reply"],
         ["Base", "Other"],
@@ -624,7 +623,7 @@ def test_join_code_fails_on_wrong_counts_missing_key_and_conflict() -> None:
     )
     namespace: dict[str, Any] = {"json": json}
     exec(compile(code, "join", "exec"), namespace)  # noqa: S102
-    fn = namespace["join_Merge"]
+    fn = namespace[SINGLETON_JOIN_FN]
     base = [{"case_id": "a", "x": 1}]
     assert fn((base, [], ["r"])) == [{"case_id": "a", "x": 1, "reply": "r"}]
     with pytest.raises(ValueError, match="singleton"):
@@ -641,6 +640,23 @@ def test_join_code_fails_on_wrong_counts_missing_key_and_conflict() -> None:
         fn(([{"case_id": "a", "reply": "old"}], [], ["new"]))
     # A list-valued reply cell attaches whole.
     assert fn((base, [], [["Yes"]])) == [{"case_id": "a", "x": 1, "reply": ["Yes"]}]
+
+
+def test_join_step_with_a_hyphenated_id_compiles_with_the_fixed_name() -> None:
+    def rename(body: list[dict[str, Any]]) -> None:
+        for entry in body:
+            if entry["id"] == "Merge":
+                entry["id"] = "Merge-Rows"
+            if entry["id"] == "Finish":
+                entry["inputs"] = ["$in", "Merge-Rows"]
+
+    plan = _plan(_body_with(rename))
+    merge = next(step for step in plan.steps if step.authored_id == "Merge-Rows")
+    assert isinstance(merge.op, LambdaDoc)
+    assert merge.op.fn_name == SINGLETON_JOIN_FN
+    namespace: dict[str, Any] = {"json": json}
+    exec(compile(merge.op.code, "join", "exec"), namespace)  # noqa: S102
+    assert callable(namespace[SINGLETON_JOIN_FN])
 
 
 def test_join_refusals_at_planning() -> None:

@@ -26,6 +26,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
+from lumilake_server.runtime.scripts import cell_decode
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.lumid_data_client import encode_blob_key
@@ -123,13 +124,32 @@ def regroup_source(node_id: str, plan: ColumnPlan) -> str:
     )
 
 
+_CELL_DECODE_IMPORT = "from lumilake_server.runtime.scripts.cell_decode import ("
+
+
+def _standalone_helpers() -> str:
+    """lambda_task_helpers text without its package import; the module text follows."""
+    lines = inspect.getsource(lambda_task_helpers).splitlines(keepends=True)
+    start = next(
+        index
+        for index, line in enumerate(lines)
+        if line.startswith(_CELL_DECODE_IMPORT)
+    )
+    end = next(
+        index for index in range(start, len(lines)) if lines[index].strip() == ")"
+    )
+    return "".join(lines[:start] + lines[end + 1 :])
+
+
 @cache
 def runtime_blob() -> PublishedBlob:
     """The worker-side runtime source mounted by every generated task."""
     body = (
         inspect.getsource(lambda_runtime)
         + "\n\n"
-        + inspect.getsource(lambda_task_helpers)
+        + _standalone_helpers()
+        + "\n\n"
+        + inspect.getsource(cell_decode)
     ).encode("utf-8")
     digest = hashlib.sha256(body).hexdigest()
     key = f"lambda-runtime/{digest}.py"

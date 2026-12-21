@@ -47,7 +47,7 @@ from lumilake_server.parser.constructs import (
     RowRepeatOp,
     VisionDoc,
 )
-from lumilake_server.runtime.join_step import join_singleton_code
+from lumilake_server.runtime.join_step import SINGLETON_JOIN_FN, join_singleton_code
 
 CARRY_PORT = "carry"
 """The port name of the private carry row the body reads through ``$in``."""
@@ -759,7 +759,7 @@ def _join_attaches(
     ids: Mapping[str, str],
     body_by_id: Mapping[str, DocumentOp],
     routers_by_source: Mapping[str, list[RouterOp]],
-) -> tuple[list[str], list[tuple[str, str, str]], str]:
+) -> tuple[list[str], list[tuple[str, str, str]]]:
     """The lowerable join's row column ports, attach ports and where text.
 
     Rejects every shape outside the admitted local singleton join: ``left``,
@@ -858,7 +858,7 @@ def _join_attaches(
                 f" '{base}'"
             )
         attaches.append((field, ids[target], ids[source]))
-    return [ids[ref] for ref in columns], attaches, where
+    return [ids[ref] for ref in columns], attaches
 
 
 def _direct_row_chat(op: ChatDoc) -> bool:
@@ -871,9 +871,7 @@ def _direct_row_chat(op: ChatDoc) -> bool:
         return False
     if op.rowwise_messages is not None:
         return True
-    if op.rowwise_template is None or not op.rowwise_columns:
-        return False
-    return bool(op.rowwise_columns)
+    return op.rowwise_template is not None and bool(op.rowwise_columns)
 
 
 def _lower_join(
@@ -884,14 +882,13 @@ def _lower_join(
     routers_by_source: Mapping[str, list[RouterOp]],
 ) -> tuple[RowStep, list[RowJoinAttach]]:
     """Lower one admitted singleton join to one generated list Lambda step."""
-    columns, attaches, _where = _join_attaches(
+    columns, attaches = _join_attaches(
         repeat, entry, ids, body_by_id, routers_by_source
     )
     step_id = ids[entry.id]
-    fn_name = f"join_{entry.id}"
+    fn_name = SINGLETON_JOIN_FN
     code = join_singleton_code(
         entry.id,
-        fn_name,
         entry.by[0],
         [ids[ref] for ref in entry.inputs],
         columns,

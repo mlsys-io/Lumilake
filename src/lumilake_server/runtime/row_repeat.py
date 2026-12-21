@@ -17,7 +17,13 @@ from typing import Any, Protocol
 
 from pydantic import JsonValue
 
-from lumilake_server.data_specs import KeySeed, LiteralColumn, NodeColumn, NodeRead
+from lumilake_server.data_specs import (
+    KeySeed,
+    LiteralColumn,
+    NodeColumn,
+    NodeRead,
+    PythonMode,
+)
 from lumilake_server.parser.constructs import ChatDoc, LambdaDoc
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
@@ -206,7 +212,7 @@ class RowRepeatController:
             if not depend_on_selector:
                 continue
             if isinstance(step.op, LambdaDoc):
-                if step.op.mode.value != "list":
+                if step.op.mode is not PythonMode.LIST:
                     raise RowRepeatError(
                         f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
                         " router branch reader must be a list-mode LambdaOp"
@@ -506,7 +512,7 @@ class RowRepeatController:
                 selector in attempt.values for selector in self._route_by_source[source]
             ):
                 return False
-            self._validate_partition(attempt, source)
+            self._check_partition_progress(attempt, source)
         return True
 
     def _check_route_source(self, attempt: _Attempt, source: str) -> None:
@@ -524,12 +530,11 @@ class RowRepeatController:
             )
         attempt.route_sources.add(source)
 
-    def _validate_partition(self, attempt: _Attempt, source: str) -> None:
-        """Check one selector per branch: exactly one singleton, others empty."""
-        self._check_partition_progress(attempt, source)
-
     def _check_partition_progress(self, attempt: _Attempt, source: str) -> None:
-        """Fail as soon as a router's present branch rows cannot form one row."""
+        """Check one selector per branch: exactly one singleton, others empty.
+
+        Fail as soon as the present branch rows already cannot form one row.
+        """
         where = (
             f"repeat '{self._plan.authored_id}' position {attempt.position} key"
             f" {attempt.key!r} step '{source}'"

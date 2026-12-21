@@ -4,75 +4,17 @@
 import json
 from typing import Any
 
+from .cell_decode import (
+    _decoded_cell,
+    _decoded_rows,
+    failure_of,
+)
+
 _NODE: Any = "__NODE__"
 _BY: Any = "__BY__"
 _ATTACH: Any = "__ATTACH__"
 _INPUTS: Any = "__INPUTS__"
 _COLUMNS: Any = "__COLUMNS__"
-
-
-def _marker(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, dict) and list(value) == ["_fail"]:
-        return value
-    if isinstance(value, str) and "_fail" in value:
-        head, sep, body = value.partition("{")
-        if sep and head.strip():
-            try:
-                parsed = json.loads("{" + body)
-            except ValueError:
-                return None
-            if isinstance(parsed, dict) and list(parsed) == ["_fail"]:
-                return parsed
-    return None
-
-
-def _decoded_cell(value: Any) -> Any:
-    if isinstance(value, str):
-        try:
-            decoded = json.loads(value)
-        except ValueError:
-            return value
-        if isinstance(decoded, (dict, list)):
-            return decoded
-    return value
-
-
-def _is_index(key: str) -> bool:
-    digits = key[1:] if key[:1] in "+-" else key
-    return digits.isdecimal()
-
-
-def _table_rows(table: dict[str, Any]) -> list[dict[str, Any]]:
-    rows: dict[str, dict[str, Any]] = {}
-    for name, column in table.items():
-        if not isinstance(column, dict):
-            continue
-        for index, value in column.items():
-            rows.setdefault(index, {})[name] = value
-    if all(_is_index(index) for index in rows):
-        return [rows[index] for index in sorted(rows, key=int)]
-    return [rows[index] for index in rows]
-
-
-def _decoded_rows(value: Any, where: str) -> list[Any]:
-    if (
-        isinstance(value, dict)
-        and list(value) == ["df"]
-        and isinstance(value["df"], str)
-    ):
-        try:
-            table = json.loads(value["df"])
-        except ValueError:
-            raise ValueError(f"{where}: table is not JSON") from None
-        if not isinstance(table, dict):
-            raise ValueError(f"{where}: table is not a column table")
-        return _table_rows(table)
-    if isinstance(value, list):
-        rows: list[Any] = []
-        for item in value:
-            rows.extend(_decoded_rows(_decoded_cell(item), where))
-        return rows
-    return [value]
 
 
 def _value(row: Any, path: str) -> Any:
@@ -81,7 +23,7 @@ def _value(row: Any, path: str) -> Any:
         if not isinstance(value, dict) or part not in value:
             return None
         value = value[part]
-        if _marker(value) is not None:
+        if failure_of(value) is not None:
             return None
     return value
 

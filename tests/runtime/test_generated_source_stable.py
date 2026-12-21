@@ -63,6 +63,9 @@ SOURCES = {
         _PLAN,
         _MOUNT,
     ),
+    "join_singleton": lambda: join_step.join_singleton_code(
+        "Merge", "k", ["base", "other"], ["base", "other"], []
+    ),
     "flatten": lambda: python_step.flatten_source("W", _PLAN, "{x} {c}"),
     "flatten_step": lambda: python_step.flatten_step_source("W", _PLAN),
     "pairs": lambda: python_step.pairs_source("W", _PLAN),
