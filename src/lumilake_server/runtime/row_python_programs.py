@@ -16,8 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from lumilake_server.data_specs import GpuRequest, KeySeed, Pairing, PythonMode
-from lumilake_server.parser import keyed_seed
+from lumilake_server.data_specs import GpuRequest, KeySeed, PythonMode
 from lumilake_server.parser.constructs import LambdaDoc
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.row_python import (
@@ -34,6 +33,7 @@ from lumilake_server.runtime.row_repeat_plan import (
     RowInputSlot,
     RowRepeatPlan,
     RowStep,
+    check_keyed_step,
 )
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
@@ -131,32 +131,12 @@ def _admit_step(plan: RowRepeatPlan, step: RowStep) -> None:
     if step.op.seed is not None and not seeded:
         raise _refuse(plan, step, "a LambdaOp seed must be a key form")
     if seeded:
-        _admit_seeded(plan, step, kind)
+        by_authored = {item.authored_id: item for item in plan.steps}
+        try:
+            check_keyed_step(plan, step, by_authored)
+        except ValueError as exc:
+            raise _refuse(plan, step, str(exc)) from exc
     lambda_runtime.validate_source(step.op.code, step.op.fn_name, seeded=seeded)
-
-
-def _admit_seeded(plan: RowRepeatPlan, step: RowStep, kind: PythonMode) -> None:
-    """Refuse a keyed seed outside the validated single-slot row form."""
-    op = step.op
-    if not isinstance(op, LambdaDoc):
-        raise _refuse(plan, step, "a keyed seed needs a LambdaOp key form")
-    spec = op.seed
-    if not isinstance(spec, KeySeed):
-        raise _refuse(plan, step, "a keyed seed needs a LambdaOp key form")
-    if kind is not PythonMode.ROW:
-        raise _refuse(plan, step, "a keyed seed needs a row-mode LambdaOp")
-    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
-        raise _refuse(plan, step, "a seeded row-mode step takes exactly one slot")
-    if len(op.inputs) != 1 or spec.key.node != op.inputs[0]:
-        raise _refuse(plan, step, "a keyed seed must read the step's sole row source")
-    if spec.pairing is not Pairing.UNIQUE:
-        raise _refuse(plan, step, "a keyed seed in a row body must pair uniquely")
-    try:
-        parts = keyed_seed.key_parts(spec.key.path)
-    except ValueError as exc:
-        raise _refuse(plan, step, str(exc)) from exc
-    if parts != [plan.key]:
-        raise _refuse(plan, step, f"a keyed seed must read the repeat key '{plan.key}'")
 
 
 def _member(

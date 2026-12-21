@@ -313,7 +313,7 @@ class RowRepeatPlan(BaseModel):
                             f" reads port '{slot.name}' before it is ordered"
                         )
             seen.add(step.step_id)
-            _check_seeded_step(self, step, by_authored)
+            check_keyed_step(self, step, by_authored)
         if any(_seeded_op(step.op) for step in self.steps) and self.job_seed is None:
             raise ValueError(
                 f"row repeat '{self.authored_id}' declares a keyed seed but its"
@@ -443,7 +443,7 @@ def _seeded_op(op: PlanBodyOp) -> KeySeed | None:
     return seed if isinstance(seed, KeySeed) else None
 
 
-def _check_seeded_step(
+def check_keyed_step(
     plan: RowRepeatPlan, step: RowStep, by_authored: dict[str, RowStep]
 ) -> None:
     """Validate a keyed seed against the step's actual bound row source."""
