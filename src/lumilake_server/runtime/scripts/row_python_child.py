@@ -21,6 +21,7 @@ _HEADER = struct.Struct(">I")
 _MAX_REQUEST = 256 * 1024
 _MAX_REPLY = 128 * 1024
 _MAX_CONTROL = 32 * 1024
+_SEED_MODULUS = 2**31
 
 
 class _ProtocolError(Exception):
@@ -89,6 +90,12 @@ def _check_frame(raw: dict[str, Any]) -> None:
         raise _ProtocolError("invoke frame has an invalid remaining_ms")
     if "seed" in raw and raw["seed"] is not None and type(raw["seed"]) is not int:
         raise _ProtocolError("invoke frame has an invalid seed")
+    if (
+        "seed" in raw
+        and type(raw["seed"]) is int
+        and not (0 <= raw["seed"] < _SEED_MODULUS)
+    ):
+        raise _ProtocolError("invoke frame has an out-of-range seed")
     if "slots" in raw and not isinstance(raw["slots"], list):
         raise _ProtocolError("invoke frame slots is not a list")
     for name in ("plan_id", "program_id"):
@@ -124,11 +131,11 @@ def _recv(conn: socket.socket) -> dict[str, Any] | None:
     return raw
 
 
-def _member_row(fn: Any, row: tuple[Any, ...], step_id: str) -> Any:
+def _member_row(fn: Any, row: tuple[Any, ...], step_id: str, seed: int | None) -> Any:
     marked = carried_marker(row)
     if marked is not None:
         return marked
-    value = fn(row)
+    value = fn(row) if seed is None else fn(row, seed)
     reject_reserved_key(value, step_id)
     return value
 
@@ -156,15 +163,30 @@ def _member_inputs(
 
 
 def _run_member(
-    spec: dict[str, Any], slot_values: tuple[list[Any], ...], previous: Any
+    spec: dict[str, Any],
+    slot_values: tuple[list[Any], ...],
+    previous: Any,
+    seed: int | None,
 ) -> list[Any]:
-    fn = materialize(spec["code"], spec["fn_name"])
+    seeded = bool(spec["seeded"])
+    if seeded and seed is None:
+        raise ValueError(f"seeded member {spec['step_id']} requires an integer seed")
+    if not seeded and seed is not None:
+        raise ValueError(f"unseeded member {spec['step_id']} takes no seed")
+    fn = materialize(spec["code"], spec["fn_name"], seeded=seeded)
     step_id = spec["step_id"]
     if spec["kind"] == "row":
         values = _member_inputs(spec, slot_values, previous)
         if len(values) != 1:
             raise ValueError(f"row member {step_id} takes one input list")
-        return [_member_row(fn, (cell,), step_id) for cell in values[0]]
+        cells = values[0]
+        if seeded:
+            if len(cells) != 1:
+                raise ValueError(
+                    f"seeded row member {step_id} takes one active input cell,"
+                    f" got {len(cells)}"
+                )
+        return [_member_row(fn, (cell,), step_id, seed) for cell in cells]
     if spec["kind"] == "list":
         values = _member_inputs(spec, slot_values, previous)
         if not values:
@@ -176,6 +198,22 @@ def _run_member(
             reject_reserved_key(item, step_id)
         return result
     raise ValueError(f"member {step_id} has unknown kind {spec['kind']!r}")
+
+
+def _check_seed(program: dict[str, Any], seed: Any) -> None:
+    """Check the invoke seed against the staged members before execution."""
+    members = program["members"]
+    seeded = [bool(member["seeded"]) for member in members]
+    if seed is not None and (
+        type(seed) is not int or seed < 0 or seed >= _SEED_MODULUS
+    ):
+        raise ValueError(f"invoke seed {seed!r} is not a valid integer seed")
+    if any(seeded) and (len(members) != 1 or not all(seeded)):
+        raise ValueError("a seeded member must run as a singleton program")
+    if not any(seeded) and seed is not None:
+        raise ValueError("an unseeded program takes no seed")
+    if any(seeded) and seed is None:
+        raise ValueError("a seeded program requires a seed")
 
 
 def _reply(conn: socket.socket, payload: dict[str, Any]) -> None:
@@ -226,7 +264,9 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
             slot_values = tuple(list(slot) for slot in frame["slots"])
             previous: list[Any] = []
             failed_member = 0
+            seed = frame.get("seed")
             try:
+                _check_seed(program, seed)
                 for index, member in enumerate(program["members"]):
                     failed_member = index
                     _send(
@@ -244,7 +284,7 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
                     )
                     if member_deadline <= time.monotonic():
                         raise TimeoutError("member deadline exhausted before start")
-                    previous = _run_member(member, slot_values, previous)
+                    previous = _run_member(member, slot_values, previous, seed)
                     if time.monotonic() > member_deadline:
                         raise TimeoutError(f"member {member['step_id']} past deadline")
                 _reply(
