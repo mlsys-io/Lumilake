@@ -25,6 +25,7 @@ from lumilake_server.runtime.row_steps import (
     ChatStep,
     PythonStep,
     StepKey,
+    StepMessage,
     StepOutcome,
     StepResult,
     StepUsage,
@@ -476,4 +477,263 @@ def test_chat_step_as_body_output_is_refused() -> None:
     document["ops"][0]["output"] = "TwoLane"
     plan = _plan_from_document(document)
     with pytest.raises(RowRepeatError, match="step 'TwoLane': the output step"):
+        RowRepeatController(plan, _RecordingSink(), _FakeClock(), {})
+
+
+_MESSAGES_FUNCTIONS = {
+    "turn_prompt": (
+        "def turn_prompt(items):\n"
+        "    row = dict(items[0][0])\n"
+        "    messages = list(row.get('messages') or [])\n"
+        "    if not messages:\n"
+        "        messages.append({'role': 'user', 'content': row['prompt']})\n"
+        "    else:\n"
+        "        messages.append(\n"
+        "            {'role': 'user', 'content': 'tool result: ' + row['reply']}\n"
+        "        )\n"
+        "    row['messages'] = messages\n"
+        "    return [row]\n"
+    ),
+    "turn_reply": (
+        "def turn_reply(items):\n"
+        "    row = dict(items[0][0])\n"
+        "    reply = items[1][0]\n"
+        "    messages = list(row['messages'])\n"
+        "    messages.append({'role': 'assistant', 'content': reply})\n"
+        "    row['messages'] = messages\n"
+        "    row['reply'] = reply\n"
+        "    row['turns'] = int(row.get('turns', 0)) + 1\n"
+        "    row['turn_done'] = row['turns'] >= 2\n"
+        "    return [row]\n"
+    ),
+}
+
+
+def _messages_document() -> dict[str, Any]:
+    body = [
+        {
+            "id": "TurnPrompt",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "list",
+            "fn_name": "turn_prompt",
+            "uses": ["turn_prompt"],
+        },
+        {
+            "id": "AgentTurn",
+            "op": "LLMChatOp",
+            "inputs": ["TurnPrompt"],
+            "rowwise_messages": {"node": "TurnPrompt", "path": "items.output.messages"},
+            "config": {"model": "m", "temperature": 0.0, "max_tokens": 2048},
+        },
+        {
+            "id": "TurnReply",
+            "op": "LambdaOp",
+            "inputs": ["TurnPrompt", "AgentTurn"],
+            "mode": "list",
+            "fn_name": "turn_reply",
+            "uses": ["turn_reply"],
+        },
+    ]
+    return {
+        "name": "messages",
+        "inputs": {"Rows": []},
+        "functions": _MESSAGES_FUNCTIONS,
+        "ops": [
+            {
+                "id": "Live",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "task_id",
+                "until": "turn_done",
+                "max_iter": 4,
+                "attempt_seconds": [40, 80],
+                "output": "TurnReply",
+                "body": body,
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Live"}],
+    }
+
+
+def _plain_messages_document() -> dict[str, Any]:
+    """One TurnPrompt → AgentTurn graph lowered outside any repeat."""
+    return {
+        "name": "plain_messages",
+        "inputs": {"Rows": []},
+        "functions": _MESSAGES_FUNCTIONS,
+        "ops": [
+            {
+                "id": "TurnPrompt",
+                "op": "LambdaOp",
+                "inputs": ["Rows"],
+                "mode": "list",
+                "fn_name": "turn_prompt",
+                "uses": ["turn_prompt"],
+            },
+            {
+                "id": "AgentTurn",
+                "op": "LLMChatOp",
+                "inputs": ["TurnPrompt"],
+                "rowwise_messages": {
+                    "node": "TurnPrompt",
+                    "path": "items.output.messages",
+                },
+                "config": {"model": "m", "temperature": 0.0, "max_tokens": 2048},
+            },
+        ],
+        "outputs": [{"name": "out", "ref": "AgentTurn"}],
+    }
+
+
+def _resolve_declared_path(value: Any, path: str) -> list[Any]:
+    """Resolve one declared path the way FlowMesh's list data reads it."""
+    current: Any = value
+    for part in path.split("."):
+        if isinstance(current, dict):
+            current = current[part]
+        elif isinstance(current, list) and all(
+            isinstance(item, dict) for item in current
+        ):
+            current = [item[part] for item in current]
+        else:
+            raise AssertionError(f"path {path!r}: cannot read {part!r} of {current!r}")
+    return current
+
+
+def _ordinary_messages_path() -> str:
+    """The data path the ordinary rowwise_messages lowering reads."""
+    from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+    from tests.support.workflows import compile_yaml
+
+    graph = RuntimeGraphBuilder().build(compile_yaml(_plain_messages_document()))
+    turn = next(node for node in graph.nodes.values() if node.task_type == "inference")
+    spec = turn.data_spec.model_dump(exclude_none=True)
+    assert spec["type"] == "list"
+    assert spec["node"].startswith("lambda_plain_messages_TurnPrompt_")
+    return str(spec["path"])
+
+
+def test_messages_chat_sends_each_rows_conversation_as_the_ordinary_lowering() -> None:
+    """A rowwise_messages chat reads its per-row conversation from the port at
+    the declared path, sends each row's messages unchanged across two turns,
+    and matches the conversation list the ordinary lowering feeds the model."""
+    plan = _plan_from_document(_messages_document())
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    functions: dict[str, Any] = {}
+    for step in plan.steps:
+        if isinstance(step.op, LambdaDoc):
+            local: dict[str, Any] = {}
+            exec(compile(step.op.code, step.authored_id, "exec"), local)
+            functions[step.step_id] = local[step.op.fn_name]
+
+    ordinary_path = _ordinary_messages_path()
+    assert ordinary_path == "value.items.output.messages"
+
+    sink = _RecordingSink()
+    controller = RowRepeatController(plan, sink, _FakeClock(), {})
+    rows: list[dict[str, Any]] = [
+        {"task_id": "a", "prompt": "q-a", "messages": []},
+        {"task_id": "b", "prompt": "q-b", "messages": []},
+    ]
+    controller.admit(rows)
+    settled: set[StepKey] = set()
+    # Each turn's conversation as the ordinary lowering reads it from the
+    # prompt step's result envelope: value.items.output.messages.
+    ordinary_conversations: dict[tuple[int, int], list[dict[str, str]]] = {}
+    turns_done = 0
+    while not controller.completed:
+        chats = [chat for chat in sink.chats() if chat.key not in settled]
+        if chats:
+            for chat in chats:
+                task = rows[chat.key.position]
+                turn_index = turns_done // len(rows)
+                want = ordinary_conversations[(turn_index, chat.key.position)]
+                want_messages = tuple(
+                    StepMessage(role=m["role"], content=m["content"]) for m in want
+                )
+                assert chat.messages == want_messages
+                assert chat.seed is None
+                settled.add(chat.key)
+                _results(
+                    controller,
+                    sink,
+                    chat.key,
+                    [f"r{turns_done // len(rows)}-{task['task_id']}"],
+                )
+            turns_done += len(chats)
+            continue
+        pending = [
+            item
+            for item in sink.submitted
+            if isinstance(item, PythonStep) and item.key not in settled
+        ]
+        assert pending, "controller waits with nothing pending"
+        python_step = pending[0]
+        settled.add(python_step.key)
+        value = list(functions[python_step.key.step_id](tuple(python_step.inputs)))
+        if python_step.key.step_id == ids["TurnPrompt"]:
+            ordinary_items = _resolve_declared_path(
+                {"value": {"items": [{"output": row} for row in value]}},
+                ordinary_path,
+            )
+            assert len(ordinary_items) == 1
+            turn = python_step.key.iteration
+            ordinary_conversations[(turn, python_step.key.position)] = ordinary_items[0]
+        _results(controller, sink, python_step.key, value)
+        if python_step.key.step_id == ids["TurnReply"]:
+            rows[python_step.key.position] = value[0]
+    assert controller.output is not None
+    assert len(ordinary_conversations) == 4
+    for index, row in enumerate(controller.output):
+        assert isinstance(row, dict)
+        assert row["task_id"] == rows[index]["task_id"]
+        assert row["turn_done"] is True
+        messages = row["messages"]
+        assert isinstance(messages, list)
+        roles = [m["role"] for m in messages if isinstance(m, dict)]
+        assert len(messages) == 4
+        assert roles == ["user", "assistant", "user", "assistant"]
+
+
+def _plan_with_chat_fields(**column: Any) -> RowRepeatPlan:
+    document = _messages_document()
+    chat = next(
+        entry for entry in document["ops"][0]["body"] if entry["id"] == "AgentTurn"
+    )
+    chat.update(column)
+    return _plan_from_document(document)
+
+
+@pytest.mark.parametrize(
+    ("column", "message"),
+    [
+        (
+            {
+                "rowwise_template": "{p}",
+                "rowwise_columns": [
+                    {"label": "p", "node": "TurnPrompt", "path": "items.output.prompt"}
+                ],
+            },
+            "combines rowwise_messages with rowwise_template or rowwise_columns",
+        ),
+        (
+            {"rowwise_template": "{p}"},
+            "combines rowwise_messages with rowwise_template or rowwise_columns",
+        ),
+        (
+            {
+                "rowwise_columns": [
+                    {"label": "p", "node": "TurnPrompt", "path": "items.output.prompt"}
+                ]
+            },
+            "combines rowwise_messages with rowwise_template or rowwise_columns",
+        ),
+    ],
+)
+def test_messages_chat_refuses_a_step_that_sets_both_chat_forms(
+    column: dict[str, Any], message: str
+) -> None:
+    plan = _plan_with_chat_fields(**column)
+    with pytest.raises(RowRepeatError, match=message):
         RowRepeatController(plan, _RecordingSink(), _FakeClock(), {})
