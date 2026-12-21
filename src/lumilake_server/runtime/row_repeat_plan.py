@@ -14,10 +14,11 @@ runtime controller executes it. Serialization keeps the plan unchanged.
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     GpuRequest,
     JoinCardinality,
@@ -490,6 +491,14 @@ def _check_seeded_lambda(step: RowStep, spec: KeySeed, where: str) -> None:
         )
 
 
+def _effective_sampling(config: GenerationConfig, where: str) -> dict[str, Any]:
+    """The merged sampler options one keyed chat request would carry."""
+    try:
+        return config.inference_spec()
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+
+
 def _check_seeded_chat(step: RowStep, spec: KeySeed, where: str) -> None:
     """A seeded chat reads one row source carrying its key, one sample per row."""
     op = step.op
@@ -499,14 +508,17 @@ def _check_seeded_chat(step: RowStep, spec: KeySeed, where: str) -> None:
         raise ValueError(
             f"{where}: a keyed seed is not admitted beside rowwise_messages"
         )
-    config = op.config
-    if config.n is not None and config.n != 1:
-        raise ValueError(f"{where}: a keyed seed needs config.n 1, got {config.n}")
-    if config.num_beams is not None and config.num_beams > 1:
+    sampling = _effective_sampling(op.config, where)
+    samples = sampling.get("n")
+    if samples is not None and (isinstance(samples, bool) or samples != 1):
+        raise ValueError(f"{where}: a keyed seed needs n 1, got {samples!r}")
+    beams = sampling.get("num_beams")
+    if beams is not None and (isinstance(beams, bool) or beams > 1):
         raise ValueError(
-            f"{where}: a keyed seed is not admitted with num_beams"
-            f" {config.num_beams}"
+            f"{where}: a keyed seed is not admitted with num_beams {beams!r}"
         )
+    if sampling.get("use_beam_search"):
+        raise ValueError(f"{where}: a keyed seed is not admitted with beam search")
     sources = _chat_row_sources(op)
     if len(sources) != 1:
         raise ValueError(

@@ -6,12 +6,15 @@ from typing import Any
 import pytest
 
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.keyed_seed import keyed_seed
 from lumilake_server.runtime.row_repeat import RowRepeatController, RowRepeatError
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
+from lumilake_server.runtime.row_serve import _chat_body
 from lumilake_server.runtime.row_steps import (
     ChatStep,
     PythonStep,
     StepKey,
+    StepMessage,
     StepOutcome,
     StepResult,
     StepUsage,
@@ -234,3 +237,119 @@ def test_ordinary_row_reader_on_a_branch_is_still_refused() -> None:
     decide["code"] = "def decide(row):\n    return row\n"
     with pytest.raises(RowRepeatError, match="router branch reader must be"):
         RowRepeatController(_plan_for(doc), _Sink(), _Clock(), {})
+
+
+def _keyed_chat_doc(
+    config: dict[str, Any] | None = None, **extra: Any
+) -> dict[str, Any]:
+    chat: dict[str, Any] = {
+        "id": "Say",
+        "op": "LLMChatOp",
+        "inputs": ["$in"],
+        "messages": [{"role": "user", "content": "{p}"}],
+        "rowwise_template": "P:{p}",
+        "rowwise_columns": [{"label": "p", "node": "$in", "path": "items.output.text"}],
+        "rowwise_seed": {"key": {"node": "$in", "path": "items.output.node_id"}},
+        "config": config or {"model": "m"},
+    }
+    chat.update(extra)
+    return {
+        "name": "rows",
+        "seed": 11,
+        "inputs": {"Rows": []},
+        "ops": [
+            {
+                "id": "Create",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 80],
+                "output": "Step",
+                "body": [
+                    chat,
+                    {
+                        "id": "Step",
+                        "op": "LambdaOp",
+                        "inputs": ["$in", "Say"],
+                        "mode": "list",
+                        "fn_name": "finish",
+                        "code": (
+                            "def finish(items):\n"
+                            "    row = dict(items[0][0])\n"
+                            "    row['accepted'] = True\n"
+                            "    return [row]\n"
+                        ),
+                    },
+                ],
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Create"}],
+    }
+
+
+@pytest.mark.parametrize(
+    "extras",
+    [
+        {"n": 2},
+        {"num_beams": 2},
+        {"use_beam_search": True},
+    ],
+)
+def test_keyed_chat_refuses_multi_sample_and_beam_extras(
+    extras: dict[str, Any],
+) -> None:
+    doc = _keyed_chat_doc(config={"model": "m", "extra_sampling_params": extras})
+    with pytest.raises(ValueError):
+        parse_yaml_payload(doc)
+
+
+@pytest.mark.parametrize(
+    ("extras", "message"),
+    [
+        ({"n": 2}, "needs n 1"),
+        ({"num_beams": 2}, "num_beams"),
+        ({"use_beam_search": True}, "beam search"),
+    ],
+)
+def test_controller_refuses_a_restored_keyed_chat_with_effective_sampling(
+    extras: dict[str, Any], message: str
+) -> None:
+    plan = _plan_for(_keyed_chat_doc())
+    step = next(step for step in plan.steps if step.authored_id == "Say")
+    config = step.op.config.model_copy(update={"extra_sampling_params": dict(extras)})
+    broken = plan.model_copy(
+        update={
+            "steps": tuple(
+                (
+                    step.model_copy(
+                        update={"op": step.op.model_copy(update={"config": config})}
+                    )
+                    if item.step_id == step.step_id
+                    else item
+                )
+                for item in plan.steps
+            )
+        }
+    )
+    with pytest.raises(RowRepeatError, match=message):
+        RowRepeatController(broken, _Sink(), _Clock(), {})
+
+
+def test_keyed_chat_with_one_sample_sends_seed_zero_in_request_body() -> None:
+    plan = _plan_for(_keyed_chat_doc(config={"model": "m", "n": 1}))
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, _Clock(), {})
+    controller.admit([{"node_id": 0, "text": "hi"}])
+    chat = sink.chats()
+    assert len(chat) == 1
+    assert chat[0].seed == keyed_seed(11, chat[0].key.step_id, 1, [0, 1])
+    step = next(step for step in plan.steps if step.authored_id == "Say")
+    body = _chat_body(
+        step.op.config,
+        (StepMessage(role="user", content="P:hi"),),
+        chat[0].seed,
+    )
+    assert body["seed"] == chat[0].seed
+    assert "n" not in body or body["n"] == 1

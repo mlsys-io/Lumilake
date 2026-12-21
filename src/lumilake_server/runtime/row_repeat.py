@@ -696,17 +696,32 @@ class RowRepeatController:
                     f" step '{step.authored_id}': a keyed chat needs one row, got"
                     f" {width}"
                 )
-            if op.config.n is not None and op.config.n != 1:
+            try:
+                sampling = op.config.inference_spec()
+            except ValueError as exc:
                 raise self._fail(
                     f"repeat '{self._plan.authored_id}' position {attempt.position}"
-                    f" step '{step.authored_id}': a keyed seed needs config.n 1,"
-                    f" got {op.config.n}"
+                    f" step '{step.authored_id}': {exc}"
+                ) from exc
+            samples = sampling.get("n")
+            if samples is not None and (isinstance(samples, bool) or samples != 1):
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed seed needs n 1, got"
+                    f" {samples!r}"
                 )
-            if op.config.num_beams is not None and op.config.num_beams > 1:
+            beams = sampling.get("num_beams")
+            if beams is not None and (isinstance(beams, bool) or beams > 1):
                 raise self._fail(
                     f"repeat '{self._plan.authored_id}' position {attempt.position}"
                     f" step '{step.authored_id}': a keyed seed is not admitted with"
-                    f" num_beams {op.config.num_beams}"
+                    f" num_beams {beams!r}"
+                )
+            if sampling.get("use_beam_search"):
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed seed is not admitted with"
+                    " beam search"
                 )
             sources = _chat_row_sources(op)
             if len(sources) != 1:
@@ -1319,15 +1334,20 @@ def _check_keyed_chat_step(plan: RowRepeatPlan, step: RowStep, op: ChatDoc) -> N
         raise RowRepeatError(
             f"{where}: a keyed seed is not admitted beside rowwise_messages"
         )
-    if op.config.n is not None and op.config.n != 1:
+    try:
+        sampling = op.config.inference_spec()
+    except ValueError as exc:
+        raise RowRepeatError(f"{where}: {exc}") from exc
+    samples = sampling.get("n")
+    if samples is not None and (isinstance(samples, bool) or samples != 1):
+        raise RowRepeatError(f"{where}: a keyed seed needs n 1, got {samples!r}")
+    beams = sampling.get("num_beams")
+    if beams is not None and (isinstance(beams, bool) or beams > 1):
         raise RowRepeatError(
-            f"{where}: a keyed seed needs config.n 1, got {op.config.n}"
+            f"{where}: a keyed seed is not admitted with num_beams {beams!r}"
         )
-    if op.config.num_beams is not None and op.config.num_beams > 1:
-        raise RowRepeatError(
-            f"{where}: a keyed seed is not admitted with num_beams"
-            f" {op.config.num_beams}"
-        )
+    if sampling.get("use_beam_search"):
+        raise RowRepeatError(f"{where}: a keyed seed is not admitted with beam search")
     sources = _chat_row_sources(op)
     if len(sources) != 1:
         raise RowRepeatError(
