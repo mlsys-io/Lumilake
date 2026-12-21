@@ -235,6 +235,11 @@ async def test_row_execution_runs_cuts_gather_and_injects_crossings() -> None:
     assert second["nodes"] == ["deliver"]
     assert second["batch_id"] == "batch-1:rowcut1"
     assert second["schedule"].worker_assignment == {"cpu-1": ["deliver"]}
+    assert first["graph"].output_node_map == {
+        "input_node": "input_node",
+        "inv_node": "inv_node",
+    }
+    assert second["graph"].output_node_map == {"deliver": "rows"}
     delivered = second["graph"].nodes["deliver"]
     assert isinstance(delivered.data_spec, PythonData)
     entry = delivered.data_spec.plan[0]

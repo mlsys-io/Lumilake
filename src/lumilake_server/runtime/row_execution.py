@@ -451,6 +451,9 @@ class RowExecution:
             for node_id, path in graph.output_paths.items()
             if node_id in nodes
         }
+        for node_id in cut.nodes:
+            if node_id not in output_node_map:
+                output_node_map[node_id] = node_id
         return RuntimeGraph(
             nodes=nodes,
             node_order=list(cut.nodes),
