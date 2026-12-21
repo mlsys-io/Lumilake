@@ -214,6 +214,22 @@ def step_result_record(
     )
 
 
+def row_commit_record(
+    *,
+    plan_id: str,
+    position: int,
+    row: JsonValue,
+    now: float,
+) -> RowCommitRecord:
+    """The record of one winning row committed at its input position."""
+    return RowCommitRecord(
+        plan_id=plan_id,
+        position=position,
+        row=row,
+        recorded_at=now,
+    )
+
+
 class RowJournalError(RuntimeError):
     """The journal could not commit a record; the job fails closed."""
 

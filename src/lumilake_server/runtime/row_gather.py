@@ -19,6 +19,7 @@ from pydantic import JsonValue
 from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.row_journal import (
     RowJournal,
+    row_commit_record,
     step_issue_record,
     step_result_record,
 )
@@ -115,6 +116,7 @@ class GatherDriver:
         sent: set[StepKey] = set()
         journaled: set[StepKey] = set()
         settled_keys: set[StepKey] = set()
+        committed_journaled: set[int] = set()
         pending: asyncio.Queue[StepResult] = asyncio.Queue()
 
         async def flush_submits() -> None:
@@ -140,11 +142,36 @@ class GatherDriver:
             for result in fresh:
                 elapsed = now - started.get(result.key, now)
                 await self._journal.append(
-                    step_result_record(result, elapsed_s=elapsed, now=time.time())
+                    step_result_record(
+                        result,
+                        elapsed_s=elapsed,
+                        late=controller.is_late(result.key),
+                        now=time.time(),
+                    )
                 )
             if fresh:
                 await self._journal.wait_committed(self._journal.barrier())
                 journaled.update(r.key for r in fresh)
+
+        async def journal_commits() -> None:
+            fresh = [
+                position
+                for position, row in enumerate(controller.committed)
+                if row is not None and position not in committed_journaled
+            ]
+            for position in fresh:
+                row = controller.committed[position]
+                await self._journal.append(
+                    row_commit_record(
+                        plan_id=plan.plan_id,
+                        position=position,
+                        row=row,
+                        now=time.time(),
+                    )
+                )
+            if fresh:
+                await self._journal.wait_committed(self._journal.barrier())
+                committed_journaled.update(fresh)
 
         async def settle(results: list[StepResult]) -> None:
             nonlocal settled
@@ -157,6 +184,7 @@ class GatherDriver:
                 except BaseException:
                     leftover.extend(results[index + 1 :])
                     raise
+            await journal_commits()
 
         leftover: list[StepResult] = []
 

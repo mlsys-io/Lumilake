@@ -657,3 +657,77 @@ async def test_cancelled_job_stops_services_and_leaves_no_result(gate: _Gate) ->
         assert service.workflow_id is not None
     records = gate.records(job_id)
     assert not any(r.kind.value == "row_commit" for r in records)
+
+
+class _LateSettlementReplies:
+    """Hold one prompt past its attempt deadline, then answer it late."""
+
+    def __init__(self, held: str) -> None:
+        self._held = held
+        self._held_seen = threading.Event()
+        self._release = threading.Event()
+        self._lock = threading.Lock()
+        self.released_before_retry = False
+        self._attempts = 0
+        self.calls: list[str] = []
+
+    @staticmethod
+    def _prompt(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        return str(messages[-1].get("content", "")) if messages else ""
+
+    def __call__(self, n: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        prompt = self._prompt(body)
+        with self._lock:
+            self.calls.append(prompt)
+            if prompt == self._held:
+                self._attempts += 1
+                attempt = self._attempts
+        if prompt == self._held and attempt == 1:
+            self._held_seen.set()
+            self._release.wait(timeout=10.0)
+            content = f"late-{n}"
+        else:
+            content = f"retry-{n}"
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": content}}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+        }
+
+    def release(self) -> None:
+        self._release.set()
+
+
+@pytest.mark.asyncio
+async def test_late_reply_after_expiry_settles_once_and_charges_once(
+    gate: _Gate,
+) -> None:
+    replies = _LateSettlementReplies("ask t0 a")
+    gate.stand_in._chat_reply = replies
+    job_id = await _post_job(gate, _four_stage_document(attempts=[0.05, 5.0]))
+    assert await asyncio.to_thread(replies._held_seen.wait, 10.0)
+    await asyncio.sleep(0.12)
+    replies.release()
+    tasks = list(gate.app.state.background_tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    record = await _wait_job(job_id)
+    assert record.status == "completed", record.error
+    rows = json.loads(record.result.model_dump()["outputs"]["rows"]["result"][0])
+    assert [row["node_id"] for row in rows] == ["a", "b"]
+    assert not rows[0]["reply"].startswith("late-"), rows
+    # One late call settles once and is charged once: 9 calls, 9 * (2, 1).
+    usage = record.progress.usage
+    assert usage is not None
+    assert usage.prompt_tokens == 18
+    assert usage.completion_tokens == 9
+    assert len(gate.stand_in.chat_requests) == 9
+    records = gate.records(job_id)
+    late = [r for r in records if r.kind.value == "step_result" and r.late]
+    assert len(late) == 1, [r.late for r in records if r.kind.value == "step_result"]
+    assert late[0].reply == ["late-1"]
+    assert "Chat0" in late[0].key.step_id
+    chat_results = [
+        r for r in records if r.kind.value == "step_result" and "Chat0" in r.key.step_id
+    ]
+    assert len(chat_results) == 3

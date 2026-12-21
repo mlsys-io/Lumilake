@@ -303,6 +303,10 @@ class RowRepeatController:
     def charged_calls(self) -> int:
         return self._charged_calls
 
+    def is_late(self, key: StepKey) -> bool:
+        """Whether a result for ``key`` belongs to an expired attempt."""
+        return key in self._ignored_keys and key not in self._cancelled_keys
+
     def admit(self, rows: Sequence[JsonValue]) -> list[int]:
         """Validate the whole input list, then admit in input order.
 
