@@ -24,11 +24,13 @@ from lumilake_server.data_specs import (
     NodeRead,
     PythonMode,
 )
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.constructs import ChatDoc, LambdaDoc
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
     RowRepeatPlan,
     RowStep,
+    _chat_row_sources,
     chat_slot_refs,
 )
 from lumilake_server.runtime.row_steps import (
@@ -41,6 +43,7 @@ from lumilake_server.runtime.row_steps import (
     StepSink,
     StepUsage,
 )
+from lumilake_server.runtime.scripts.seed_helpers import seed_drill
 
 
 class Clock(Protocol):
@@ -180,6 +183,8 @@ class RowRepeatController:
                         " rowwise_template and rowwise_columns, or rowwise_messages;"
                         " only rowwise chats run"
                     )
+                if isinstance(op.rowwise_seed, KeySeed):
+                    _check_keyed_chat_step(plan, step, op)
                 if op.rowwise_columns and any(
                     isinstance(col, LiteralColumn) for col in op.rowwise_columns
                 ):
@@ -194,6 +199,8 @@ class RowRepeatController:
                     f" {type(op).__name__} is not yet supported in the row"
                     " controller; only LambdaOp and rowwise LLMChatOp steps run"
                 )
+            elif isinstance(op.seed, KeySeed):
+                _check_keyed_lambda_step(plan, step, op)
             if step.condition is not None:
                 raise RowRepeatError(
                     f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
@@ -629,11 +636,14 @@ class RowRepeatController:
             occurrence=occurrence,
         )
         inputs = self._slot_values(attempt, step)
+        seed: int | None = None
+        if isinstance(op.seed, KeySeed):
+            seed = self._derive_seed(attempt, step, op.seed, inputs[0])
         attempt.issued.add(step.step_id)
         self._open[key] = _OpenCall(key=key, position=attempt.position)
         self._issued_keys.add(key)
         self._outstanding += 1
-        self._sink.submit(PythonStep(key=key, inputs=inputs))
+        self._sink.submit(PythonStep(key=key, inputs=inputs, seed=seed))
 
     def _issue_chat(self, attempt: _Attempt, step: RowStep, op: ChatDoc) -> None:
         """Issue one ChatStep per rowwise row; an empty lane settles at once."""
@@ -642,7 +652,14 @@ class RowRepeatController:
             self._issue_chat_more(attempt, step)
             return
         refs = self._ref_values(attempt, step, op)
+        keyed = isinstance(op.rowwise_seed, KeySeed)
         if op.rowwise_messages is not None:
+            if keyed:
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed seed is not admitted"
+                    " beside rowwise_messages"
+                )
             messages = _chat_conversations(op, refs, step.authored_id)
             self._start_chat_lane(attempt, step, messages, [None] * len(messages))
             return
@@ -660,7 +677,53 @@ class RowRepeatController:
             self._release_ready(attempt)
             self._flush_deferred()
             return
-        seeds = _chat_seeds(op, refs, width, step.authored_id)
+        if keyed:
+            if width != 1:
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed chat needs one row, got"
+                    f" {width}"
+                )
+            if op.config.n is not None and op.config.n != 1:
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed seed needs config.n 1,"
+                    f" got {op.config.n}"
+                )
+            if op.config.num_beams is not None and op.config.num_beams > 1:
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed seed is not admitted with"
+                    f" num_beams {op.config.num_beams}"
+                )
+            sources = _chat_row_sources(op)
+            if len(sources) != 1:
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed chat reads exactly one"
+                    f" row source, got {sources!r}"
+                )
+            port = step.inputs[0]
+            if port.kind != "port":
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': a keyed chat reads one row source"
+                    " port"
+                )
+            if port.name == CARRY_PORT:
+                cells = [attempt.carry]
+            else:
+                cells = list(attempt.values.get(port.name, []))
+            spec = op.rowwise_seed
+            if not isinstance(spec, KeySeed):
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': rowwise_seed is not a key form"
+                )
+            chat_seed = self._derive_seed(attempt, step, spec, cells)
+            seeds = [chat_seed]
+        else:
+            seeds = _chat_seeds(op, refs, width, step.authored_id)
         rendered_messages = []
         for index in range(width):
             row = {
@@ -776,6 +839,46 @@ class RowRepeatController:
             else:
                 values[ref] = list(attempt.values.get(slot.name, []))
         return values
+
+    def _derive_seed(
+        self,
+        attempt: _Attempt,
+        step: RowStep,
+        spec: KeySeed,
+        cells: Sequence[JsonValue],
+    ) -> int:
+        """One keyed body invocation's seed from the checked source cell."""
+        where = (
+            f"repeat '{self._plan.authored_id}' position {attempt.position} key"
+            f" {attempt.key!r} step '{step.authored_id}'"
+        )
+        if len(cells) != 1:
+            raise self._fail(f"{where}: keyed seed needs one row, got {len(cells)}")
+        cell = cells[0]
+        parts = keyed_seed.key_parts(spec.key.path)
+        try:
+            value = seed_drill(
+                cell, parts, f"{where} has no key at {spec.key.path!r}: %s"
+            )
+        except ValueError as exc:
+            raise self._fail(f"{where}: {exc}") from exc
+        if value is None:
+            raise self._fail(
+                f"{where}: keyed seed read a null key at {spec.key.path!r}"
+            )
+        if _typed_identity(value) != _typed_identity(attempt.key):
+            raise self._fail(
+                f"{where}: keyed seed source key {value!r} does not match the"
+                f" admission key {attempt.key!r}"
+            )
+        if self._plan.job_seed is None:
+            raise self._fail(f"{where}: the plan carries no job seed")
+        return keyed_seed.keyed_seed(
+            self._plan.job_seed,
+            step.step_id,
+            attempt.iteration + 1,
+            [attempt.key, attempt.ordinal + 1],
+        )
 
     def _flush_deferred(self) -> None:
         """Issue held-back steps in readiness order while credits remain."""
@@ -1189,6 +1292,53 @@ def _refuse_beside_rowwise_messages(
             f" {type(op).__name__} combines rowwise_messages with {name};"
             " the column supplies each row's whole conversation, so the field"
             " beside it would be ignored. Drop it, or drop the messages column."
+        )
+
+
+def _check_keyed_chat_step(plan: RowRepeatPlan, step: RowStep, op: ChatDoc) -> None:
+    """Refuse a keyed chat the controller does not support before execution."""
+    where = f"repeat '{plan.authored_id}' step '{step.authored_id}'"
+    if op.rowwise_messages is not None:
+        raise RowRepeatError(
+            f"{where}: a keyed seed is not admitted beside rowwise_messages"
+        )
+    if op.config.n is not None and op.config.n != 1:
+        raise RowRepeatError(
+            f"{where}: a keyed seed needs config.n 1, got {op.config.n}"
+        )
+    if op.config.num_beams is not None and op.config.num_beams > 1:
+        raise RowRepeatError(
+            f"{where}: a keyed seed is not admitted with num_beams"
+            f" {op.config.num_beams}"
+        )
+    sources = _chat_row_sources(op)
+    if len(sources) != 1:
+        raise RowRepeatError(
+            f"{where}: a keyed chat reads exactly one row source, got {sources!r}"
+        )
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        raise RowRepeatError(f"{where}: a keyed chat reads one row source port")
+    spec = op.rowwise_seed
+    if not isinstance(spec, KeySeed) or spec.key.node != sources[0]:
+        raise RowRepeatError(f"{where}: a keyed chat's seed must read its row source")
+
+
+def _check_keyed_lambda_step(plan: RowRepeatPlan, step: RowStep, op: LambdaDoc) -> None:
+    """Refuse a keyed Lambda the controller does not support before execution."""
+    where = f"repeat '{plan.authored_id}' step '{step.authored_id}'"
+    if op.mode is not PythonMode.ROW:
+        raise RowRepeatError(
+            f"{where}: a keyed seed needs a row-mode LambdaOp, got mode"
+            f" '{op.mode.value}'"
+        )
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        raise RowRepeatError(f"{where}: a keyed LambdaOp takes one row input port")
+    spec = op.seed
+    if not isinstance(spec, KeySeed):
+        raise RowRepeatError(f"{where}: a keyed LambdaOp needs a key form seed")
+    if len(op.inputs) != 1 or spec.key.node != op.inputs[0]:
+        raise RowRepeatError(
+            f"{where}: a keyed LambdaOp's seed must read its sole row source"
         )
 
 
