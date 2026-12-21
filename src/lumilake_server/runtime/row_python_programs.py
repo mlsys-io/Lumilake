@@ -16,7 +16,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from lumilake_server.data_specs import GpuRequest, PythonMode
+from lumilake_server.data_specs import GpuRequest, KeySeed, Pairing, PythonMode
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.constructs import LambdaDoc
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.row_python import (
@@ -119,15 +120,40 @@ def _admit_step(plan: RowRepeatPlan, step: RowStep) -> None:
         raise _refuse(plan, step, "an image override cannot share the row sandbox")
     if step.op.gpu is not None:
         raise _refuse(plan, step, "a GPU request cannot run in the row sandbox")
-    if step.op.seed is not None:
-        raise _refuse(plan, step, "a keyed seed is not yet bound in the row sandbox")
-    if _member_kind(plan, step) is PythonMode.ROW and len(step.inputs) != 1:
+    kind = _member_kind(plan, step)
+    seeded = isinstance(step.op.seed, KeySeed)
+    if kind is PythonMode.ROW and len(step.inputs) != 1:
         raise _refuse(
             plan,
             step,
             f"a row-mode step takes exactly one input list, got {len(step.inputs)}",
         )
-    lambda_runtime.validate_source(step.op.code, step.op.fn_name)
+    if step.op.seed is not None and not seeded:
+        raise _refuse(plan, step, "a LambdaOp seed must be a key form")
+    if seeded:
+        _admit_seeded(plan, step, kind)
+    lambda_runtime.validate_source(step.op.code, step.op.fn_name, seeded=seeded)
+
+
+def _admit_seeded(plan: RowRepeatPlan, step: RowStep, kind: PythonMode) -> None:
+    """Refuse a keyed seed outside the validated single-slot row form."""
+    spec = step.op.seed
+    if not isinstance(step.op, LambdaDoc) or not isinstance(spec, KeySeed):
+        raise _refuse(plan, step, "a keyed seed needs a LambdaOp key form")
+    if kind is not PythonMode.ROW:
+        raise _refuse(plan, step, "a keyed seed needs a row-mode LambdaOp")
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        raise _refuse(plan, step, "a seeded row-mode step takes exactly one slot")
+    if len(step.op.inputs) != 1 or spec.key.node != step.op.inputs[0]:
+        raise _refuse(plan, step, "a keyed seed must read the step's sole row source")
+    if spec.pairing is not Pairing.UNIQUE:
+        raise _refuse(plan, step, "a keyed seed in a row body must pair uniquely")
+    try:
+        parts = keyed_seed.key_parts(spec.key.path)
+    except ValueError as exc:
+        raise _refuse(plan, step, str(exc)) from exc
+    if parts != [plan.key]:
+        raise _refuse(plan, step, f"a keyed seed must read the repeat key '{plan.key}'")
 
 
 def _member(
@@ -149,6 +175,7 @@ def _member(
         code_sha256=code_digest(step.op.code),
         timeout_s=float(timeout),
         inputs=_member_inputs(step, previous_step_id, slots),
+        seeded=isinstance(step.op.seed, KeySeed),
     )
 
 
@@ -193,6 +220,8 @@ def _chain_successor(
     if not isinstance(step.op, LambdaDoc):
         return None
     if _member_kind(plan, successor) is not _member_kind(plan, step):
+        return None
+    if isinstance(step.op.seed, KeySeed) or isinstance(successor.op.seed, KeySeed):
         return None
     return successor.step_id
 
@@ -424,6 +453,7 @@ def _staged_programs(table: RowPythonTable) -> dict[str, Any]:
                     "fn_name": member.fn_name,
                     "kind": member.kind.value,
                     "timeout_s": member.timeout_s,
+                    "seeded": member.seeded,
                     "code": code,
                     "inputs": [
                         {"kind": item.kind.value, "slot": item.slot}

@@ -62,6 +62,7 @@ class RowPythonMember(BaseModel):
     code_sha256: str = Field(min_length=64, max_length=64)
     timeout_s: float = Field(gt=0)
     inputs: tuple[RowPythonMemberInput, ...] = ()
+    seeded: bool = False
 
 
 class RowPythonProgram(BaseModel):
