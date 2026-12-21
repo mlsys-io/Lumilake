@@ -142,14 +142,31 @@ class RowRepeatController:
         for step in plan.steps:
             op = step.op
             if isinstance(op, ChatDoc):
-                if op.rowwise_template is None or not op.rowwise_columns:
+                if op.rowwise_messages is not None:
+                    if op.rowwise_template is not None or op.rowwise_columns:
+                        raise RowRepeatError(
+                            f"repeat '{plan.authored_id}' step"
+                            f" '{step.authored_id}': {type(op).__name__} combines"
+                            " rowwise_messages with rowwise_template or"
+                            " rowwise_columns; the column supplies each row's whole"
+                            " conversation, so use one chat form per step"
+                        )
+                    if op.rowwise_messages.node is None:
+                        raise RowRepeatError(
+                            f"repeat '{plan.authored_id}' step"
+                            f" '{step.authored_id}': rowwise_messages must name the"
+                            " node it reads each row's conversation from"
+                        )
+                elif op.rowwise_template is None or not op.rowwise_columns:
                     raise RowRepeatError(
                         f"repeat '{plan.authored_id}' step '{step.authored_id}':"
                         f" {type(op).__name__} in a row controller must carry"
-                        " rowwise_template and rowwise_columns; only rowwise"
-                        " text chats run"
+                        " rowwise_template and rowwise_columns, or rowwise_messages;"
+                        " only rowwise chats run"
                     )
-                if any(isinstance(col, LiteralColumn) for col in op.rowwise_columns):
+                if op.rowwise_columns and any(
+                    isinstance(col, LiteralColumn) for col in op.rowwise_columns
+                ):
                     raise RowRepeatError(
                         f"repeat '{plan.authored_id}' step '{step.authored_id}':"
                         " a literal rowwise column is not supported in the row"
@@ -487,6 +504,10 @@ class RowRepeatController:
             self._issue_chat_more(attempt, step)
             return
         refs = self._ref_values(attempt, step, op)
+        if op.rowwise_messages is not None:
+            messages = _chat_conversations(op, refs, step.authored_id)
+            self._start_chat_lane(attempt, step, messages, [None] * len(messages))
+            return
         columns = _chat_columns(op, refs, step.authored_id)
         width = max((len(values) for values in columns.values()), default=0)
         for label, values in columns.items():
@@ -511,15 +532,32 @@ class RowRepeatController:
             rendered.append(
                 _render_template(op.rowwise_template or "", row, step.authored_id)
             )
-        attempt.chat_width[step.step_id] = width
-        attempt.chat_rows[step.step_id] = []
         header = tuple(
             StepMessage(role="system", content=content)
             for content in (op.system_messages or ())
         )
-        attempt.chat_messages[step.step_id] = tuple(
+        rendered_messages = tuple(
             header + (StepMessage(role="user", content=text),) for text in rendered
         )
+        self._start_chat_lane(attempt, step, rendered_messages, seeds)
+
+    def _start_chat_lane(
+        self,
+        attempt: _Attempt,
+        step: RowStep,
+        messages: Sequence[tuple[StepMessage, ...]],
+        seeds: list[int | None],
+    ) -> None:
+        """Open one lane over ``messages`` and issue its row calls."""
+        width = len(messages)
+        if width == 0:
+            attempt.values[step.step_id] = []
+            self._release_ready(attempt)
+            self._flush_deferred()
+            return
+        attempt.chat_width[step.step_id] = width
+        attempt.chat_rows[step.step_id] = []
+        attempt.chat_messages[step.step_id] = tuple(messages)
         attempt.chat_seeds[step.step_id] = seeds
         lane = _ChatLane(
             position=attempt.position,
@@ -972,6 +1010,51 @@ def _chat_columns(
         )
         columns[column.label] = values
     return columns
+
+
+def _chat_conversations(
+    op: ChatDoc,
+    refs: Mapping[str, list[JsonValue]],
+    step_id: str,
+) -> list[tuple[StepMessage, ...]]:
+    """Each row's whole conversation read from its rowwise_messages port."""
+    column = op.rowwise_messages
+    if column is None or column.node is None:
+        raise RowRepeatError(f"repeat step '{step_id}': rowwise_messages needs a node")
+    if column.node not in refs:
+        raise RowRepeatError(
+            f"repeat step '{step_id}': rowwise_messages reads unknown node"
+            f" '{column.node}'"
+        )
+    values = _read_declared_path(
+        refs[column.node],
+        column.path or "items.output",
+        f"step '{step_id}' rowwise_messages",
+    )
+    conversations: list[tuple[StepMessage, ...]] = []
+    for index, value in enumerate(values):
+        if not isinstance(value, list) or not value:
+            raise RowRepeatError(
+                f"repeat step '{step_id}': rowwise_messages row {index} must be a"
+                " non-empty list of messages"
+            )
+        messages: list[StepMessage] = []
+        for message in value:
+            if not isinstance(message, dict):
+                raise RowRepeatError(
+                    f"repeat step '{step_id}': rowwise_messages row {index} message"
+                    " must be an object with 'role' and 'content'"
+                )
+            role = message.get("role")
+            content = message.get("content")
+            if not isinstance(role, str) or not isinstance(content, str):
+                raise RowRepeatError(
+                    f"repeat step '{step_id}': rowwise_messages row {index} message"
+                    " must have string 'role' and 'content' fields"
+                )
+            messages.append(StepMessage(role=role, content=content))
+        conversations.append(tuple(messages))
+    return conversations
 
 
 def _chat_seeds(
