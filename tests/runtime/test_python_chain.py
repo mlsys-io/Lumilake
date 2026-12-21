@@ -32,91 +32,90 @@ def two_step_chain(**child_fields: Any) -> dict[str, RuntimeOp]:
     return {"A": python_op("A"), "B": python_op("B", "A", **child_fields)}
 
 
-_W1 = {**ALL_ON_WORKER_ZERO, "B": ["w1"]}
+_CHAIN = two_step_chain()
 _SHARDED = {**ALL_ON_WORKER_ZERO, "C": ["w0", "w1"]}
-_SHARDED_BC = {**ALL_ON_WORKER_ZERO, "B": ["w1"], "C": ["w0", "w1"]}
-_GPU_STEPS = {
-    "A": python_op("A", spec=GPU_REQUEST),
-    "B": python_op("B", "A", spec=GPU_REQUEST),
-}
-_EXPLICIT_TIMEOUT = {
-    "X": python_op("X"),
-    "Y": python_op("Y", "X", spec={"timeout_omitted": False}),
-    "A": python_op("A", "Y"),
-    "B": python_op("B", "A", "X"),
-}
-
-
-def _c(
-    nodes: dict[str, RuntimeOp],
-    expected: list[tuple[str, ...]],
-    id: str,
-    **kwargs: Any,
-) -> tuple[Any, ...]:
-    args = {
-        "candidates": ALL_ON_WORKER_ZERO,
-        "outputs": None,
-        "cpu_workers": CPU_WORKERS,
-        **kwargs,
-    }
-    return nodes, args["candidates"], args["outputs"], args["cpu_workers"], expected, id
-
-
-_CASES = [
-    _c(two_step_chain(condition={"node": "A"}), [], "child-has-a-condition"),
-    _c(two_step_chain(skip_when_all_inputs_empty=True), [], "child-skips"),
-    _c(two_step_chain(spec={"cache": True}), [], "child-caches"),
-    _c(two_step_chain(spec={"image": "custom"}), [], "child-image"),
-    _c(two_step_chain(spec={"timeout_omitted": False}), [], "child-timeout"),
-    _c(
-        {**two_step_chain(), "C": python_op("C", "B")},
-        [],
-        "sharded",
-        candidates=_SHARDED,
-    ),
-    _c(
-        {**two_step_chain(), "C": python_op("C", "B", condition={"node": "A"})},
-        [],
-        "conditional",
-    ),
-    _c(
-        {"A": python_op("A"), "X": python_op("X"), "B": python_op("B", "A", "X")},
-        [],
-        "unrelated",
-    ),
-    _c(two_step_chain(), [], "diff-workers", candidates=_W1, cpu_workers=()),
-    _c(two_step_chain(), [("A", "B")], "fused"),
-    _c(two_step_chain(), [], "output-node", outputs={"A": "out"}),
-    _c({**two_step_chain(), "C": python_op("C", "A")}, [], "two-consumers"),
-    _c({**two_step_chain(), "C": python_op("C", "A", "B")}, [("B", "C")], "fork"),
-    _c(two_step_chain(), [("A", "B")], "diff-cpus", candidates=_W1),
-    _c(_GPU_STEPS, [], "diff-gpu", candidates=_W1),
-    _c(
-        {**two_step_chain(), "C": python_op("C")},
-        [],
-        "sharded-graph",
-        candidates=_SHARDED_BC,
-    ),
-    _c(_EXPLICIT_TIMEOUT, [("A", "B")], "timeout-left-out", outputs={"B": "out"}),
-]
+_W1 = {"candidates": {**ALL_ON_WORKER_ZERO, "B": ["w1"]}}
+_CPU = {**_W1, "cpu_workers": {"w0", "w1"}}
 
 
 @pytest.mark.parametrize(
-    "nodes,candidates,outputs,cpu_workers,expected",
-    [case[:5] for case in _CASES],
-    ids=[case[5] for case in _CASES],
+    "nodes,expected,options",
+    [
+        pytest.param(two_step_chain(condition={"node": "A"}), [], {}, id="condition"),
+        pytest.param(
+            two_step_chain(skip_when_all_inputs_empty=True), [], {}, id="skip-empty"
+        ),
+        pytest.param(two_step_chain(spec={"cache": True}), [], {}, id="cache"),
+        pytest.param(two_step_chain(spec={"image": "custom"}), [], {}, id="image"),
+        pytest.param(
+            two_step_chain(spec={"timeout_omitted": False}), [], {}, id="timeout"
+        ),
+        pytest.param(
+            {**_CHAIN, "C": python_op("C", "B")},
+            [],
+            {"candidates": _SHARDED},
+            id="later-sharded",
+        ),
+        pytest.param(
+            {**_CHAIN, "C": python_op("C", "B", condition={"node": "A"})},
+            [],
+            {},
+            id="later-conditional",
+        ),
+        pytest.param(
+            {"A": python_op("A"), "X": python_op("X"), "B": python_op("B", "A", "X")},
+            [],
+            {},
+            id="unrelated-read",
+        ),
+        pytest.param(_CHAIN, [], _W1, id="diff-workers"),
+        pytest.param(_CHAIN, [("A", "B")], {}, id="fused"),
+        pytest.param(_CHAIN, [], {"outputs": {"A": "out"}}, id="output-node"),
+        pytest.param({**_CHAIN, "C": python_op("C", "A")}, [], {}, id="two-consumers"),
+        pytest.param(
+            {**_CHAIN, "C": python_op("C", "A", "B")}, [("B", "C")], {}, id="fork"
+        ),
+        pytest.param(_CHAIN, [("A", "B")], _CPU, id="diff-cpus"),
+        pytest.param(
+            {
+                "A": python_op("A", spec=GPU_REQUEST),
+                "B": python_op("B", "A", spec=GPU_REQUEST),
+            },
+            [],
+            _CPU,
+            id="diff-gpu",
+        ),
+        pytest.param(
+            {**_CHAIN, "C": python_op("C")},
+            [],
+            {
+                "candidates": {**_W1["candidates"], "C": ["w0", "w1"]},
+                "cpu_workers": _CPU["cpu_workers"],
+            },
+            id="sharded-graph",
+        ),
+        pytest.param(
+            {
+                "X": python_op("X"),
+                "Y": python_op("Y", "X", spec={"timeout_omitted": False}),
+                "A": python_op("A", "Y"),
+                "B": python_op("B", "A", "X"),
+            },
+            [("A", "B")],
+            {"outputs": {"B": "out"}},
+            id="explicit-timeout",
+        ),
+    ],
 )
 def test_detected_chains(
     nodes: dict[str, RuntimeOp],
-    candidates: dict[str, list[str]],
-    outputs: dict[str, str] | None,
-    cpu_workers: Collection[str],
     expected: list[tuple[str, ...]],
+    options: dict[str, Any],
 ) -> None:
-    assert detect(nodes, candidates, cpu_workers, outputs) == expected
+    assert detect(nodes, **options) == expected
 
 
-def test_a_chain_is_cut_at_six_steps(lumid_envs: object) -> None:
+def test_a_chain_is_cut_at_six_steps(lumid_envs: Any) -> None:
     nodes = {"A": python_op("A")}
     for previous, step in zip("ABCDEF", "BCDEFG"):
         nodes[step] = python_op(step, previous)

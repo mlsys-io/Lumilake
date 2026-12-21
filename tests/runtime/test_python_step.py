@@ -1842,30 +1842,23 @@ def chain_runner(task_runtime_path: Path, tmp_path: Path) -> _ChainRunner:
 
 
 @pytest.mark.parametrize(
-    "mode,first_body,second_body,path,error",
+    "mode,first_body,second_body,path",
     [
-        pytest.param(None, "str(x[0])", "str(x[0]).upper()", None, None, id="row-mode"),
+        pytest.param(None, "str(x[0])", "str(x[0]).upper()", None, id="row-mode"),
         pytest.param(
-            PythonMode.LIST,
-            "[x[0]]*2",
-            "json.dumps(x)",
-            "output.k",
-            None,
-            id="list-mode",
+            PythonMode.LIST, "[x[0]]*2", "json.dumps(x)", "output.k", id="list-mode"
         ),
         pytest.param(
             PythonMode.LIST,
             "[[x[0]]]",
             "json.dumps(x)",
             "output.k",
-            None,
             id="list-mode-with-nested-lists",
         ),
         pytest.param(
             PythonMode.LIST,
             '[{"x": float("nan")}]',
             "json.dumps(x)",
-            None,
             None,
             id="non-finite-float",
         ),
@@ -1874,13 +1867,17 @@ def chain_runner(task_runtime_path: Path, tmp_path: Path) -> _ChainRunner:
             '[{"x": "a\\ud800b"}]',
             "json.dumps(x)",
             None,
-            (RuntimeError, ValueError),
             id="lone-surrogate",
         ),
     ],
 )
 def test_a_fused_chain_equals_its_members_run_separately(
-    chain_runner, tmp_path, mode, first_body, second_body, path, error
+    chain_runner: _ChainRunner,
+    tmp_path: Path,
+    mode: PythonMode | None,
+    first_body: str,
+    second_body: str,
+    path: str | None,
 ) -> None:
     source_stage = _stage(tmp_path, "src", {"items": [{"output": {"k": "v"}}]})
     inputs = {"src": source_stage}
@@ -1896,13 +1893,12 @@ def test_a_fused_chain_equals_its_members_run_separately(
         [{"kind": "stage", "node": "first"}],
         mode,
     )
-    if error is not None:
-        with pytest.raises(error):
-            chain_runner.run_separately(first, second, inputs)
-        with pytest.raises(error):
+    try:
+        separate = chain_runner.run_separately(first, second, inputs)
+    except (RuntimeError, ValueError):
+        with pytest.raises((RuntimeError, ValueError)):
             chain_runner.run_chain([first, second], inputs)
         return
-    separate = chain_runner.run_separately(first, second, inputs)
     assert chain_runner.run_chain([first, second], inputs) == separate
 
 

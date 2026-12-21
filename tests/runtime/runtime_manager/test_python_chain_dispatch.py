@@ -2,7 +2,6 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -163,90 +162,69 @@ async def test_a_failed_chain_member_fails_the_request_and_names_the_member(
 
 
 _CANCELLED = {"t-chain": "CANCELLED", "t-c": DONE}
+_NO_REASON = ChainOutcome(_CANCELLED, {"t-chain": None}, {"t-chain": "old"})
+_OUTPUTS = [None, pytest.param({"C": "c"}, id="only-c-is-an-output")]
 
 
-def _cancel(
-    errors: dict[str, str | None],
-    id: str,
-    *,
-    statuses: dict[str, str] | None = None,
-    last_errors: dict[str, str | None] | None = None,
-    outputs: dict[str, str] | None = None,
-    on_poll: PollHook | None = None,
-    raises: type[Exception] = RequestCancelledError,
-) -> tuple[Any, ...]:
-    outcome = ChainOutcome(statuses or _CANCELLED, errors, last_errors, outputs)
-    return outcome, on_poll, outputs, raises, id
-
-
-CANCEL_CASES = [
-    _cancel({"t-chain": "cancelled"}, "chain-reports-cancelled"),
-    _cancel(
-        {"t-chain": None},
-        "no-reason",
-        last_errors={"t-chain": "old"},
-        raises=RuntimeError,
-    ),
-    _cancel(
-        {"t-chain": None},
-        "no-reason-only-c-is-an-output",
-        last_errors={"t-chain": "old"},
-        outputs={"C": "c"},
-        raises=RuntimeError,
-    ),
-    _cancel(
-        {"t-c": "cancelled"},
-        "other-task-cancelled",
-        statuses={**_CANCELLED, "t-c": "CANCELLED"},
-    ),
-    _cancel(
-        {"t-c": "cancelled"},
-        "other-task-cancelling",
-        statuses={**_CANCELLED, "t-c": "CANCELLING"},
-    ),
-    _cancel(
-        {"t-chain": None},
-        "cancelled-during-poll",
-        last_errors={"t-chain": "old"},
-        on_poll=cancel_on_first_poll,
-    ),
-    _cancel(
-        {"t-chain": None},
-        "cancelled-during-poll-only-c-is-an-output",
-        last_errors={"t-chain": "old"},
-        outputs={"C": "c"},
-        on_poll=cancel_on_first_poll,
-    ),
-]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outputs", _OUTPUTS)
+async def test_a_cancelled_chain_with_no_reason_fails_naming_the_task_and_node(
+    monkeypatch: pytest.MonkeyPatch, outputs: dict[str, str] | None
+) -> None:
+    manager = FlowmeshRuntimeManager()
+    install_flowmesh(
+        monkeypatch, _NO_REASON.statuses, _NO_REASON.errors, _NO_REASON.last_errors
+    )
+    with pytest.raises(RuntimeError) as raised:
+        await manager.process_request(build_request(outputs=outputs), SCHEDULE, WORKERS)
+    assert "t-chain" in str(raised.value)
+    assert "(node B)" in str(raised.value)
+    assert not manager._cancelled_requests
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome,on_poll,outputs,raises",
-    [case[:4] for case in CANCEL_CASES],
-    ids=[case[4] for case in CANCEL_CASES],
+    "outcome",
+    [
+        pytest.param(
+            ChainOutcome(_CANCELLED, {"t-chain": "cancelled"}),
+            id="chain-reports-cancelled",
+        ),
+        pytest.param(
+            ChainOutcome({**_CANCELLED, "t-c": "CANCELLED"}, {"t-c": "cancelled"}),
+            id="other-task-cancelled",
+        ),
+        pytest.param(
+            ChainOutcome({**_CANCELLED, "t-c": "CANCELLING"}, {"t-c": "cancelled"}),
+            id="other-task-cancelling",
+        ),
+    ],
 )
-async def test_a_cancelled_chain(
-    monkeypatch: pytest.MonkeyPatch,
-    outcome: ChainOutcome,
-    on_poll: PollHook | None,
-    outputs: dict[str, str] | None,
-    raises: type[Exception],
+async def test_a_cancelled_chain_raises_request_cancelled(
+    monkeypatch: pytest.MonkeyPatch, outcome: ChainOutcome
+) -> None:
+    manager = FlowmeshRuntimeManager()
+    install_flowmesh(monkeypatch, outcome.statuses, outcome.errors, outcome.last_errors)
+    with pytest.raises(RequestCancelledError):
+        await manager.process_request(build_request(), SCHEDULE, WORKERS)
+    assert not manager._cancelled_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outputs", _OUTPUTS)
+async def test_cancelling_during_the_chain_reports_it_cancelled(
+    monkeypatch: pytest.MonkeyPatch, outputs: dict[str, str] | None
 ) -> None:
     manager = FlowmeshRuntimeManager()
     install_flowmesh(
-        monkeypatch, outcome.statuses, outcome.errors, outcome.last_errors, on_poll
+        monkeypatch,
+        _NO_REASON.statuses,
+        _NO_REASON.errors,
+        _NO_REASON.last_errors,
+        cancel_on_first_poll,
     )
-    with pytest.raises(raises) as raised:
+    with pytest.raises(RequestCancelledError):
         await manager.process_request(build_request(outputs=outputs), SCHEDULE, WORKERS)
-    if raises is RuntimeError:
-        assert "t-chain" in str(raised.value)
-        assert "(node B)" in str(raised.value)
-        assert not manager._cancelled_requests
-        return
-    if on_poll is None:
-        assert not manager._cancelled_requests
-        return
     assert manager._cancelled_requests
     status = await manager.get_request_status("req-fuse")
     assert chain_progress(status) == [(["A", "B"], "CANCELLED", None)]
