@@ -12,7 +12,9 @@ from typing import Any
 import pytest
 from flowmesh.models.tasks import TaskInfo
 
+from lumilake_server.common import GenerationConfig
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.constructs import ChatDoc, LambdaDoc
 from lumilake_server.parser.keyed_seed import keyed_seed
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.row_python import RowPythonPlacement
@@ -383,6 +385,8 @@ class _LocalPythonSink:
 
     def submit(self, step: PythonStep) -> None:
         op = self._ops[step.key.step_id]
+        if not isinstance(op, LambdaDoc):
+            raise AssertionError(f"step {step.key.step_id} is not a LambdaOp")
         namespace: dict[str, Any] = {}
         exec(compile(op.code, step.key.step_id, "exec"), namespace)
         value = namespace[op.fn_name](tuple(step.inputs))
@@ -414,9 +418,10 @@ def test_controller_to_serve_body_carries_the_keyed_chat_seed(
     # The keyed seed is a pure function of job seed, private step id, one-based
     # iteration and the typed row key with the one-based admission number.
     expected = keyed_seed(11, ids["Say"], 1, [0, 1])
-    settings = {
-        step.step_id: step.op.config for step in plan.steps if step.op.op == "LLMChatOp"
-    }
+    settings: dict[str, GenerationConfig] = {}
+    for step in plan.steps:
+        if isinstance(step.op, ChatDoc):
+            settings[step.step_id] = step.op.config
 
     async def scenario() -> tuple[Any, list[dict[str, Any]]]:
         chat = ServeChatSink(

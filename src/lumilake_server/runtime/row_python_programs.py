@@ -137,14 +137,17 @@ def _admit_step(plan: RowRepeatPlan, step: RowStep) -> None:
 
 def _admit_seeded(plan: RowRepeatPlan, step: RowStep, kind: PythonMode) -> None:
     """Refuse a keyed seed outside the validated single-slot row form."""
-    spec = step.op.seed
-    if not isinstance(step.op, LambdaDoc) or not isinstance(spec, KeySeed):
+    op = step.op
+    if not isinstance(op, LambdaDoc):
+        raise _refuse(plan, step, "a keyed seed needs a LambdaOp key form")
+    spec = op.seed
+    if not isinstance(spec, KeySeed):
         raise _refuse(plan, step, "a keyed seed needs a LambdaOp key form")
     if kind is not PythonMode.ROW:
         raise _refuse(plan, step, "a keyed seed needs a row-mode LambdaOp")
     if len(step.inputs) != 1 or step.inputs[0].kind != "port":
         raise _refuse(plan, step, "a seeded row-mode step takes exactly one slot")
-    if len(step.op.inputs) != 1 or spec.key.node != step.op.inputs[0]:
+    if len(op.inputs) != 1 or spec.key.node != op.inputs[0]:
         raise _refuse(plan, step, "a keyed seed must read the step's sole row source")
     if spec.pairing is not Pairing.UNIQUE:
         raise _refuse(plan, step, "a keyed seed in a row body must pair uniquely")

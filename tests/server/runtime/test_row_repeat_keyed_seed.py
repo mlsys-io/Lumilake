@@ -12,6 +12,7 @@ from lumilake_server.data_specs import (
     PythonMode,
 )
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.constructs import ChatDoc
 from lumilake_server.parser.keyed_seed import keyed_seed
 from lumilake_server.runtime.row_repeat import RowRepeatController, RowRepeatError
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
@@ -145,6 +146,13 @@ def _plan_for(doc: dict[str, Any]) -> RowRepeatPlan:
     graph = parse_yaml_payload(doc)["rows"]
     (plan,) = graph.row_repeats.values()
     return plan
+
+
+def _chat_doc_of(plan: RowRepeatPlan, authored_id: str) -> ChatDoc:
+    step = next(step for step in plan.steps if step.authored_id == authored_id)
+    if not isinstance(step.op, ChatDoc):
+        raise AssertionError(f"step {authored_id} is not a chat")
+    return step.op
 
 
 def _ok(
@@ -326,13 +334,14 @@ def test_controller_refuses_a_restored_keyed_chat_with_effective_sampling(
 ) -> None:
     plan = _plan_for(_keyed_chat_doc())
     step = next(step for step in plan.steps if step.authored_id == "Say")
-    config = step.op.config.model_copy(update={"extra_sampling_params": dict(extras)})
+    chat = _chat_doc_of(plan, "Say")
+    config = chat.config.model_copy(update={"extra_sampling_params": dict(extras)})
     broken = plan.model_copy(
         update={
             "steps": tuple(
                 (
                     step.model_copy(
-                        update={"op": step.op.model_copy(update={"config": config})}
+                        update={"op": chat.model_copy(update={"config": config})}
                     )
                     if item.step_id == step.step_id
                     else item
@@ -353,9 +362,8 @@ def test_keyed_chat_with_one_sample_sends_seed_zero_in_request_body() -> None:
     chat = sink.chats()
     assert len(chat) == 1
     assert chat[0].seed == keyed_seed(11, chat[0].key.step_id, 1, [0, 1])
-    step = next(step for step in plan.steps if step.authored_id == "Say")
     body = _chat_body(
-        step.op.config,
+        _chat_doc_of(plan, "Say").config,
         (StepMessage(role="user", content="P:hi"),),
         chat[0].seed,
     )
@@ -575,7 +583,7 @@ def _creation_plan(seed: int | None = 20261104) -> RowRepeatPlan:
 
 def _drive_one(
     plan: RowRepeatPlan, rows: list[Any], *, active: int | None = None
-) -> dict[str, Any]:
+) -> dict[int, int]:
     if active is not None:
         plan = plan.model_copy(update={"active_attempts": active})
     sink = _Sink()
@@ -590,17 +598,15 @@ def _drive_one(
             raise AssertionError("controller waiting with no pending step")
         step = pending[0]
         seen.add(step.key)
-        if step.seed is None:
-            row = dict(step.inputs[0][0])
-            row["text"] = "t"
-            value = [row]
-        else:
-            row = dict(step.inputs[0][0])
-            row["text"] = "t"
+        cell = step.inputs[0][0]
+        if not isinstance(cell, dict):
+            raise AssertionError("carry cell is not a row object")
+        row: dict[str, Any] = dict(cell)
+        row["text"] = "t"
+        if step.seed is not None:
             row["seed"] = step.seed
             row["accepted"] = True
-            value = [row]
-        _ok(controller, step.key, value)
+        _ok(controller, step.key, [row])
     assert controller.completed, controller.committed
     return {
         step.key.position: step.seed for step in sink.pythons() if step.seed is not None
@@ -1032,9 +1038,11 @@ def test_rejection_without_expiry_keeps_one_eligibility_draw() -> None:
     assert controller.completed is True
     output = controller.output
     assert output is not None and len(output) == 1
-    assert output[0]["draws"] == 1
-    assert output[0]["seed"] == 1029829618
-    assert output[0]["accepted"] is True
+    first_row = output[0]
+    assert isinstance(first_row, dict)
+    assert first_row["draws"] == 1
+    assert first_row["seed"] == 1029829618
+    assert first_row["accepted"] is True
 
 
 def test_one_row_expiring_twice_draws_three_times_and_no_fourth() -> None:
@@ -1080,7 +1088,9 @@ def test_one_row_expiring_twice_draws_three_times_and_no_fourth() -> None:
     assert controller.completed is True
     output = controller.output
     assert output is not None and len(output) == 1
-    assert output[0]["seed"] == third.seed
+    last_row = output[0]
+    assert isinstance(last_row, dict)
+    assert last_row["seed"] == third.seed
     assert len(sink.pythons()) == 3
 
 

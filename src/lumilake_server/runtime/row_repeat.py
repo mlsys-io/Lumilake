@@ -649,7 +649,7 @@ class RowRepeatController:
         )
         inputs = self._slot_values(attempt, step)
         seed: int | None = None
-        if isinstance(op.seed, KeySeed):
+        if isinstance(op, LambdaDoc) and isinstance(op.seed, KeySeed):
             seed = self._derive_seed(attempt, step, op.seed, inputs[0])
         attempt.issued.add(step.step_id)
         self._open[key] = _OpenCall(key=key, position=attempt.position)
@@ -689,6 +689,7 @@ class RowRepeatController:
             self._release_ready(attempt)
             self._flush_deferred()
             return
+        seeds: list[int | None]
         if keyed:
             if width != 1:
                 raise self._fail(

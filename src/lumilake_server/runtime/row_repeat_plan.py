@@ -463,7 +463,7 @@ def _check_seeded_step(
             f" key '{plan.key}'"
         )
     if isinstance(step.op, LambdaDoc):
-        _check_seeded_lambda(step, spec, by_authored, where)
+        _check_seeded_lambda(step.op, step, spec, by_authored, where)
         return
     if isinstance(step.op, ChatDoc):
         _check_seeded_chat(step, spec, by_authored, where)
@@ -519,18 +519,19 @@ def _check_bound_source(
 
 
 def _check_seeded_lambda(
+    op: LambdaDoc,
     step: RowStep,
     spec: KeySeed,
     by_authored: dict[str, RowStep],
     where: str,
 ) -> None:
     """A seeded row-mode Lambda reads one input list, the key's source."""
-    if step.op.mode is not PythonMode.ROW:
+    if op.mode is not PythonMode.ROW:
         raise ValueError(
             f"{where}: a keyed seed needs a row-mode LambdaOp, got mode"
-            f" '{step.op.mode.value}'"
+            f" '{op.mode.value}'"
         )
-    authored = list(step.op.inputs)
+    authored = list(op.inputs)
     if len(authored) != 1:
         raise ValueError(
             f"{where}: a seeded row-mode LambdaOp takes exactly one row input,"
