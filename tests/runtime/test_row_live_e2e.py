@@ -731,3 +731,47 @@ async def test_late_reply_after_expiry_settles_once_and_charges_once(
         r for r in records if r.kind.value == "step_result" and "Chat0" in r.key.step_id
     ]
     assert len(chat_results) == 3
+
+
+class _NoUsageReplies:
+    """Answer chats with text but no usage block."""
+
+    def __call__(self, n: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": f"r{n}"}}]
+        }
+
+
+@pytest.mark.asyncio
+async def test_missing_usage_fails_closed_without_result(gate: _Gate) -> None:
+    gate.stand_in._chat_reply = _NoUsageReplies()
+    job_id, record = await _submit(gate, _four_stage_document())
+    assert record.status == "failed", record.error
+    assert record.result is not None
+    assert record.result.outputs == {}
+    assert record.error and "usage" in record.error
+    assert gate.stand_in.stop_calls
+    records = gate.records(job_id)
+    unknown = [
+        r
+        for r in records
+        if r.kind.value == "step_result" and r.outcome.value == "unknown"
+    ]
+    assert len(unknown) == 2
+    assert all(r.usage is None for r in unknown)
+    assert not any(r.kind.value == "row_commit" for r in records)
+    child = [
+        entry
+        for entry in gate.stand_in.workflow_submissions
+        if "stages" in entry["workflow"]["spec"]
+        and entry["workflow"]["spec"]["stages"][0]["spec"]["taskType"] == "python"
+    ]
+    serve = [
+        entry
+        for entry in gate.stand_in.workflow_submissions
+        if "stages" in entry["workflow"]["spec"]
+        and entry["workflow"]["spec"]["stages"][0]["spec"]["taskType"] == "serve"
+    ]
+    assert len(child) == 1
+    assert len(serve) == 1
+    assert len(gate.stand_in.chat_requests) == 2
