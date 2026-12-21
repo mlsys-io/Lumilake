@@ -11,6 +11,7 @@ worker is an error naming the repeat and step.
 from collections.abc import Mapping, Sequence
 
 from lumilake_hook import WorkerProfile
+from lumilake_server.data_specs import DataSpecModel, PythonData
 from lumilake_server.runtime.protocol import HardwareRequirements
 from lumilake_server.runtime.row_python import RowPythonPlacement
 from lumilake_server.runtime.row_repeat_plan import (
@@ -19,7 +20,12 @@ from lumilake_server.runtime.row_repeat_plan import (
     RowStep,
     RowTaskType,
 )
-from lumilake_server.runtime.runtime_manager import resolve_cpu, resolve_memory
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from lumilake_server.runtime.runtime_manager import (
+    FlowmeshRuntimeManager,
+    resolve_cpu,
+    resolve_memory,
+)
 from lumilake_server.runtime.worker_capability import (
     holds_gpu_utilizations,
     profile_fits_gpu_request,
@@ -37,9 +43,58 @@ class RowPlacementError(RuntimeError):
     """No eligible selected worker can run one row-repeat step."""
 
 
-def _needs_gpu(step: RowStep) -> bool:
+def row_step_needs_gpu(step: RowStep) -> bool:
+    """True when a row step runs on a GPU worker: any non-Python step, or a
+    Python step that asks for GPUs."""
     return step.requirement.task_type is not RowTaskType.PYTHON or (
         step.requirement.gpu is not None
+    )
+
+
+def row_step_data_spec(step: RowStep) -> DataSpecModel:
+    """The data spec a row step's scheduler eligibility reads.
+
+    A Python step carries its GPU request and memory limit as ``PythonData``;
+    every other step keeps the task type alone.
+    """
+    if step.requirement.task_type.value == "python":
+        return PythonData(
+            gpu=step.requirement.gpu, memory_mb=step.requirement.memory_mb
+        )
+    return DataSpecModel()
+
+
+def row_plan_gated_nodes(
+    plans: Mapping[str, RowRepeatPlan],
+) -> list[tuple[str, DataSpecModel]]:
+    """The ``(task_type, data_spec)`` pairs of every step of every plan."""
+    return [
+        (step.requirement.task_type.value, row_step_data_spec(step))
+        for plan in plans.values()
+        for step in plan.steps
+    ]
+
+
+def row_plan_gpu_utilizations(plans: Mapping[str, RowRepeatPlan]) -> frozenset[float]:
+    """The card fractions the plans' GPU steps reserve for their engines."""
+    return frozenset(
+        step.requirement.gpu_memory_utilization
+        for plan in plans.values()
+        for step in plan.steps
+        if row_step_needs_gpu(step)
+        and step.requirement.gpu_memory_utilization is not None
+    )
+
+
+def graph_requires_gpu(graph: RuntimeGraph) -> bool:
+    """True when a runtime graph or any of its row-repeat steps needs a GPU."""
+    return any(
+        FlowmeshRuntimeManager._runtime_op_requires_gpu(op)
+        for op in graph.nodes.values()
+    ) or any(
+        row_step_needs_gpu(step)
+        for plan in graph.row_repeats.values()
+        for step in plan.steps
     )
 
 
@@ -125,13 +180,13 @@ def compute_row_placements(
         (plan, step)
         for plan in ordered_plans
         for step in plan.steps
-        if _needs_gpu(step)
+        if row_step_needs_gpu(step)
     ]
     cpu_steps = [
         (plan, step)
         for plan in ordered_plans
         for step in plan.steps
-        if not _needs_gpu(step)
+        if not row_step_needs_gpu(step)
     ]
     _check_one_model(ordered_plans, [step for _, step in gpu_steps])
     gpu_worker: str | None = None
@@ -177,7 +232,7 @@ def compute_row_placements(
     for plan in ordered_plans:
         step_workers: dict[str, str] = {}
         for step in plan.steps:
-            if _needs_gpu(step):
+            if row_step_needs_gpu(step):
                 if gpu_worker is None:
                     raise RowPlacementError(
                         f"row repeat '{plan.authored_id}' step"
@@ -203,7 +258,7 @@ def plan_worker(placement: RowPlacement, plan: RowRepeatPlan, gpu: bool) -> str 
     workers = {
         placement.step_workers[step.step_id]
         for step in plan.steps
-        if _needs_gpu(step) is gpu
+        if row_step_needs_gpu(step) is gpu
     }
     if not workers:
         return None

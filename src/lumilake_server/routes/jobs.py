@@ -145,6 +145,7 @@ from lumilake_server.runtime.protocol import (
 )
 from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import WorkflowSliceMeta
+from lumilake_server.runtime.row_placement import row_step_needs_gpu
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     RuntimeGraph,
@@ -315,10 +316,16 @@ def _effective_dynamic_output_location(
 
 def _parsed_payload(parsed: ParsedGraph) -> dict[str, Any]:
     """A graph as a JSON-shaped payload, for its template hash."""
-    return {
+    payload: dict[str, Any] = {
         "graph": {op_id: native_payload(entry) for op_id, entry in parsed.ops.items()},
         "inputs": parsed.inputs,
     }
+    if parsed.row_repeats:
+        payload["row_repeats"] = {
+            plan_id: plan.model_dump(mode="json")
+            for plan_id, plan in parsed.row_repeats.items()
+        }
+    return payload
 
 
 def _render_dynamic_round0(
@@ -480,6 +487,7 @@ def _dispatch_workflow_to_graph_specs(
             ops=workflow_payload.ops,
             inputs=batch_inputs,
             seed=workflow_payload.seed,
+            row_repeats=workflow_payload.row_repeats,
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
@@ -1047,7 +1055,8 @@ _GPU_ZERO_CONFLICT = (
 def _gpu_node_ids(
     server: LumilakeServer, graphs: dict[str, CompiledGraph]
 ) -> list[str]:
-    """The runtime node ids across ``graphs`` that need a GPU worker."""
+    """The runtime node ids across ``graphs`` that need a GPU worker, plus the
+    private step ids of any row-repeat step that does."""
     node_ids: list[str] = []
     for name, compiled in graphs.items():
         runtime_graph = server._runtime_builder.build(compiled, node_prefix=name)
@@ -1056,6 +1065,10 @@ def _gpu_node_ids(
             for node_id, op in runtime_graph.nodes.items()
             if LumilakeServer._requires_gpu(op)
         )
+        for plan in runtime_graph.row_repeats.values():
+            node_ids.extend(
+                step.step_id for step in plan.steps if row_step_needs_gpu(step)
+            )
     return node_ids
 
 
@@ -1723,7 +1736,10 @@ async def _submit_dynamic_child(
             whole_set=one_slice,
         )
         graph_specs[slice_name] = ParsedGraph(
-            ops=graph.ops, inputs=batch_inputs, seed=job_seed
+            ops=graph.ops,
+            inputs=batch_inputs,
+            seed=job_seed,
+            row_repeats=graph.row_repeats,
         )
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
