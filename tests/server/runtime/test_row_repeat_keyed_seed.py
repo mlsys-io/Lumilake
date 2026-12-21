@@ -1191,3 +1191,66 @@ def test_keyed_step_refuses_an_invariant_as_its_key_source() -> None:
     decide["seed"] = {"key": {"node": "Topics", "path": "items.output.node_id"}}
     with pytest.raises(ValueError, match="exactly one row input, got 2"):
         parse_yaml_payload(doc)
+
+
+@pytest.mark.parametrize(
+    ("key", "admission", "iteration", "expected"),
+    [
+        (172, 0, 0, 1029829618),
+        ("172", 0, 0, 443562276),
+        (172, 0, 1, 1392010770),
+        (172, 1, 0, 77514615),
+    ],
+)
+def test_controller_draws_each_spec_vector_from_its_counters(
+    key: Any, admission: int, iteration: int, expected: int
+) -> None:
+    plan = _creation_plan()
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    assert ids["Decide"] == "rowstep_repeat_rows_Create_6872_Decide_4021"
+    clock = _Clock()
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, clock, {})
+    settled: set[StepKey] = set()
+
+    def settle_lists() -> None:
+        for step in sink.pythons():
+            if step.seed is None and step.key not in settled:
+                settled.add(step.key)
+                _ok(controller, step.key, [{"node_id": key, "text": "t"}])
+
+    def decide_at(attempt: int, round_index: int) -> PythonStep:
+        settle_lists()
+        step = sink.last_python(0, ids["Decide"])
+        assert step.key.attempt == attempt and step.key.iteration == round_index
+        return step
+
+    controller.admit([{"node_id": key}])
+    first = decide_at(0, 0)
+    if iteration == 1:
+        assert first.seed == 1029829618
+        settled.add(first.key)
+        _ok(
+            controller,
+            first.key,
+            [{"node_id": key, "text": "t", "accepted": False}],
+        )
+        last = decide_at(0, 1)
+        assert last.seed == expected
+        settled.add(last.key)
+        _ok(controller, last.key, [{"node_id": key, "text": "t", "accepted": True}])
+        assert controller.completed is True
+        return
+    if admission == 0:
+        assert first.seed == expected
+        settled.add(first.key)
+        _ok(controller, first.key, [{"node_id": key, "text": "t", "accepted": True}])
+        assert controller.completed is True
+        return
+    assert first.seed == 1029829618
+    clock.advance(40.0)
+    assert controller.expire_due() == [0]
+    second = decide_at(1, 0)
+    assert second.key != first.key
+    assert second.seed == expected
+    assert len([item for item in sink.pythons() if item.seed is not None]) == 2
