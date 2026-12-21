@@ -295,16 +295,8 @@ async def test_duplicate_submit_and_close_unsettled_refused(
         sink.submit(_python("py1"))
     with pytest.raises(RuntimeError, match="unsettled"):
         await sink.close()
-    python_sink.release.put_nowait(
-        StepResult(
-            key=_key("py1"),
-            outcome=StepOutcome.SUCCEEDED,
-            value=[1],
-            usage=None,
-            error=None,
-        )
-    )
-    await sink.next_result()
-    await sink.close()
+    # Close cancels the pump and closes the services even when it raises.
+    assert python_sink.closed
     with pytest.raises(RuntimeError, match="closed"):
         sink.submit(_python("py2"))
+    assert not sink.pumps

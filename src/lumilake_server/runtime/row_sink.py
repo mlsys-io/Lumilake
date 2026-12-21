@@ -53,6 +53,11 @@ class RowStepSink:
     def settled(self) -> int:
         return self._settled
 
+    @property
+    def pumps(self) -> int:
+        """Number of live side pumps; zero after close."""
+        return len(self._pumps)
+
     def submit(self, step: ChatStep | PythonStep) -> None:
         if self._closed:
             raise RuntimeError("row step sink is closed")
@@ -112,21 +117,30 @@ class RowStepSink:
     async def close(self) -> None:
         if self._closed:
             return
-        if self._submitted != self._settled:
-            raise RuntimeError(
-                f"close called with {self._submitted - self._settled}"
-                " unsettled row steps"
-            )
         self._closed = True
-        if self._chat is not None:
-            await self._chat.close()
-        if self._python is not None:
-            await self._python.close()
-        for task in self._pumps.values():
-            task.cancel()
-        for task in self._pumps.values():
-            try:
-                await task
-            except (asyncio.CancelledError, RuntimeError):
-                pass
-        self._pumps.clear()
+        unsettled = self._submitted - self._settled
+        errors: list[BaseException] = []
+        try:
+            if self._chat is not None:
+                try:
+                    await self._chat.close()
+                except BaseException as exc:
+                    errors.append(exc)
+            if self._python is not None:
+                try:
+                    await self._python.close()
+                except BaseException as exc:
+                    errors.append(exc)
+        finally:
+            for task in self._pumps.values():
+                task.cancel()
+            for task in self._pumps.values():
+                try:
+                    await task
+                except (asyncio.CancelledError, RuntimeError):
+                    pass
+            self._pumps.clear()
+        if errors:
+            raise errors[0]
+        if unsettled:
+            raise RuntimeError(f"close called with {unsettled} unsettled row steps")
