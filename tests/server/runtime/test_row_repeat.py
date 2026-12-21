@@ -351,10 +351,16 @@ def test_failed_step_names_repeat_position_attempt_iteration_and_step() -> None:
 
 
 def test_unsupported_body_steps_are_refused_before_any_issue() -> None:
-    chat_doc = _document([_chat_body_entry()])
-    plan = _plan(chat_doc)
-    with pytest.raises(RowRepeatError, match="ChatDoc is not yet supported"):
-        RowRepeatController(plan, _FakeSink(), _FakeClock(), {"Topics": []})
+    no_template = _document([{**_chat_body_entry(), "rowwise_template": None}])
+    with pytest.raises(RowRepeatError, match="rowwise_template"):
+        RowRepeatController(
+            _plan(no_template), _FakeSink(), _FakeClock(), {"Topics": []}
+        )
+    no_columns = _document([{**_chat_body_entry(), "rowwise_columns": []}])
+    with pytest.raises(RowRepeatError, match="rowwise_template"):
+        RowRepeatController(
+            _plan(no_columns), _FakeSink(), _FakeClock(), {"Topics": []}
+        )
     cond_plan = _plan_with_condition(_single_step_doc())
     with pytest.raises(RowRepeatError, match="condition is not yet supported"):
         RowRepeatController(cond_plan, _FakeSink(), _FakeClock(), {"Topics": []})

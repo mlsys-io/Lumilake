@@ -9,22 +9,27 @@ moment one individual step completes.
 """
 
 import json
+import re
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import JsonValue
 
-from lumilake_server.parser.constructs import LambdaDoc
+from lumilake_server.data_specs import KeySeed, LiteralColumn, NodeColumn, NodeRead
+from lumilake_server.parser.constructs import ChatDoc, LambdaDoc
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
     RowRepeatPlan,
     RowStep,
+    chat_slot_refs,
 )
 from lumilake_server.runtime.row_steps import (
+    ChatStep,
     PythonStep,
     StepKey,
+    StepMessage,
     StepOutcome,
     StepResult,
     StepSink,
@@ -51,6 +56,12 @@ class _Attempt:
     values: dict[str, list[JsonValue]] = field(default_factory=dict)
     issued: set[str] = field(default_factory=set)
     occurrences: dict[str, int] = field(default_factory=dict)
+    chat_width: dict[str, int] = field(default_factory=dict)
+    chat_rows: dict[str, list[StepKey]] = field(default_factory=dict)
+    chat_messages: dict[str, tuple[tuple[StepMessage, ...], ...]] = field(
+        default_factory=dict
+    )
+    chat_seeds: dict[str, list[int | None]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,19 @@ class _DeferredStep:
     ordinal: int
     iteration: int
     step_id: str
+
+
+@dataclass
+class _ChatLane:
+    """One rowwise chat step in flight: its row calls and their replies."""
+
+    position: int
+    step_id: str
+    width: int
+    issued: int = 0
+    settled: int = 0
+    replies: list[list[JsonValue] | None] = field(default_factory=list)
+    keys: list[StepKey] = field(default_factory=list)
 
 
 class RowRepeatError(RuntimeError):
@@ -112,12 +136,30 @@ class RowRepeatController:
         self._completion_tokens = 0
         self._charged_calls = 0
         self._deferred: deque[_DeferredStep] = deque()
+        self._chat_lanes: dict[tuple[int, int, int, str], _ChatLane] = {}
+        self._chat_calls: dict[StepKey, tuple[int, int, int, str]] = {}
+        self._chat_index: dict[StepKey, tuple[int, int, int, str, int]] = {}
         for step in plan.steps:
-            if not isinstance(step.op, LambdaDoc):
+            op = step.op
+            if isinstance(op, ChatDoc):
+                if op.rowwise_template is None or not op.rowwise_columns:
+                    raise RowRepeatError(
+                        f"repeat '{plan.authored_id}' step '{step.authored_id}':"
+                        f" {type(op).__name__} in a row controller must carry"
+                        " rowwise_template and rowwise_columns; only rowwise"
+                        " text chats run"
+                    )
+                if any(isinstance(col, LiteralColumn) for col in op.rowwise_columns):
+                    raise RowRepeatError(
+                        f"repeat '{plan.authored_id}' step '{step.authored_id}':"
+                        " a literal rowwise column is not supported in the row"
+                        " controller; use a port or invariant node"
+                    )
+            elif not isinstance(op, LambdaDoc):
                 raise RowRepeatError(
                     f"repeat '{plan.authored_id}' step '{step.authored_id}':"
-                    f" {type(step.op).__name__} is not yet supported in the row"
-                    " controller; only LambdaOp steps run"
+                    f" {type(op).__name__} is not yet supported in the row"
+                    " controller; only LambdaOp and rowwise LLMChatOp steps run"
                 )
             if step.condition is not None:
                 raise RowRepeatError(
@@ -214,6 +256,7 @@ class RowRepeatController:
         self._deferred.clear()
         self._active.clear()
         self._open.clear()
+        self._chat_lanes.clear()
         outstanding = sorted(
             self._issued_keys - self._settled_keys,
             key=lambda k: (
@@ -368,6 +411,9 @@ class RowRepeatController:
                 and item.iteration == attempt.iteration
             )
         )
+        for lane_id in list(self._chat_lanes):
+            if lane_id[0] == attempt.position and lane_id[1] == attempt.ordinal:
+                del self._chat_lanes[lane_id]
         self._queue.append(attempt.position)
 
     def _release_ready(self, attempt: _Attempt) -> None:
@@ -403,6 +449,10 @@ class RowRepeatController:
         self._issue_now(attempt, step)
 
     def _issue_now(self, attempt: _Attempt, step: RowStep) -> None:
+        op = step.op
+        if isinstance(op, ChatDoc):
+            self._issue_chat(attempt, step, op)
+            return
         occurrence = attempt.occurrences.get(step.step_id, 0)
         attempt.occurrences[step.step_id] = occurrence + 1
         key = StepKey(
@@ -421,6 +471,123 @@ class RowRepeatController:
         self._outstanding += 1
         self._sink.submit(PythonStep(key=key, inputs=inputs))
 
+    def _issue_chat(self, attempt: _Attempt, step: RowStep, op: ChatDoc) -> None:
+        """Issue one ChatStep per rowwise row; an empty lane settles at once."""
+        attempt.issued.add(step.step_id)
+        if step.step_id in attempt.chat_rows:
+            self._issue_chat_more(attempt, step)
+            return
+        refs = self._ref_values(attempt, step, op)
+        columns = _chat_columns(op, refs, step.authored_id)
+        width = max((len(values) for values in columns.values()), default=0)
+        for label, values in columns.items():
+            if len(values) not in (1, width):
+                raise self._fail(
+                    f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                    f" step '{step.authored_id}': column '{label}' has"
+                    f" {len(values)} rows, expected 1 or {width}"
+                )
+        if width == 0:
+            attempt.values[step.step_id] = []
+            self._release_ready(attempt)
+            self._flush_deferred()
+            return
+        seeds = _chat_seeds(op, refs, width, step.authored_id)
+        rendered = []
+        for index in range(width):
+            row = {
+                label: values[index] if len(values) > 1 else values[0]
+                for label, values in columns.items()
+            }
+            rendered.append(
+                _render_template(op.rowwise_template or "", row, step.authored_id)
+            )
+        attempt.chat_width[step.step_id] = width
+        attempt.chat_rows[step.step_id] = []
+        header = tuple(
+            StepMessage(role="system", content=content)
+            for content in (op.system_messages or ())
+        )
+        attempt.chat_messages[step.step_id] = tuple(
+            header + (StepMessage(role="user", content=text),) for text in rendered
+        )
+        attempt.chat_seeds[step.step_id] = seeds
+        lane = _ChatLane(
+            position=attempt.position,
+            step_id=step.step_id,
+            width=width,
+            replies=[None] * width,
+        )
+        lane_id = (attempt.position, attempt.ordinal, attempt.iteration, step.step_id)
+        self._chat_lanes[lane_id] = lane
+        self._issue_chat_more(attempt, step)
+
+    def _issue_chat_more(self, attempt: _Attempt, step: RowStep) -> None:
+        width = attempt.chat_width[step.step_id]
+        lane_id = (attempt.position, attempt.ordinal, attempt.iteration, step.step_id)
+        lane = self._chat_lanes[lane_id]
+        while lane.issued < width:
+            if self.outstanding_calls >= self._plan.outstanding_cap:
+                if not any(
+                    item.position == attempt.position
+                    and item.ordinal == attempt.ordinal
+                    and item.iteration == attempt.iteration
+                    and item.step_id == step.step_id
+                    for item in self._deferred
+                ):
+                    self._deferred.append(
+                        _DeferredStep(
+                            position=attempt.position,
+                            ordinal=attempt.ordinal,
+                            iteration=attempt.iteration,
+                            step_id=step.step_id,
+                        )
+                    )
+                return
+            index = lane.issued
+            key = StepKey(
+                generation=self._generation,
+                repeat_id=self._plan.plan_id,
+                position=attempt.position,
+                attempt=attempt.ordinal,
+                iteration=attempt.iteration,
+                step_id=step.step_id,
+                occurrence=index,
+            )
+            lane.issued += 1
+            lane.keys.append(key)
+            attempt.chat_rows[step.step_id].append(key)
+            self._chat_calls[key] = lane_id
+            self._chat_index[key] = (*lane_id, index)
+            self._open[key] = _OpenCall(key=key, position=attempt.position)
+            self._issued_keys.add(key)
+            self._outstanding += 1
+            self._sink.submit(
+                ChatStep(
+                    key=key,
+                    messages=attempt.chat_messages[step.step_id][index],
+                    seed=attempt.chat_seeds[step.step_id][index],
+                )
+            )
+
+    def _ref_values(
+        self, attempt: _Attempt, step: RowStep, op: ChatDoc
+    ) -> dict[str, list[JsonValue]]:
+        """Each authored ref the chat step names to its slot value."""
+        authored = list(op.inputs)
+        for ref in chat_slot_refs(op):
+            if ref not in authored:
+                authored.append(ref)
+        values: dict[str, list[JsonValue]] = {}
+        for ref, slot in zip(authored, step.inputs, strict=True):
+            if slot.kind == "invariant":
+                values[ref] = list(self._invariants[slot.name])
+            elif slot.name == CARRY_PORT:
+                values[ref] = [attempt.carry]
+            else:
+                values[ref] = list(attempt.values.get(slot.name, []))
+        return values
+
     def _flush_deferred(self) -> None:
         """Issue held-back steps in readiness order while credits remain."""
         while self._deferred and self.outstanding_calls < self._plan.outstanding_cap:
@@ -431,6 +598,22 @@ class RowRepeatController:
             if attempt.ordinal != item.ordinal or attempt.iteration != item.iteration:
                 continue
             step = self._steps[item.step_id]
+            if isinstance(step.op, ChatDoc):
+                if step.step_id in attempt.issued:
+                    lane_id = (
+                        attempt.position,
+                        attempt.ordinal,
+                        attempt.iteration,
+                        step.step_id,
+                    )
+                    lane = self._chat_lanes.get(lane_id)
+                    if lane is None or lane.issued >= lane.width:
+                        continue
+                    before = lane.issued
+                    self._issue_chat_more(attempt, step)
+                    if lane.issued == before:
+                        return
+                    continue
             if step.step_id in attempt.issued:
                 continue
             if not all(dep in attempt.values for dep in step.dependencies):
@@ -480,6 +663,8 @@ class RowRepeatController:
         if key in self._ignored_keys:
             self._settled_keys.add(key)
             self._ignored_keys.discard(key)
+            self._chat_calls.pop(key, None)
+            self._chat_index.pop(key, None)
             self._outstanding -= 1
             self._charge(result)
             if result.outcome is StepOutcome.UNKNOWN and (
@@ -495,6 +680,9 @@ class RowRepeatController:
             self._cancelled_keys.discard(key)
             self._flush_deferred()
             return []
+        chat_lane_id = self._chat_calls.get(key)
+        if chat_lane_id is not None:
+            return self._settle_chat_row(key, chat_lane_id, result)
         self._settled_keys.add(key)
         self._outstanding -= 1
         self._charge(result)
@@ -553,15 +741,83 @@ class RowRepeatController:
         self._flush_deferred()
         return []
 
+    def _settle_chat_row(
+        self,
+        key: StepKey,
+        lane_id: tuple[int, int, int, str],
+        result: StepResult,
+    ) -> list[int]:
+        """Apply one row call's reply; finish the step when every row arrived."""
+        self._settled_keys.add(key)
+        self._outstanding -= 1
+        self._charge(result)
+        lane = self._chat_lanes.get(lane_id)
+        position, ordinal, iteration, step_id = lane_id
+        attempt = self._active.get(position)
+        call = self._open.pop(key, None)
+        if (
+            call is None
+            or lane is None
+            or attempt is None
+            or attempt.ordinal != key.attempt
+            or attempt.iteration != key.iteration
+            or key.generation != self._generation
+            or key.repeat_id != self._plan.plan_id
+        ):
+            raise self._fail(
+                f"repeat '{self._plan.authored_id}' result for step"
+                f" '{key.step_id}' at position {key.position}: key fences do not"
+                " match the current attempt"
+            )
+        if result.outcome is StepOutcome.UNKNOWN:
+            raise self._fail(
+                f"repeat '{self._plan.authored_id}' position {key.position} key"
+                f" {self._key_at(key)!r}: attempt {key.attempt} iteration"
+                f" {key.iteration} step '{key.step_id}': ambiguous execution"
+                f" ({result.error or 'reply or usage unavailable'}); failing closed"
+                " without resampling"
+            )
+        if result.outcome is not StepOutcome.SUCCEEDED:
+            raise self._fail(
+                f"repeat '{self._plan.authored_id}' position {attempt.position}"
+                f" key {attempt.key!r}: attempt {attempt.ordinal} iteration"
+                f" {attempt.iteration} step '{step_id}' {result.outcome.value}"
+                + (f" ({result.error})" if result.error else "")
+            )
+        row_index = self._chat_index[key][-1]
+        if result.value:
+            row_value: JsonValue = (
+                result.value[0] if len(result.value) == 1 else list(result.value)
+            )
+        else:
+            row_value = ""
+        lane.replies[row_index] = [row_value]
+        lane.settled += 1
+        if lane.issued < lane.width:
+            step = self._steps[step_id]
+            self._issue_chat_more(attempt, step)
+        if lane.settled == lane.width:
+            attempt.values[step_id] = [reply[0] for reply in lane.replies if reply]
+            self._release_ready(attempt)
+        self._flush_deferred()
+        return []
+
     def _next_iteration(self, attempt: _Attempt, row: JsonValue) -> None:
         """Retain the stopped row as carry and start the next iteration.
 
         The attempt ordinal and the attempt's deadline stay as they are.
         """
         attempt.carry = row
+        for lane_id in list(self._chat_lanes):
+            if lane_id[0] == attempt.position and lane_id[1] == attempt.ordinal:
+                del self._chat_lanes[lane_id]
         attempt.iteration += 1
         attempt.values = {}
         attempt.issued = set()
+        attempt.chat_width = {}
+        attempt.chat_rows = {}
+        attempt.chat_messages = {}
+        attempt.chat_seeds = {}
         self._deferred = deque(
             item
             for item in self._deferred
@@ -650,6 +906,137 @@ class RowRepeatController:
             and all(row is not None for row in self._committed)
         )
         return finished and self.drained
+
+
+def _read_declared_path(
+    value: list[JsonValue], path: str, where: str
+) -> list[JsonValue]:
+    """Read a declared ``items.output``-rooted path from a step's value list."""
+    dotted = path
+    if dotted == "items.output" or dotted == "":
+        return list(value)
+    if dotted.startswith("items.output."):
+        dotted = dotted[len("items.output.") :]
+    elif dotted.startswith("items.output["):
+        dotted = dotted[len("items.output") :]
+    parts = [part for part in re.split(r"[.\[\]]", dotted) if part]
+    current: list[Any] = list(value)
+    for part in parts:
+        next_values: list[Any] = []
+        for item in current:
+            if isinstance(item, list):
+                for nested in item:
+                    if isinstance(nested, dict) and part in nested:
+                        next_values.append(nested[part])
+                    else:
+                        raise RowRepeatError(f"{where}: path {path!r} has no {part!r}")
+                continue
+            if isinstance(item, dict) and part in item:
+                next_values.append(item[part])
+            elif isinstance(item, list):
+                next_values.extend(item)
+            else:
+                raise RowRepeatError(f"{where}: path {path!r} has no {part!r}")
+        current = next_values
+    return current
+
+
+def _chat_columns(
+    op: ChatDoc, refs: Mapping[str, list[JsonValue]], step_id: str
+) -> dict[str, list[JsonValue]]:
+    """Each rowwise column's per-row values from its producer port."""
+    columns: dict[str, list[JsonValue]] = {}
+    for column in op.rowwise_columns or []:
+        if not isinstance(column, NodeColumn):
+            raise RowRepeatError(
+                f"repeat step '{step_id}': literal rowwise columns are not supported"
+            )
+        if column.node not in refs:
+            raise RowRepeatError(
+                f"repeat step '{step_id}': column '{column.label}' reads unknown"
+                f" node '{column.node}'"
+            )
+        values = _read_declared_path(
+            refs[column.node],
+            column.path or "",
+            f"step '{step_id}' column '{column.label}'",
+        )
+        columns[column.label] = values
+    return columns
+
+
+def _chat_seeds(
+    op: ChatDoc,
+    refs: Mapping[str, list[JsonValue]],
+    width: int,
+    step_id: str,
+) -> list[int | None]:
+    """The per-row seed of a rowwise chat, passed unchanged."""
+    seed = op.rowwise_seed
+    if seed is None:
+        return [None] * width
+    if not isinstance(seed, NodeRead) or isinstance(seed, KeySeed):
+        raise RowRepeatError(
+            f"repeat step '{step_id}': rowwise_seed must be a node read in the row"
+            " controller"
+        )
+    if seed.node not in refs:
+        raise RowRepeatError(
+            f"repeat step '{step_id}': rowwise_seed reads unknown node '{seed.node}'"
+        )
+    values = _read_declared_path(refs[seed.node], seed.path, f"step '{step_id}' seed")
+    if len(values) == 1 and width > 1:
+        values = values * width
+    if len(values) != width:
+        raise RowRepeatError(
+            f"repeat step '{step_id}': rowwise_seed has {len(values)} rows, expected"
+            f" {width}"
+        )
+    out: list[int | None] = []
+    for value in values:
+        if isinstance(value, bool):
+            raise RowRepeatError(f"repeat step '{step_id}': seed is a boolean")
+        if isinstance(value, int):
+            out.append(int(value))
+        elif isinstance(value, float) and value.is_integer():
+            out.append(int(value))
+        elif value is None:
+            out.append(None)
+        else:
+            raise RowRepeatError(
+                f"repeat step '{step_id}': seed {value!r} is not an integer"
+            )
+    return out
+
+
+def _coerce_text(value: Any) -> str:
+    """The text FlowMesh gives a rowwise column value (graph_templates L322)."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+class _SafeDict(dict):
+    """Unknown template fields stay as ``{name}`` (FlowMesh graph_templates L365)."""
+
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
+def _render_template(template: str, row: Mapping[str, Any], step_id: str) -> str:
+    """Render one rowwise chat prompt like FlowMesh ``format_map`` (L453)."""
+    mapping = {label: _coerce_text(value) for label, value in row.items()}
+    try:
+        return template.format_map(_SafeDict(mapping))
+    except (ValueError, IndexError) as exc:
+        raise RowRepeatError(
+            f"repeat step '{step_id}': rowwise_template cannot be rendered: {exc}"
+        ) from exc
 
 
 def _steps_reaching_output(plan: RowRepeatPlan) -> set[str]:

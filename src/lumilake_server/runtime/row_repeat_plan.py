@@ -17,7 +17,13 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from lumilake_server.data_specs import GpuRequest, PythonMode
+from lumilake_server.data_specs import (
+    GpuRequest,
+    KeySeed,
+    NodeColumn,
+    NodeRead,
+    PythonMode,
+)
 from lumilake_server.ops.router_ops import ERROR_BRANCH, branch_lambda_code
 from lumilake_server.parser.constructs import (
     ChatDoc,
@@ -335,6 +341,19 @@ def _body_step(entry: DocumentOp) -> BodyStep | None:
     return None
 
 
+def chat_slot_refs(entry: ChatDoc) -> list[str]:
+    """The authored body ids a rowwise chat's columns and seed read, in order."""
+    refs: list[str] = []
+    for column in entry.rowwise_columns or []:
+        if isinstance(column, NodeColumn) and column.node not in refs:
+            refs.append(column.node)
+    seed = entry.rowwise_seed
+    if isinstance(seed, NodeRead) and not isinstance(seed, KeySeed):
+        if seed.node not in refs:
+            refs.append(seed.node)
+    return refs
+
+
 def requirement_for(entry: BodyStep) -> RowResourceRequirement:
     """The existing resource facts of one typed body op as a typed requirement."""
     if isinstance(entry, LambdaDoc):
@@ -464,7 +483,12 @@ def plan_from_repeat(
             )
         slots: list[RowInputSlot] = []
         deps: list[str] = []
-        for ref in entry.inputs:
+        auth_refs = list(entry.inputs)
+        if isinstance(step_op, ChatDoc):
+            for ref in chat_slot_refs(step_op):
+                if ref not in auth_refs:
+                    auth_refs.append(ref)
+        for ref in auth_refs:
             if ref == "$in":
                 slots.append(RowInputSlot(kind="port", name=CARRY_PORT))
             elif ref in ids:
