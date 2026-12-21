@@ -60,13 +60,22 @@ def python_node(data: Any = None) -> RuntimeOp:
 
 UNAVAILABLE = ReuseIneligible.UNAVAILABLE_VERSION
 UNSUPPORTED = ReuseIneligible.UNSUPPORTED_INPUT
-KEYED = ReuseIneligible.KEYED_SEED
 UNPINNED = ReuseIneligible.UNPINNED
 AGGREGATE = ReuseIneligible.AGGREGATE
 PYTHON = python_node()
 MODEL = model_node(CHAT)
 SEEDED = model_node(CHAT, inference={"seed": 1})
-COMPLETION_SEEDED = model_node(COMPLETION, inference={"seed": 1})
+DONE = model_node(COMPLETION, inference={"seed": 1})
+KEYED = python_node({"fn_name": "seed_for_row"})
+RETRIEVAL = runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {})
+API = runtime_op("r", "api", "api", "m", {}, {}, {})
+UNPINNED_MODEL = model_node(CHAT, revision="main")
+AGGREGATE_MODEL = model_node(GRAPH_TEMPLATE)
+GREEDY = model_node(CHAT, inference={"temperature": 0})
+BEAMS = model_node(CHAT, inference={"num_beams": 2})
+PARTIAL = model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1})
+ROWS = model_node(CHAT | {"seeds": [1, 0]}, inference={"seed": 1})
+NESTED_MODEL = model_node(NESTED, inference={"seed": 1})
 
 
 def admit(
@@ -82,56 +91,24 @@ def admit(
     "result,expected",
     [
         pytest.param(admit(PYTHON, version=None), UNAVAILABLE, id="no-version"),
-        pytest.param(admit(PYTHON, version="dev"), UNAVAILABLE, id="dev-version"),
-        pytest.param(admit(MODEL, version="dev"), UNAVAILABLE, id="model-dev-version"),
-        pytest.param(
-            admit(python_node({"fn_name": "seed_for_row"})), KEYED, id="keyed-seed"
-        ),
-        pytest.param(
-            admit(runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {})),
-            ReuseIneligible.RETRIEVAL,
-            id="retrieval",
-        ),
-        pytest.param(
-            admit(runtime_op("r", "api", "api", "m", {}, {}, {})),
-            ReuseIneligible.API,
-            id="api",
-        ),
+        pytest.param(admit(PYTHON, "dev"), UNAVAILABLE, id="dev-version"),
+        pytest.param(admit(MODEL, "dev"), UNAVAILABLE, id="model-dev-version"),
+        pytest.param(admit(KEYED), ReuseIneligible.KEYED_SEED, id="keyed-seed"),
+        pytest.param(admit(RETRIEVAL), ReuseIneligible.RETRIEVAL, id="retrieval"),
+        pytest.param(admit(API), ReuseIneligible.API, id="api"),
         pytest.param(admit(SEEDED), None, id="seeded"),
-        pytest.param(admit(MODEL, version="unknown"), UNAVAILABLE, id="unknown"),
+        pytest.param(admit(MODEL, "unknown"), UNAVAILABLE, id="unknown-version"),
         pytest.param(admit(MODEL, image="sha256:bad"), UNAVAILABLE, id="bad-image"),
-        pytest.param(
-            admit(model_node(CHAT, revision="main")), UNPINNED, id="unpinned-revision"
-        ),
-        pytest.param(admit(model_node(GRAPH_TEMPLATE)), AGGREGATE, id="aggregate"),
-        pytest.param(
-            admit(model_node(CHAT, inference={"temperature": 0})), None, id="greedy"
-        ),
-        pytest.param(
-            admit(model_node(CHAT, inference={"num_beams": 2})), None, id="beams"
-        ),
-        pytest.param(
-            admit(model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1})),
-            None,
-            id="partial-seeds",
-        ),
-        pytest.param(
-            admit(model_node(CHAT | {"seeds": [1, 0]}, inference={"seed": 1})),
-            None,
-            id="row-seeds",
-        ),
-        pytest.param(
-            admit(model_node(NESTED, inference={"seed": 1})),
-            UNSUPPORTED,
-            id="nested-read",
-        ),
+        pytest.param(admit(UNPINNED_MODEL), UNPINNED, id="unpinned-revision"),
+        pytest.param(admit(AGGREGATE_MODEL), AGGREGATE, id="aggregate"),
+        pytest.param(admit(GREEDY), None, id="greedy-temperature"),
+        pytest.param(admit(BEAMS), None, id="beams"),
+        pytest.param(admit(PARTIAL), None, id="partial-row-seeds"),
+        pytest.param(admit(ROWS), None, id="row-seeds"),
+        pytest.param(admit(NESTED_MODEL), UNSUPPORTED, id="nested-input"),
         pytest.param(admit(SEEDED, reads=()), UNSUPPORTED, id="unproven-read"),
-        pytest.param(admit(COMPLETION_SEEDED), None, id="completion"),
-        pytest.param(
-            admit(COMPLETION_SEEDED, reads=()),
-            UNSUPPORTED,
-            id="unproven-read-completion",
-        ),
+        pytest.param(admit(DONE), None, id="completion"),
+        pytest.param(admit(DONE, reads=()), UNSUPPORTED, id="unproven-completion-read"),
     ],
 )
 def test_eligibility(
