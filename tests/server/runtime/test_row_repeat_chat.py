@@ -8,7 +8,6 @@ the replies in row order. An empty lane issues nothing and settles with ``[]``.
 
 import asyncio
 import gzip
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -399,14 +398,13 @@ def test_habermas_plan_matches_keys_json_messages_seeds_and_order() -> None:
         user_messages = [m for m in step.messages if m.role == "user"]
         assert len(step.messages) == 1 and len(user_messages) == 1
         prompt = user_messages[0].content
-        prompt_sha256 = hashlib.sha256(prompt.encode()).hexdigest()
         authored = steps[step.key.step_id].authored_id
         unit = step.key.position
         matches = [
             call
             for call in keys
             if call["unit"] == unit
-            and call["prompt_sha256"] == prompt_sha256
+            and call["prompt"] == prompt
             and call["seed"] == step.seed
             and (call["unit"], call["stage_name"], call["row"], call["attempt"])
             not in made
