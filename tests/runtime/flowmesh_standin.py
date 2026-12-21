@@ -30,6 +30,13 @@ ChatReply = Callable[[int, dict[str, Any]], tuple[int, dict[str, Any]]]
 PythonHook = Callable[[str, dict[str, Any], "FlowMeshStandIn"], tuple[int, Any] | None]
 
 
+class _Server(ThreadingHTTPServer):
+    """A threaded stand-in server with room for the 128-call cap burst."""
+
+    daemon_threads = True
+    request_queue_size = 128
+
+
 class _Task:
     def __init__(
         self,
@@ -98,9 +105,7 @@ class FlowMeshStandIn:
         self.stop_calls: list[str] = []
         self.cancel_calls: list[str] = []
         self.child_errors: list[str] = []
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
-        self._server.daemon_threads = True
-        self._server.request_queue_size = 128
+        self._server = _Server(("127.0.0.1", 0), self._handler())
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 

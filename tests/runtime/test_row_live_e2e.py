@@ -989,3 +989,139 @@ async def test_row_child_crash_fails_closed_without_replay(gate: _Gate) -> None:
     assert len(child_task) == 1
     assert child_task[0].status == "FAILED"
     assert child_task[0].error and "row child crashed" in child_task[0].error
+
+
+class _HoldUntilCapped:
+    """Hold chat replies open until all slots are in flight, then release."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self.entered = 0
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.calls = 0
+        self.release = threading.Event()
+
+    def __call__(self, n: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        with self._condition:
+            self.calls += 1
+            self.entered += 1
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            self._condition.notify_all()
+        self.release.wait(timeout=10.0)
+        with self._condition:
+            self.in_flight -= 1
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": f"r{n}"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+
+
+def _credit_document(count: int) -> dict[str, Any]:
+    return {
+        "name": "credit",
+        "inputs": {"Touched": _seed_rows("a"), "Topics": ["t"]},
+        "functions": {
+            "prompt": (
+                "def prompt(rows):\n"
+                "    carry, topics = rows\n"
+                f"    return [f'ask {{i}}' for i in range({count})]\n"
+            ),
+            "row": "def row(rows):\n    return list(rows[0])\n",
+            "decide": (
+                "def decide(rows):\n"
+                "    carry, replies = rows\n"
+                "    return [{'node_id': carry[0]['node_id'], 'accepted': True,"
+                " 'count': len(replies)}]\n"
+            ),
+        },
+        "ops": [
+            {
+                "id": "Stage",
+                "op": "RepeatOp",
+                "input": "Touched",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 2,
+                "attempt_seconds": [40, 80],
+                "output": "Step",
+                "body": [
+                    {
+                        "id": "Prompt",
+                        "op": "LambdaOp",
+                        "inputs": ["$in", "Topics"],
+                        "mode": "list",
+                        "fn_name": "prompt",
+                        "uses": ["prompt"],
+                    },
+                    {
+                        "id": "Chat",
+                        "op": "LLMChatOp",
+                        "inputs": ["Prompt"],
+                        "rowwise_template": "{p}",
+                        "rowwise_columns": [{"label": "p", "node": "Prompt"}],
+                        "messages": [{"role": "user", "content": "{p}"}],
+                        "config": {
+                            "model": SERVE_MODEL,
+                            "gpu_memory_utilization": 0.5,
+                        },
+                    },
+                    {
+                        "id": "Step",
+                        "op": "LambdaOp",
+                        "inputs": ["$in", "Chat"],
+                        "mode": "list",
+                        "fn_name": "decide",
+                        "uses": ["decide"],
+                    },
+                ],
+            },
+            {
+                "id": "Endpoints",
+                "op": "LambdaOp",
+                "inputs": ["Stage"],
+                "mode": "list",
+                "fn_name": "row",
+                "uses": ["row"],
+            },
+        ],
+        "outputs": [{"name": "result", "ref": "Endpoints"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_credit_holds_at_128_and_issues_the_129th_after_release(
+    gate: _Gate,
+) -> None:
+    replies = _HoldUntilCapped()
+    gate.stand_in._chat_reply = replies
+    document = _credit_document(129)
+    job_id = await _post_job(gate, document)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        with replies._condition:
+            if replies.entered >= 128:
+                break
+        await asyncio.sleep(0.01)
+    with replies._condition:
+        assert replies.entered == 128
+    await asyncio.sleep(0.15)
+    with replies._condition:
+        assert replies.calls == 128
+        assert replies.max_in_flight == 128
+    replies.release.set()
+    tasks = list(gate.app.state.background_tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    record = await _wait_job(job_id)
+    assert record.status == "completed", record.error
+    outputs = record.result.model_dump()["outputs"]
+    rows = json.loads(outputs["credit"]["result"][0])
+    assert rows == [{"node_id": "a", "accepted": True, "count": 129}]
+    assert replies.calls == 129
+    assert len(gate.stand_in.chat_requests) == 129
+    usage = record.progress.usage
+    assert usage is not None
+    assert usage.prompt_tokens == 129
+    assert usage.completion_tokens == 129
