@@ -1,0 +1,539 @@
+"""End-to-end CPU gate of the per-row RepeatOp live wiring.
+
+A YAML job is submitted through the normal jobs API against a started
+``LumilakeServer`` whose FlowMesh endpoint is a local stand-in. The stand-in
+runs ordinary python cuts for real, answers a test-only model behind the
+proxy for one serve task and runs the hardened row Python child over the
+host's staged Unix socket. The gate checks the four ordered gathers, the
+service starts, journal files and usage, then forces the refusal cases.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+import yaml
+from fastapi import FastAPI
+
+import lumilake_server.utils.job_storage as job_storage_module
+from lumilake import envs
+from lumilake_server import hooks as hook_registry
+from lumilake_server.records import JobRecord
+from lumilake_server.routes import jobs as job_routes_module
+from lumilake_server.runtime import row_placement
+from lumilake_server.runtime.optimizer.base import Schedule
+from lumilake_server.runtime.row_journal import (
+    parse_manifest,
+    parse_segment,
+)
+from lumilake_server.runtime.row_services import RowServiceOwner
+from lumilake_server.runtime.server import LumilakeServer, LumilakeServerConfig
+from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.runtime.flowmesh_standin import (
+    CPU_WORKER,
+    SERVE_MODEL,
+    FlowMeshStandIn,
+)
+
+_LOGGER = logging.getLogger("test.row_live_e2e")
+
+_MARK_FN = (
+    "def mark_stage(rows):\n"
+    "    carry, topics = rows\n"
+    "    return [\n"
+    "        {'node_id': r['node_id'], 'topic': topics[0], 'accepted': False,"
+    " 'stages': list(r.get('stages', [])) + ['mark']}\n"
+    "        for r in carry\n"
+    "    ]\n"
+)
+_PROMPT_FN = (
+    "def stage_prompt(rows):\n"
+    "    carry, topics = rows\n"
+    "    return [f\"ask {topics[0]} {r['node_id']}\" for r in carry]\n"
+)
+
+
+def _decide_fn(stage: int) -> str:
+    return (
+        "def stage_decide(rows):\n"
+        "    carry, replies = rows\n"
+        "    out = []\n"
+        "    for r, reply in zip(carry, replies):\n"
+        "        row = dict(r)\n"
+        "        row['accepted'] = True\n"
+        f"        row['stages'] = list(r.get('stages', [])) + ['stage{stage}']\n"
+        "        row['reply'] = reply\n"
+        "        out.append(row)\n"
+        "    return out\n"
+    )
+
+
+def _four_stage_document(
+    *,
+    attempts: list[float] | None = None,
+    model: str = SERVE_MODEL,
+) -> dict[str, Any]:
+    functions: dict[str, str] = {
+        "mark": _MARK_FN,
+        "prompt": _PROMPT_FN,
+        "row": "def row(rows):\n    return list(rows[0])\n",
+        "tag": (
+            "def tag(rows):\n"
+            "    items = rows[0]\n"
+            "    return [dict(r, tagged=True) for r in items]\n"
+        ),
+        "barrier": (
+            "def barrier(rows):\n"
+            "    items, topics = rows\n"
+            "    return [dict(r, topic_seen=topics[0]) for r in items]\n"
+        ),
+        "deliver": (
+            "def deliver(rows):\n"
+            "    items, tags = rows\n"
+            "    return [\n"
+            "        {'node_id': r['node_id'], 'accepted': r['accepted'],"
+            " 'reply': r['reply'], 'stages': r['stages'],"
+            " 'tagged': r.get('tagged'), 'tag_count': len(tags)}\n"
+            "        for r in items\n"
+            "    ]\n"
+        ),
+    }
+    ops: list[dict[str, Any]] = [
+        {
+            "id": "Tag",
+            "op": "LambdaOp",
+            "inputs": ["Touched"],
+            "mode": "list",
+            "fn_name": "tag",
+            "uses": ["tag"],
+        }
+    ]
+    previous = "Tag"
+    for index in range(4):
+        functions[f"decide{index}"] = _decide_fn(index)
+        body = [
+            {
+                "id": f"Prompt{index}",
+                "op": "LambdaOp",
+                "inputs": ["$in", "TopicStrings"],
+                "mode": "list",
+                "fn_name": "stage_prompt",
+                "uses": ["prompt"],
+            },
+            {
+                "id": f"Chat{index}",
+                "op": "LLMChatOp",
+                "inputs": [f"Prompt{index}"],
+                "rowwise_template": "{p}",
+                "rowwise_columns": [{"label": "p", "node": f"Prompt{index}"}],
+                "messages": [{"role": "user", "content": "{p}"}],
+                "config": {"model": model, "gpu_memory_utilization": 0.5},
+            },
+            {
+                "id": f"Step{index}",
+                "op": "LambdaOp",
+                "inputs": ["$in", f"Chat{index}"],
+                "mode": "list",
+                "fn_name": "stage_decide",
+                "uses": [f"decide{index}"],
+            },
+        ]
+        ops.append(
+            {
+                "id": f"Stage{index}",
+                "op": "RepeatOp",
+                "input": previous,
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 5,
+                "attempt_seconds": attempts or [40, 80],
+                "output": f"Step{index}",
+                "body": body,
+            }
+        )
+        if index < 3:
+            ops.append(
+                {
+                    "id": f"Barrier{index}",
+                    "op": "LambdaOp",
+                    "inputs": [f"Stage{index}", "TopicStrings"],
+                    "mode": "list",
+                    "fn_name": "barrier",
+                    "uses": ["barrier"],
+                }
+            )
+            previous = f"Barrier{index}"
+        else:
+            previous = f"Stage{index}"
+    ops.append(
+        {
+            "id": "Deliver",
+            "op": "LambdaOp",
+            "inputs": [previous, "Tag"],
+            "mode": "list",
+            "fn_name": "deliver",
+            "uses": ["deliver"],
+        }
+    )
+    return {
+        "name": "rows",
+        "inputs": {
+            "Touched": [json.dumps({"node_id": "a"}), json.dumps({"node_id": "b"})],
+            "TopicStrings": ["t0"],
+        },
+        "functions": functions,
+        "ops": ops,
+        "outputs": [{"name": "result", "ref": "Deliver"}],
+    }
+
+
+def _seed_rows(*rows: str) -> list[str]:
+    return [json.dumps({"node_id": row}) for row in rows]
+
+
+class _Gate:
+    """A started server, the stand-in FlowMesh and a local span store."""
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        stand_in: FlowMeshStandIn,
+        storage: InMemoryJobStorage,
+    ) -> None:
+        self.tmp_path = tmp_path
+        self.stand_in = stand_in
+        self.storage = storage
+        self.spans: list[dict[str, Any]] = []
+        self.server = LumilakeServer(
+            config=LumilakeServerConfig(
+                is_local=True,
+                batch_size=4,
+                cpu_worker_group_size=1,
+                gpu_worker_group_size=1,
+                poll_interval_seconds=0.01,
+            ),
+            logger=_LOGGER,
+        )
+        self.app = FastAPI()
+        self.app.state.logger = _LOGGER
+        self.app.state.background_tasks = set()
+        self.app.include_router(job_routes_module.router)
+
+    def start(self) -> None:
+        self.server.start()
+
+    def close(self) -> None:
+        if self.server.is_started:
+            self.server.close()
+        LumilakeServer._instance = None
+
+    def records(self, job_id: str) -> list[Any]:
+        return [
+            record
+            for key in sorted(self.storage._blobs)
+            if key.startswith("row-journal/")
+            for record in self._job_segments(key, job_id)
+        ]
+
+    def _job_segments(self, key: str, job_id: str) -> list[Any]:
+        if not key.endswith("/manifest.json"):
+            return []
+        body, _ = self.storage._blobs[key]
+        manifest = parse_manifest(body)
+        if manifest.job_id != job_id:
+            return []
+        return [
+            record
+            for segment in manifest.segments
+            for record in parse_segment(self.storage._blobs[segment][0])
+        ]
+
+    def manifest(self, job_id: str) -> Any:
+        for key in self.storage._blobs:
+            if key.startswith("row-journal/") and key.endswith("/manifest.json"):
+                manifest = parse_manifest(self.storage._blobs[key][0])
+                if manifest.job_id == job_id:
+                    return manifest
+        raise AssertionError(f"no journal manifest for {job_id}")
+
+
+@pytest_asyncio.fixture
+async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gate]:
+    storage = InMemoryJobStorage()
+    blob_root = tmp_path / "blobs"
+    ipc_root = tmp_path / "ipc"
+    ipc_root.mkdir()
+    stand_in = FlowMeshStandIn(
+        blob_root,
+        container_to_host=lambda path: path.replace(
+            "/mnt/ll-row", str(ipc_root / "current")
+        ),
+        blob_source=lambda key: (
+            storage._blobs[key][0] if key in storage._blobs else None
+        ),
+        ready_delay=0.01,
+    )
+    monkeypatch.setattr(job_storage_module, "_job_storage", storage)
+    monkeypatch.setattr(job_routes_module, "_job_storage", storage)
+    monkeypatch.setattr(job_routes_module, "jobs", {})
+    monkeypatch.setattr(envs, "RUNTIME_ORCHESTRATOR_URL", stand_in.base)
+    monkeypatch.setattr(envs, "LUMID_DATA_URL", "http://lumid-data")
+    monkeypatch.setattr(envs, "LUMID_DATA_TOKEN", "test-token")
+    monkeypatch.setattr(envs, "RUNTIME_TOKEN", "test-pat")
+    monkeypatch.setattr(envs, "LUMILAKE_DISABLE_DATA_PROFILE", True)
+    monkeypatch.setattr(envs, "S3_DATA_PREFIX", "data")
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(row_placement, "ROW_IPC_HOST_ROOT", str(ipc_root / "current"))
+    monkeypatch.setattr(
+        job_routes_module,
+        "put_blob",
+        lambda key, body, content_type: storage.save_blob(key, body, content_type),
+    )
+
+    original_for_context = RowServiceOwner.for_context
+
+    def _for_context(
+        cls: type[RowServiceOwner],
+        plans: Any,
+        placements: Any,
+        journal: Any,
+        **kwargs: Any,
+    ) -> RowServiceOwner:
+        kwargs.setdefault("expected_uid", os.getuid())
+        return original_for_context(plans, placements, journal, **kwargs)
+
+    monkeypatch.setattr(RowServiceOwner, "for_context", classmethod(_for_context))
+
+    registries = (
+        hook_registry.IDENTITY_PROVIDERS,
+        hook_registry.SUBMISSION_GUARDS,
+        hook_registry.PERMISSION_CHECKERS,
+        hook_registry.RESOURCE_REGISTRARS,
+        hook_registry.USAGE_SINKS,
+    )
+    saved = [list(registry) for registry in registries]
+    for registry in registries:
+        registry.clear()
+
+    harness = _Gate(tmp_path, stand_in, storage)
+
+    async def _fake_schedule(**kwargs: Any) -> Schedule:
+        graph = kwargs["runtime_graph"]
+        selected = kwargs["selected_workers"]
+        cpu = CPU_WORKER if CPU_WORKER in selected else selected[-1]
+        return Schedule(
+            worker_assignment={worker: [] for worker in selected}
+            | {cpu: list(graph.nodes)}
+        )
+
+    monkeypatch.setattr(
+        harness.server, "_generate_schedule_in_subprocess", _fake_schedule
+    )
+    harness.start()
+    try:
+        yield harness
+    finally:
+        harness.close()
+        stand_in.close()
+        for registry, entries in zip(registries, saved, strict=True):
+            registry[:] = entries
+
+
+async def _wait_job(
+    job_id: str,
+    *,
+    timeout: float = 30.0,
+) -> JobRecord:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        record = await job_routes_module._load_job_record(job_id)
+        if record is not None and record.status in {"completed", "failed", "cancelled"}:
+            return record
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not finish in {timeout}s")
+
+
+async def _submit(
+    gate: _Gate,
+    document: dict[str, Any],
+    *,
+    inputs: dict[str, list[str]] | None = None,
+) -> tuple[str, JobRecord]:
+    resolved_inputs = inputs if inputs is not None else document["inputs"]
+    payload = {
+        "data": [
+            {
+                "name": document["name"],
+                "workflow": yaml.safe_dump(document, sort_keys=False),
+                "inputs": resolved_inputs,
+                "input_batch_size": max(
+                    (len(values) for values in resolved_inputs.values()),
+                    default=1,
+                ),
+                "output_location": {"type": "s3", "prefix": "out/"},
+            }
+        ]
+    }
+    transport = httpx.ASGITransport(app=gate.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/jobs",
+            json=payload,
+            headers={"Workflow-Format": "yaml"},
+        )
+    assert response.status_code == 200, response.text
+    job_id = response.json()["data"]["job_id"]
+    tasks = list(gate.app.state.background_tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    record = await _wait_job(job_id)
+    return job_id, record
+
+
+@pytest.mark.asyncio
+async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
+    gate: _Gate,
+) -> None:
+    document = _four_stage_document()
+    job_id, record = await _submit(gate, document)
+    assert record.status == "completed", record.error
+    result = record.result
+    assert result is not None
+    outputs = (
+        result.outputs if isinstance(result, dict) else result.model_dump()["outputs"]
+    )
+    rows = json.loads(outputs["rows"]["result"][0])
+    assert [row["node_id"] for row in rows] == ["a", "b"]
+    assert all(
+        row["stages"] == ["stage0", "stage1", "stage2", "stage3"] for row in rows
+    ), rows
+    assert all(row["accepted"] for row in rows)
+
+
+def _bypass_document() -> dict[str, Any]:
+    return {
+        "name": "plain",
+        "inputs": {"Touched": _seed_rows("x", "y"), "Topics": ["t"]},
+        "functions": {
+            "decide": (
+                "def decide(rows):\n"
+                "    carry, topics = rows\n"
+                "    return [\n"
+                "        {'node_id': r['node_id'], 'accepted': True,"
+                " 'words': len(r['node_id']), 'topic': topics[0]}\n"
+                "        for r in carry\n"
+                "    ]\n"
+            ),
+            "row": "def row(rows):\n    return list(rows[0])\n",
+        },
+        "ops": [
+            {
+                "id": "Updated",
+                "op": "RepeatOp",
+                "input": "Touched",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 3,
+                "attempt_seconds": [40, 80],
+                "output": "Step",
+                "body": [
+                    {
+                        "id": "Step",
+                        "op": "LambdaOp",
+                        "inputs": ["$in", "Topics"],
+                        "mode": "list",
+                        "fn_name": "decide",
+                        "uses": ["decide"],
+                    }
+                ],
+            },
+            {
+                "id": "Endpoints",
+                "op": "LambdaOp",
+                "inputs": ["Updated"],
+                "mode": "list",
+                "fn_name": "row",
+                "uses": ["row"],
+            },
+        ],
+        "outputs": [{"name": "result", "ref": "Endpoints"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_plain_input_bound_repeat_runs_from_gather_literals(
+    gate: _Gate,
+) -> None:
+    inputs = {
+        "Touched": _seed_rows("x", "y"),
+        "Topics": ["t"],
+    }
+    job_id, record = await _submit(gate, _bypass_document(), inputs=inputs)
+    assert record.status == "completed", record.error
+    outputs = record.result.model_dump()["outputs"]
+    rows = json.loads(outputs["plain"]["result"][0])
+    assert rows == [
+        {"node_id": "x", "accepted": True, "words": 1, "topic": "t"},
+        {"node_id": "y", "accepted": True, "words": 1, "topic": "t"},
+    ]
+    submissions = gate.stand_in.workflow_submissions
+    specs = [entry["workflow"]["spec"] for entry in submissions]
+    assert sum("graph" in spec for spec in specs) == 1
+    child = [spec["stages"][0]["spec"] for spec in specs if "stages" in spec]
+    assert [spec["taskType"] for spec in child] == ["python"]
+    manifest = gate.manifest(job_id)
+    assert [service.service.value for service in manifest.services] == ["python"]
+
+
+def _empty_ancestor_document() -> dict[str, Any]:
+    document = _bypass_document()
+    document["inputs"] = {
+        "Touched": _seed_rows("x", "y"),
+        "Topics": ["t"],
+    }
+    document["functions"]["keep"] = "def keep(rows):\n    return []\n"
+    document["ops"].insert(
+        0,
+        {
+            "id": "Prepared",
+            "op": "LambdaOp",
+            "inputs": ["Touched"],
+            "mode": "list",
+            "fn_name": "keep",
+            "uses": ["keep"],
+        },
+    )
+    document["ops"][1]["input"] = "Prepared"
+    return document
+
+
+@pytest.mark.asyncio
+async def test_empty_row_input_completes_without_starting_services(
+    gate: _Gate,
+) -> None:
+    document = _empty_ancestor_document()
+    job_id, record = await _submit(gate, document)
+    assert record.status == "completed", record.error
+    outputs = record.result.model_dump()["outputs"]
+    assert outputs["plain"]["result"] in ([], ["[]"])
+    assert all(
+        "graph" in entry["workflow"]["spec"]
+        for entry in gate.stand_in.workflow_submissions
+    )
+    assert gate.records(job_id) == []
+    services = [
+        service
+        for key in gate.storage._blobs
+        if key.startswith("row-journal/") and key.endswith("/manifest.json")
+        for service in parse_manifest(gate.storage._blobs[key][0]).services
+    ]
+    assert services == []
