@@ -401,31 +401,6 @@ class ServeChatSink:
         return self._handle
 
     @property
-    def started(self) -> bool:
-        """Whether the serve workflow was submitted and its handle known."""
-        return self._handle is not None
-
-    @property
-    def ready(self) -> bool:
-        """Whether the endpoint is verified ready for chat calls."""
-        return self._endpoint is not None
-
-    @property
-    def startup_error(self) -> BaseException | None:
-        return self._ready_error
-
-    def check_startup(self) -> None:
-        """Raise the startup error once the readiness task has finished."""
-        if self._ready_task is None:
-            raise RuntimeError("serve task was not started")
-        if self._ready_task.done():
-            error = self._ready_task.exception()
-            if error is not None:
-                raise RuntimeError(f"serve task start failed: {error}") from error
-        if self._ready_error is not None:
-            raise RuntimeError(str(self._ready_error)) from self._ready_error
-
-    @property
     def open_calls(self) -> int:
         return len(self._open_calls)
 
@@ -436,13 +411,6 @@ class ServeChatSink:
     @property
     def settled(self) -> int:
         return self._settled_count
-
-    def ensure_ready(self) -> None:
-        """Start bringing the serve task up before the first chat submit."""
-        if self._closed:
-            raise RuntimeError("serve sink is closed")
-        if self._ready_task is None:
-            self._ready_task = asyncio.create_task(self._bring_up())
 
     def submit(self, step: ChatStep | PythonStep) -> None:
         if isinstance(step, PythonStep):
@@ -458,7 +426,8 @@ class ServeChatSink:
         config = self._settings.get(step.key.step_id)
         if config is None:
             raise KeyError(f"no chat settings for step {step.key.step_id!r}")
-        self.ensure_ready()
+        if self._ready_task is None:
+            self._ready_task = asyncio.create_task(self._bring_up())
         self._submitted += 1
         loop = asyncio.get_running_loop()
         task = loop.create_task(self._run_call(step, config))

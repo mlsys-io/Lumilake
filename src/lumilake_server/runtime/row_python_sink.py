@@ -353,28 +353,6 @@ class RowPythonSink:
     def child_task_id(self) -> str | None:
         return None if self._handle is None else self._handle.task_id
 
-    @property
-    def child_workflow_id(self) -> str | None:
-        return None if self._handle is None else self._handle.workflow_id
-
-    @property
-    def started(self) -> bool:
-        """Whether the child workflow was submitted and its handle known."""
-        return self._handle is not None
-
-    def check_startup(self) -> None:
-        """Raise the child fault once the pump has failed."""
-        if self._fault is not None:
-            raise RowPythonError(
-                f"row python child failed: {self._fault}"
-            ) from self._fault
-        if self._pump_task is not None and self._pump_task.done():
-            error = self._pump_task.exception()
-            if error is not None:
-                raise RowPythonError(
-                    f"row python child pump failed: {error}"
-                ) from error
-
     # -- the StepSink surface ------------------------------------------------
 
     def submit(self, step: PythonStep) -> None:
