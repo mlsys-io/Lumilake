@@ -1,9 +1,13 @@
 """RuntimeGraph carries row-repeat plans across serialization, prefix and merge."""
 
+import pytest
+
 from lumilake_server.data_specs import ColumnPlanEntry, PlanKind, PythonData, PythonMode
 from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
+from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
+from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.row_execution import (
     RowRepeatGuardError,
     require_row_execution,
@@ -11,6 +15,7 @@ from lumilake_server.runtime.row_execution import (
 )
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan, plan_from_repeat
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, merge_runtime_graphs
+from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 _FUNCTIONS = {
@@ -188,3 +193,24 @@ def test_require_row_execution_allows_a_plain_graph() -> None:
     )
     assert row_repeat_plans(plain) == {}
     require_row_execution(plain, "anywhere")
+
+
+@pytest.mark.asyncio
+async def test_runtime_manager_process_request_refuses_a_row_repeat_graph() -> None:
+    plan = _plan()
+    graph = _graph(plan, {plan.gather_id: _list_node(plan.gather_id)})
+    info = RequestInfo(
+        request_id="exec-guard",
+        runtime_graphs={"g": graph},
+        data_profile_graphs={},
+    )
+    info.batch_id = "batch-1"
+    info.runtime_graph = graph
+    info.data_profile_graph = RuntimeGraph(nodes={}, node_order=[], output_node_map={})
+    manager = FlowmeshRuntimeManager()
+    with pytest.raises(RowRepeatGuardError, match="outside RowExecution"):
+        await manager.process_request(
+            info,
+            Schedule(worker_assignment={"w": [plan.gather_id]}),
+            ["w"],
+        )
