@@ -144,8 +144,7 @@ def _join_singleton(inputs: tuple[Any, ...]) -> list[dict[str, Any]]:
         for name, value in other_row.items():
             if name in merged and merged[name] != value:
                 raise ValueError(
-                    f"{node}: field {name!r} conflicts between {where!r} and an"
-                    " earlier input"
+                    f"{where}: field {name!r} conflicts with an earlier input"
                 )
             merged[name] = value
     for field, value_port, source_port in _ATTACH:
@@ -167,10 +166,9 @@ def _join_singleton(inputs: tuple[Any, ...]) -> list[dict[str, Any]]:
         source = source_rows[0]
         if not isinstance(source, dict):
             raise ValueError(f"{where}: source row is not an object")
-        if field in merged:
+        if field in merged and merged[field] != values[0]:
             raise ValueError(
-                f"{where}: field {field!r} already exists on the base row;"
-                " attaching it again is ambiguous"
+                f"{where}: field {field!r} conflicts with an earlier input"
             )
         merged[field] = values[0]
     return [merged]

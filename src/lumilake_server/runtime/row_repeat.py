@@ -526,32 +526,47 @@ class RowRepeatController:
 
     def _validate_partition(self, attempt: _Attempt, source: str) -> None:
         """Check one selector per branch: exactly one singleton, others empty."""
+        self._check_partition_progress(attempt, source)
+
+    def _check_partition_progress(self, attempt: _Attempt, source: str) -> None:
+        """Fail as soon as a router's present branch rows cannot form one row."""
         where = (
             f"repeat '{self._plan.authored_id}' position {attempt.position} key"
             f" {attempt.key!r} step '{source}'"
         )
+        present = [
+            selector
+            for selector in self._route_by_source[source]
+            if selector in attempt.values
+        ]
         nonempty: list[str] = []
-        for selector in self._route_by_source[source]:
+        for selector in present:
             value = list(attempt.values[selector])
             if value and self._has_marker(value):
                 raise self._fail(
-                    f"{where}: a router branch value carries a failure marker"
+                    f"{where}: the router partition carries a failure marker"
                 )
             if len(value) > 1:
                 raise self._fail(
-                    f"{where}: a router branch holds {len(value)} rows; a router on"
-                    " a singleton row must produce one row or none"
+                    f"{where}: the router partition branch holds {len(value)} rows;"
+                    " a router on a singleton row must produce one row or none"
                 )
             if len(value) == 1:
                 if not isinstance(value[0], dict):
                     raise self._fail(f"{where}: a router branch row is not an object")
                 nonempty.append(selector)
-        if len(nonempty) != 1:
+        if len(nonempty) > 1:
             raise self._fail(
                 f"{where}: the router partition must have exactly one branch row,"
                 f" got {len(nonempty)}"
             )
-        attempt.routed.add(source)
+        if len(present) == len(self._route_by_source[source]):
+            if len(nonempty) != 1:
+                raise self._fail(
+                    f"{where}: the router partition must have exactly one branch row,"
+                    f" got {len(nonempty)}"
+                )
+            attempt.routed.add(source)
 
     def _has_marker(self, values: Sequence[JsonValue]) -> bool:
         """Whether any value is a carried failure marker."""
@@ -568,6 +583,8 @@ class RowRepeatController:
         """Issue a ready step, or queue it behind earlier deferred steps."""
         if self._cancelled:
             return
+        if step.step_id in self._branch_selectors:
+            self._check_route_source(attempt, self._selector_route[step.step_id])
         if self._deferred or self.outstanding_calls >= self._plan.outstanding_cap:
             already = any(
                 item.position == attempt.position
@@ -791,6 +808,7 @@ class RowRepeatController:
                 branch_port = self._route_chats[step.step_id]
                 if attempt.values.get(branch_port) == []:
                     self._skip_route_chat(attempt, step)
+                    self._release_ready(attempt)
                     continue
             self._issue_now(attempt, step)
 
@@ -894,6 +912,8 @@ class RowRepeatController:
                     + (f" ({result.error})" if result.error else "")
                 )
             attempt.values[step_id] = list(result.value)
+            if step_id in self._branch_selectors:
+                self._check_partition_progress(attempt, self._selector_route[step_id])
             self._release_ready(attempt)
             self._flush_deferred()
             return []

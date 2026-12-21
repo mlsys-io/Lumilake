@@ -348,6 +348,19 @@ class RowRepeatPlan(BaseModel):
             if selector is None or selector.authored_id != chat.router_id:
                 raise ValueError(
                     f"row repeat '{self.authored_id}' route chat step"
+                    f" '{chat.step_id}' must read only its branch port"
+                )
+            selector_branch = next(
+                (
+                    branch.branch
+                    for branch in selector.branches
+                    if branch.step_id == chat.branch_port
+                ),
+                None,
+            )
+            if selector_branch != chat.branch:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' route chat step"
                     f" '{chat.step_id}' reads branch '{chat.branch}' of router"
                     f" '{chat.router_id}', which is not its selector"
                 )
@@ -366,12 +379,19 @@ class RowRepeatPlan(BaseModel):
                     f"row repeat '{self.authored_id}' route chat step"
                     f" '{step.authored_id}' must read only its branch port"
                 )
+        seen_attach: set[tuple[str, str]] = set()
         for attach in self.joins:
             if attach.join_id not in known:
                 raise ValueError(
                     f"row repeat '{self.authored_id}' join attach field"
                     f" '{attach.field}' names unknown join step '{attach.join_id}'"
                 )
+            if (attach.join_id, attach.field) in seen_attach:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' join attach field"
+                    f" '{attach.field}' is listed twice"
+                )
+            seen_attach.add((attach.join_id, attach.field))
             join = by_id[attach.join_id]
             if not isinstance(join.op, LambdaDoc):
                 raise ValueError(
@@ -552,10 +572,16 @@ def plan_from_repeat(
     joins: list[RowJoinAttach] = []
     body_by_id = {entry.id: entry for entry in body}
     routers_by_source: dict[str, list[RouterOp]] = {}
+    seen_body: set[str] = set()
     for entry in body:
         if isinstance(entry, RouterOp) and entry.inputs:
             routers_by_source.setdefault(entry.inputs[0], []).append(entry)
     for entry in body:
+        if entry.id in seen_body:
+            raise ValueError(
+                f"RepeatOp '{repeat.id}' body op '{entry.id}' is duplicated"
+            )
+        seen_body.add(entry.id)
         if isinstance(entry, (RepeatOp, RowRepeatOp)):
             raise ValueError(
                 f"RepeatOp '{repeat.id}' body op '{entry.id}' is a nested RepeatOp,"
@@ -824,6 +850,12 @@ def _join_attaches(
             raise ValueError(
                 f"{where} attach field {field!r}: target '{target}' reads row column"
                 f" '{source}', which is not the base's router output"
+            )
+        source_owner = source.split(".", 1)[0] if "." in source else ""
+        if source_owner and source_owner not in router_ids:
+            raise ValueError(
+                f"{where}: row column '{source}' is not a router branch of the base"
+                f" '{base}'"
             )
         attaches.append((field, ids[target], ids[source]))
     return [ids[ref] for ref in columns], attaches, where
