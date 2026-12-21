@@ -9,6 +9,7 @@ from .graph import (
     make_chunk_group_key,
     make_node_prefix,
     merge_runtime_graphs,
+    remap_row_repeat_nodes,
 )
 from .retrieval import (
     _default_sql_sampler,
@@ -27,4 +28,5 @@ __all__ = [
     "make_chunk_group_key",
     "make_node_prefix",
     "merge_runtime_graphs",
+    "remap_row_repeat_nodes",
 ]
