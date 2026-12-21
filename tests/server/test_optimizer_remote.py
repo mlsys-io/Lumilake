@@ -511,35 +511,37 @@ def test_remote_optimizer_omits_partition_markers_on_wire(
     respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").mock(
         side_effect=_capture
     )
-    part = runtime_op(
-        node_id="part",
-        task_type="python",
-        backend="python",
-        model="",
-        data_spec={
-            "code": "def route_partition(i): return {}",
-            "mode": "list",
-            "partition": True,
-        },
-        model_spec={},
-        inference_spec={},
-    )
-    role = runtime_op(
-        node_id="role",
-        task_type="python",
-        backend="python",
-        model="",
-        data_spec={
-            "code": "print(1)",
-            "mode": "row",
-            "plan": [{"kind": "stage", "node": "part", "branch": "patient"}],
-        },
-        model_spec={},
-        inference_spec={},
-    )
-    graph = RuntimeGraph(
-        nodes={"part": part, "role": role}, node_order=["part", "role"]
-    )
+
+    def _python_node(node_id: str, data_spec: dict[str, Any]) -> Any:
+        return runtime_op(
+            node_id=node_id,
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec=data_spec,
+            model_spec={},
+            inference_spec={},
+        )
+
+    nodes = {
+        "part": _python_node(
+            "part",
+            {
+                "code": "def route_partition(i): return {}",
+                "mode": "list",
+                "partition": True,
+            },
+        ),
+        "role": _python_node(
+            "role",
+            {
+                "code": "print(1)",
+                "mode": "row",
+                "plan": [{"kind": "stage", "node": "part", "branch": "patient"}],
+            },
+        ),
+    }
+    graph = RuntimeGraph(nodes=nodes, node_order=list(nodes))
     RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
         graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
     )

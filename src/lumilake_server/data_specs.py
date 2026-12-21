@@ -1,7 +1,7 @@
 """Typed ``data_spec`` for every runtime task type."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import Enum, StrEnum
 from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
@@ -710,22 +710,31 @@ def placeholder_references(value: Any) -> set[str]:
     return found
 
 
-def _remap_entry(key: str, item: Any, mapping: Mapping[str, str]) -> Any:
+def _remap_entry(
+    key: str,
+    item: Any,
+    mapping: Mapping[str, str],
+    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+) -> Any:
     """A dict or model field with its value renamed when it is a mapped node."""
     if key == "node" and isinstance(item, str) and item in mapping:
         return mapping[item]
-    return _remap_value(item, mapping)
+    return _remap_value(item, mapping, node_update)
 
 
-def _remap_value(value: Any, mapping: Mapping[str, str]) -> Any:
+def _remap_value(
+    value: Any,
+    mapping: Mapping[str, str],
+    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+) -> Any:
     if isinstance(value, Enum):
         return value
     if isinstance(value, BaseModel):
-        return remap_model(value, mapping)
+        return remap_model(value, mapping, node_update)
     if isinstance(value, dict):
-        return remap_node_dict(value, mapping)
+        return remap_node_dict(value, mapping, node_update)
     if isinstance(value, (list, tuple)):
-        items = [_remap_value(item, mapping) for item in value]
+        items = [_remap_value(item, mapping, node_update) for item in value]
         return tuple(items) if isinstance(value, tuple) else items
     if isinstance(value, str):
         return _PLACEHOLDER_RE.sub(
@@ -739,21 +748,42 @@ def _remap_value(value: Any, mapping: Mapping[str, str]) -> Any:
     return value
 
 
-def remap_model[M: BaseModel](model: M, mapping: Mapping[str, str]) -> M:
+def remap_model[M: BaseModel](
+    model: M,
+    mapping: Mapping[str, str],
+    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+) -> M:
     """Copy ``model`` with the ``node`` keys and ``${node.path}`` placeholders
-    of mapped nodes renamed, including inside its extra keys."""
+    of mapped nodes renamed, including inside its extra keys.
+
+    ``node_update``, when given, is called for a model whose ``node`` is mapped
+    with the old and mapped id; returned field updates replace its own rewrite.
+    """
     stored = {**model.__dict__, **(model.model_extra or {})}
+    if node_update is not None:
+        node = stored.get("node")
+        if isinstance(node, str):
+            updates = node_update(model, node, mapping.get(node, node))
+            if updates is not None:
+                return model.model_copy(update=updates)
     return model.model_copy(
         update={
-            name: _remap_entry(name, item, mapping) for name, item in stored.items()
+            name: _remap_entry(name, item, mapping, node_update)
+            for name, item in stored.items()
         }
     )
 
 
-def remap_node_dict(spec: dict[str, Any], mapping: Mapping[str, str]) -> dict[str, Any]:
+def remap_node_dict(
+    spec: dict[str, Any],
+    mapping: Mapping[str, str],
+    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
     """Copy a free-form spec with the ``node`` keys and ``${node.path}``
     placeholders of mapped nodes renamed."""
-    return {key: _remap_entry(key, item, mapping) for key, item in spec.items()}
+    return {
+        key: _remap_entry(key, item, mapping, node_update) for key, item in spec.items()
+    }
 
 
 Column.model_rebuild()

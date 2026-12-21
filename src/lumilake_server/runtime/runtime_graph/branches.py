@@ -1,5 +1,6 @@
 """Reading a router branch as a projection of its router's partition node."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -11,6 +12,7 @@ from lumilake_server.data_specs import (
     ListData,
     NodeRead,
     PlanKind,
+    remap_model,
 )
 from lumilake_server.runtime.runtime_graph.outputs import OpOutput
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -65,44 +67,27 @@ def project_branch_dependencies(
     )
 
 
-def _rewrite(value: Any, projections: dict[str, BranchRead]) -> Any:
-    if isinstance(value, BaseModel):
-        return _rewrite_model(value, projections)
-    if isinstance(value, dict):
-        return {key: _rewrite(item, projections) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_rewrite(item, projections) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_rewrite(item, projections) for item in value)
-    return value
+def _node_update(
+    projections: dict[str, BranchRead],
+) -> Callable[[BaseModel, str, str], dict[str, Any] | None]:
+    def update(model: BaseModel, old: str, new: str) -> dict[str, Any] | None:
+        read = projections.get(old)
+        if read is None:
+            return None
+        if isinstance(model, ColumnPlanEntry):
+            return {
+                "kind": PlanKind.STAGE,
+                "node": read.node,
+                "branch": read.branch,
+            }
+        if isinstance(model, (NodeRead, Column, ListData)):
+            return {
+                "node": read.node,
+                "path": branch_path(model.path, read.branch),
+            }
+        return None
 
-
-def _rewrite_node_model(
-    model: NodeRead | Column | ListData | ColumnPlanEntry, read: BranchRead
-) -> NodeRead | Column | ListData | ColumnPlanEntry:
-    """Copy a model that reads a node so it reads the branch's partition list."""
-    if isinstance(model, ColumnPlanEntry):
-        return model.model_copy(
-            update={"kind": PlanKind.STAGE, "node": read.node, "branch": read.branch}
-        )
-    return model.model_copy(
-        update={"node": read.node, "path": branch_path(model.path, read.branch)}
-    )
-
-
-def _rewrite_model(model: BaseModel, projections: dict[str, BranchRead]) -> BaseModel:
-    if isinstance(model, (NodeRead, Column, ListData, ColumnPlanEntry)):
-        node = model.node
-        if node is not None and node in projections:
-            return _rewrite_node_model(model, projections[node])
-    updates: dict[str, Any] = {}
-    for name, value in model:
-        rewritten = _rewrite(value, projections)
-        if rewritten is not value:
-            updates[name] = rewritten
-    if not updates:
-        return model
-    return model.model_copy(update=updates)
+    return update
 
 
 def project_runtime_node(
@@ -111,7 +96,9 @@ def project_runtime_node(
     """Rewrite one runtime node's reads of projected router branches."""
     return node.model_copy(
         update={
-            "data_spec": _rewrite(node.data_spec, projections),
+            "data_spec": remap_model(
+                node.data_spec, {}, node_update=_node_update(projections)
+            ),
             "dependencies": project_branch_dependencies(node.dependencies, projections),
             "condition": project_branch_condition(node.condition, projections),
         }

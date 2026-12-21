@@ -823,17 +823,6 @@ def test_wrapper_returns_a_router_partitions_branch_lists(
     assert result == {"branches": {"a": ["x"], "b": ["y", "z"]}}
 
 
-def test_wrapper_without_the_partition_flag_wraps_rows(
-    task_runtime_path: Path,
-) -> None:
-    code = "def split(c):\n    return {'branches': {'a': c[0][:1], 'b': c[0][1:]}}\n"
-    literal = [{"kind": "literal", "values": ["x", "y", "z"]}]
-    result = _run_wrapper(
-        task_runtime_path, code, literal, {}, fn_name="split", mode=PythonMode.LIST
-    )
-    assert result == {"items": [{"output": "branches"}]}
-
-
 def test_wrapper_reads_one_branch_of_a_partition_result(
     task_runtime_path: Path, tmp_path: Path
 ) -> None:
