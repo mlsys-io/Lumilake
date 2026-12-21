@@ -12,6 +12,7 @@ from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
     chunk_group_parent,
     merge_runtime_graphs,
+    remap_row_repeat_nodes,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
@@ -173,11 +174,12 @@ def _dedupe_runtime_graph(
     mapping (identity for nodes that were not deduplicated).
     """
     output_nodes = set(graph.output_node_map)
+    gather_nodes = {plan.gather_id for plan in graph.row_repeats.values()}
     canonical_by_signature: dict[tuple[object, ...], str] = {}
     mapping: dict[str, str] = {}
 
     for node_id in graph.topological_order():
-        if node_id in output_nodes:
+        if node_id in output_nodes or node_id in gather_nodes:
             mapping[node_id] = node_id
             continue
         op = graph.nodes[node_id]
@@ -237,6 +239,10 @@ def _dedupe_runtime_graph(
         op_id: _dedupe_ordered([mapping.get(rid, rid) for rid in runtime_ids])
         for op_id, runtime_ids in graph.dsl_to_runtime.items()
     }
+    new_row_repeats = {
+        plan_id: remap_row_repeat_nodes(plan, mapping)
+        for plan_id, plan in graph.row_repeats.items()
+    }
 
     return (
         RuntimeGraph(
@@ -245,6 +251,7 @@ def _dedupe_runtime_graph(
             output_node_map=new_output_node_map,
             output_paths=new_output_paths,
             dsl_to_runtime=new_dsl_to_runtime,
+            row_repeats=new_row_repeats,
         ),
         mapping,
     )
