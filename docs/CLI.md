@@ -59,7 +59,7 @@ The deployment directory only needs to hold your `.env` files (and any local sta
 
 Set `LUMILAKE_STACK_NAME` in `.env` to run several deployments side by side on one host: it names the Compose project and is carried in every container, volume and FlowMesh worker name of that deployment, so `deploy up` and `deploy down` of one leave the others alone. Each deployment still needs its own ports; leave the key empty to keep the bare names.
 
-`deploy up` prepares the host row IPC directory `/run/ll-row` (owned by the server's uid 10001) with a one-shot root container through the Docker SDK when it is missing, bind-mounts it into the server container, and rewrites `WORKER_SHARED_RO_MOUNTS` and `WORKER_SHARED_RO_MOUNTS_GPU_ONLY` in `.env.flowmesh` to the row Python child's single CPU-visible mount.
+On every `deploy up`, deploy prepares the host row IPC directory `/run/ll-row` (owned by the server's uid 10001) with a one-shot root container through the Docker SDK, bind-mounts it into the server container, and rewrites `WORKER_SHARED_RO_MOUNTS` and `WORKER_SHARED_RO_MOUNTS_GPU_ONLY` in `.env.flowmesh` to the row Python child's single CPU-visible mount.
 
 If another FlowMesh stack is already running on the host, resolve port collisions before `deploy up`. Common co-tenant defaults are FlowMesh HTTP `8000`, gRPC `50051`, Redis control `6379`, and Redis telemetry `6380`; the bundled stack reads the override keys documented in `docs/ENV.md` from `.env.flowmesh`.
 
