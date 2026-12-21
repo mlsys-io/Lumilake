@@ -29,15 +29,21 @@ def create_optimizer(
     optimizer_type = optimizer_type.lower()
 
     if optimizer_type in OPTIMIZER_TYPES:
-        return OPTIMIZER_TYPES[optimizer_type](**kwargs)
+        optimizer = OPTIMIZER_TYPES[optimizer_type](**kwargs)
+        if isinstance(optimizer, BaseOptimizer):
+            optimizer.bind_optimizer_type(optimizer_type)
+        return optimizer
 
     for provider in OPTIMIZER_PROVIDERS:
         provider_names = provider.list_optimizers()
         lower_to_original = {name.lower(): name for name in provider_names}
         if optimizer_type in lower_to_original:
-            return provider.create_optimizer(
+            handle = provider.create_optimizer(
                 lower_to_original[optimizer_type], **kwargs
             )
+            if isinstance(handle, BaseOptimizer):
+                handle.bind_optimizer_type(optimizer_type)
+            return handle
 
     remote_types: list[str] = []
     for p in OPTIMIZER_PROVIDERS:

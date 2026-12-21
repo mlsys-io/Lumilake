@@ -1,0 +1,250 @@
+"""Warm optimizer process: one spawned process shared by local schedule calls.
+
+Plugins are installed once at process start, with no job token. The process
+serves one request at a time; each request sets its own bearer token and resets
+it after the call. The process is killed on timeouts and cancellation; the next
+call starts a fresh process.
+"""
+
+import asyncio
+import multiprocessing as mp
+import traceback
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from multiprocessing.connection import Connection, wait
+from multiprocessing.process import BaseProcess
+from typing import Any
+
+from lumilake.log import Logger, init_child_logger
+from lumilake_hook import DataProfileResultRow, Schedule, WorkerProfile
+from lumilake_server.hooks.security import runtime_token_var
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
+
+_WAIT_STEP_SECONDS = 0.2
+
+
+@dataclass(frozen=True)
+class WarmRequest:
+    tag: int
+    optimizer_type: str
+    runtime_graph: RuntimeGraph
+    worker_names: list[str]
+    worker_profiles: Mapping[str, WorkerProfile]
+    data_profile_results: Mapping[str, Sequence[DataProfileResultRow]] | None
+    bearer_token: str | None
+
+
+@dataclass(frozen=True)
+class WarmReply:
+    tag: int
+    schedule: Schedule | None = None
+    error: str = ""
+    traceback: str = ""
+
+
+def _child_main(conn: Connection) -> None:
+    from lumilake_server.runtime.optimizer import create_optimizer
+    from lumilake_server.runtime.server import _install_plugins_sync
+
+    _install_plugins_sync()
+    conn.send(None)
+    while True:
+        try:
+            request: WarmRequest | None = conn.recv()
+        except EOFError:
+            return
+        if request is None:
+            return
+        handle = runtime_token_var.set(request.bearer_token)
+        try:
+            optimizer = create_optimizer(optimizer_type=request.optimizer_type)
+            schedule = optimizer.generate_schedule(
+                request.runtime_graph,
+                request.worker_names,
+                request.worker_profiles,
+                request.data_profile_results,
+            )
+        except Exception as exc:
+            conn.send(
+                WarmReply(
+                    tag=request.tag,
+                    error=str(exc),
+                    traceback=traceback.format_exc(),
+                )
+            )
+        else:
+            conn.send(WarmReply(tag=request.tag, schedule=schedule))
+        finally:
+            runtime_token_var.reset(handle)
+
+
+def _wait_ready(conn: Connection, sentinel: Any) -> list[Any]:
+    try:
+        return wait([conn, sentinel], timeout=_WAIT_STEP_SECONDS)
+    except (OSError, ValueError) as exc:
+        raise OptimizerProcessUnavailable(
+            "optimizer process connection closed"
+        ) from exc
+
+
+class OptimizerProcessUnavailable(RuntimeError):
+    """The warm process died, timed out or was stopped during a call."""
+
+
+class OptimizerProcess:
+    """Owns one warm optimizer process; calls are serialised by an asyncio lock."""
+
+    def __init__(self, logger: Logger) -> None:
+        self._logger = logger
+        self._lock = asyncio.Lock()
+        self._process: BaseProcess | None = None
+        self._conn: Connection | None = None
+        self._next_tag = 0
+        self._generation = 0
+
+    def _ensure_started(self) -> tuple[BaseProcess, Connection]:
+        if self._process is not None and self._conn is not None:
+            if not self._process.is_alive():
+                self.stop()
+            else:
+                return self._process, self._conn
+        generation = self._generation
+        ctx = mp.get_context("spawn")
+        parent_conn, child_conn = ctx.Pipe()
+        process = ctx.Process(target=_child_main, args=(child_conn,), daemon=True)
+        process.start()
+        child_conn.close()
+        self._process = process
+        self._conn = parent_conn
+        try:
+            ready: Any = parent_conn.recv()
+        except (EOFError, OSError) as exc:
+            if generation != self._generation:
+                self._kill(process, parent_conn)
+                raise OptimizerProcessUnavailable(
+                    "optimizer process was stopped while starting"
+                ) from exc
+            raise OptimizerProcessUnavailable(
+                "optimizer process exited before becoming ready "
+                f"(exitcode={process.exitcode})"
+            ) from exc
+        if generation != self._generation:
+            self._kill(process, parent_conn)
+            raise OptimizerProcessUnavailable(
+                "optimizer process was stopped while starting"
+            )
+        if ready is not None:
+            raise OptimizerProcessUnavailable(
+                "optimizer process sent an invalid ready message"
+            )
+        self._logger.info("Warm optimizer process started (pid=%s)", process.pid)
+        return process, parent_conn
+
+    @staticmethod
+    def _kill(process: BaseProcess, conn: Connection) -> None:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=2)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=5)
+        else:
+            process.join(timeout=0)
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def stop(self) -> None:
+        """Kill the warm process. Safe to call more than once."""
+        self._generation += 1
+        process, conn = self._process, self._conn
+        self._process = None
+        self._conn = None
+        if process is None or conn is None:
+            return
+        pid = process.pid
+        self._kill(process, conn)
+        self._logger.info("Warm optimizer process stopped (pid=%s)", pid)
+
+    async def generate_schedule(
+        self,
+        *,
+        optimizer_type: str,
+        runtime_graph: RuntimeGraph,
+        worker_names: list[str],
+        worker_profiles: Mapping[str, WorkerProfile],
+        data_profile_results: (
+            Mapping[str, Sequence[DataProfileResultRow]] | None
+        ) = None,
+        bearer_token: str | None = None,
+    ) -> Schedule:
+        async with self._lock:
+            reply_read = False
+            try:
+                process, conn = await asyncio.to_thread(self._ensure_started)
+                self._next_tag += 1
+                tag = self._next_tag
+                try:
+                    conn.send(
+                        WarmRequest(
+                            tag=tag,
+                            optimizer_type=optimizer_type,
+                            runtime_graph=runtime_graph,
+                            worker_names=worker_names,
+                            worker_profiles=worker_profiles,
+                            data_profile_results=data_profile_results,
+                            bearer_token=bearer_token,
+                        )
+                    )
+                except OSError as exc:
+                    raise OptimizerProcessUnavailable(
+                        "optimizer process died before receiving its request "
+                        f"(pid={process.pid} exitcode={process.exitcode})"
+                    ) from exc
+                while True:
+                    ready = await asyncio.to_thread(_wait_ready, conn, process.sentinel)
+                    if conn in ready:
+                        try:
+                            payload: Any = conn.recv()
+                        except (EOFError, OSError) as exc:
+                            raise OptimizerProcessUnavailable(
+                                "optimizer process died while sending its reply "
+                                f"(pid={process.pid} exitcode={process.exitcode})"
+                            ) from exc
+                        reply_read = True
+                        break
+                    if process.sentinel in ready or not process.is_alive():
+                        raise OptimizerProcessUnavailable(
+                            "optimizer process died "
+                            f"(pid={process.pid} exitcode={process.exitcode})"
+                        )
+                if not isinstance(payload, WarmReply) or payload.tag != tag:
+                    reply_read = False
+                    raise OptimizerProcessUnavailable(
+                        "optimizer process sent a reply for another request"
+                    )
+                if payload.schedule is None:
+                    tb = payload.traceback.strip()
+                    error = payload.error or "unknown error"
+                    raise RuntimeError(f"{error}\n{tb}" if tb else error)
+                return payload.schedule
+            finally:
+                if not reply_read:
+                    self.stop()
+
+
+_optimizer_process: OptimizerProcess | None = None
+
+
+def get_optimizer_process() -> OptimizerProcess:
+    global _optimizer_process
+    if _optimizer_process is None:
+        _optimizer_process = OptimizerProcess(init_child_logger("OptimizerProcess"))
+    return _optimizer_process
+
+
+def stop_optimizer_process() -> None:
+    global _optimizer_process
+    if _optimizer_process is not None:
+        _optimizer_process.stop()
