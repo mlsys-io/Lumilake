@@ -39,7 +39,12 @@ _SEEDED_DOCS: tuple[
 
 
 class Scoped(Mapping[str, str]):
-    """A parser id map with one op's scoped names in front of it."""
+    """A parser id map with one op's scoped names in front of it.
+
+    In a keyed repeat body the scope also resolves the body's own ids to
+    their private step ids and ``$in`` to the carry row, records every name
+    the body op reads in ``reads``, and notes whether it read ``$in``.
+    """
 
     def __init__(
         self,
@@ -48,17 +53,45 @@ class Scoped(Mapping[str, str]):
         body_owner: dict[str, str],
         names: dict[str, str],
         own: str | None,
+        body_names: dict[str, str] | None = None,
+        invariants: dict[str, str] | None = None,
     ) -> None:
         self._ids = ids
         self._where = where
         self._body_owner = body_owner
         self._names = names
         self._own = own
+        self._body_names = body_names
+        self._invariants = invariants
+        self.reads: set[str] = set()
+        self.uses_carry = False
+
+    def _body_target(self, ref: str) -> str:
+        if self._body_names is None:
+            raise KeyError(ref)
+        if ref == self._own:
+            raise ValueError(f"{self._where} reads the repeat '{ref}' it belongs to")
+        if ref in self._body_names:
+            return self._body_names[ref]
+        if ref == INPUT_REF:
+            self.uses_carry = True
+            return INPUT_REF
+        if ref in self._ids:
+            return ref
+        owner = self._body_owner.get(ref)
+        if owner is not None:
+            raise ValueError(f"{self._where} reads '{ref}', a body id of '{owner}'")
+        raise KeyError(ref)
 
     def target(self, ref: Any) -> Any:
         """The id ``ref`` names in this op's scope, before id derivation."""
         if not isinstance(ref, str):
             return ref
+        if self._body_names is not None:
+            resolved = self._body_target(ref)
+            if ref in self._body_names:
+                self.reads.add(ref)
+            return resolved
         if ref == self._own:
             raise ValueError(f"RepeatOp '{self._own}' body reads its own id")
         if ref in self._names:
@@ -71,12 +104,41 @@ class Scoped(Mapping[str, str]):
         return ref
 
     def __getitem__(self, ref: str) -> str:
+        if self._body_names is not None:
+            resolved = self._body_target(ref)
+            if resolved == INPUT_REF:
+                return INPUT_REF
+            if ref in self._body_names:
+                self.reads.add(ref)
+                return resolved
+            value = self._ids[ref]
+            if self._invariants is not None:
+                self._invariants.setdefault(ref, value)
+            return value
         return self._ids[self.target(ref)]
 
+    def __contains__(self, ref: object) -> bool:
+        if not isinstance(ref, str):
+            return False
+        if self._body_names is not None:
+            if ref == self._own:
+                return False
+            return ref in self._body_names or ref == INPUT_REF or ref in self._ids
+        try:
+            resolved = self.target(ref)
+        except KeyError:
+            return False
+        return isinstance(resolved, str) and resolved in self._ids
+
     def __iter__(self) -> Iterator[str]:
-        return iter(self._ids)
+        keys = list(self._ids)
+        if self._body_names is not None:
+            keys = [*self._body_names, INPUT_REF, *keys]
+        return iter(keys)
 
     def __len__(self) -> int:
+        if self._body_names is not None:
+            return len(self._body_names) + 1 + len(self._ids)
         return len(self._ids)
 
 
