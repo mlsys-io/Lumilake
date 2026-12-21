@@ -1,6 +1,7 @@
 """The per-row RepeatOp controller: admission, refill, iteration, commit."""
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -384,8 +385,13 @@ def test_unsupported_body_steps_are_refused_before_any_issue() -> None:
         ]
     )
     router["ops"][0]["output"] = "Decide"
-    with pytest.raises(RowRepeatError, match="routed body is not yet supported"):
-        RowRepeatController(_plan(router), _FakeSink(), _FakeClock(), {"Topics": []})
+    RowRepeatController(_plan(router), _FakeSink(), _FakeClock(), {"Topics": []})
+    row_reader = json.loads(json.dumps(router))
+    row_reader["ops"][0]["body"][1]["mode"] = "row"
+    with pytest.raises(RowRepeatError, match="router branch reader must be a list"):
+        RowRepeatController(
+            _plan(row_reader), _FakeSink(), _FakeClock(), {"Topics": []}
+        )
 
 
 def _chat_body_entry() -> dict[str, Any]:
