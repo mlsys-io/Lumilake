@@ -342,8 +342,11 @@ def _body_step(entry: DocumentOp) -> BodyStep | None:
 
 
 def chat_slot_refs(entry: ChatDoc) -> list[str]:
-    """The authored body ids a rowwise chat's columns and seed read, in order."""
+    """The authored body ids a rowwise chat's columns, seed and messages read."""
     refs: list[str] = []
+    messages = entry.rowwise_messages
+    if messages is not None and messages.node is not None:
+        refs.append(messages.node)
     for column in entry.rowwise_columns or []:
         if isinstance(column, NodeColumn) and column.node not in refs:
             refs.append(column.node)
