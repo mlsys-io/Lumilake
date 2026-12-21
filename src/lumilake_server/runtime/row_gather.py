@@ -23,7 +23,7 @@ from lumilake_server.runtime.row_journal import (
     step_issue_record,
     step_result_record,
 )
-from lumilake_server.runtime.row_repeat import RowRepeatController
+from lumilake_server.runtime.row_repeat import Clock, RowRepeatController
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 from lumilake_server.runtime.row_steps import (
     ChatStep,
@@ -84,12 +84,13 @@ class GatherDriver:
         journal: RowJournal,
         job_deadline: float | None = None,
         is_cancelled: Callable[[], Awaitable[bool]] | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self._sink = sink
         self._journal = journal
         self._job_deadline = job_deadline
         self._is_cancelled = is_cancelled
-        self._clock = MonotonicClock()
+        self._clock = MonotonicClock() if clock is None else clock
 
     async def _check_cancelled(self) -> None:
         if self._is_cancelled is not None and await self._is_cancelled():

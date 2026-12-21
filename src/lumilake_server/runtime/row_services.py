@@ -53,6 +53,7 @@ from lumilake_server.runtime.row_python_sink import (
     RowPythonTaskHandle,
     RowPythonTaskState,
 )
+from lumilake_server.runtime.row_repeat import Clock
 from lumilake_server.runtime.row_repeat_plan import (
     RowPlacement,
     RowRepeatPlan,
@@ -512,6 +513,7 @@ class RowServiceOwner:
         expected_uid: int | None = None,
         serve_http_client: httpx.AsyncClient | None = None,
         is_cancelled: Callable[[], Awaitable[bool]] | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self._plans = {plan_id: plans[plan_id] for plan_id in sorted(plans)}
         self._placements = dict(placements)
@@ -523,6 +525,7 @@ class RowServiceOwner:
         self._expected_uid = expected_uid
         self._serve_http_client = serve_http_client
         self._is_cancelled = is_cancelled
+        self._clock = clock
         self._serve: ServeChatSink | None = None
         self._python: RowPythonSink | None = None
         self._sink: RowStepSink | None = None
@@ -542,6 +545,7 @@ class RowServiceOwner:
         expected_uid: int | None = None,
         serve_http_client: httpx.AsyncClient | None = None,
         is_cancelled: Callable[[], Awaitable[bool]] | None = None,
+        clock: Clock | None = None,
     ) -> Self:
         """The owner for a job thread: the request's FlowMesh client."""
         return cls(
@@ -555,6 +559,7 @@ class RowServiceOwner:
             expected_uid=expected_uid,
             serve_http_client=serve_http_client,
             is_cancelled=is_cancelled,
+            clock=clock,
         )
 
     @classmethod
@@ -704,6 +709,7 @@ class RowServiceOwner:
             self._journal,
             self._job_deadline,
             is_cancelled=self._is_cancelled,
+            clock=self._clock,
         )
         return await driver.run(plan, rows, invariants)
 

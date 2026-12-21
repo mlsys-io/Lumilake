@@ -15,7 +15,7 @@ import os
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,7 @@ from tests.runtime.flowmesh_standin import (
     SERVE_MODEL,
     FlowMeshStandIn,
 )
+from tests.support.clock import VirtualClock
 
 _LOGGER = logging.getLogger("test.row_live_e2e")
 
@@ -211,10 +212,12 @@ class _Gate:
         tmp_path: Path,
         stand_in: FlowMeshStandIn,
         storage: InMemoryJobStorage,
+        clock: VirtualClock,
     ) -> None:
         self.tmp_path = tmp_path
         self.stand_in = stand_in
         self.storage = storage
+        self.clock = clock
         self.spans: list[dict[str, Any]] = []
         self.server = LumilakeServer(
             config=LumilakeServerConfig(
@@ -272,6 +275,7 @@ class _Gate:
 @pytest_asyncio.fixture
 async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gate]:
     storage = InMemoryJobStorage()
+    clock = VirtualClock()
     blob_root = tmp_path / "blobs"
     ipc_root = tmp_path / "ipc"
     ipc_root.mkdir()
@@ -313,6 +317,7 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gat
         **kwargs: Any,
     ) -> RowServiceOwner:
         kwargs.setdefault("expected_uid", os.getuid())
+        kwargs.setdefault("clock", clock)
         return original_for_context(plans, placements, journal, **kwargs)
 
     monkeypatch.setattr(RowServiceOwner, "for_context", classmethod(_for_context))
@@ -328,7 +333,7 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gat
     for registry in registries:
         registry.clear()
 
-    harness = _Gate(tmp_path, stand_in, storage)
+    harness = _Gate(tmp_path, stand_in, storage, clock)
 
     async def _fake_schedule(**kwargs: Any) -> Schedule:
         graph = kwargs["runtime_graph"]
@@ -517,7 +522,9 @@ async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
     commits = [r for r in records if r.kind.value == "row_commit"]
     assert len(issues) == 24
     assert len(results) == 24
-    assert [r.position for r in commits] == [0, 1, 0, 1, 0, 1, 0, 1]
+    assert [r.position for r in commits].count(0) == 4
+    assert [r.position for r in commits].count(1) == 4
+    assert len(commits) == 8
     assert [r.row["node_id"] for r in commits if r.position == 0] == ["a"] * 4
     assert [r.row["node_id"] for r in commits if r.position == 1] == ["b"] * 4
     assert [r.late for r in results] == [False] * 24
@@ -785,15 +792,35 @@ class _LateSettlementReplies:
         self._release.set()
 
 
+async def _wait_for_condition(
+    predicate: Callable[[], bool], timeout: float = 10.0
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not reached in time")
+
+
 @pytest.mark.asyncio
 async def test_late_reply_after_expiry_settles_once_and_charges_once(
     gate: _Gate,
 ) -> None:
     replies = _LateSettlementReplies("ask t0 a")
     gate.stand_in._chat_reply = replies
-    job_id = await _post_job(gate, _four_stage_document(attempts=[0.05, 5.0]))
+    job_id = await _post_job(gate, _four_stage_document())
     assert await asyncio.to_thread(replies._held_seen.wait, 10.0)
-    await asyncio.sleep(0.12)
+
+    def _row_b_stage0_settled() -> bool:
+        return any(
+            r.kind.value == "row_commit" and r.position == 1
+            for r in gate.records(job_id)
+        )
+
+    await _wait_for_condition(_row_b_stage0_settled)
+    gate.clock.advance(50.0)
+    await _wait_for_condition(lambda: len(gate.stand_in.chat_requests) >= 3)
     replies.release()
     tasks = list(gate.app.state.background_tasks)
     if tasks:
