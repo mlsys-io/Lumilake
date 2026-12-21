@@ -219,12 +219,20 @@ class RowRepeatController:
             if not depend_on_selector:
                 continue
             if isinstance(step.op, LambdaDoc):
-                if step.op.mode is not PythonMode.LIST:
-                    raise RowRepeatError(
-                        f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
-                        " router branch reader must be a list-mode LambdaOp"
-                    )
-                continue
+                if step.op.mode is PythonMode.LIST:
+                    continue
+                if (
+                    isinstance(step.op.seed, KeySeed)
+                    and step.op.mode is PythonMode.ROW
+                    and len(depend_on_selector) == 1
+                    and _is_route_keyed_reader(step, depend_on_selector[0])
+                ):
+                    continue
+                raise RowRepeatError(
+                    f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
+                    " router branch reader must be a list-mode LambdaOp or a keyed"
+                    " row-mode reader over one branch port"
+                )
             if step.step_id in self._route_chats:
                 if len(depend_on_selector) != 1:
                     raise RowRepeatError(
@@ -505,6 +513,10 @@ class RowRepeatController:
                 if attempt.values.get(branch_port) == []:
                     self._skip_route_chat(attempt, step)
                     continue
+            route_port = _route_keyed_reader_port(step)
+            if route_port is not None and attempt.values.get(route_port) == []:
+                self._skip_route_chat(attempt, step)
+                continue
             self._issue(attempt, step)
 
     def _route_ready(self, attempt: _Attempt, step: RowStep) -> bool:
@@ -918,6 +930,11 @@ class RowRepeatController:
                     self._skip_route_chat(attempt, step)
                     self._release_ready(attempt)
                     continue
+            route_port = _route_keyed_reader_port(step)
+            if route_port is not None and attempt.values.get(route_port) == []:
+                self._skip_route_chat(attempt, step)
+                self._release_ready(attempt)
+                continue
             self._issue_now(attempt, step)
 
     def _charge(self, result: StepResult) -> None:
@@ -1340,6 +1357,24 @@ def _check_keyed_lambda_step(plan: RowRepeatPlan, step: RowStep, op: LambdaDoc) 
         raise RowRepeatError(
             f"{where}: a keyed LambdaOp's seed must read its sole row source"
         )
+
+
+def _route_keyed_reader_port(step: RowStep) -> str | None:
+    """The branch port a keyed row reader reads, or ``None`` for any other step."""
+    op = step.op
+    if not isinstance(op, LambdaDoc) or not isinstance(op.seed, KeySeed):
+        return None
+    if op.mode is not PythonMode.ROW:
+        return None
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        return None
+    return step.inputs[0].name
+
+
+def _is_route_keyed_reader(step: RowStep, selector: str) -> bool:
+    """Whether a keyed row reader reads only one branch selector port."""
+    port = _route_keyed_reader_port(step)
+    return port == selector and step.dependencies == (selector,)
 
 
 def _chat_conversations(
