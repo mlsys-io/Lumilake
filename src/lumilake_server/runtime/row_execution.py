@@ -249,6 +249,42 @@ def _rows_from_flat(value: Any, node_id: str, where: str) -> list[JsonValue]:
     return [decode_value(item) for item in value]
 
 
+def boundary_literals(
+    graph: RuntimeGraph, plan: RowRepeatPlan
+) -> dict[str, list[JsonValue]]:
+    """Literal boundary values the gather node carries for plain input refs.
+
+    A repeat whose input or invariant is a workflow or data input has no
+    runtime node for that ref; its gather node's plan carries the literal
+    values in boundary order. Every boundary ref missing from ``graph.nodes``
+    maps to one such literal entry, in order.
+    """
+    missing = list(
+        dict.fromkeys(
+            target for target in boundary_targets(plan) if target not in graph.nodes
+        )
+    )
+    if not missing:
+        return {}
+    gather = graph.nodes.get(plan.gather_id)
+    data_spec = None if gather is None else gather.data_spec
+    literals = (
+        [entry for entry in data_spec.plan if entry.kind is PlanKind.LITERAL]
+        if isinstance(data_spec, PythonData)
+        else []
+    )
+    if len(literals) != len(missing):
+        raise RowExecutionError(
+            f"row repeat '{plan.authored_id}': gather node '{plan.gather_id}'"
+            f" carries {len(literals)} literal input(s) for {len(missing)}"
+            f" boundary node(s) missing from the runtime graph: {missing}"
+        )
+    return {
+        target: [decode_value(value) for value in (entry.values or [])]
+        for target, entry in zip(missing, literals, strict=True)
+    }
+
+
 class RowExecution:
     """Runs the ordinary cuts and gathers of one row-repeat job."""
 
@@ -277,23 +313,13 @@ class RowExecution:
                     f"row repeat '{plan.authored_id}': gather node"
                     f" '{plan.gather_id}' is not in the runtime graph"
                 )
-            if plan.input_id not in known:
-                raise RowExecutionError(
-                    f"row repeat '{plan.authored_id}': input node '{plan.input_id}'"
-                    " is not in the runtime graph"
-                )
+            boundary_literals(graph, plan)
             if plan.input_id == plan.gather_id:
                 raise RowExecutionError(
                     f"row repeat '{plan.authored_id}': input and gather share id"
                     f" '{plan.gather_id}'"
                 )
             for binding in plan.invariants:
-                if binding.node not in known:
-                    raise RowExecutionError(
-                        f"row repeat '{plan.authored_id}': invariant"
-                        f" '{binding.name}' node '{binding.node}' is not in the"
-                        " runtime graph"
-                    )
                 if binding.path:
                     raise RowExecutionError(
                         f"row repeat '{plan.authored_id}': invariant"
@@ -545,9 +571,10 @@ class RowExecution:
         plan = step.plan
         if plan is None:
             raise RowExecutionError("a delivery cut runs no gather")
-        rows = self._list_values(result, plan, plan.input_id)
+        literals = boundary_literals(request_info.runtime_graph, plan)
+        rows = self._list_values(result, plan, plan.input_id, literals)
         invariants = {
-            binding.name: self._list_values(result, plan, binding.node)
+            binding.name: self._list_values(result, plan, binding.node, literals)
             for binding in plan.invariants
         }
         outcome = await self._gather.run_gather(plan, rows, invariants, request_info)
@@ -563,8 +590,13 @@ class RowExecution:
 
     @staticmethod
     def _list_values(
-        result: RowExecutionResult, plan: RowRepeatPlan, node_id: str
+        result: RowExecutionResult,
+        plan: RowRepeatPlan,
+        node_id: str,
+        literals: Mapping[str, list[JsonValue]],
     ) -> list[JsonValue]:
+        if node_id in literals:
+            return list(literals[node_id])
         if node_id not in result.flat_outputs:
             raise RowExecutionError(
                 f"row repeat '{plan.authored_id}': node '{node_id}' has no output"

@@ -23,6 +23,7 @@ from lumilake_server.runtime.row_execution import (
     CutKind,
     RowExecution,
     RowExecutionError,
+    boundary_literals,
     require_row_execution,
 )
 from lumilake_server.runtime.row_gather import GatherOutcome
@@ -171,6 +172,14 @@ class _FakeGather:
                 committed.append(
                     {
                         "node_id": row["node_id"],
+                        "accepted": True,
+                        "seen": len(invariants["Topics"]),
+                    }
+                )
+            else:
+                committed.append(
+                    {
+                        "node_id": row,
                         "accepted": True,
                         "seen": len(invariants["Topics"]),
                     }
@@ -419,3 +428,75 @@ async def test_crossing_entry_with_stage_options_is_refused() -> None:
     )
     with pytest.raises(RowExecutionError, match="cannot carry"):
         await execution.run(_request(graph), schedule, ["cpu-1"])
+
+
+def _literal_gather(node_id: str, deps: tuple[str, ...]) -> RuntimeOp:
+    return RuntimeOp(
+        node_id=node_id,
+        task_type="python",
+        backend="python",
+        model="",
+        data_spec=PythonData(
+            mode=PythonMode.LIST,
+            fn_name="gather_rows",
+            code="def gather_rows(items):\n    return items[0]",
+            plan=[
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=["a", "b"]),
+                ColumnPlanEntry(kind=PlanKind.LITERAL, values=["topic"]),
+            ],
+        ),
+        dependencies=deps,
+    )
+
+
+def _input_bound_graph() -> tuple[RowRepeatPlan, RuntimeGraph]:
+    plan = _plan("p1", "input_rows_Touched", "gather_node", "input_rows_Topics")
+    graph = RuntimeGraph(
+        nodes={
+            "gather_node": _literal_gather("gather_node", ("deliver",)),
+            "deliver": _python_reader("deliver", "gather_node"),
+        },
+        node_order=["gather_node", "deliver"],
+        output_node_map={"deliver": "rows"},
+        row_repeats={plan.plan_id: plan},
+    )
+    return plan, graph
+
+
+def test_boundary_literals_read_plain_input_refs_in_boundary_order() -> None:
+    plan, graph = _input_bound_graph()
+    assert boundary_literals(graph, plan) == {
+        "input_rows_Touched": ["a", "b"],
+        "input_rows_Topics": ["topic"],
+    }
+
+
+def test_row_execution_accepts_an_input_bound_repeat() -> None:
+    _, graph = _input_bound_graph()
+    execution = RowExecution(_FakeManager([]), _FakeGather())
+    execution.validate(_request(graph))
+
+
+@pytest.mark.asyncio
+async def test_row_execution_gathers_literal_boundary_inputs() -> None:
+    _, graph = _input_bound_graph()
+    management = _FakeManager(outputs=[{"deliver": ['["a", "b", "topic"]']}])
+    gather = _FakeGather()
+    execution = RowExecution(management, gather)
+    schedule = Schedule(
+        worker_assignment={"cpu-1": ["gather_node", "deliver"]},
+    )
+    result = await execution.run(_request(graph), schedule, ["cpu-1"])
+    assert len(management.calls) == 1
+    assert management.calls[0]["nodes"] == ["deliver"]
+    assert gather.calls == [
+        {
+            "plan_id": "p1",
+            "rows": ["a", "b"],
+            "invariants": {"Topics": ["topic"]},
+        }
+    ]
+    assert result["flat_outputs"]["gather_node"] == [
+        {"node_id": "a", "accepted": True, "seen": 1},
+        {"node_id": "b", "accepted": True, "seen": 1},
+    ]
