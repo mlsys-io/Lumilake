@@ -447,6 +447,24 @@ def parse_segment(body: bytes) -> list[JournalRecord]:
     return records
 
 
+async def load_manifests(storage: JobStorage) -> list[RowJournalManifest]:
+    """Read every stored row-journal manifest, skipping unreadable blobs."""
+    keys = await storage.alist_blob_keys(f"{JOURNAL_PREFIX}/")
+    manifests: list[RowJournalManifest] = []
+    for key in keys:
+        if not key.endswith(f"/{MANIFEST_NAME}"):
+            continue
+        try:
+            body, _ = await storage.aget_blob(key)
+        except Exception:
+            continue
+        try:
+            manifests.append(parse_manifest(body))
+        except ValueError:
+            continue
+    return manifests
+
+
 def journal_segment_keys(keys: list[str], execution_id: str) -> list[str]:
     """The segment keys of ``execution_id`` in manifest-independent order."""
     prefix = f"{JOURNAL_PREFIX}/{execution_id}/segments/"

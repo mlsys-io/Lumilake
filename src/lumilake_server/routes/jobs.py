@@ -131,7 +131,11 @@ from lumilake_server.records import (
 )
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.data_profile_utils import DataProfileSource
-from lumilake_server.runtime.flowmesh_client import flowmesh_for, flowmesh_for_token
+from lumilake_server.runtime.flowmesh_client import (
+    flowmesh_for,
+    flowmesh_for_server,
+    flowmesh_for_token,
+)
 from lumilake_server.runtime.optimizer import (
     OPTIMIZER_PROVIDERS,
     OPTIMIZER_TYPES,
@@ -145,7 +149,9 @@ from lumilake_server.runtime.protocol import (
 )
 from lumilake_server.runtime.python_step import WHOLE_RESULT_LAMBDA_WORDS
 from lumilake_server.runtime.request import WorkflowSliceMeta
+from lumilake_server.runtime.row_journal import load_manifests
 from lumilake_server.runtime.row_placement import row_step_needs_gpu
+from lumilake_server.runtime.row_services import sweep_journaled_services
 from lumilake_server.runtime.runtime_graph import (
     _API_CREDENTIAL_PLACEHOLDER,
     RuntimeGraph,
@@ -1187,6 +1193,7 @@ async def recover_in_flight_jobs(
     """
     affected = 0
     repaired = 0
+    failed_job_ids: set[str] = set()
     unreachable: list[str] = []
     summaries = await asyncio.to_thread(
         lambda: list(_job_storage.iter_summaries(set(_ACTIVE_STATUSES)))
@@ -1241,7 +1248,9 @@ async def recover_in_flight_jobs(
             unreachable.append(summary.job_id)
             continue
         _release_output_locations(record)
+        failed_job_ids.add(record.job_id)
         affected += 1
+    await _sweep_row_journal_services(failed_job_ids)
     if repaired:
         logger.warning(
             "Repaired %d stale jobs-index entries whose record was already terminal",
@@ -1257,6 +1266,37 @@ async def recover_in_flight_jobs(
             f" {', '.join(unreachable)}"
         )
     return affected
+
+
+async def _sweep_row_journal_services(failed_job_ids: set[str]) -> int:
+    """Cancel the journaled row services of jobs a restart interrupted.
+
+    Uses operator authority; a manifest whose job is not among the failed
+    jobs belongs to a run that ended without an interruption, so its services
+    are left alone.
+    """
+    if not failed_job_ids:
+        return 0
+    try:
+        manifests = await load_manifests(_job_storage)
+    except Exception:
+        logger.exception("Failed to list row-journal manifests during recovery")
+        return 0
+    services = [
+        service
+        for manifest in manifests
+        if manifest.job_id in failed_job_ids
+        for service in manifest.services
+    ]
+    if not services:
+        return 0
+    swept = await sweep_journaled_services(flowmesh_for_server(), services)
+    logger.warning(
+        "Swept %d journaled row service(s) of %d interrupted job(s)",
+        swept,
+        len({m.job_id for m in manifests if m.job_id in failed_job_ids}),
+    )
+    return swept
 
 
 async def recover_in_flight_jobs_until_done(

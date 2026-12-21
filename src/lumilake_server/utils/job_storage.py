@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -75,6 +76,15 @@ class JobStorage:
         raise NotImplementedError
 
     def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        raise NotImplementedError
+
+    async def alist_blob_keys(self, prefix: str) -> list[str]:
+        """Return every stored blob key starting with ``prefix``."""
+        raise NotImplementedError
+
+    async def aget_blob(self, key: str) -> tuple[bytes, str]:
+        """Return ``(body, content_type)`` of one stored blob; raise
+        :class:`ArchiveNotFound` when it is missing."""
         raise NotImplementedError
 
     def list_summaries(
@@ -218,6 +228,14 @@ class InMemoryJobStorage(JobStorage):
     def save_blob(self, key: str, data: bytes, content_type: str) -> str:
         self._blobs[key] = (data, content_type)
         return key
+
+    async def alist_blob_keys(self, prefix: str) -> list[str]:
+        return sorted(key for key in self._blobs if key.startswith(prefix))
+
+    async def aget_blob(self, key: str) -> tuple[bytes, str]:
+        if key not in self._blobs:
+            raise ArchiveNotFound(key)
+        return self._blobs[key]
 
     def list_summaries(
         self,
@@ -390,6 +408,19 @@ class PersistentJobStorage(JobStorage):
         object_name = f"{self.key_prefix}/{key}" if self.key_prefix else key
         self._put_blob(object_name, data, content_type)
         return object_name
+
+    async def alist_blob_keys(self, prefix: str) -> list[str]:
+        full = f"{self.key_prefix}/{prefix}" if self.key_prefix else prefix
+        keys = await lumid_data_client.alist_blob_keys(prefix=full, recursive=True)
+        strip = f"{self.key_prefix}/" if self.key_prefix else ""
+        return sorted(
+            key[len(strip) :] if strip and key.startswith(strip) else key
+            for key in keys
+        )
+
+    async def aget_blob(self, key: str) -> tuple[bytes, str]:
+        object_name = f"{self.key_prefix}/{key}" if self.key_prefix else key
+        return await asyncio.to_thread(self._get_blob, object_name)
 
     def _put_json(self, object_name: str, body: bytes) -> None:
         self._put_blob(object_name, body, "application/json")

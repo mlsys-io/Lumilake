@@ -31,6 +31,7 @@ from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.row_gather import GatherDriver, GatherOutcome
 from lumilake_server.runtime.row_journal import (
     JournalService,
+    ManifestService,
     RowJournal,
     ServiceIssueRecord,
     ServiceStartedRecord,
@@ -192,6 +193,42 @@ async def find_submitted_workflow(
         if _submit_id_of(description) == submit_id:
             return str(workflow_id), str(task_ids[0])
     return None
+
+
+_SWEEP_SINCE = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+async def sweep_journaled_services(
+    fm: AsyncFlowMesh,
+    services: Sequence[ManifestService],
+) -> int:
+    """Cancel every journaled row service a restart left behind.
+
+    Uses operator authority through ``fm``. A service with a started record is
+    cancelled by its workflow id; an issue without a started record is looked
+    up by its submit id and cancelled when found. A missing workflow is
+    skipped; an unexpected FlowMesh error propagates so startup recovery
+    retries the sweep.
+    """
+    flowmesh = _SdkOwnerFlowMesh(fm)
+    swept = 0
+    for service in services:
+        workflow_id = service.workflow_id
+        if workflow_id is None:
+            found = await find_submitted_workflow(
+                flowmesh, service.submit_id, _SWEEP_SINCE
+            )
+            if found is None:
+                continue
+            workflow_id = found[0]
+        try:
+            await flowmesh.cancel_workflow(workflow_id)
+        except APIError as exc:
+            if getattr(exc, "status_code", None) == 404:
+                continue
+            raise
+        swept += 1
+    return swept
 
 
 async def _journal_service_issue(
