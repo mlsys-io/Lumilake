@@ -230,6 +230,8 @@ def _fake_flowmesh_client(
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path.startswith("/api/v1/"):
+            path = path[len("/api/v1") :]
         if path.startswith("/workflows/"):
             workflow_id = path.split("/workflows/", 1)[-1]
             wf = workflows._workflows.get(workflow_id)

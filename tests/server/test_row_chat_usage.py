@@ -16,7 +16,7 @@ from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.server.test_jobs_workflows_routes import (
     _api_result,
     _api_usage,
-    _FakeFlowMesh,
+    _fake_flowmesh_client,
     _FakeLogQueryResponse,
     _FakeWorkflow,
     _FakeWorkflows,
@@ -90,7 +90,7 @@ async def test_persist_terminal_usage_includes_row_chat_totals_once(
     monkeypatch.setattr(LumilakeServer, "_instance", server)
     record = _record("j-1", ["wf-1"])
     wf1 = _FakeWorkflow("wf-1", "COMPLETED", completed_tasks=["tsk-00000001"])
-    fake_fm = _FakeFlowMesh(
+    fake_fm = _fake_flowmesh_client(
         _FakeWorkflows(
             workflows={"wf-1": wf1},
             logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),
@@ -126,7 +126,7 @@ async def test_persist_terminal_usage_null_stays_null_with_row_chat_totals(
     server._requests["j-1"] = _state(prompt=7, completion=3)
     monkeypatch.setattr(LumilakeServer, "_instance", server)
     record = _record("j-1", ["wf-missing"])
-    fake_fm = _FakeFlowMesh(
+    fake_fm = _fake_flowmesh_client(
         _FakeWorkflows(
             workflows={},
             logs_result=_FakeLogQueryResponse(entries=[], next_cursor=None),

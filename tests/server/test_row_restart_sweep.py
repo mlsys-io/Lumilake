@@ -2,7 +2,9 @@
 
 from typing import Any
 
+import httpx
 import pytest
+from flowmesh import AsyncFlowMesh
 
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as jobs_routes
@@ -123,19 +125,32 @@ async def test_sweep_journaled_services_cancels_started_and_discovered(
     cancelled: list[str] = []
     discovered: list[tuple[str, str]] = []
 
-    class _Workflows:
-        async def cancel(self, workflow_id: str) -> None:
-            cancelled.append(workflow_id)
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        assert request.method == "POST", request.method
+        assert path.startswith("/api/v1/workflows/"), path
+        assert path.endswith("/cancel"), path
+        workflow_id = path.split("/workflows/", 1)[1].rsplit("/", 1)[0]
+        cancelled.append(workflow_id)
+        return httpx.Response(
+            200,
+            json={
+                "workflow_id": workflow_id,
+                "task_ids": [],
+                "submitted_at": "2026-12-21T00:00:00Z",
+                "updated_at": "2026-12-21T00:00:00Z",
+                "status": "CANCELLED",
+                "dispatched_tasks": [],
+                "completed_tasks": [],
+                "failed_tasks": [],
+                "cancelled_tasks": [],
+            },
+        )
 
-        async def list(self) -> list[Any]:
-            return []
-
-    class _FlowMesh:
-        base_url = "http://fm"
-        workflows = _Workflows()
-
-        async def tasks_retrieve(self, task_id: str) -> Any:
-            raise AssertionError("sweep never reads tasks")
+    flowmesh = AsyncFlowMesh(
+        base_url="http://fm",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
 
     async def _find(
         flowmesh: Any, submit_id: str, since: Any
@@ -160,7 +175,7 @@ async def test_sweep_journaled_services_cancels_started_and_discovered(
             task_id=None,
         ),
     )
-    swept = await sweep_journaled_services(_FlowMesh(), services)
+    swept = await sweep_journaled_services(flowmesh, services)
     assert swept == 2
     assert cancelled == ["wf-started", "wf-discovered"]
     assert len(discovered) == 1
