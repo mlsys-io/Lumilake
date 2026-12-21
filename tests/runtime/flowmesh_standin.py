@@ -18,7 +18,17 @@ from typing import Any, Self
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
-from flowmesh.models.workers import SSHLimits, WorkerInfo
+from flowmesh.models.common import TaskType
+from flowmesh.models.workers import (
+    CPUInfo,
+    GpuInfo,
+    GpuPlatformInfo,
+    MemoryInfo,
+    SSHLimits,
+    WorkerCapabilities,
+    WorkerHardware,
+    WorkerInfo,
+)
 
 from lumilake_server.runtime import python_step
 
@@ -135,20 +145,24 @@ class FlowMeshStandIn:
                 node_id="node-gpu",
                 node_alias="node-gpu",
                 status="IDLE",
-                hardware={
-                    "cpu": {"logical_cores": 16},
-                    "memory": {"total_bytes": 256 * 1024**3},
-                    "gpu": {
-                        "devices": [
-                            {
-                                "name": "H200",
-                                "memory_total_bytes": 140 * 1024**3,
-                                "memory_fraction": 1.0,
-                            }
+                hardware=WorkerHardware(
+                    cpu=CPUInfo(logical_cores=16),
+                    memory=MemoryInfo(total_bytes=256 * 1024**3),
+                    gpu=GpuPlatformInfo(
+                        devices=[
+                            GpuInfo(
+                                name="H200",
+                                memory_total_bytes=140 * 1024**3,
+                                memory_fraction=1.0,
+                            )
                         ]
-                    },
-                },
-                capabilities={"supported_task_types": ["inference", "python", "serve"]},
+                    ),
+                ),
+                capabilities=WorkerCapabilities(
+                    supported_task_types=frozenset(
+                        {TaskType.INFERENCE, TaskType.PYTHON, "serve"}
+                    )
+                ),
             )
         else:
             worker = WorkerInfo(
@@ -159,11 +173,13 @@ class FlowMeshStandIn:
                 node_id="node-cpu",
                 node_alias="node-cpu",
                 status="IDLE",
-                hardware={
-                    "cpu": {"logical_cores": 16},
-                    "memory": {"total_bytes": 64 * 1024**3},
-                },
-                capabilities={"supported_task_types": ["python"]},
+                hardware=WorkerHardware(
+                    cpu=CPUInfo(logical_cores=16),
+                    memory=MemoryInfo(total_bytes=64 * 1024**3),
+                ),
+                capabilities=WorkerCapabilities(
+                    supported_task_types=frozenset({TaskType.PYTHON})
+                ),
                 ssh_limits=SSHLimits(max_cpu_cores=8, max_memory_bytes=32 * 1024**3),
             )
         return worker.model_dump(mode="json")
@@ -218,8 +234,8 @@ class FlowMeshStandIn:
                     self._send(200, info)
                     return
                 if path == "/api/v1/tasks/changes":
-                    workflow_id = query.get("workflow_id", [None])[0]
-                    self._send(200, stand_in._task_changes(workflow_id))
+                    filtered = query.get("workflow_id", [None])[0]
+                    self._send(200, stand_in._task_changes(filtered))
                     return
                 if path.startswith("/api/v1/tasks/"):
                     task_id = path.rsplit("/", 1)[-1]

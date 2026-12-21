@@ -15,7 +15,7 @@ import os
 import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -273,7 +273,7 @@ class _Gate:
 
 
 @pytest_asyncio.fixture
-async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gate]:
+async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Gate]:
     storage = InMemoryJobStorage()
     clock = VirtualClock()
     blob_root = tmp_path / "blobs"
@@ -322,16 +322,16 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gat
 
     monkeypatch.setattr(RowServiceOwner, "for_context", classmethod(_for_context))
 
-    registries = (
-        hook_registry.IDENTITY_PROVIDERS,
-        hook_registry.SUBMISSION_GUARDS,
-        hook_registry.PERMISSION_CHECKERS,
-        hook_registry.RESOURCE_REGISTRARS,
-        hook_registry.USAGE_SINKS,
-    )
-    saved = [list(registry) for registry in registries]
-    for registry in registries:
-        registry.clear()
+    saved_identity = list(hook_registry.IDENTITY_PROVIDERS)
+    saved_guards = list(hook_registry.SUBMISSION_GUARDS)
+    saved_permissions = list(hook_registry.PERMISSION_CHECKERS)
+    saved_registrars = list(hook_registry.RESOURCE_REGISTRARS)
+    saved_usage = list(hook_registry.USAGE_SINKS)
+    hook_registry.IDENTITY_PROVIDERS.clear()
+    hook_registry.SUBMISSION_GUARDS.clear()
+    hook_registry.PERMISSION_CHECKERS.clear()
+    hook_registry.RESOURCE_REGISTRARS.clear()
+    hook_registry.USAGE_SINKS.clear()
 
     harness = _Gate(tmp_path, stand_in, storage, clock)
 
@@ -353,8 +353,11 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gat
     finally:
         harness.close()
         stand_in.close()
-        for registry, entries in zip(registries, saved, strict=True):
-            registry[:] = entries
+        hook_registry.IDENTITY_PROVIDERS[:] = saved_identity
+        hook_registry.SUBMISSION_GUARDS[:] = saved_guards
+        hook_registry.PERMISSION_CHECKERS[:] = saved_permissions
+        hook_registry.RESOURCE_REGISTRARS[:] = saved_registrars
+        hook_registry.USAGE_SINKS[:] = saved_usage
 
 
 async def _post_job(
@@ -394,6 +397,13 @@ async def _cancel(gate: _Gate, job_id: str) -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(f"/jobs/{job_id}/cancel")
     assert response.status_code == 200, response.text
+
+
+def _outputs(record: JobRecord) -> dict[str, Any]:
+    result = record.result
+    if result is None:
+        raise AssertionError(f"job {record.job_id} has no result")
+    return result.model_dump()["outputs"]
 
 
 async def _wait_job(
@@ -481,11 +491,7 @@ async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
     document = _four_stage_document()
     job_id, record = await _submit(gate, document)
     assert record.status == "completed", record.error
-    result = record.result
-    assert result is not None
-    outputs = (
-        result.outputs if isinstance(result, dict) else result.model_dump()["outputs"]
-    )
+    outputs = _outputs(record)
     rows = json.loads(outputs["rows"]["result"][0])
     assert [row["node_id"] for row in rows] == ["a", "b"]
     assert all(
@@ -593,7 +599,7 @@ async def test_plain_input_bound_repeat_runs_from_gather_literals(
     }
     job_id, record = await _submit(gate, _bypass_document(), inputs=inputs)
     assert record.status == "completed", record.error
-    outputs = record.result.model_dump()["outputs"]
+    outputs = _outputs(record)
     rows = json.loads(outputs["plain"]["result"][0])
     assert rows == [
         {"node_id": "x", "accepted": True, "words": 1, "topic": "t"},
@@ -637,7 +643,7 @@ async def test_empty_row_input_completes_without_starting_services(
     document = _empty_ancestor_document()
     job_id, record = await _submit(gate, document)
     assert record.status == "completed", record.error
-    outputs = record.result.model_dump()["outputs"]
+    outputs = _outputs(record)
     assert outputs["plain"]["result"] in ([], ["[]"])
     assert all(
         "graph" in entry["workflow"]["spec"]
@@ -691,7 +697,7 @@ async def test_reversed_replies_commit_in_input_order(gate: _Gate) -> None:
     gate.stand_in._chat_reply = replies
     job_id, record = await _submit(gate, _four_stage_document())
     assert record.status == "completed", record.error
-    outputs = record.result.model_dump()["outputs"]
+    outputs = _outputs(record)
     rows = json.loads(outputs["rows"]["result"][0])
     assert [row["node_id"] for row in rows] == ["a", "b"]
     assert rows[0]["replies"] == ["reply-to:ask t0 a"] * 4
@@ -827,7 +833,7 @@ async def test_late_reply_after_expiry_settles_once_and_charges_once(
         await asyncio.gather(*tasks, return_exceptions=True)
     record = await _wait_job(job_id)
     assert record.status == "completed", record.error
-    rows = json.loads(record.result.model_dump()["outputs"]["rows"]["result"][0])
+    rows = json.loads(_outputs(record)["rows"]["result"][0])
     assert [row["node_id"] for row in rows] == ["a", "b"]
     assert not rows[0]["reply"].startswith("late-"), rows
     # One late call settles once and is charged once: 9 calls, 9 * (2, 1).
@@ -1145,7 +1151,7 @@ async def test_chat_credit_holds_at_128_and_issues_the_129th_after_release(
         await asyncio.gather(*tasks, return_exceptions=True)
     record = await _wait_job(job_id)
     assert record.status == "completed", record.error
-    outputs = record.result.model_dump()["outputs"]
+    outputs = _outputs(record)
     rows = json.loads(outputs["credit"]["result"][0])
     assert rows == [{"node_id": "a", "accepted": True, "count": 129}]
     assert replies.calls == 129
