@@ -56,6 +56,8 @@ LUMILAKE_PLUGINS=simple_plugin
 
 Multiple plugins are comma-separated. Plugins should expose an `install()` function that wires their bindings or registrations.
 
+In the warm optimizer process that runs local and plugin optimizers, `install()` runs once per process, not once per schedule, and with no job bearer token set.
+
 `install()` may return `HookBindings` directly, return an awaitable that resolves to `HookBindings`, or be an async context manager that yields `HookBindings`. Context managers are entered during server startup and unwound during server shutdown.
 
 ## Plugin Dev Workflow

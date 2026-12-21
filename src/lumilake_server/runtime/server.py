@@ -5,10 +5,7 @@ import importlib
 import inspect
 import json
 import math
-import multiprocessing as mp
-import queue
 import time
-import traceback
 from collections import defaultdict
 from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager
@@ -59,9 +56,12 @@ from lumilake_server.runtime.job_manager import (
     WorkflowItem,
     create_job_manager,
 )
-from lumilake_server.runtime.optimizer import OPTIMIZER_TYPES, create_optimizer
+from lumilake_server.runtime.optimizer import create_optimizer
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
-from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
+from lumilake_server.runtime.optimizer.process import (
+    get_optimizer_process,
+    stop_optimizer_process,
+)
 from lumilake_server.runtime.protocol import (
     HardwareRequirements,
     LumilakeRequest,
@@ -221,19 +221,14 @@ async def _resolve_subprocess_install(install: Any) -> Any:
 
 
 def _install_plugins_sync() -> None:
-    """Run each plugin's ``install()`` inside the spawned subprocess so
-    optimizer types and other hook contributions are visible during scheduling.
+    """Run each plugin's ``install()`` once in the warm optimizer process.
 
     Supports sync, awaitable, and async-context-manager install shapes.
-    ``__aexit__`` is not invoked so registrations persist for the subprocess
-    lifetime.
-
-    Returned bindings ARE now registered via ``hooks.register()``, including
-    OptimizerProviders. Plugins that only mutate global registries from the
-    install() body still work; bindings-return plugins also work. If
-    ``install()`` returns ``None`` or a value that does not satisfy
-    ``HookBindings``, the value is silently skipped (backward-compatible with
-    side-effect-only plugins)."""
+    ``__aexit__`` is not invoked so registrations persist for the process
+    lifetime. Returned bindings are registered via ``hooks.register()``,
+    including OptimizerProviders; a ``None`` return or a value that does not
+    satisfy ``HookBindings`` is skipped.
+    """
     for plugin_name in envs.LUMILAKE_PLUGINS:
         try:
             module = importlib.import_module(plugin_name)
@@ -267,42 +262,6 @@ def _install_plugins_sync() -> None:
                 type(bindings).__name__,
             )
         _subprocess_logger.info("plugin %r installed", plugin_name)
-
-
-def _optimizer_subprocess_entry(
-    optimizer_type: str,
-    runtime_graph: Any,
-    selected_workers: list[str],
-    worker_profiles: dict[str, WorkerProfile],
-    data_profile_results: dict[str, list[DataProfileResultRow]],
-    result_queue: Any,
-    bearer_token: str | None = None,
-) -> None:
-    try:
-        if bearer_token is not None:
-            runtime_token_var.set(bearer_token)
-        _install_plugins_sync()
-        optimizer = create_optimizer(optimizer_type=optimizer_type)
-        schedule = optimizer.generate_schedule(
-            runtime_graph,
-            selected_workers,
-            worker_profiles,
-            data_profile_results,
-        )
-        result_queue.put(
-            {
-                "ok": True,
-                "schedule": schedule,
-            }
-        )
-    except Exception as exc:
-        result_queue.put(
-            {
-                "ok": False,
-                "error": str(exc),
-                "traceback": traceback.format_exc(),
-            }
-        )
 
 
 class LumilakeServerError(Exception):
@@ -436,7 +395,6 @@ class LumilakeServer:
         self._worker_lock = asyncio.Lock()
         self._worker_reservations: defaultdict[str, int] = defaultdict(int)
         self._capacity_changed = asyncio.Event()
-        self._optimizer_lock = asyncio.Lock()
 
         self._requests: dict[str, RequestState] = {}
         self._execution_contexts: dict[str, ExecutionBatchContext] = {}
@@ -519,6 +477,8 @@ class LumilakeServer:
                 pending.append(self._scheduler_task)
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
+
+            stop_optimizer_process()
 
             try:
                 await close_current_loop_http_client()
@@ -3547,17 +3507,6 @@ class LumilakeServer:
         return relocated_outputs, relocated_histories
 
     @staticmethod
-    def _optimizer_progress_interval_s() -> float:
-        raw = envs.LUMILAKE_POLL_INTERVAL_SECONDS
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            return 5.0
-        if not math.isfinite(value) or value <= 0:
-            return 5.0
-        return value
-
-    @staticmethod
     def _optimizer_subprocess_timeout_s() -> float:
         raw = envs.LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS
         try:
@@ -3594,235 +3543,100 @@ class LumilakeServer:
         member_request_ids: set[str] | None = None,
         bearer_token: str | None = None,
     ) -> Schedule:
-        if optimizer_type.lower() not in OPTIMIZER_TYPES:
-            optimizer = create_optimizer(optimizer_type=optimizer_type)
-            if isinstance(optimizer, RemoteOptimizer):
-                return await self._generate_schedule_remote(
-                    request_id=request_id,
-                    optimizer=optimizer,
-                    runtime_graph=runtime_graph,
-                    selected_workers=selected_workers,
-                    worker_profiles=worker_profiles,
-                    data_profile_results=data_profile_results,
-                    member_request_ids=member_request_ids,
-                )
-        async with self._optimizer_lock:
-            self.logger.debug(
-                "Generating schedule for batch %s on workers %s",
-                batch_id,
-                selected_workers,
-            )
-            return await self._generate_schedule_in_subprocess(
-                request_id=request_id,
-                batch_id=batch_id,
-                optimizer_type=optimizer_type,
-                runtime_graph=runtime_graph,
-                selected_workers=selected_workers,
-                worker_profiles=worker_profiles,
-                data_profile_results=data_profile_results,
-                member_request_ids=member_request_ids,
-                bearer_token=bearer_token,
-            )
-
-    async def _generate_schedule_remote(
-        self,
-        *,
-        request_id: str,
-        optimizer: RemoteOptimizer,
-        runtime_graph: Any,
-        selected_workers: list[str],
-        worker_profiles: dict[str, WorkerProfile],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        member_request_ids: set[str] | None,
-    ) -> Schedule:
-        task = asyncio.create_task(
-            optimizer.generate_schedule_async(
-                runtime_graph,
-                selected_workers,
-                worker_profiles,
-                data_profile_results,
-            )
+        self.logger.debug(
+            "Generating schedule for batch %s on workers %s",
+            batch_id,
+            selected_workers,
         )
-        try:
-            while True:
-                done, _ = await asyncio.wait({task}, timeout=0.2)
-                if done:
-                    return task.result()
-                if await self._optimizer_cancel_requested(
-                    request_id, member_request_ids
-                ):
-                    raise RequestCancelledError(request_id)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        return await self._run_optimizer_call(
+            optimizer_type=optimizer_type,
+            runtime_graph=runtime_graph,
+            selected_workers=selected_workers,
+            worker_profiles=worker_profiles,
+            data_profile_results=data_profile_results,
+            request_id=request_id,
+            batch_id=batch_id,
+            member_request_ids=member_request_ids,
+            bearer_token=bearer_token,
+        )
 
-    async def _generate_schedule_in_subprocess(
+    async def _run_optimizer_call(
         self,
         *,
-        request_id: str,
-        batch_id: str,
         optimizer_type: str,
         runtime_graph: Any,
         selected_workers: list[str],
         worker_profiles: dict[str, WorkerProfile],
         data_profile_results: dict[str, list[DataProfileResultRow]],
+        request_id: str,
+        batch_id: str,
         member_request_ids: set[str] | None = None,
         bearer_token: str | None = None,
+        check_cancel: bool = True,
     ) -> Schedule:
-        ctx = mp.get_context("spawn")
-        result_queue: Any = ctx.Queue(maxsize=1)
-        process = ctx.Process(
-            target=_optimizer_subprocess_entry,
-            args=(
-                optimizer_type,
+        optimizer = create_optimizer(optimizer_type=optimizer_type)
+        if isinstance(optimizer, BaseOptimizer):
+            call = optimizer.generate_schedule_async(
                 runtime_graph,
                 selected_workers,
                 worker_profiles,
                 data_profile_results,
-                result_queue,
-                bearer_token,
-            ),
-        )
-        interval_s = self._optimizer_progress_interval_s()
-        timeout_s = self._optimizer_subprocess_timeout_s()
-        next_log_at = time.perf_counter() + interval_s
-        start_time = time.perf_counter()
-        started = False
-        try:
-            process.start()
-            started = True
-            self.logger.info(
-                "Optimizer subprocess started for request %s batch %s (pid=%s,"
-                " type=%s)",
-                request_id,
-                batch_id,
-                process.pid,
-                optimizer_type,
             )
-            payload: Any = None
-            while process.is_alive():
-                try:
-                    payload = result_queue.get_nowait()
-                except queue.Empty:
-                    pass
-                if payload is not None:
-                    break
-                if await self._optimizer_cancel_requested(
+        else:
+            call = get_optimizer_process().generate_schedule(
+                optimizer_type=optimizer_type,
+                runtime_graph=runtime_graph,
+                worker_names=selected_workers,
+                worker_profiles=worker_profiles,
+                data_profile_results=data_profile_results,
+                bearer_token=bearer_token,
+            )
+
+        async def _call_with_token() -> Schedule:
+            token_handle = runtime_token_var.set(bearer_token)
+            try:
+                return await call
+            finally:
+                runtime_token_var.reset(token_handle)
+
+        task = asyncio.create_task(_call_with_token())
+        timeout_s = self._optimizer_subprocess_timeout_s()
+        start_time = time.perf_counter()
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=0.2)
+                if done:
+                    return task.result()
+                if check_cancel and await self._optimizer_cancel_requested(
                     request_id, member_request_ids
                 ):
                     self.logger.info(
-                        "Terminating optimizer subprocess due to cancellation:"
-                        " request=%s batch=%s pid=%s",
+                        "Cancelling optimizer call: request=%s batch=%s",
                         request_id,
                         batch_id,
-                        process.pid,
                     )
-                    process.terminate()
-                    process.join(timeout=2)
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                     raise RequestCancelledError(request_id)
-                now = time.perf_counter()
-                elapsed = now - start_time
+                elapsed = time.perf_counter() - start_time
                 if elapsed >= timeout_s:
                     self.logger.error(
-                        "Optimizer subprocess timed out after %.1fs: request=%s"
-                        " batch=%s pid=%s",
+                        "Optimizer schedule call timed out after %.1fs: request=%s"
+                        " batch=%s",
                         elapsed,
                         request_id,
                         batch_id,
-                        process.pid,
                     )
-                    process.terminate()
-                    process.join(timeout=2)
-                    if process.is_alive():
-                        self.logger.error(
-                            "Force-killing optimizer subprocess after timeout:"
-                            " request=%s batch=%s pid=%s",
-                            request_id,
-                            batch_id,
-                            process.pid,
-                        )
-                        process.kill()
-                        process.join(timeout=2)
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                     raise RuntimeError(
-                        "Optimizer subprocess timed out after "
+                        "Optimizer schedule call timed out after "
                         f"{timeout_s:.1f}s for request={request_id} batch={batch_id}"
                     )
-                if now >= next_log_at:
-                    self.logger.info(
-                        "Optimizer subprocess still running: request=%s batch=%s pid=%s"
-                        " elapsed=%.1fs",
-                        request_id,
-                        batch_id,
-                        process.pid,
-                        elapsed,
-                    )
-                    next_log_at = now + interval_s
-                await asyncio.sleep(0.2)
-
-            process.join(timeout=1)
-            if payload is None:
-                try:
-                    payload = result_queue.get(timeout=1)
-                except queue.Empty as exc:
-                    raise RuntimeError(
-                        "Optimizer subprocess exited without result payload: "
-                        f"request={request_id} batch={batch_id}"
-                        f" exitcode={process.exitcode}"
-                    ) from exc
-            if not isinstance(payload, dict):
-                raise RuntimeError(
-                    "Optimizer subprocess returned invalid payload type: "
-                    f"{type(payload).__name__}"
-                )
-            if not bool(payload.get("ok")):
-                error = str(payload.get("error", "unknown error"))
-                tb = str(payload.get("traceback", "")).strip()
-                details = f"{error}\n{tb}" if tb else error
-                raise RuntimeError(
-                    "Optimizer subprocess failed for "
-                    f"request={request_id} batch={batch_id}: {details}"
-                )
-            schedule = payload.get("schedule")
-            if not isinstance(schedule, Schedule):
-                raise RuntimeError(
-                    "Optimizer subprocess returned invalid schedule payload: "
-                    f"{type(schedule).__name__}"
-                )
-            self.logger.info(
-                "Optimizer subprocess finished for request %s batch %s in %.2fs",
-                request_id,
-                batch_id,
-                time.perf_counter() - start_time,
-            )
-            return schedule
-        except asyncio.CancelledError:
-            if started and process.is_alive():
-                self.logger.info(
-                    "Terminating optimizer subprocess due to task cancellation:"
-                    " request=%s batch=%s pid=%s",
-                    request_id,
-                    batch_id,
-                    process.pid,
-                )
-                process.terminate()
-                process.join(timeout=2)
-            raise
         finally:
-            if started and process.is_alive():
-                process.terminate()
-                process.join(timeout=2)
-            try:
-                result_queue.close()
-                result_queue.join_thread()
-            except (OSError, ValueError) as exc:
-                # Queue cleanup races: handle (already-closed / broken pipe)
-                # are documented mp.Queue teardown failures we can't avoid.
-                # Anything else should propagate.
-                self.logger.debug(
-                    "Optimizer result queue cleanup raised %s: %s",
-                    type(exc).__name__,
-                    exc,
-                )
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def _process_request(self, handler: RequestHandler) -> LumilakeResponse:
         if self._event_loop is None:
@@ -3956,19 +3770,18 @@ class LumilakeServer:
         else:
             resolved_data_profile_results = data_profile_results
         preview_optimizer_type = resolved_config.optimizer_type or self._optimizer_type
-        if preview_optimizer_type != self._optimizer_type:
-            preview_optimizer = create_optimizer(optimizer_type=preview_optimizer_type)
-        else:
-            preview_optimizer = self.optimizer
         optimize_start = time.perf_counter()
-        async with self._optimizer_lock:
-            schedule = await asyncio.to_thread(
-                preview_optimizer.generate_schedule,
-                merged_graph,
-                resolved_workers,
-                resolved_worker_profiles,
-                resolved_data_profile_results,
-            )
+        schedule = await self._run_optimizer_call(
+            optimizer_type=preview_optimizer_type,
+            runtime_graph=merged_graph,
+            selected_workers=resolved_workers,
+            worker_profiles=resolved_worker_profiles,
+            data_profile_results=resolved_data_profile_results,
+            request_id=resolved_request_id,
+            batch_id="preview",
+            bearer_token=runtime_token_var.get(),
+            check_cancel=False,
+        )
         optimizer_elapsed = time.perf_counter() - optimize_start
         self._validate_schedule(schedule, resolved_workers, merged_nodes)
 
