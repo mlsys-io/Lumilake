@@ -226,12 +226,10 @@ def _remap_plan_nodes(plan: RowRepeatPlan, mapping: dict[str, str]) -> RowRepeat
     """``plan`` with the graph node refs it names remapped by ``mapping``."""
     return plan.model_copy(
         update={
-            "input_id": mapping.get(plan.input_id, plan.input_id),
-            "gather_id": mapping.get(plan.gather_id, plan.gather_id),
+            "input_id": mapping[plan.input_id],
+            "gather_id": mapping[plan.gather_id],
             "invariants": tuple(
-                binding.model_copy(
-                    update={"node": mapping.get(binding.node, binding.node)}
-                )
+                binding.model_copy(update={"node": mapping[binding.node]})
                 for binding in plan.invariants
             ),
         }

@@ -176,7 +176,7 @@ class _CpuOnlyBatchJobManager:
                 config=SimpleNamespace(hardware_requirements=None),
                 workflows=[SimpleNamespace(request_id="req-cpu", id="wf-cpu")],
                 runtime_graphs={
-                    "g": SimpleNamespace(nodes={"n": cpu_node}),
+                    "g": SimpleNamespace(nodes={"n": cpu_node}, row_repeats={}),
                 },
                 name="cpu-batch",
                 clustering_seconds=0.0,
@@ -282,7 +282,7 @@ class _GpuBatchJobManager:
                 config=SimpleNamespace(hardware_requirements=None),
                 workflows=[SimpleNamespace(request_id="req-gpu", id="wf-gpu")],
                 runtime_graphs={
-                    "g": SimpleNamespace(nodes={"n": gpu_node}),
+                    "g": SimpleNamespace(nodes={"n": gpu_node}, row_repeats={}),
                 },
                 name="gpu-batch",
                 clustering_seconds=0.0,
@@ -365,7 +365,9 @@ class _RecordingJobManager:
                     slice_index=0,
                 )
             ],
-            runtime_graphs={"g": SimpleNamespace(nodes={"n": cpu_node})},
+            runtime_graphs={
+                "g": SimpleNamespace(nodes={"n": cpu_node}, row_repeats={})
+            },
             name=f"batch-{self._calls}",
             clustering_seconds=0.0,
         )
@@ -598,7 +600,9 @@ class _GpuThenCpuJobManager:
                         slice_index=0,
                     )
                 ],
-                runtime_graphs={"g": SimpleNamespace(nodes={"n": gpu_node})},
+                runtime_graphs={
+                    "g": SimpleNamespace(nodes={"n": gpu_node}, row_repeats={})
+                },
                 name="gpu-batch",
                 clustering_seconds=0.0,
             )
@@ -620,7 +624,9 @@ class _GpuThenCpuJobManager:
                     slice_index=0,
                 )
             ],
-            runtime_graphs={"g": SimpleNamespace(nodes={"n": cpu_node})},
+            runtime_graphs={
+                "g": SimpleNamespace(nodes={"n": cpu_node}, row_repeats={})
+            },
             name="cpu-batch",
             clustering_seconds=0.0,
         )
@@ -721,7 +727,9 @@ class _TransientGpuJobManager:
                         slice_index=0,
                     )
                 ],
-                runtime_graphs={"g": SimpleNamespace(nodes={"n": gpu_node})},
+                runtime_graphs={
+                    "g": SimpleNamespace(nodes={"n": gpu_node}, row_repeats={})
+                },
                 name="gpu-batch",
                 clustering_seconds=0.0,
             )
@@ -864,7 +872,9 @@ class _InferenceWithoutBackendBatchJobManager:
             selection = SimpleNamespace(
                 config=SimpleNamespace(hardware_requirements=None),
                 workflows=[SimpleNamespace(request_id="req-mystery", id="wf-mystery")],
-                runtime_graphs={"g": SimpleNamespace(nodes={"n": mystery_op})},
+                runtime_graphs={
+                    "g": SimpleNamespace(nodes={"n": mystery_op}, row_repeats={})
+                },
                 name="mystery-batch",
                 clustering_seconds=0.0,
             )
@@ -1141,7 +1151,7 @@ def _python_batch() -> Any:
     return SimpleNamespace(
         config=SimpleNamespace(hardware_requirements=None),
         workflows=[SimpleNamespace(request_id="req", id="wf")],
-        runtime_graphs={"g": SimpleNamespace(nodes={"p": python_op})},
+        runtime_graphs={"g": SimpleNamespace(nodes={"p": python_op}, row_repeats={})},
         clustering_seconds=0.0,
     )
 
