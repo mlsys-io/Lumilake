@@ -563,9 +563,11 @@ def _with_bound_inputs(
     column nodes). Naming their authored ids here keeps the plan's slots and
     its invariants in step with what the lowered op reads.
     """
+    if isinstance(item, (RouterOp, RepeatOp, RowRepeatOp)):
+        return item
     by_step = {step: author for author, step in step_ids.items()}
     by_outer = {internal: author for author, internal in outer.items()}
-    authored: list[str] = []
+    authored = list(item.inputs)
     for ref in bound_inputs:
         if ref == INPUT_REF:
             name = INPUT_REF
@@ -576,13 +578,6 @@ def _with_bound_inputs(
         else:
             continue
         if name not in authored:
-            authored.append(name)
-    if isinstance(item, (RouterOp, RepeatOp, RowRepeatOp)):
-        return item
-    for name in item.inputs:
-        if name not in authored and (
-            name == INPUT_REF or name in step_ids or name in outer
-        ):
             authored.append(name)
     return item.model_copy(update={"inputs": authored})
 

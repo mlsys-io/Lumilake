@@ -268,7 +268,10 @@ def test_ordered_multi_input_list_joins_carry_their_slot_order() -> None:
         _lambda("Prompt", ["$in", "TopicStrings"], fn="profile_prompt"),
         _chat("Chat", "Prompt"),
         _lambda("Join", ["Chat", "$in", "Prompt"], fn="step"),
-        _lambda("Step", ["Join", "Prompt", "TopicStrings"], fn="profile_decide"),
+        _lambda("Echo", ["$in", "TopicStrings", "$in"], fn="step"),
+        _lambda(
+            "Step", ["Join", "Echo", "Prompt", "TopicStrings"], fn="profile_decide"
+        ),
     ]
     graph = _graph(
         _doc(
@@ -289,9 +292,16 @@ def test_ordered_multi_input_list_joins_carry_their_slot_order() -> None:
         _step(plan, "Chat").step_id,
         _step(plan, "Prompt").step_id,
     )
+    echo = _step(plan, "Echo")
+    assert [(s.kind, s.name) for s in echo.inputs] == [
+        ("port", CARRY_PORT),
+        ("invariant", "TopicStrings"),
+        ("port", CARRY_PORT),
+    ]
     step = _step(plan, "Step")
     assert [(s.kind, s.name) for s in step.inputs] == [
         ("port", join.step_id),
+        ("port", echo.step_id),
         ("port", _step(plan, "Prompt").step_id),
         ("invariant", "TopicStrings"),
     ]
