@@ -1,11 +1,13 @@
 """Row Python child wrapper: one connection, challenge, invoke, strict replies."""
 
+import json
 import socket
 import struct
 import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
 from pydantic import JsonValue
 
 from lumilake_server.parser.constructs import RowRepeatOp
@@ -391,3 +393,177 @@ def test_child_refuses_a_partial_frame(tmp_path: Path) -> None:
     server.close()
     assert error.get("msg", "").startswith("_ProtocolError:"), error
     assert "ended inside a frame" in error["msg"], error
+
+
+def _seeded_table(marker: str = "") -> tuple[RowRepeatPlan, RowPythonTable]:
+    functions = {
+        "eligibility": (
+            "def eligibility(row, seed):\n"
+            "    import pathlib\n"
+            f"    pathlib.Path({marker!r}).write_text('called')\n"
+            "    user = dict(row[0])\n"
+            "    user['seed'] = seed\n"
+            "    user['accepted'] = True\n"
+            "    return user\n"
+        )
+    }
+    document = {
+        "name": "rows",
+        "seed": 20261104,
+        "inputs": {"Rows": []},
+        "functions": functions,
+        "ops": [
+            {
+                "id": "Create",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 80],
+                "output": "Eligibility",
+                "body": [
+                    {
+                        "id": "Eligibility",
+                        "op": "LambdaOp",
+                        "inputs": ["$in"],
+                        "mode": "row",
+                        "seed": {
+                            "key": {"node": "$in", "path": "items.output.node_id"}
+                        },
+                        "fn_name": "eligibility",
+                        "uses": ["eligibility"],
+                    }
+                ],
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Create"}],
+    }
+    workflow = read_workflow(document)
+    repeat = next(op for op in workflow.ops if isinstance(op, RowRepeatOp))
+    plan = plan_from_repeat(
+        repeat,
+        plan_id="llm_create",
+        input_id="input_rows",
+        gather_id="gather_create",
+        invariant_nodes={},
+        job_seed=20261104,
+    )
+    return plan, compile_row_python(plan)
+
+
+def _seeded_child_run(
+    tmp_path: Path, table: RowPythonTable, invoke_body: bytes
+) -> tuple[list[Any], str]:
+    socket_path = str(tmp_path / "bridge.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(socket_path)
+    server.listen(1)
+    seen: dict[str, Any] = {"frames": []}
+
+    def script() -> None:
+        conn, _ = server.accept()
+        try:
+            read_frame(conn.recv)
+            conn.sendall(encode_body(ReadyFrame(plan_id=table.plan_id)))
+            conn.sendall(struct.pack(">I", len(invoke_body)) + invoke_body)
+            while True:
+                frame = read_frame(conn.recv)
+                if frame is None:
+                    break
+                seen["frames"].append(frame)
+                if isinstance(frame, ReplyFrame):
+                    break
+            try:
+                conn.sendall(encode_body(CloseFrame()))
+            except OSError:
+                pass
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=script, daemon=True)
+    thread.start()
+    namespace = _child_namespace(socket_path, "chal-123", table, tmp_path)
+    error = ""
+    try:
+        namespace["main"]({})
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    thread.join(timeout=10)
+    server.close()
+    return list(seen["frames"]), error
+
+
+def _raw_invoke(
+    program_id: str, slots: Any, seed: Any, *, omit_seed: bool = False
+) -> bytes:
+    payload: dict[str, Any] = {
+        "type": "invoke",
+        "seq": 0,
+        "program_id": program_id,
+        "slots": slots,
+        "remaining_ms": 5000,
+    }
+    if not omit_seed:
+        payload["seed"] = seed
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("slots", "seed", "omit_seed", "message"),
+    [
+        ([[{"node_id": 172}], [{"node_id": 173}]], 0, False, "exactly one list slot"),
+        ([[{"node_id": 172}]], None, True, "requires a seed"),
+        ([], 0, False, "exactly one list slot"),
+        ([{"node_id": 172}], 0, False, "exactly one list slot"),
+        ([[]], 0, False, "one active input cell"),
+        ([[{"node_id": 172}, {"node_id": 173}]], 0, False, "one active input cell"),
+    ],
+)
+def test_child_refuses_malformed_seeded_slots_before_user_call(
+    tmp_path: Path,
+    slots: Any,
+    seed: Any,
+    omit_seed: bool,
+    message: str,
+) -> None:
+    marker = str(tmp_path / "called")
+    plan, table = _seeded_table(marker)
+    program = table.program_for(plan.steps[0].step_id)
+    body = _raw_invoke(program.program_id, slots, seed, omit_seed=omit_seed)
+    frames, error = _seeded_child_run(tmp_path, table, body)
+    assert error == ""
+    reply = frames[-1]
+    assert isinstance(reply, ReplyFrame)
+    assert reply.ok is False
+    assert message in (reply.error or "")
+    assert [type(frame).__name__ for frame in frames] == ["ReplyFrame"]
+    assert not (tmp_path / "called").exists()
+
+
+@pytest.mark.parametrize("seed", [True, -1, 2**31])
+def test_child_refuses_a_malformed_seed_frame_before_user_call(
+    tmp_path: Path, seed: Any
+) -> None:
+    marker = str(tmp_path / "called")
+    plan, table = _seeded_table(marker)
+    program = table.program_for(plan.steps[0].step_id)
+    body = _raw_invoke(program.program_id, [[{"node_id": 172}]], seed)
+    frames, error = _seeded_child_run(tmp_path, table, body)
+    assert frames == []
+    assert error.startswith("_ProtocolError:")
+    assert not (tmp_path / "called").exists()
+
+
+def test_child_runs_the_seeded_member_with_seed_zero(tmp_path: Path) -> None:
+    marker = str(tmp_path / "called")
+    plan, table = _seeded_table(marker)
+    program = table.program_for(plan.steps[0].step_id)
+    body = _raw_invoke(program.program_id, [[{"node_id": 172}]], 0)
+    frames, error = _seeded_child_run(tmp_path, table, body)
+    assert error == ""
+    reply = frames[-1]
+    assert isinstance(reply, ReplyFrame)
+    assert reply.ok is True
+    assert reply.output == [{"node_id": 172, "seed": 0, "accepted": True}]
+    assert (tmp_path / "called").exists()

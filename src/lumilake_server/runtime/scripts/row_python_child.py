@@ -200,8 +200,8 @@ def _run_member(
     raise ValueError(f"member {step_id} has unknown kind {spec['kind']!r}")
 
 
-def _check_seed(program: dict[str, Any], seed: Any) -> None:
-    """Check the invoke seed against the staged members before execution."""
+def _check_seed(program: dict[str, Any], seed: Any, raw_slots: list[Any]) -> None:
+    """Check the invoke seed and slots against the staged members before execution."""
     members = program["members"]
     seeded = [bool(member["seeded"]) for member in members]
     if seed is not None and (
@@ -214,6 +214,17 @@ def _check_seed(program: dict[str, Any], seed: Any) -> None:
         raise ValueError("an unseeded program takes no seed")
     if any(seeded) and seed is None:
         raise ValueError("a seeded program requires a seed")
+    if any(seeded):
+        if len(raw_slots) != 1 or not isinstance(raw_slots[0], list):
+            raise ValueError(
+                "a seeded row member takes exactly one list slot, got"
+                f" {len(raw_slots)}"
+            )
+        if len(raw_slots[0]) != 1:
+            raise ValueError(
+                "a seeded row member takes one active input cell, got"
+                f" {len(raw_slots[0])}"
+            )
 
 
 def _reply(conn: socket.socket, payload: dict[str, Any]) -> None:
@@ -261,12 +272,13 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
                 continue
             started = time.monotonic()
             deadline = started + frame["remaining_ms"] / 1000.0
-            slot_values = tuple(list(slot) for slot in frame["slots"])
+            raw_slots = frame["slots"]
+            seed = frame.get("seed")
             previous: list[Any] = []
             failed_member = 0
-            seed = frame.get("seed")
             try:
-                _check_seed(program, seed)
+                _check_seed(program, seed, raw_slots)
+                slot_values = tuple(list(slot) for slot in raw_slots)
                 for index, member in enumerate(program["members"]):
                     failed_member = index
                     _send(
