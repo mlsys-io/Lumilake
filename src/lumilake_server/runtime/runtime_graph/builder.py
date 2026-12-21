@@ -1,6 +1,20 @@
 from lumilake_server.data_specs import placeholder_references
 from lumilake_server.graphs import CompiledGraph
-from lumilake_server.ops import LambdaOp, Op, OutputOp
+from lumilake_server.ops import (
+    ClassificationOp,
+    DataOp,
+    DataRetrievalOp,
+    FormatOp,
+    HttpFetchOp,
+    InputOp,
+    JoinOp,
+    LambdaOp,
+    LLMOp,
+    MessageOp,
+    Op,
+    OutputOp,
+    ParseOp,
+)
 from lumilake_server.ops.util_ops import RouterPartition
 from lumilake_server.runtime.runtime_graph.branches import (
     BranchRead,
@@ -106,7 +120,24 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         """
         raw_placeholders: set[str] = set()
         for op in graph_dict.values():
-            raw_placeholders |= placeholder_references(op.spec)
+            if isinstance(
+                op,
+                (
+                    ClassificationOp,
+                    DataOp,
+                    DataRetrievalOp,
+                    FormatOp,
+                    HttpFetchOp,
+                    InputOp,
+                    JoinOp,
+                    LLMOp,
+                    LambdaOp,
+                    MessageOp,
+                    OutputOp,
+                    ParseOp,
+                ),
+            ):
+                raw_placeholders |= placeholder_references(op.spec)
         for values in inputs_dict.values():
             raw_placeholders |= placeholder_references(values)
         groups: dict[str, list[tuple[LambdaOp, RouterPartition]]] = {}

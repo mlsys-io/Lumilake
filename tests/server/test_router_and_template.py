@@ -660,6 +660,7 @@ def test_a_raw_branch_placeholder_keeps_per_branch_nodes_and_is_prefixed() -> No
     raw = _node_of(graph, "Raw")
     assert raw.dependencies == (prefixed,)
     assert isinstance(raw.data_spec, DataFrame)
+    assert raw.data_spec.messages is not None
     assert raw.data_spec.messages[0].content == (
         f"{{{{v}}}} ${{{prefixed}.value.items.0.output}}"
     )
