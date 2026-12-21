@@ -25,6 +25,7 @@ from lumilake_server.runtime.row_execution import (
     RowExecutionError,
     require_row_execution,
 )
+from lumilake_server.runtime.row_gather import GatherOutcome
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan, plan_from_repeat
 from lumilake_server.runtime.row_steps import StepUsage
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -156,7 +157,7 @@ class _FakeGather:
         rows: Sequence[JsonValue],
         invariants: Mapping[str, list[JsonValue]],
         request_info: RequestInfo,
-    ) -> tuple[list[JsonValue], StepUsage]:
+    ) -> GatherOutcome:
         self.calls.append(
             {
                 "plan_id": plan.plan_id,
@@ -174,7 +175,12 @@ class _FakeGather:
                         "seen": len(invariants["Topics"]),
                     }
                 )
-        return committed, StepUsage(prompt_tokens=len(rows), completion_tokens=1)
+        return GatherOutcome(
+            rows=committed,
+            usage=StepUsage(prompt_tokens=len(rows), completion_tokens=1),
+            issued_steps=len(rows),
+            settled_steps=len(rows),
+        )
 
 
 def _input_rows(value: list[Any]) -> list[str]:
@@ -324,3 +330,92 @@ def test_require_row_execution_refuses_and_allows() -> None:
         output_node_map={"n": "out"},
     )
     require_row_execution(plain, "process_request")
+
+
+@pytest.mark.asyncio
+async def test_chained_gathers_order_through_an_ordinary_node() -> None:
+    later = _plan("z", "mid", "gA", "inv_node")
+    earlier = _plan("a", "input_node", "gZ", "inv_node")
+    graph = RuntimeGraph(
+        nodes={
+            "input_node": _python_list("input_node"),
+            "inv_node": _python_list("inv_node"),
+            "gZ": _python_list("gZ", ("input_node", "inv_node")),
+            "mid": _python_reader("mid", "gZ"),
+            "gA": _python_list("gA", ("mid", "inv_node")),
+        },
+        node_order=["input_node", "inv_node", "gZ", "mid", "gA"],
+        output_node_map={"gA": "rows"},
+        row_repeats={later.plan_id: later, earlier.plan_id: earlier},
+    )
+    management = _FakeManager(
+        outputs=[
+            {
+                "input_node": _input_rows([{"node_id": "a"}]),
+                "inv_node": _input_rows(["topic"]),
+            },
+            {"mid": _input_rows([{"node_id": "z"}])},
+        ]
+    )
+    gather = _FakeGather()
+    execution = RowExecution(management, gather)
+    assert [plan.plan_id for plan in execution.ordered_plans(graph)] == [
+        "a",
+        "z",
+    ]
+    schedule = Schedule(
+        worker_assignment={"cpu-1": ["input_node", "inv_node", "mid"]},
+    )
+    await execution.run(_request(graph), schedule, ["cpu-1"])
+    assert [call["plan_id"] for call in gather.calls] == ["a", "z"]
+    assert gather.calls[1]["rows"] == [{"node_id": "z"}]
+
+
+@pytest.mark.asyncio
+async def test_crossing_entry_with_stage_options_is_refused() -> None:
+    plan = _plan("p1", "input_node", "gather_node", "inv_node")
+    reader = RuntimeOp(
+        node_id="deliver",
+        task_type="python",
+        backend="python",
+        model="",
+        data_spec=PythonData(
+            mode=PythonMode.LIST,
+            fn_name="read",
+            code="def read(items):\n    return items",
+            plan=[
+                ColumnPlanEntry(
+                    kind=PlanKind.STAGE,
+                    node="gather_node",
+                    path="accepted",
+                    flatten=True,
+                )
+            ],
+        ),
+        dependencies=("gather_node",),
+    )
+    graph = RuntimeGraph(
+        nodes={
+            "input_node": _python_list("input_node"),
+            "inv_node": _python_list("inv_node"),
+            "gather_node": _python_list("gather_node", ("input_node", "inv_node")),
+            "deliver": reader,
+        },
+        node_order=["input_node", "inv_node", "gather_node", "deliver"],
+        output_node_map={"deliver": "rows"},
+        row_repeats={plan.plan_id: plan},
+    )
+    management = _FakeManager(
+        outputs=[
+            {
+                "input_node": _input_rows([{"node_id": "a"}]),
+                "inv_node": _input_rows(["topic"]),
+            }
+        ]
+    )
+    execution = RowExecution(management, _FakeGather())
+    schedule = Schedule(
+        worker_assignment={"cpu-1": ["input_node", "inv_node", "deliver"]}
+    )
+    with pytest.raises(RowExecutionError, match="cannot carry"):
+        await execution.run(_request(graph), schedule, ["cpu-1"])

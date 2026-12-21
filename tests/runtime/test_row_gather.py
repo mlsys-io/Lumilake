@@ -1,6 +1,8 @@
 """Gather driver: journaled submits/results around the row controller."""
 
 import asyncio
+import threading
+import time
 from typing import Any
 
 import pytest
@@ -11,6 +13,7 @@ from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.runtime.row_gather import GatherDriver
 from lumilake_server.runtime.row_journal import (
     RowJournal,
+    RowJournalError,
     StepIssueRecord,
     StepResultRecord,
     parse_manifest,
@@ -148,3 +151,256 @@ async def test_gather_driver_journals_issues_and_results_and_orders_rows() -> No
     assert results[0].reply == [{"node_id": "a", "accepted": False}]
     assert results[2].reply == [{"node_id": "a", "accepted": True}]
     assert results[0].usage == StepUsage(prompt_tokens=1, completion_tokens=2)
+
+
+def _records(storage: InMemoryJobStorage, journal: RowJournal) -> list[Any]:
+    if journal.manifest_key not in storage._blobs:
+        return []
+    manifest_body, _ = storage._blobs[journal.manifest_key]
+    manifest = parse_manifest(manifest_body)
+    records: list[Any] = []
+    for segment in manifest.segments:
+        body, _ = storage._blobs[segment]
+        records.extend(parse_segment(body))
+    return records
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_empty_input_issues_nothing() -> None:
+    plan = _plan()
+    sink = _FakeSink({})
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-empty")
+    journal.start()
+    outcome = await GatherDriver(sink, journal).run(plan, [], {"Topics": []})
+    await journal.close()
+    assert outcome.rows == []
+    assert outcome.issued_steps == 0
+    assert outcome.settled_steps == 0
+    assert outcome.usage == StepUsage(prompt_tokens=0, completion_tokens=0)
+    assert sink.submitted == []
+    assert _records(storage, journal) == []
+
+
+class _BlockingStorage(InMemoryJobStorage):
+    """Blocks the first segment commit so a send cannot happen before it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+        self.blocked = False
+
+    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        if key.endswith(".jsonl") and not self.blocked:
+            self.blocked = True
+            self.entered.set()
+            self.gate.wait(timeout=10)
+        return super().save_blob(key, data, content_type)
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_commits_issue_before_sending() -> None:
+    plan = _plan()
+    rows: list[JsonValue] = [{"node_id": "a", "accepted": True}]
+    sink = _FakeSink({0: [{"node_id": "a", "accepted": True}]})
+    storage = _BlockingStorage()
+    journal = RowJournal(storage, "job-1", "exec-gate")
+    journal.start()
+    task = asyncio.create_task(
+        GatherDriver(sink, journal).run(plan, rows, {"Topics": ["t1"]})
+    )
+    await asyncio.to_thread(storage.entered.wait, 5)
+    await asyncio.sleep(0.05)
+    assert sink.submitted == []
+    storage.gate.set()
+    outcome = await task
+    await journal.close()
+    assert sink.submitted != []
+    assert outcome.rows == [{"node_id": "a", "accepted": True}]
+
+
+class _ExpiringSink:
+    """Never answers the first attempt; answers the retry after expiry."""
+
+    def __init__(self) -> None:
+        self.submitted: list[PythonStep] = []
+        self.cancelled: list[StepKey] = []
+        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+        self._first_key: StepKey | None = None
+
+    def submit(self, step: ChatStep | PythonStep) -> None:
+        if not isinstance(step, PythonStep):
+            raise AssertionError("only python steps run in the row body")
+        self.submitted.append(step)
+        if self._first_key is None:
+            self._first_key = step.key
+            return
+        self._results.put_nowait(
+            StepResult(
+                key=self._first_key,
+                outcome=StepOutcome.SUCCEEDED,
+                value=[{"node_id": "a", "accepted": False}],
+                usage=StepUsage(prompt_tokens=4, completion_tokens=5),
+                error=None,
+            )
+        )
+        self._results.put_nowait(
+            StepResult(
+                key=step.key,
+                outcome=StepOutcome.SUCCEEDED,
+                value=[{"node_id": "a", "accepted": True}],
+                usage=StepUsage(prompt_tokens=1, completion_tokens=1),
+                error=None,
+            )
+        )
+
+    async def next_result(self) -> StepResult:
+        return await self._results.get()
+
+    def cancel(self, key: StepKey) -> None:
+        self.cancelled.append(key)
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_retries_after_deadline_expiry(monkeypatch: Any) -> None:
+    plan = _plan().model_copy(update={"attempt_seconds": (0.01, 0.01)})
+    sink = _ExpiringSink()
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-exp", now=lambda: 10.0)
+    journal.start()
+    outcome = await GatherDriver(sink, journal).run(
+        plan, [{"node_id": "a"}], {"Topics": ["t1"]}
+    )
+    await journal.close()
+    assert len(sink.submitted) == 2
+    assert sink.submitted[0].key.attempt == 0
+    assert sink.submitted[1].key.attempt == 1
+    assert outcome.rows == [{"node_id": "a", "accepted": True}]
+    assert outcome.usage == StepUsage(prompt_tokens=5, completion_tokens=6)
+
+
+class _FailingSink:
+    def __init__(self) -> None:
+        self.submitted: list[PythonStep] = []
+        self.cancelled: list[StepKey] = []
+        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+
+    def submit(self, step: ChatStep | PythonStep) -> None:
+        if not isinstance(step, PythonStep):
+            raise AssertionError("only python steps run in the row body")
+        self.submitted.append(step)
+        self._results.put_nowait(
+            StepResult(
+                key=step.key,
+                outcome=StepOutcome.FAILED,
+                value=[],
+                usage=None,
+                error="boom",
+            )
+        )
+
+    async def next_result(self) -> StepResult:
+        return await self._results.get()
+
+    def cancel(self, key: StepKey) -> None:
+        self.cancelled.append(key)
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_failure_settles_outstanding_and_journals() -> None:
+    plan = _plan()
+    sink = _FailingSink()
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-fail")
+    journal.start()
+    with pytest.raises(Exception, match="failed"):
+        await GatherDriver(sink, journal).run(
+            plan,
+            [{"node_id": "a"}, {"node_id": "b"}],
+            {"Topics": ["t1"]},
+        )
+    await journal.close()
+    records = _records(storage, journal)
+    results = [r for r in records if isinstance(r, StepResultRecord)]
+    assert len(results) == 2
+    assert all(r.outcome is StepOutcome.FAILED for r in results)
+    assert all(r.error == "boom" for r in results)
+
+
+class _NeverAnsweringSink:
+    def __init__(self) -> None:
+        self.submitted: list[PythonStep] = []
+        self.cancelled: list[StepKey] = []
+        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+
+    def submit(self, step: ChatStep | PythonStep) -> None:
+        if not isinstance(step, PythonStep):
+            raise AssertionError("only python steps run in the row body")
+        self.submitted.append(step)
+
+    async def next_result(self) -> StepResult:
+        return await self._results.get()
+
+    def cancel(self, key: StepKey) -> None:
+        self.cancelled.append(key)
+        self._results.put_nowait(
+            StepResult(
+                key=key,
+                outcome=StepOutcome.UNKNOWN,
+                value=[],
+                usage=StepUsage(prompt_tokens=2, completion_tokens=3),
+                error="cancelled while in flight",
+            )
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_cancel_settles_late_call_unknown() -> None:
+    plan = _plan().model_copy(update={"attempt_seconds": (0.01, 0.01)})
+    sink = _NeverAnsweringSink()
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-cancel")
+    journal.start()
+    task = asyncio.create_task(
+        GatherDriver(sink, journal, job_deadline=time.monotonic() + 0.05).run(
+            plan, [{"node_id": "a"}], {"Topics": ["t1"]}
+        )
+    )
+    with pytest.raises(Exception, match="deadline"):
+        await task
+    await journal.close()
+    records = _records(storage, journal)
+    results = [r for r in records if isinstance(r, StepResultRecord)]
+    assert len(results) == len(sink.submitted)
+    assert all(r.outcome is StepOutcome.UNKNOWN for r in results)
+    assert all(
+        r.usage == StepUsage(prompt_tokens=2, completion_tokens=3) for r in results
+    )
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_journal_failure_fails_closed() -> None:
+    plan = _plan()
+    sink = _FakeSink({0: [{"node_id": "a", "accepted": True}]})
+
+    class _NoStorage(InMemoryJobStorage):
+        def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+            raise OSError("blob store down")
+
+    journal = RowJournal(_NoStorage(), "job-1", "exec-no-store")
+    journal.start()
+    with pytest.raises(RowJournalError):
+        await GatherDriver(sink, journal).run(
+            plan, [{"node_id": "a"}], {"Topics": ["t1"]}
+        )
+    assert sink.submitted == []

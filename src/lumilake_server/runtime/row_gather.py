@@ -10,7 +10,7 @@ controller's own deadlines.
 import asyncio
 import time
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -27,6 +27,7 @@ from lumilake_server.runtime.row_steps import (
     ChatStep,
     PythonStep,
     StepKey,
+    StepOutcome,
     StepResult,
     StepSink,
     StepUsage,
@@ -79,7 +80,6 @@ class GatherDriver:
         self,
         sink: StepSink,
         journal: RowJournal,
-        *,
         job_deadline: float | None = None,
     ) -> None:
         self._sink = sink
@@ -105,53 +105,84 @@ class GatherDriver:
         issued = 0
         settled = 0
         started: dict[StepKey, float] = {}
+        sent: set[StepKey] = set()
+        journaled: set[StepKey] = set()
+        settled_keys: set[StepKey] = set()
+        pending: asyncio.Queue[StepResult] = asyncio.Queue()
 
         async def flush_submits() -> None:
             nonlocal issued
+            batch: list[ChatStep | PythonStep] = []
             while buffer.pending:
-                step = buffer.pending.popleft()
+                batch.append(buffer.pending.popleft())
+            for step in batch:
                 await self._journal.append(step_issue_record(step, now=time.time()))
-                started[step.key] = self._clock.now()
-                self._sink.submit(step)
-                issued += 1
+            if batch:
+                await self._journal.wait_committed(self._journal.barrier())
             while buffer.cancelled:
                 self._sink.cancel(buffer.cancelled.popleft())
+            for step in batch:
+                started[step.key] = self._clock.now()
+                sent.add(step.key)
+                self._sink.submit(step)
+                issued += 1
 
-        async def settle(result: StepResult) -> None:
+        async def commit_results(results: list[StepResult]) -> None:
+            fresh = [r for r in results if r.key not in journaled]
+            now = self._clock.now()
+            for result in fresh:
+                elapsed = now - started.get(result.key, now)
+                await self._journal.append(
+                    step_result_record(result, elapsed_s=elapsed, now=time.time())
+                )
+            if fresh:
+                await self._journal.wait_committed(self._journal.barrier())
+                journaled.update(r.key for r in fresh)
+
+        async def settle(results: list[StepResult]) -> None:
             nonlocal settled
-            elapsed = self._clock.now() - started.get(result.key, self._clock.now())
-            await self._journal.append(
-                step_result_record(result, elapsed_s=elapsed, now=time.time())
-            )
-            settled += 1
-            controller.on_result(result)
+            await commit_results(results)
+            for index, result in enumerate(results):
+                settled_keys.add(result.key)
+                settled += 1
+                try:
+                    controller.on_result(result)
+                except BaseException:
+                    leftover.extend(results[index + 1 :])
+                    raise
+
+        leftover: list[StepResult] = []
+
+        async def collect() -> list[StepResult]:
+            results: list[StepResult] = []
+            while not pending.empty():
+                results.append(pending.get_nowait())
+            return results
 
         controller.admit(rows)
-        await flush_submits()
-        pending: asyncio.Task[StepResult] | None = None
+        reader: asyncio.Task[None] | None = None
+        if rows:
+            reader = asyncio.create_task(_pump_results(self._sink, pending))
         try:
+            await flush_submits()
             while not controller.completed:
-                if pending is None:
-                    pending = asyncio.create_task(self._sink.next_result())
+                results = await collect()
+                if results:
+                    await settle(results)
+                    await flush_submits()
+                    continue
                 deadline = controller.next_deadline()
                 timeout = (
                     _POLL_S
                     if deadline is None
                     else max(0.0, min(_POLL_S, deadline - self._clock.now()))
                 )
-                done, _ = await asyncio.wait({pending}, timeout=timeout)
-                if pending in done:
-                    task = pending
-                    pending = None
-                    await settle(task.result())
-                else:
-                    now_done, _ = await asyncio.wait({pending}, timeout=0)
-                    if pending in now_done:
-                        task = pending
-                        pending = None
-                        await settle(task.result())
-                    else:
-                        controller.expire_due()
+                results = await _wait_results(pending, reader, timeout)
+                results.extend(await collect())
+                if results:
+                    await settle(results)
+                elif not controller.completed:
+                    controller.expire_due()
                 await flush_submits()
             await self._journal.flush()
             output = controller.output
@@ -166,13 +197,115 @@ class GatherDriver:
                 settled_steps=settled,
             )
         except BaseException:
-            if pending is not None:
-                pending.cancel()
-                try:
-                    await pending
-                except (asyncio.CancelledError, RuntimeError):
-                    pass
-            controller.cancel()
+            outstanding = controller.cancel()
             while buffer.cancelled:
                 self._sink.cancel(buffer.cancelled.popleft())
+            await self._drain_outstanding(
+                controller,
+                pending,
+                reader,
+                sent=sent,
+                settled_keys=settled_keys,
+                leftover=leftover,
+                outstanding=outstanding,
+                commit_results=commit_results,
+            )
             raise
+        finally:
+            if reader is not None and not reader.done():
+                reader.cancel()
+                try:
+                    await reader
+                except asyncio.CancelledError:
+                    pass
+
+    async def _drain_outstanding(
+        self,
+        controller: RowRepeatController,
+        pending: asyncio.Queue[StepResult],
+        reader: asyncio.Task[None] | None,
+        sent: set[StepKey],
+        settled_keys: set[StepKey],
+        leftover: list[StepResult],
+        outstanding: list[StepKey],
+        commit_results: Callable[[list[StepResult]], Awaitable[None]],
+    ) -> None:
+        """Journal and settle every call still outstanding, once."""
+        for key in outstanding:
+            if key not in sent:
+                settled_keys.add(key)
+                try:
+                    controller.on_result(
+                        StepResult(
+                            key=key,
+                            outcome=StepOutcome.FAILED,
+                            value=[],
+                            usage=None,
+                            error="cancelled before send",
+                        )
+                    )
+                except Exception:
+                    continue
+        queued = list(leftover)
+        while True:
+            queued.extend(await self._collect(pending))
+            ready = [
+                result
+                for result in queued
+                if result.key in sent and result.key not in settled_keys
+            ]
+            if ready:
+                queued = [result for result in queued if result not in ready]
+                try:
+                    await commit_results(ready)
+                except Exception:
+                    return
+                for result in ready:
+                    settled_keys.add(result.key)
+                    try:
+                        controller.on_result(result)
+                    except Exception:
+                        continue
+                continue
+            if not any(key in sent and key not in settled_keys for key in outstanding):
+                return
+            if reader is None or reader.done():
+                return
+            try:
+                result = await asyncio.wait_for(pending.get(), timeout=_POLL_S)
+            except TimeoutError:
+                continue
+            queued.append(result)
+
+    @staticmethod
+    async def _collect(pending: asyncio.Queue[StepResult]) -> list[StepResult]:
+        results: list[StepResult] = []
+        while not pending.empty():
+            results.append(pending.get_nowait())
+        return results
+
+
+async def _wait_results(
+    pending: asyncio.Queue[StepResult],
+    reader: asyncio.Task[None] | None,
+    timeout: float,
+) -> list[StepResult]:
+    if reader is None or reader.done():
+        await asyncio.sleep(timeout)
+        return []
+    waiter: asyncio.Task[StepResult] = asyncio.create_task(pending.get())
+    done, _ = await asyncio.wait({waiter}, timeout=timeout)
+    if waiter in done:
+        return [waiter.result()]
+    waiter.cancel()
+    try:
+        await waiter
+    except asyncio.CancelledError:
+        pass
+    return []
+
+
+async def _pump_results(sink: StepSink, queue: asyncio.Queue[StepResult]) -> None:
+    while True:
+        result = await sink.next_result()
+        queue.put_nowait(result)

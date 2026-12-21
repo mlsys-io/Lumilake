@@ -23,6 +23,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.row_gather import GatherOutcome
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 from lumilake_server.runtime.row_steps import StepUsage
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -76,9 +77,13 @@ class RowCut:
 
 @dataclass(frozen=True)
 class RowGatherStep:
-    """One gather: the cut before it and the plan it runs."""
+    """One gather: the cut before it and the plan it runs.
 
-    plan: RowRepeatPlan
+    The final delivery cut carries ``plan=None``: it runs ordinary nodes after
+    the last gather and runs no gather of its own.
+    """
+
+    plan: RowRepeatPlan | None
     before: RowCut
 
 
@@ -121,7 +126,7 @@ class RowGatherRunner(Protocol):
         rows: Sequence[JsonValue],
         invariants: Mapping[str, list[JsonValue]],
         request_info: RequestInfo,
-    ) -> tuple[list[JsonValue], StepUsage]: ...
+    ) -> GatherOutcome: ...
 
 
 class _UnconfiguredGather:
@@ -131,7 +136,7 @@ class _UnconfiguredGather:
         rows: Sequence[JsonValue],
         invariants: Mapping[str, list[JsonValue]],
         request_info: RequestInfo,
-    ) -> tuple[list[JsonValue], StepUsage]:
+    ) -> GatherOutcome:
         raise RowExecutionError(
             f"row repeat '{plan.authored_id}': no gather runner is configured"
         )
@@ -202,6 +207,26 @@ def decode_value(value: Any) -> Any:
     if isinstance(decoded, (dict, list)):
         return decoded
     return value
+
+
+def _refuse_crossing_reader(node_id: str, entry: ColumnPlanEntry) -> None:
+    """Refuse a crossing entry whose stage options a literal cannot carry."""
+    options = {
+        name: value
+        for name, value in (
+            ("path", entry.path),
+            ("flatten", entry.flatten),
+            ("grouped", entry.grouped),
+            ("file", entry.file),
+        )
+        if value is not None
+    }
+    if not options:
+        return
+    raise RowExecutionError(
+        f"row repeat crossing into node '{node_id}' entry '{entry.node}' sets"
+        f" {sorted(options)}, which a crossing literal cannot carry"
+    )
 
 
 def _rows_from_flat(value: Any, node_id: str, where: str) -> list[JsonValue]:
@@ -282,20 +307,22 @@ class RowExecution:
                 )
 
     def ordered_plans(self, graph: RuntimeGraph) -> list[RowRepeatPlan]:
-        """The plans in an order where every gather runs after its inputs."""
-        plans = dict(graph.row_repeats)
+        """The plans in an order where every gather runs after its inputs.
+
+        A plan is ready once every gather its input or invariants transitively
+        read has already run, including gathers reached through ordinary nodes.
+        """
+        gathers = gather_nodes(graph)
         order: list[RowRepeatPlan] = []
         placed: set[str] = set()
-        remaining = dict(plans)
+        remaining = dict(graph.row_repeats)
         while remaining:
             ready = [
                 plan
-                for plan_id, plan in remaining.items()
-                if all(
-                    binding.node in placed
-                    for binding in plan.invariants
-                    if binding.node in gather_nodes(graph)
-                )
+                for plan in remaining.values()
+                if (ancestor_nodes(graph, boundary_targets(plan)) & gathers)
+                - {plan.gather_id}
+                <= placed
             ]
             if not ready:
                 raise RowExecutionError(
@@ -349,7 +376,7 @@ class RowExecution:
         if delivery:
             steps.append(
                 RowGatherStep(
-                    plan=steps[-1].plan,
+                    plan=None,
                     before=RowCut(
                         index=len(steps),
                         kind=CutKind.DELIVERY,
@@ -426,6 +453,7 @@ class RowExecution:
                 and entry.node is not None
                 and entry.node in crossings
             ):
+                _refuse_crossing_reader(node.node_id, entry)
                 new_plan.append(
                     ColumnPlanEntry(
                         kind=PlanKind.LITERAL,
@@ -497,13 +525,13 @@ class RowExecution:
         connector = await self._manager.process_request(
             sub_info, sub_schedule, list(sub_schedule.worker_assignment)
         )
-        flat_outputs = connector.get("flat_outputs", {})
+        flat_outputs = connector["flat_outputs"]
         for node_id, value in flat_outputs.items():
             result.flat_outputs[node_id] = value
-        task_map = connector.get("task_node_map")
+        task_map = connector["task_node_map"]
         if isinstance(task_map, dict):
             result.task_node_map.update(task_map)
-        histories = connector.get("chat_histories", {})
+        histories = connector["chat_histories"]
         for node_id, history in histories.items():
             result.chat_histories[node_id] = history
         return flat_outputs
@@ -515,21 +543,23 @@ class RowExecution:
         result: RowExecutionResult,
     ) -> None:
         plan = step.plan
+        if plan is None:
+            raise RowExecutionError("a delivery cut runs no gather")
         rows = self._list_values(result, plan, plan.input_id)
         invariants = {
             binding.name: self._list_values(result, plan, binding.node)
             for binding in plan.invariants
         }
-        committed, usage = await self._gather.run_gather(
-            plan, rows, invariants, request_info
-        )
+        outcome = await self._gather.run_gather(plan, rows, invariants, request_info)
         result.chat_usage = StepUsage(
-            prompt_tokens=result.chat_usage.prompt_tokens + usage.prompt_tokens,
+            prompt_tokens=(
+                result.chat_usage.prompt_tokens + outcome.usage.prompt_tokens
+            ),
             completion_tokens=(
-                result.chat_usage.completion_tokens + usage.completion_tokens
+                result.chat_usage.completion_tokens + outcome.usage.completion_tokens
             ),
         )
-        result.flat_outputs[plan.gather_id] = list(committed)
+        result.flat_outputs[plan.gather_id] = list(outcome.rows)
 
     @staticmethod
     def _list_values(
@@ -553,9 +583,7 @@ class RowExecution:
         steps = self.plan_cuts(graph)
         result = RowExecutionResult()
         for step in steps:
-            if step.before.kind is CutKind.DELIVERY:
-                await self._run_cut(request_info, schedule, graph, step.before, result)
-                continue
             await self._run_cut(request_info, schedule, graph, step.before, result)
-            await self._run_gather(request_info, step, result)
+            if step.before.kind is CutKind.ANCESTOR:
+                await self._run_gather(request_info, step, result)
         return result.as_connector_result()

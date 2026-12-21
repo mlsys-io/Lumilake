@@ -319,10 +319,13 @@ class RowJournal:
         line = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
         return (line + "\n").encode("utf-8")
 
-    async def flush(self) -> None:
-        """Return once every record queued so far is committed and manifest-listed."""
+    def barrier(self) -> int:
+        """The sequence number a later :meth:`wait_committed` waits for."""
+        return self._enqueued_seq
+
+    async def wait_committed(self, target: int) -> None:
+        """Return once every record queued up to ``target`` is committed."""
         self._check_error()
-        target = self._enqueued_seq
         self._wake.set()
         while self._committed_seq < target:
             self._check_error()
@@ -330,6 +333,10 @@ class RowJournal:
             if self._committed_seq >= target:
                 break
             await self._idle.wait()
+
+    async def flush(self) -> None:
+        """Return once every record queued so far is committed and manifest-listed."""
+        await self.wait_committed(self._enqueued_seq)
 
     async def close(self) -> None:
         """Flush every pending record and stop the writer."""
