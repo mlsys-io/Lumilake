@@ -30,6 +30,8 @@ from lumilake_server.runtime.row_steps import (
     StepResult,
     StepUsage,
 )
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from tests.support.workflows import compile_yaml
 
 
 class _FakeClock:
@@ -603,9 +605,6 @@ def _resolve_declared_path(value: Any, path: str) -> list[Any]:
 
 def _ordinary_messages_path() -> str:
     """The data path the ordinary rowwise_messages lowering reads."""
-    from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
-    from tests.support.workflows import compile_yaml
-
     graph = RuntimeGraphBuilder().build(compile_yaml(_plain_messages_document()))
     turn = next(node for node in graph.nodes.values() if node.task_type == "inference")
     spec = turn.data_spec.model_dump(exclude_none=True)
@@ -706,7 +705,7 @@ def _plan_with_chat_fields(**column: Any) -> RowRepeatPlan:
 
 
 @pytest.mark.parametrize(
-    ("column", "message"),
+    ("column", "field"),
     [
         (
             {
@@ -715,25 +714,66 @@ def _plan_with_chat_fields(**column: Any) -> RowRepeatPlan:
                     {"label": "p", "node": "TurnPrompt", "path": "items.output.prompt"}
                 ],
             },
-            "combines rowwise_messages with rowwise_template or rowwise_columns",
+            "rowwise_template",
         ),
-        (
-            {"rowwise_template": "{p}"},
-            "combines rowwise_messages with rowwise_template or rowwise_columns",
-        ),
+        ({"rowwise_template": "{p}"}, "rowwise_template"),
         (
             {
                 "rowwise_columns": [
                     {"label": "p", "node": "TurnPrompt", "path": "items.output.prompt"}
                 ]
             },
-            "combines rowwise_messages with rowwise_template or rowwise_columns",
+            "rowwise_columns",
+        ),
+        ({"system_messages": ["be terse"]}, "system_messages"),
+        ({"return_history": True}, "return_history"),
+        (
+            {
+                "aggregate_table": [
+                    {"label": "p", "node": "TurnPrompt", "path": "items.output.prompt"}
+                ]
+            },
+            "aggregate_table",
+        ),
+        ({"messages": [{"role": "user", "content": "x"}]}, "messages"),
+        ({"messages_ref": "TurnPrompt"}, "messages_ref"),
+        (
+            {"prompt": {"template": "{q}", "format_kwargs": {"q": "TurnPrompt"}}},
+            "prompt",
         ),
     ],
 )
-def test_messages_chat_refuses_a_step_that_sets_both_chat_forms(
-    column: dict[str, Any], message: str
+def test_messages_chat_refuses_a_field_beside_the_column(
+    column: dict[str, Any], field: str
 ) -> None:
     plan = _plan_with_chat_fields(**column)
-    with pytest.raises(RowRepeatError, match=message):
+    with pytest.raises(
+        RowRepeatError, match=f"combines rowwise_messages with {field};"
+    ):
         RowRepeatController(plan, _RecordingSink(), _FakeClock(), {})
+
+
+def test_messages_chat_refuses_a_message_key_beside_role_and_content() -> None:
+    plan = _plan_from_document(_messages_document())
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    sink = _RecordingSink()
+    controller = RowRepeatController(plan, sink, _FakeClock(), {})
+    controller.admit([{"task_id": "a", "prompt": "q-a", "messages": []}])
+    prompt = next(
+        step
+        for step in sink.submitted
+        if isinstance(step, PythonStep) and step.key.step_id == ids["TurnPrompt"]
+    )
+    with pytest.raises(RowRepeatError, match=r"has keys \['name'\]"):
+        _results(
+            controller,
+            sink,
+            prompt.key,
+            [
+                {
+                    "task_id": "a",
+                    "messages": [{"role": "user", "content": "hi", "name": "bob"}],
+                }
+            ],
+        )
+    assert sink.chats() == []

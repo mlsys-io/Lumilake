@@ -143,14 +143,7 @@ class RowRepeatController:
             op = step.op
             if isinstance(op, ChatDoc):
                 if op.rowwise_messages is not None:
-                    if op.rowwise_template is not None or op.rowwise_columns:
-                        raise RowRepeatError(
-                            f"repeat '{plan.authored_id}' step"
-                            f" '{step.authored_id}': {type(op).__name__} combines"
-                            " rowwise_messages with rowwise_template or"
-                            " rowwise_columns; the column supplies each row's whole"
-                            " conversation, so use one chat form per step"
-                        )
+                    _refuse_beside_rowwise_messages(plan, step, op)
                     if op.rowwise_messages.node is None:
                         raise RowRepeatError(
                             f"repeat '{plan.authored_id}' step"
@@ -1012,6 +1005,32 @@ def _chat_columns(
     return columns
 
 
+def _refuse_beside_rowwise_messages(
+    plan: RowRepeatPlan, step: RowStep, op: ChatDoc
+) -> None:
+    """Refuse the fields the ordinary lowering refuses beside the column."""
+    beside: list[tuple[str, Any]] = [
+        ("aggregate_table", op.aggregate_table),
+        ("rowwise_template", op.rowwise_template),
+        ("rowwise_columns", op.rowwise_columns),
+        ("system_messages", op.system_messages),
+        ("condition", op.condition),
+        ("return_history", op.return_history or None),
+        ("messages", op.messages),
+        ("messages_ref", op.messages_ref),
+        ("prompt", op.prompt),
+    ]
+    for name, value in beside:
+        if value is None:
+            continue
+        raise RowRepeatError(
+            f"repeat '{plan.authored_id}' step '{step.authored_id}':"
+            f" {type(op).__name__} combines rowwise_messages with {name};"
+            " the column supplies each row's whole conversation, so the field"
+            " beside it would be ignored. Drop it, or drop the messages column."
+        )
+
+
 def _chat_conversations(
     op: ChatDoc,
     refs: Mapping[str, list[JsonValue]],
@@ -1044,6 +1063,14 @@ def _chat_conversations(
                 raise RowRepeatError(
                     f"repeat step '{step_id}': rowwise_messages row {index} message"
                     " must be an object with 'role' and 'content'"
+                )
+            extra = sorted(set(message) - {"role", "content"})
+            if extra:
+                raise RowRepeatError(
+                    f"repeat step '{step_id}': rowwise_messages row {index} message"
+                    f" has keys {extra} beside role and content; the whole"
+                    " conversation is sent as it is, so name only role and"
+                    " content"
                 )
             role = message.get("role")
             content = message.get("content")
