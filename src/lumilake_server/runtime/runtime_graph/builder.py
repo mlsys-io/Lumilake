@@ -1,3 +1,4 @@
+from lumilake_server.data_specs import placeholder_references
 from lumilake_server.graphs import CompiledGraph
 from lumilake_server.ops import LambdaOp, Op, OutputOp
 from lumilake_server.ops.util_ops import RouterPartition
@@ -50,7 +51,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         output_paths: dict[str, str] = {}
         dsl_to_runtime: dict[str, list[str]] = {}
         self._branch_projections = self._plan_branch_projections(
-            graph_dict, output_source_to_outputop
+            graph_dict, inputs_dict, output_source_to_outputop
         )
 
         ctx = LoweringContext(
@@ -93,13 +94,21 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
     def _plan_branch_projections(
         self,
         graph_dict: dict[str, Op],
+        inputs_dict: dict[str, list[str]],
         outputs_by_source: dict[str, list[tuple[str, str | None]]],
     ) -> dict[str, BranchRead]:
         """Each router branch read as a projection of one partition node.
 
         A router with an exported branch keeps its own per-branch nodes, so the
-        archive keeps each branch's public name and item shape.
+        archive keeps each branch's public name and item shape. A router whose
+        branch id a raw ``${node.path}`` placeholder names keeps them too, so
+        the placeholder still resolves after the graph is prefixed.
         """
+        raw_placeholders: set[str] = set()
+        for op in graph_dict.values():
+            raw_placeholders |= placeholder_references(op.spec)
+        for values in inputs_dict.values():
+            raw_placeholders |= placeholder_references(values)
         groups: dict[str, list[tuple[LambdaOp, RouterPartition]]] = {}
         for op in graph_dict.values():
             if isinstance(op, LambdaOp) and op.spec.partition is not None:
@@ -108,6 +117,8 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         projections: dict[str, BranchRead] = {}
         for router_id, branches in groups.items():
             if any(outputs_by_source.get(op.id) for op, _ in branches):
+                continue
+            if {op.id for op, _ in branches} & raw_placeholders:
                 continue
             for op, partition in branches:
                 projections[op.id] = BranchRead(router_id, partition.branch)

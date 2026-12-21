@@ -31,6 +31,7 @@ from lumilake_server.dynamic.template import (
 )
 from lumilake_server.ops.router_ops import partition_lambda_code
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.common import make_id
 from lumilake_server.parser.constructs import (
     DocumentOp,
     DocumentOpKindField,
@@ -40,6 +41,7 @@ from lumilake_server.parser.constructs import (
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_graph.graph import make_node_prefix
 from lumilake_server.runtime.runtime_graph.outputs import OpOutput, OutputKind
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.workflows import compile_yaml
@@ -601,3 +603,70 @@ def test_an_exported_router_branch_falls_back_to_per_branch_nodes() -> None:
     assert len(route_nodes) == 2
     test_node = next(node_id for node_id in route_nodes if "test" in node_id)
     assert graph.output_node_map[test_node] == "t"
+
+
+def _placeholder_graph(raw_branch_id: str) -> RuntimeGraph:
+    patient = _role_op("Patient", "patient", "p")
+    plain = """  - id: Plain
+    op: LLMChatOp
+    inputs: [Other.keep]
+    messages: [{role: user, content: "k"}]
+    config: {model: test/model}
+    rowwise_template: "{{text}}"
+    rowwise_columns:
+      - {label: text, node: Other.keep, path: items.output.text}
+"""
+    workflow_yaml = f"""\
+name: w
+inputs:
+  Rows: ['{{"text": "hello"}}']
+ops:
+  - id: Route
+    op: RouterOp
+    inputs: [Rows]
+    path: text
+    default_branch: patient
+    rules:
+      - {{branch: test, match: contains, value: "REQUEST TEST"}}
+  - id: Other
+    op: RouterOp
+    inputs: [Rows]
+    path: text
+    default_branch: keep
+    rules:
+      - {{branch: drop, match: equals, value: "never"}}
+{patient}  - id: Raw
+    op: LLMChatOp
+    inputs: [Route.patient]
+    messages: [{{role: user, content: "hi"}}]
+    config: {{model: test/model}}
+    rowwise_template: '{{{{v}}}} ${{{raw_branch_id}.value.items.0.output}}'
+    rowwise_columns:
+      - {{label: v, node: Route.patient, path: items.output}}
+{plain}outputs: [{{name: out, ref: Raw}}, {{name: plain, ref: Plain}}]
+"""
+    return RuntimeGraphBuilder().build(compile_yaml(workflow_yaml), node_prefix="req")
+
+
+def test_a_raw_branch_placeholder_keeps_per_branch_nodes_and_is_prefixed() -> None:
+    branch_id = make_id("w", "lambda", "Route.patient")
+    graph = _placeholder_graph(branch_id)
+    prefixed = f"{make_node_prefix('req')}__{branch_id}"
+    assert prefixed in graph.nodes
+    assert (
+        f"{make_node_prefix('req')}__{make_id('w', 'lambda', 'Route.test')}"
+        in graph.nodes
+    )
+    raw = _node_of(graph, "Raw")
+    assert raw.dependencies == (prefixed,)
+    assert isinstance(raw.data_spec, DataFrame)
+    assert raw.data_spec.messages[0].content == (
+        f"{{{{v}}}} ${{{prefixed}.value.items.0.output}}"
+    )
+    assert raw.data_spec.columns[0].node == prefixed
+    plain = _node_of(graph, "Plain")
+    (partition_id,) = [node_id for node_id in graph.nodes if "_Other_" in node_id]
+    assert plain.dependencies == (partition_id,)
+    assert isinstance(plain.data_spec, DataFrame)
+    assert plain.data_spec.columns[0].node == partition_id
+    assert plain.data_spec.columns[0].path == "value.branches.keep.text"

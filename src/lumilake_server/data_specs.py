@@ -681,6 +681,35 @@ def parse_data_spec(task_type: str, value: dict[str, Any]) -> DataSpecModel:
 _PLACEHOLDER_RE = re.compile(r"\$\{([^}.]+)\.([^}]+)\}")
 
 
+def placeholder_references(value: Any) -> set[str]:
+    """The node ids named by ``${node.path}`` placeholders in ``value``.
+
+    ``value`` is a string or a model, dict or sequence nested inside one.
+    Typed ``node`` fields are not placeholders and are not reported.
+    """
+    found: set[str] = set()
+    seen: set[int] = set()
+    pending: list[Any] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            found.update(match.group(1) for match in _PLACEHOLDER_RE.finditer(item))
+        elif isinstance(item, Enum):
+            continue
+        elif isinstance(item, BaseModel):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stored = {**item.__dict__, **(item.model_extra or {})}
+            pending.extend(stored.values())
+        elif isinstance(item, (dict, list, tuple, set, frozenset)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            pending.extend(item.values() if isinstance(item, dict) else item)
+    return found
+
+
 def _remap_entry(key: str, item: Any, mapping: Mapping[str, str]) -> Any:
     """A dict or model field with its value renamed when it is a mapped node."""
     if key == "node" and isinstance(item, str) and item in mapping:
