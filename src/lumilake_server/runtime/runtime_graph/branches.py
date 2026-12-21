@@ -1,6 +1,5 @@
 """Reading a router branch as a projection of its router's partition node."""
 
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -11,6 +10,7 @@ from lumilake_server.data_specs import (
     ColumnPlanEntry,
     ListData,
     NodeRead,
+    NodeUpdate,
     PlanKind,
     remap_model,
 )
@@ -69,9 +69,9 @@ def project_branch_dependencies(
 
 def _node_update(
     projections: dict[str, BranchRead],
-) -> Callable[[BaseModel, str, str], dict[str, Any] | None]:
-    def update(model: BaseModel, old: str, new: str) -> dict[str, Any] | None:
-        read = projections.get(old)
+) -> NodeUpdate:
+    def update(model: BaseModel, node: str) -> dict[str, Any] | None:
+        read = projections.get(node)
         if read is None:
             return None
         if isinstance(model, ColumnPlanEntry):

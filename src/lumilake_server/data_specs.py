@@ -710,11 +710,15 @@ def placeholder_references(value: Any) -> set[str]:
     return found
 
 
+NodeUpdate = Callable[[BaseModel, str], dict[str, Any] | None]
+"""Field updates a mapped model's ``node`` rewrite returns, or ``None``."""
+
+
 def _remap_entry(
     key: str,
     item: Any,
     mapping: Mapping[str, str],
-    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+    node_update: NodeUpdate | None = None,
 ) -> Any:
     """A dict or model field with its value renamed when it is a mapped node."""
     if key == "node" and isinstance(item, str) and item in mapping:
@@ -725,7 +729,7 @@ def _remap_entry(
 def _remap_value(
     value: Any,
     mapping: Mapping[str, str],
-    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+    node_update: NodeUpdate | None = None,
 ) -> Any:
     if isinstance(value, Enum):
         return value
@@ -751,19 +755,19 @@ def _remap_value(
 def remap_model[M: BaseModel](
     model: M,
     mapping: Mapping[str, str],
-    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+    node_update: NodeUpdate | None = None,
 ) -> M:
     """Copy ``model`` with the ``node`` keys and ``${node.path}`` placeholders
     of mapped nodes renamed, including inside its extra keys.
 
-    ``node_update``, when given, is called for a model whose ``node`` is mapped
-    with the old and mapped id; returned field updates replace its own rewrite.
+    ``node_update``, when given, is called for each model with a string
+    ``node``; returned field updates replace the walker's rewrite of that model.
     """
     stored = {**model.__dict__, **(model.model_extra or {})}
     if node_update is not None:
         node = stored.get("node")
         if isinstance(node, str):
-            updates = node_update(model, node, mapping.get(node, node))
+            updates = node_update(model, node)
             if updates is not None:
                 return model.model_copy(update=updates)
     return model.model_copy(
@@ -777,7 +781,7 @@ def remap_model[M: BaseModel](
 def remap_node_dict(
     spec: dict[str, Any],
     mapping: Mapping[str, str],
-    node_update: Callable[[BaseModel, str, str], dict[str, Any] | None] | None = None,
+    node_update: NodeUpdate | None = None,
 ) -> dict[str, Any]:
     """Copy a free-form spec with the ``node`` keys and ``${node.path}``
     placeholders of mapped nodes renamed."""

@@ -19,6 +19,7 @@ from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
 from tests.support.worker_profiles import worker_profile
 
@@ -512,7 +513,7 @@ def test_remote_optimizer_omits_partition_markers_on_wire(
         side_effect=_capture
     )
 
-    def _python_node(node_id: str, data_spec: dict[str, Any]) -> Any:
+    def _python_node(node_id: str, data_spec: dict[str, Any]) -> RuntimeOp:
         return runtime_op(
             node_id=node_id,
             task_type="python",
