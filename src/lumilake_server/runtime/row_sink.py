@@ -53,6 +53,14 @@ class RowStepSink:
     def settled(self) -> int:
         return self._settled
 
+    @property
+    def chat(self) -> ServeChatSink:
+        return self._chat
+
+    @property
+    def python_sink(self) -> PythonStepSink | None:
+        return self._python
+
     def submit(self, step: ChatStep | PythonStep) -> None:
         if self._closed:
             raise RuntimeError("row step sink is closed")
