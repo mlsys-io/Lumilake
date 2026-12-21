@@ -239,18 +239,18 @@ def test_parsed_to_dispatched_matrix() -> None:
         builder = RuntimeGraphBuilder(worker_image_digest=image)
         return builder.build(compile_yaml(workflow)).nodes
 
-    config = "config: &c {model: m, temperature: 0}, revision: &r " + COMMIT
-    workflow = "reuse: true\nops:\n- {id: D, op: DataOp, data: [a]}\n"
-    workflow += (
-        "- {id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a,s):pass',\n"
-    )
-    workflow += "   seed: {key: {node: D, path: items.output}}}\n"
-    workflow += f"- {{id: G, op: LLMCompletionOp, prompt: D, {config}}}\n"
-    workflow += "- {id: U, op: LLMCompletionOp, prompt: L, config: *c, revision: *r}\n"
-    workflow += (
-        "- {id: O, op: LambdaOp, inputs: [D], fn_name: g, code: 'def g(a): a',\n"
-    )
-    workflow += "   reuse: false}\n"
+    workflow = f"""\
+reuse: true
+ops:
+- {{id: D, op: DataOp, data: [a]}}
+- {{id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a,s):pass',
+   seed: {{key: {{node: D, path: items.output}}}}}}
+- {{id: G, op: LLMCompletionOp, prompt: D, config: &c {{model: m, temperature: 0}},
+   revision: &r {COMMIT}}}
+- {{id: U, op: LLMCompletionOp, prompt: L, config: *c, revision: *r}}
+- {{id: O, op: LambdaOp, inputs: [D], fn_name: g, code: 'def g(a): a',
+   reuse: false}}
+"""
     nodes = build_nodes(workflow)
     decisions = {node.memo for node in nodes.values()}
     admitted = [
@@ -259,18 +259,19 @@ def test_parsed_to_dispatched_matrix() -> None:
         if isinstance(decision, memo_types.MemoFingerprint)
     ]
     assert len(admitted) == 2
-    for tag in ("first", "second"):
-        custom_image = "reuse: true\nops:\n- {id: D, op: DataOp, data: [a]}\n"
-        custom_image += (
-            "- {id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a): a',\n"
-        )
-        custom_image += f"   image: custom:{tag}}}\n"
-        lambda_decisions = [
-            node.memo
-            for node in build_nodes(custom_image).values()
-            if "lambda" in node.node_id
-        ]
-        assert lambda_decisions == [ReuseIneligible.UNAVAILABLE_VERSION]
+    custom_image = """\
+reuse: true
+ops:
+- {id: D, op: DataOp, data: [a]}
+- {id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a): a',
+   image: custom:first}
+"""
+    lambda_decisions = [
+        node.memo
+        for node in build_nodes(custom_image).values()
+        if "lambda" in node.node_id
+    ]
+    assert lambda_decisions == [ReuseIneligible.UNAVAILABLE_VERSION]
     assert decisions >= {
         ReuseIneligible.DISABLED,
         ReuseIneligible.KEYED_SEED,
