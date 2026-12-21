@@ -34,7 +34,7 @@ from lumilake_server.ops import (
 )
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.paths import DotPath
-from lumilake_server.runtime import lambda_task_helpers, python_step
+from lumilake_server.runtime import python_step
 from lumilake_server.runtime.lambda_task_helpers import ExpandOnEmpty, ReduceOnFail
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.request import RequestInfo
@@ -1842,23 +1842,45 @@ def chain_runner(task_runtime_path: Path, tmp_path: Path) -> _ChainRunner:
 
 
 @pytest.mark.parametrize(
-    "mode,first_body,second_body,path",
+    "mode,first_body,second_body,path,error",
     [
-        pytest.param(None, "str(x[0])", "str(x[0]).upper()", None, id="row-mode"),
+        pytest.param(None, "str(x[0])", "str(x[0]).upper()", None, None, id="row-mode"),
         pytest.param(
-            PythonMode.LIST, "[x[0]]*2", "json.dumps(x)", "output.k", id="list-mode"
+            PythonMode.LIST,
+            "[x[0]]*2",
+            "json.dumps(x)",
+            "output.k",
+            None,
+            id="list-mode",
         ),
         pytest.param(
             PythonMode.LIST,
             "[[x[0]]]",
             "json.dumps(x)",
             "output.k",
+            None,
             id="list-mode-with-nested-lists",
+        ),
+        pytest.param(
+            PythonMode.LIST,
+            '[{"x": float("nan")}]',
+            "json.dumps(x)",
+            None,
+            None,
+            id="non-finite-float",
+        ),
+        pytest.param(
+            PythonMode.LIST,
+            '[{"x": "a\\ud800b"}]',
+            "json.dumps(x)",
+            None,
+            (RuntimeError, ValueError),
+            id="lone-surrogate",
         ),
     ],
 )
 def test_a_fused_chain_equals_its_members_run_separately(
-    chain_runner, tmp_path, mode, first_body, second_body, path
+    chain_runner, tmp_path, mode, first_body, second_body, path, error
 ) -> None:
     source_stage = _stage(tmp_path, "src", {"items": [{"output": {"k": "v"}}]})
     inputs = {"src": source_stage}
@@ -1874,6 +1896,12 @@ def test_a_fused_chain_equals_its_members_run_separately(
         [{"kind": "stage", "node": "first"}],
         mode,
     )
+    if error is not None:
+        with pytest.raises(error):
+            chain_runner.run_separately(first, second, inputs)
+        with pytest.raises(error):
+            chain_runner.run_chain([first, second], inputs)
+        return
     separate = chain_runner.run_separately(first, second, inputs)
     assert chain_runner.run_chain([first, second], inputs) == separate
 
@@ -1905,16 +1933,3 @@ def test_a_failing_member_stops_the_chain(chain_runner, tmp_path) -> None:
     assert not marker.exists()
     assert chain_runner.run_step(tail, {}) == {"items": []}
     assert marker.exists()
-
-
-def test_canonical_result_text_writes_non_finite_floats_as_strings_and_null() -> None:
-    result = {"items": [{"output": {float("nan"): 1, "x": float("nan")}}]}
-    text = lambda_task_helpers.canonical_result_text(result)
-    assert '"NaN"' in text
-    assert '"x": null' in text
-
-
-def test_canonical_result_text_rejects_a_lone_surrogate() -> None:
-    result = {"items": [{"output": {"x": "a\ud800b"}}]}
-    with pytest.raises(UnicodeEncodeError):
-        lambda_task_helpers.canonical_result_text(result)

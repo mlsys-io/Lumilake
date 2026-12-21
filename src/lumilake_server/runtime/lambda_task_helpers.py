@@ -349,7 +349,11 @@ def _finite_json(value: Any) -> Any:
 
 
 def canonical_result_text(value: Any) -> str:
-    """A python step's return as the worker writes it into ``results.json``."""
+    """A python step's return as the worker writes it into ``results.json``.
+
+    The envelope mirrors FlowMesh's ``ResultEnvelope`` around a ``PythonResult``
+    as the worker's ``write_executor_result`` dumps it.
+    """
     roundtripped = json.loads(json.dumps(value, allow_nan=True))
     envelope = {
         "result": {

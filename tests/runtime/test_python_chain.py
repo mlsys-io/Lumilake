@@ -1,3 +1,6 @@
+from collections.abc import Collection
+from typing import Any
+
 import pytest
 
 from lumilake_server.data_specs import PythonData
@@ -5,131 +8,115 @@ from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.python_chain import detect_python_chains
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import python_op
 
 ALL_ON_WORKER_ZERO = dict.fromkeys("ABCDEFG", ["w0"])
 GPU_REQUEST = {"gpu": {"count": 1}}
+CPU_WORKERS = {"w0", "w1"}
 
 
-def detect(nodes, candidates=ALL_ON_WORKER_ZERO, cpu_workers=(), outputs=None):
+def detect(
+    nodes: dict[str, RuntimeOp],
+    candidates: dict[str, list[str]] = ALL_ON_WORKER_ZERO,
+    cpu_workers: Collection[str] = (),
+    outputs: dict[str, str] | None = None,
+) -> list[tuple[str, ...]]:
     graph = RuntimeGraph(
         nodes=nodes, node_order=list(nodes), output_node_map=outputs or {}
     )
     return list(detect_python_chains(graph, candidates, set(cpu_workers)))
 
 
-def two_step_chain(**child_fields):
+def two_step_chain(**child_fields: Any) -> dict[str, RuntimeOp]:
     return {"A": python_op("A"), "B": python_op("B", "A", **child_fields)}
 
 
+_W1 = {**ALL_ON_WORKER_ZERO, "B": ["w1"]}
+_SHARDED = {**ALL_ON_WORKER_ZERO, "C": ["w0", "w1"]}
+_SHARDED_BC = {**ALL_ON_WORKER_ZERO, "B": ["w1"], "C": ["w0", "w1"]}
+_GPU_STEPS = {
+    "A": python_op("A", spec=GPU_REQUEST),
+    "B": python_op("B", "A", spec=GPU_REQUEST),
+}
+_EXPLICIT_TIMEOUT = {
+    "X": python_op("X"),
+    "Y": python_op("Y", "X", spec={"timeout_omitted": False}),
+    "A": python_op("A", "Y"),
+    "B": python_op("B", "A", "X"),
+}
+
+
+def _c(
+    nodes: dict[str, RuntimeOp],
+    expected: list[tuple[str, ...]],
+    id: str,
+    **kwargs: Any,
+) -> tuple[Any, ...]:
+    args = {
+        "candidates": ALL_ON_WORKER_ZERO,
+        "outputs": None,
+        "cpu_workers": CPU_WORKERS,
+        **kwargs,
+    }
+    return nodes, args["candidates"], args["outputs"], args["cpu_workers"], expected, id
+
+
+_CASES = [
+    _c(two_step_chain(condition={"node": "A"}), [], "child-has-a-condition"),
+    _c(two_step_chain(skip_when_all_inputs_empty=True), [], "child-skips"),
+    _c(two_step_chain(spec={"cache": True}), [], "child-caches"),
+    _c(two_step_chain(spec={"image": "custom"}), [], "child-image"),
+    _c(two_step_chain(spec={"timeout_omitted": False}), [], "child-timeout"),
+    _c(
+        {**two_step_chain(), "C": python_op("C", "B")},
+        [],
+        "sharded",
+        candidates=_SHARDED,
+    ),
+    _c(
+        {**two_step_chain(), "C": python_op("C", "B", condition={"node": "A"})},
+        [],
+        "conditional",
+    ),
+    _c(
+        {"A": python_op("A"), "X": python_op("X"), "B": python_op("B", "A", "X")},
+        [],
+        "unrelated",
+    ),
+    _c(two_step_chain(), [], "diff-workers", candidates=_W1, cpu_workers=()),
+    _c(two_step_chain(), [("A", "B")], "fused"),
+    _c(two_step_chain(), [], "output-node", outputs={"A": "out"}),
+    _c({**two_step_chain(), "C": python_op("C", "A")}, [], "two-consumers"),
+    _c({**two_step_chain(), "C": python_op("C", "A", "B")}, [("B", "C")], "fork"),
+    _c(two_step_chain(), [("A", "B")], "diff-cpus", candidates=_W1),
+    _c(_GPU_STEPS, [], "diff-gpu", candidates=_W1),
+    _c(
+        {**two_step_chain(), "C": python_op("C")},
+        [],
+        "sharded-graph",
+        candidates=_SHARDED_BC,
+    ),
+    _c(_EXPLICIT_TIMEOUT, [("A", "B")], "timeout-left-out", outputs={"B": "out"}),
+]
+
+
 @pytest.mark.parametrize(
-    "nodes,candidates",
-    [
-        pytest.param(
-            two_step_chain(condition={"node": "A"}),
-            ALL_ON_WORKER_ZERO,
-            id="child-has-a-condition",
-        ),
-        pytest.param(
-            two_step_chain(skip_when_all_inputs_empty=True),
-            ALL_ON_WORKER_ZERO,
-            id="child-skips-when-its-inputs-are-empty",
-        ),
-        pytest.param(
-            two_step_chain(spec={"cache": True}),
-            ALL_ON_WORKER_ZERO,
-            id="child-caches",
-        ),
-        pytest.param(
-            two_step_chain(spec={"image": "custom"}),
-            ALL_ON_WORKER_ZERO,
-            id="child-has-its-own-image",
-        ),
-        pytest.param(
-            two_step_chain(spec={"timeout_omitted": False}),
-            ALL_ON_WORKER_ZERO,
-            id="child-has-an-explicit-timeout",
-        ),
-        pytest.param(
-            {**two_step_chain(), "C": python_op("C", "B")},
-            {**ALL_ON_WORKER_ZERO, "C": ["w0", "w1"]},
-            id="a-later-step-is-sharded",
-        ),
-        pytest.param(
-            {**two_step_chain(), "C": python_op("C", "B", condition={"node": "A"})},
-            ALL_ON_WORKER_ZERO,
-            id="a-later-step-is-conditional-on-the-first",
-        ),
-        pytest.param(
-            {
-                "A": python_op("A"),
-                "X": python_op("X"),
-                "B": python_op("B", "A", "X"),
-            },
-            ALL_ON_WORKER_ZERO,
-            id="child-also-reads-an-unrelated-step",
-        ),
-        pytest.param(
-            two_step_chain(),
-            {**ALL_ON_WORKER_ZERO, "B": ["w1"]},
-            id="steps-on-different-workers",
-        ),
-    ],
+    "nodes,candidates,outputs,cpu_workers,expected",
+    [case[:5] for case in _CASES],
+    ids=[case[5] for case in _CASES],
 )
-def test_ineligible_steps_are_not_fused(nodes, candidates) -> None:
-    assert detect(nodes, candidates) == []
+def test_detected_chains(
+    nodes: dict[str, RuntimeOp],
+    candidates: dict[str, list[str]],
+    outputs: dict[str, str] | None,
+    cpu_workers: Collection[str],
+    expected: list[tuple[str, ...]],
+) -> None:
+    assert detect(nodes, candidates, cpu_workers, outputs) == expected
 
 
-def test_two_steps_on_one_worker_are_fused() -> None:
-    assert detect(two_step_chain()) == [("A", "B")]
-
-
-def test_an_output_node_is_not_fused_into_its_consumer() -> None:
-    assert detect(two_step_chain(), outputs={"A": "out"}) == []
-
-
-def test_a_step_read_by_two_consumers_is_not_fused() -> None:
-    nodes = {**two_step_chain(), "C": python_op("C", "A")}
-    assert detect(nodes) == []
-
-
-def test_a_consumer_of_a_fork_fuses_with_the_branch_it_also_reads() -> None:
-    nodes = {**two_step_chain(), "C": python_op("C", "A", "B")}
-    assert detect(nodes) == [("B", "C")]
-
-
-def test_cpu_steps_on_different_cpu_workers_are_fused() -> None:
-    candidates = {**ALL_ON_WORKER_ZERO, "B": ["w1"]}
-    cpu_workers = {"w0", "w1"}
-    assert detect(two_step_chain(), candidates, cpu_workers) == [("A", "B")]
-
-
-def test_gpu_steps_on_different_workers_are_not_fused() -> None:
-    nodes = {
-        "A": python_op("A", spec=GPU_REQUEST),
-        "B": python_op("B", "A", spec=GPU_REQUEST),
-    }
-    candidates = {**ALL_ON_WORKER_ZERO, "B": ["w1"]}
-    assert detect(nodes, candidates, {"w0", "w1"}) == []
-
-
-def test_a_sharded_step_disables_fusion_for_the_whole_graph() -> None:
-    nodes = {**two_step_chain(), "C": python_op("C")}
-    candidates = {**ALL_ON_WORKER_ZERO, "B": ["w1"], "C": ["w0", "w1"]}
-    assert detect(nodes, candidates, {"w0", "w1"}) == []
-
-
-def test_a_step_with_an_explicit_timeout_is_left_out_of_the_chain() -> None:
-    nodes = {
-        "X": python_op("X"),
-        "Y": python_op("Y", "X", spec={"timeout_omitted": False}),
-    }
-    nodes["A"] = python_op("A", "Y")
-    nodes["B"] = python_op("B", "A", "X")
-    assert detect(nodes, outputs={"B": "out"}) == [("A", "B")]
-
-
-def test_a_chain_is_cut_at_six_steps(lumid_envs) -> None:
+def test_a_chain_is_cut_at_six_steps(lumid_envs: object) -> None:
     nodes = {"A": python_op("A")}
     for previous, step in zip("ABCDEF", "BCDEFG"):
         nodes[step] = python_op(step, previous)
@@ -148,7 +135,7 @@ def test_a_chain_is_cut_at_six_steps(lumid_envs) -> None:
     ],
 )
 def test_timeout_omitted_survives_dedupe_only_when_all_omitted(
-    omitted_flags, expected
+    omitted_flags: tuple[bool, ...], expected: bool
 ) -> None:
     graphs = {}
     for index, omitted in enumerate(omitted_flags):
