@@ -754,7 +754,6 @@ class _LateSettlementReplies:
         self._held_seen = threading.Event()
         self._release = threading.Event()
         self._lock = threading.Lock()
-        self.released_before_retry = False
         self._attempts = 0
         self.calls: list[str] = []
 
