@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -71,6 +72,7 @@ def _decide_fn(stage: int) -> str:
         "        row['accepted'] = True\n"
         f"        row['stages'] = list(r.get('stages', [])) + ['stage{stage}']\n"
         "        row['reply'] = reply\n"
+        "        row['replies'] = list(r.get('replies', [])) + [reply]\n"
         "        out.append(row)\n"
         "    return out\n"
     )
@@ -100,7 +102,8 @@ def _four_stage_document(
             "    items, tags = rows\n"
             "    return [\n"
             "        {'node_id': r['node_id'], 'accepted': r['accepted'],"
-            " 'reply': r['reply'], 'stages': r['stages'],"
+            " 'reply': r['reply'], 'replies': r['replies'],"
+            " 'stages': r['stages'],"
             " 'tagged': r.get('tagged'), 'tag_count': len(tags)}\n"
             "        for r in items\n"
             "    ]\n"
@@ -537,3 +540,65 @@ async def test_empty_row_input_completes_without_starting_services(
         for service in parse_manifest(gate.storage._blobs[key][0]).services
     ]
     assert services == []
+
+
+class _ReverseReplies:
+    """Answer row b at once and hold row a until b's reply was sent."""
+
+    def __init__(self) -> None:
+        self._b_answered = threading.Event()
+        self.done: list[str] = []
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _prompt(body: dict[str, Any]) -> str:
+        messages = body.get("messages", [])
+        if not messages:
+            return ""
+        return str(messages[-1].get("content", ""))
+
+    def __call__(self, n: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        prompt = self._prompt(body)
+        if not prompt.endswith(" b"):
+            assert self._b_answered.wait(timeout=10.0)
+            time.sleep(0.02)
+        with self._lock:
+            self.done.append(prompt)
+        if prompt.endswith(" b"):
+            self._b_answered.set()
+        return 200, {
+            "choices": [
+                {"message": {"role": "assistant", "content": f"reply-to:{prompt}"}}
+            ],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        }
+
+
+@pytest.mark.asyncio
+async def test_reversed_replies_commit_in_input_order(gate: _Gate) -> None:
+    replies = _ReverseReplies()
+    gate.stand_in._chat_reply = replies
+    job_id, record = await _submit(gate, _four_stage_document())
+    assert record.status == "completed", record.error
+    outputs = record.result.model_dump()["outputs"]
+    rows = json.loads(outputs["rows"]["result"][0])
+    assert [row["node_id"] for row in rows] == ["a", "b"]
+    assert rows[0]["replies"] == ["reply-to:ask t0 a"] * 4
+    assert rows[1]["replies"] == ["reply-to:ask t0 b"] * 4
+    assert len(replies.done) == 8
+    assert all(
+        b.endswith(" b") and a.endswith(" a")
+        for b, a in zip(replies.done[::2], replies.done[1::2], strict=True)
+    ), replies.done
+    chat = [
+        r
+        for r in gate.records(job_id)
+        if r.kind.value == "step_result" and "Chat0" in r.key.step_id
+    ]
+    assert [r.reply[0] for r in chat] == ["reply-to:ask t0 b", "reply-to:ask t0 a"]
+    issues = [
+        r
+        for r in gate.records(job_id)
+        if r.kind.value == "step_issue" and "Chat0" in r.key.step_id
+    ]
+    assert [r.key.position for r in issues] == [0, 1]

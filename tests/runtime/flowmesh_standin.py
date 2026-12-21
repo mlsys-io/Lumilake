@@ -100,6 +100,7 @@ class FlowMeshStandIn:
         self.child_errors: list[str] = []
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._server.daemon_threads = True
+        self._server.request_queue_size = 128
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
