@@ -31,15 +31,13 @@ NESTED = dict(
 
 def model_node(
     spec: Any,
-    revision: str = COMMIT,
-    identifier: str = "m",
-    inference: dict[str, Any] | None = None,
-    max_model_len: int = 2048,
-    dependencies: tuple[str, ...] = ("up",),
-) -> RuntimeOp:
-    model_spec: dict[str, Any] = {
-        "source": {"identifier": identifier, "revision": revision}
-    }
+    revision=COMMIT,
+    identifier="m",
+    inference=None,
+    max_model_len=2048,
+    dependencies=("up",),
+):
+    model_spec = {"source": {"identifier": identifier, "revision": revision}}
     model_spec["vllm"] = {"max_model_len": max_model_len}
     inference_spec = inference or {"temperature": 0.5}
     return runtime_op(
@@ -54,7 +52,7 @@ def model_node(
     )
 
 
-def python_node(data: Any = None) -> RuntimeOp:
+def python_node(data: Any = None):
     return runtime_op("p", "python", "python", "", data or {"fn_name": "f"}, {}, {})
 
 
