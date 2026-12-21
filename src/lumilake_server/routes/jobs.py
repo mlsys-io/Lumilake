@@ -4143,6 +4143,8 @@ async def get_job_progress(
                 )
                 computed = None
                 finalize = False
+        if recompute:
+            computed = _add_row_chat_usage(computed, _row_chat_usage(server, job_id))
         needs_save = False
         async with jobs_lock:
             if not record.terminal_usage_finalized:
@@ -4516,6 +4518,41 @@ async def _fetch_task_results(
     return await asyncio.gather(*(_fetch(t) for t in task_ids))
 
 
+def _row_chat_usage(server: Any, job_id: str) -> WorkflowUsage | None:
+    """The job's per-row chat totals, or ``None`` when no row chat ran."""
+    if not isinstance(server, LumilakeServer):
+        return None
+    usage = server.row_chat_usage_for_request(job_id)
+    if usage.prompt_tokens == 0 and usage.completion_tokens == 0:
+        return None
+    return usage
+
+
+def _running_row_chat_usage(job_id: str) -> WorkflowUsage | None:
+    """The per-row chat totals of ``job_id`` on the running server instance."""
+    return _row_chat_usage(LumilakeServer._instance, job_id)
+
+
+def _add_row_chat_usage(
+    usage: WorkflowUsage | None, row_usage: WorkflowUsage | None
+) -> WorkflowUsage | None:
+    """Add one job's row chat totals to its ordinary task usage once.
+
+    A missing ordinary total stays missing, so a partial sum is never stored.
+    """
+    if usage is None or row_usage is None:
+        return usage
+    return WorkflowUsage(
+        prompt_tokens=usage.prompt_tokens + row_usage.prompt_tokens,
+        completion_tokens=usage.completion_tokens + row_usage.completion_tokens,
+        reasoning_tokens=usage.reasoning_tokens,
+        calls=usage.calls,
+        retries=usage.retries,
+        truncated_calls=usage.truncated_calls,
+        wall_sec=usage.wall_sec,
+    )
+
+
 def _sum_usage(usages: list[WorkflowUsage]) -> WorkflowUsage:
     return WorkflowUsage(
         prompt_tokens=sum(u.prompt_tokens for u in usages),
@@ -4593,6 +4630,8 @@ async def _persist_terminal_usage(
             "Failed to read workflow usage at terminal time; storing null job usage"
         )
         computed = None
+    row_usage = _running_row_chat_usage(record.job_id)
+    computed = _add_row_chat_usage(computed, row_usage)
     async with jobs_lock:
         if (
             computed is None

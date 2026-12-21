@@ -22,7 +22,7 @@ from flowmesh.exceptions import APIError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import lumilake_server.hooks as server_hooks
-from lumilake import envs
+from lumilake import WorkflowUsage, envs
 from lumilake.log import (
     Logger,
     LogLevel,
@@ -728,6 +728,29 @@ class LumilakeServer:
         tasks when several jobs share one FlowMesh workflow.
         """
         return self.runtime_manager.task_ids_for_request(request_id)
+
+    def row_chat_usage_for_request(self, request_id: str) -> WorkflowUsage:
+        """The per-row chat token totals this job's gathers charged."""
+        state = self._requests.get(request_id)
+        if state is None:
+            return WorkflowUsage(
+                prompt_tokens=0,
+                completion_tokens=0,
+                reasoning_tokens=0,
+                calls=0,
+                retries=0,
+                truncated_calls=0,
+                wall_sec=0.0,
+            )
+        return WorkflowUsage(
+            prompt_tokens=state.row_chat_prompt_tokens,
+            completion_tokens=state.row_chat_completion_tokens,
+            reasoning_tokens=0,
+            calls=0,
+            retries=0,
+            truncated_calls=0,
+            wall_sec=0.0,
+        )
 
     def release_request_workflows(self, request_id: str) -> None:
         """Drop the runtime manager's per-batch FM workflow id entries for
