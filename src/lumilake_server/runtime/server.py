@@ -79,7 +79,7 @@ from lumilake_server.runtime.row_execution import (
     RowExecution,
     require_no_row_repeats,
 )
-from lumilake_server.runtime.row_journal import RowJournal
+from lumilake_server.runtime.row_journal import ManifestService, RowJournal
 from lumilake_server.runtime.row_placement import (
     compute_row_placements,
     graph_requires_gpu,
@@ -2937,6 +2937,9 @@ class LumilakeServer:
                     state.row_chat_completion_tokens += (
                         result.chat_usage.completion_tokens
                     )
+        services = journal.services()
+        if services:
+            await self._register_row_service_workflows(execution_request_id, services)
         outputs = {
             node_id: value
             for node_id, value in result.flat_outputs.items()
@@ -2952,6 +2955,22 @@ class LumilakeServer:
             "chat_histories": histories,
             "task_node_map": dict(result.task_node_map),
         }
+
+    async def _register_row_service_workflows(
+        self,
+        execution_request_id: str,
+        services: tuple[ManifestService, ...],
+    ) -> None:
+        """Record the batch's journaled service workflows for cancel and traces."""
+        for service in services:
+            if service.workflow_id is None or service.task_id is None:
+                continue
+            self.runtime_manager.register_service_workflow(
+                execution_request_id,
+                f"row-service-{service.plan_id}",
+                service.workflow_id,
+                service.task_id,
+            )
 
     async def _process_batch(
         self,

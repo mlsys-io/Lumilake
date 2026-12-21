@@ -410,6 +410,10 @@ class RowJournal:
         self._committed_seq += len(records)
         self._space.set()
 
+    def services(self) -> tuple[ManifestService, ...]:
+        """Every service issue and start queued or committed so far."""
+        return tuple(self._services.values())
+
     async def _write_manifest(self) -> None:
         manifest = RowJournalManifest(
             execution_id=self._execution_id,

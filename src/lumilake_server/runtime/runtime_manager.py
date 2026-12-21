@@ -3401,6 +3401,17 @@ class FlowmeshRuntimeManager:
 
         return rewritten
 
+    def register_service_workflow(
+        self,
+        request_id: str,
+        batch_id: str,
+        workflow_id: str,
+        task_id: str,
+    ) -> None:
+        """Record a row service's workflow and task for cancel, traces and usage."""
+        self._batch_workflow_id[(request_id, batch_id)] = workflow_id
+        self._request_task_ids[(request_id, workflow_id)] = [task_id]
+
     def release_executions(self, execution_ids: set[str]) -> None:
         """Drop ``_batch_workflow_id`` entries for the given executions.
 
