@@ -108,9 +108,7 @@ def report_counts(state: memo.ReuseState) -> tuple[Any, ...]:
 
 
 def stored_rows(store: JobStorage, graph: RuntimeGraph) -> dict[str, Any]:
-    public = trio(graph)[2]
-    assert isinstance(public.memo, memo_types.MemoFingerprint)
-    digest = memo.fingerprint_id(public.memo)
+    digest = memo.fingerprint_id(trio(graph)[2].memo)
     return store.reuse_read(ALICE, [digest], 1 << 20)[digest]
 
 
