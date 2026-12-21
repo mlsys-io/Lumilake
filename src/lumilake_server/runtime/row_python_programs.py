@@ -10,7 +10,8 @@ refused with ``RowPythonRefusal`` naming the repeat and body step.
 
 import hashlib
 import json
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -54,10 +55,12 @@ class RowPythonContract(BaseModel):
 
 @dataclass(frozen=True)
 class RowPythonTable:
-    """The compiled Python programs of one repeat plan.
+    """The compiled Python programs of one repeat plan, or several sharing one child.
 
     ``programs`` hold the code digests; ``sources`` maps each member step id
     of the repeat to its spliced lambda source, sent once in the staged table.
+    ``plan_by_program`` maps each program id to the plan that owns it, and
+    ``plan_ids`` lists every plan that shares the child in order.
     """
 
     plan_id: str
@@ -65,6 +68,8 @@ class RowPythonTable:
     contract: RowPythonContract
     by_entry_step: dict[str, str]
     sources: dict[str, str]
+    plan_by_program: dict[str, str] = field(default_factory=dict)
+    plan_ids: tuple[str, ...] = ()
 
     def program_for(self, step_id: str) -> RowPythonProgram:
         """The program entered by ``step_id``."""
@@ -337,6 +342,67 @@ def compile_row_python(plan: RowRepeatPlan) -> RowPythonTable:
         contract=contract,
         by_entry_step=by_entry,
         sources=sources,
+        plan_by_program={item.program_id: plan.plan_id for item in programs},
+        plan_ids=(plan.plan_id,),
+    )
+
+
+def compile_row_python_plans(plans: Sequence[RowRepeatPlan]) -> RowPythonTable:
+    """Compile several plans into one program table for one shared child.
+
+    Every plan must admit the same sandbox contract; a differing image,
+    memory, GPU, environment or mount set is refused. Entry step ids and
+    program ids must not collide across plans.
+    """
+    if not plans:
+        raise RowPythonRefusal("a row Python child needs at least one plan")
+    tables = [compile_row_python(plan) for plan in plans]
+    contract = tables[0].contract
+    for plan, table in zip(plans[1:], tables[1:]):
+        if table.contract != contract:
+            first = next(iter(plans[0].steps))
+            raise RowPythonRefusal(
+                f"row repeat '{plan.authored_id}' step '{first.authored_id}':"
+                " resource, image or mount set differs from the shared row"
+                " Python child"
+            )
+    programs: list[RowPythonProgram] = []
+    by_entry: dict[str, str] = {}
+    sources: dict[str, str] = {}
+    plan_by_program: dict[str, str] = {}
+    seen_programs: set[str] = set()
+    for plan, table in zip(plans, tables):
+        for entry in table.programs:
+            if entry.program_id in seen_programs:
+                raise RowPythonRefusal(
+                    f"row repeat '{plan.authored_id}': program"
+                    f" {entry.program_id!r} is duplicated in the shared child"
+                )
+            seen_programs.add(entry.program_id)
+            programs.append(entry)
+            plan_by_program[entry.program_id] = plan.plan_id
+        for entry_step, program_id in table.by_entry_step.items():
+            if entry_step in by_entry:
+                raise RowPythonRefusal(
+                    f"row repeat '{plan.authored_id}': step id {entry_step!r} is"
+                    " duplicated in the shared child"
+                )
+            by_entry[entry_step] = program_id
+        for step_id, code in table.sources.items():
+            if step_id in sources and sources[step_id] != code:
+                raise RowPythonRefusal(
+                    f"row repeat '{plan.authored_id}': two lambdas share one step"
+                    f" id {step_id!r}"
+                )
+            sources[step_id] = code
+    return RowPythonTable(
+        plan_id=tables[0].plan_id,
+        programs=tuple(programs),
+        contract=contract,
+        by_entry_step=by_entry,
+        sources=sources,
+        plan_by_program=plan_by_program,
+        plan_ids=tuple(plan.plan_id for plan in plans),
     )
 
 

@@ -32,7 +32,7 @@ class RowStepSink:
 
     def __init__(
         self,
-        chat: ServeChatSink,
+        chat: ServeChatSink | None,
         python_sink: Callable[[], PythonStepSink],
     ) -> None:
         self._chat = chat
@@ -59,6 +59,8 @@ class RowStepSink:
         if step.key in self._side_by_key:
             raise ValueError(f"row step {step.key} is already open")
         if isinstance(step, ChatStep):
+            if self._chat is None:
+                raise RuntimeError("row step sink has no chat side")
             self._chat.submit(step)
             self._side_by_key[step.key] = StepSide.CHAT
             self._ensure_pump(StepSide.CHAT)
@@ -82,7 +84,10 @@ class RowStepSink:
     async def _pump(self, side: StepSide) -> None:
         while True:
             if side is StepSide.CHAT:
-                result = await self._chat.next_result()
+                chat = self._chat
+                if chat is None:
+                    return
+                result = await chat.next_result()
             else:
                 sink = self._python
                 if sink is None:
@@ -99,7 +104,8 @@ class RowStepSink:
     def cancel(self, key: StepKey) -> None:
         side = self._side_by_key.get(key)
         if side is StepSide.CHAT:
-            self._chat.cancel(key)
+            if self._chat is not None:
+                self._chat.cancel(key)
         elif side is StepSide.PYTHON and self._python is not None:
             self._python.cancel(key)
 
@@ -112,7 +118,8 @@ class RowStepSink:
                 " unsettled row steps"
             )
         self._closed = True
-        await self._chat.close()
+        if self._chat is not None:
+            await self._chat.close()
         if self._python is not None:
             await self._python.close()
         for task in self._pumps.values():

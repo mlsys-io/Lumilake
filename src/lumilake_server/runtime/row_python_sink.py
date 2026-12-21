@@ -22,7 +22,7 @@ import asyncio
 import struct
 import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import Any, Protocol, Self
 
@@ -43,7 +43,7 @@ from lumilake_server.runtime.row_python_helper import (
 from lumilake_server.runtime.row_python_programs import (
     RowPythonTable,
     child_source,
-    compile_row_python,
+    compile_row_python_plans,
 )
 from lumilake_server.runtime.row_python_wire import (
     MAX_REPLY_BYTES,
@@ -260,7 +260,7 @@ class RowPythonSink:
 
     def __init__(
         self,
-        plan: RowRepeatPlan,
+        plan: RowRepeatPlan | Sequence[RowRepeatPlan],
         placement: RowPythonPlacement,
         invariant_values: Mapping[str, list[JsonValue]],
         lifecycle: RowPythonLifecycle,
@@ -270,25 +270,52 @@ class RowPythonSink:
         outer_ttl_s: float = DEFAULT_OUTER_TTL_S,
         ready_timeout_s: float = DEFAULT_READY_TIMEOUT_S,
         member_slack_s: float = DEFAULT_MEMBER_SLACK_S,
+        plan_invariants: Mapping[str, Mapping[str, list[JsonValue]]] | None = None,
     ) -> None:
-        self._plan = plan
+        plans = [plan] if isinstance(plan, RowRepeatPlan) else list(plan)
+        if not plans:
+            raise RowPythonRefusal("a row Python child needs at least one plan")
+        self._plans = plans
+        self._plan_by_id = {item.plan_id: item for item in plans}
+        self._plan = plans[0]
         self._placement = placement
-        self._invariants = {
-            name: list(values) for name, values in invariant_values.items()
-        }
+        self._invariants_by_plan: dict[str, dict[str, list[JsonValue]]] = {}
+        self._validate_invariants: set[str] = set()
+        for item in plans:
+            if plan_invariants is not None:
+                if item.plan_id not in plan_invariants:
+                    continue
+                raw = plan_invariants[item.plan_id]
+            elif len(plans) == 1:
+                raw = invariant_values
+            else:
+                raw = {}
+            self._invariants_by_plan[item.plan_id] = {
+                name: list(values) for name, values in raw.items()
+            }
+            self._validate_invariants.add(item.plan_id)
         self._lifecycle = lifecycle
         self._gate = gate
         self._ledger = ResultLedger() if ledger is None else ledger
         self._outer_ttl_s = outer_ttl_s
         self._ready_timeout_s = ready_timeout_s
         self._member_slack_s = member_slack_s
-        self._table: RowPythonTable = compile_row_python(plan)
+        self._table: RowPythonTable = compile_row_python_plans(plans)
         for program in self._table.programs:
+            owner_plan_id = self._table.plan_by_program.get(program.program_id)
+            if owner_plan_id is None:
+                raise RowPythonRefusal(
+                    f"program {program.program_id} has no owning repeat plan"
+                )
+            if owner_plan_id not in self._validate_invariants:
+                continue
+            plan_invariants_for = self._invariants_by_plan.get(owner_plan_id, {})
+            owner_plan = self._plan_by_id[owner_plan_id]
             for slot in program.slots:
-                if slot.kind == "invariant" and slot.name not in self._invariants:
+                if slot.kind == "invariant" and slot.name not in plan_invariants_for:
                     raise RowPythonRefusal(
-                        f"row repeat '{plan.authored_id}': invariant {slot.name!r}"
-                        " has no staged values"
+                        f"row repeat '{owner_plan.authored_id}': invariant"
+                        f" {slot.name!r} has no staged values"
                     )
         self._programs = {p.program_id: p for p in self._table.programs}
         self._results: asyncio.Queue[StepResult] = asyncio.Queue()
@@ -310,7 +337,7 @@ class RowPythonSink:
     @classmethod
     def for_flowmesh(
         cls,
-        plan: RowRepeatPlan,
+        plan: RowRepeatPlan | Sequence[RowRepeatPlan],
         placement: RowPythonPlacement,
         invariant_values: Mapping[str, list[JsonValue]],
         fm: AsyncFlowMesh,
@@ -318,6 +345,7 @@ class RowPythonSink:
         *,
         outer_ttl_s: float = DEFAULT_OUTER_TTL_S,
         ready_timeout_s: float = DEFAULT_READY_TIMEOUT_S,
+        plan_invariants: Mapping[str, Mapping[str, list[JsonValue]]] | None = None,
     ) -> Self:
         return cls(
             plan,
@@ -327,6 +355,7 @@ class RowPythonSink:
             LocalHostGate(placement) if gate is None else gate,
             outer_ttl_s=outer_ttl_s,
             ready_timeout_s=ready_timeout_s,
+            plan_invariants=plan_invariants,
         )
 
     @property
@@ -588,8 +617,17 @@ class RowPythonSink:
         if failed_member is not None and 0 <= failed_member < len(program.members):
             member_name = program.members[failed_member].authored_id
         error = reply.error or "member failed"
+        owner_plan_id = self._table.plan_by_program.get(entry.program_id)
+        owner_plan = (
+            self._plan_by_id.get(owner_plan_id) if owner_plan_id is not None else None
+        )
+        authored = (
+            owner_plan.authored_id
+            if owner_plan is not None
+            else (self._plan.authored_id)
+        )
         reason = (
-            f"row repeat '{self._plan.authored_id}' position"
+            f"row repeat '{authored}' position"
             f" {entry.key.position} attempt {entry.key.attempt} iteration"
             f" {entry.key.iteration} member '{member_name}': {error}"
         )
@@ -716,7 +754,7 @@ def _read_one(
 
 
 def child_workflow(
-    plan: RowRepeatPlan,
+    plan: RowRepeatPlan | Sequence[RowRepeatPlan],
     table: RowPythonTable,
     placement: RowPythonPlacement,
     source: str,
@@ -740,7 +778,8 @@ def child_workflow(
         hardware["memory"] = f"{table.contract.memory_mb}Mi"
     if hardware:
         spec["resources"] = {"hardware": hardware}
-    node_name = f"row-python-{plan.plan_id}"
+    first_plan = plan if isinstance(plan, RowRepeatPlan) else plan[0]
+    node_name = f"row-python-{first_plan.plan_id}"
     return {
         "apiVersion": "flowmesh/v1",
         "kind": "Workflow",
