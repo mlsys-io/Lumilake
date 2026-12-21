@@ -62,6 +62,7 @@ from lumilake_server.runtime.optimizer.process import (
     get_optimizer_process,
     stop_optimizer_process,
 )
+from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
 from lumilake_server.runtime.protocol import (
     HardwareRequirements,
     LumilakeRequest,
@@ -3582,6 +3583,7 @@ class LumilakeServer:
                 worker_profiles,
                 data_profile_results,
             )
+            server_timeout = isinstance(optimizer, RemoteOptimizer)
         else:
             call = get_optimizer_process().generate_schedule(
                 optimizer_type=optimizer_type,
@@ -3591,6 +3593,7 @@ class LumilakeServer:
                 data_profile_results=data_profile_results,
                 bearer_token=bearer_token,
             )
+            server_timeout = False
 
         async def _call_with_token() -> Schedule:
             token_handle = runtime_token_var.set(bearer_token)
@@ -3619,7 +3622,7 @@ class LumilakeServer:
                     await asyncio.gather(task, return_exceptions=True)
                     raise RequestCancelledError(request_id)
                 elapsed = time.perf_counter() - start_time
-                if elapsed >= timeout_s:
+                if server_timeout and elapsed >= timeout_s:
                     self.logger.error(
                         "Optimizer schedule call timed out after %.1fs: request=%s"
                         " batch=%s",

@@ -107,6 +107,24 @@ async def test_abandoned_call_stops_the_process_and_next_call_uses_a_new_pid(
 
 
 @pytest.mark.asyncio
+async def test_queued_call_gets_its_full_timeout_after_the_lock(
+    server_factory, warm_plugin: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = server_factory()
+    server.runtime_manager = RecordingRuntimeManager()
+    await _schedule(server, "warm-pid", request_id="req-warm")
+    monkeypatch.setattr(envs, "LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS", 0.85)
+
+    first = asyncio.create_task(_schedule(server, "warm-delay", request_id="req-1"))
+    await asyncio.sleep(0.1)
+    second = asyncio.create_task(_schedule(server, "warm-delay", request_id="req-2"))
+
+    first_result = await first
+    second_result = await second
+    assert first_result.worker_assignment["w1"] == second_result.worker_assignment["w1"]
+
+
+@pytest.mark.asyncio
 async def test_token_is_reset_between_calls(server_factory, warm_plugin: None) -> None:
     server = server_factory()
     server.runtime_manager = RecordingRuntimeManager()

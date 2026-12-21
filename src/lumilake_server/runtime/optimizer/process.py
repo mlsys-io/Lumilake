@@ -15,12 +15,24 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from typing import Any
 
+from lumilake import envs
 from lumilake.log import Logger, init_child_logger
 from lumilake_hook import DataProfileResultRow, Schedule, WorkerProfile
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 _WAIT_STEP_SECONDS = 0.2
+
+
+def optimizer_call_timeout_s() -> float:
+    raw = envs.LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 60.0
+    if value <= 0:
+        return 60.0
+    return value
 
 
 @dataclass(frozen=True)
@@ -178,57 +190,68 @@ class OptimizerProcess:
             Mapping[str, Sequence[DataProfileResultRow]] | None
         ) = None,
         bearer_token: str | None = None,
+        timeout_s: float | None = None,
     ) -> Schedule:
         async with self._lock:
+            if timeout_s is None:
+                timeout_s = optimizer_call_timeout_s()
             reply_read = False
             try:
-                process, conn = await asyncio.to_thread(self._ensure_started)
-                self._next_tag += 1
-                tag = self._next_tag
-                try:
-                    conn.send(
-                        WarmRequest(
-                            tag=tag,
-                            optimizer_type=optimizer_type,
-                            runtime_graph=runtime_graph,
-                            worker_names=worker_names,
-                            worker_profiles=worker_profiles,
-                            data_profile_results=data_profile_results,
-                            bearer_token=bearer_token,
+                async with asyncio.timeout(timeout_s):
+                    process, conn = await asyncio.to_thread(self._ensure_started)
+                    self._next_tag += 1
+                    tag = self._next_tag
+                    try:
+                        conn.send(
+                            WarmRequest(
+                                tag=tag,
+                                optimizer_type=optimizer_type,
+                                runtime_graph=runtime_graph,
+                                worker_names=worker_names,
+                                worker_profiles=worker_profiles,
+                                data_profile_results=data_profile_results,
+                                bearer_token=bearer_token,
+                            )
                         )
-                    )
-                except OSError as exc:
-                    raise OptimizerProcessUnavailable(
-                        "optimizer process died before receiving its request "
-                        f"(pid={process.pid} exitcode={process.exitcode})"
-                    ) from exc
-                while True:
-                    ready = await asyncio.to_thread(_wait_ready, conn, process.sentinel)
-                    if conn in ready:
-                        try:
-                            payload: Any = conn.recv()
-                        except (EOFError, OSError) as exc:
-                            raise OptimizerProcessUnavailable(
-                                "optimizer process died while sending its reply "
-                                f"(pid={process.pid} exitcode={process.exitcode})"
-                            ) from exc
-                        reply_read = True
-                        break
-                    if process.sentinel in ready or not process.is_alive():
+                    except OSError as exc:
                         raise OptimizerProcessUnavailable(
-                            "optimizer process died "
+                            "optimizer process died before receiving its request "
                             f"(pid={process.pid} exitcode={process.exitcode})"
+                        ) from exc
+                    while True:
+                        ready = await asyncio.to_thread(
+                            _wait_ready, conn, process.sentinel
                         )
-                if not isinstance(payload, WarmReply) or payload.tag != tag:
-                    reply_read = False
-                    raise OptimizerProcessUnavailable(
-                        "optimizer process sent a reply for another request"
-                    )
-                if payload.schedule is None:
-                    tb = payload.traceback.strip()
-                    error = payload.error or "unknown error"
-                    raise RuntimeError(f"{error}\n{tb}" if tb else error)
-                return payload.schedule
+                        if conn in ready:
+                            try:
+                                payload: Any = conn.recv()
+                            except (EOFError, OSError) as exc:
+                                raise OptimizerProcessUnavailable(
+                                    "optimizer process died while sending its reply "
+                                    f"(pid={process.pid}"
+                                    f" exitcode={process.exitcode})"
+                                ) from exc
+                            reply_read = True
+                            break
+                        if process.sentinel in ready or not process.is_alive():
+                            raise OptimizerProcessUnavailable(
+                                "optimizer process died "
+                                f"(pid={process.pid} exitcode={process.exitcode})"
+                            )
+                    if not isinstance(payload, WarmReply) or payload.tag != tag:
+                        reply_read = False
+                        raise OptimizerProcessUnavailable(
+                            "optimizer process sent a reply for another request"
+                        )
+                    if payload.schedule is None:
+                        tb = payload.traceback.strip()
+                        error = payload.error or "unknown error"
+                        raise RuntimeError(f"{error}\n{tb}" if tb else error)
+                    return payload.schedule
+            except TimeoutError as exc:
+                raise OptimizerProcessUnavailable(
+                    "Optimizer schedule call timed out after " f"{timeout_s:.1f}s"
+                ) from exc
             finally:
                 if not reply_read:
                     self.stop()

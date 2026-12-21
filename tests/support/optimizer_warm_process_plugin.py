@@ -16,6 +16,7 @@ from lumilake_hook import (
 from lumilake_server.runtime.optimizer.base import BaseOptimizer
 
 SLOW_OPTIMIZER_TYPE = "warm-slow"
+DELAY_OPTIMIZER_TYPE = "warm-delay"
 PID_OPTIMIZER_TYPE = "warm-pid"
 TOKEN_OPTIMIZER_TYPE = "warm-token"
 DEAD_OPTIMIZER_TYPE = "warm-dead"
@@ -33,6 +34,21 @@ class _SlowOptimizer(BaseOptimizer):
     ) -> Schedule:
         time.sleep(30)
         return Schedule(worker_assignment={})
+
+
+class _DelayOptimizer(BaseOptimizer):
+    def generate_schedule(
+        self,
+        graph: Any,
+        worker_names: list[str],
+        worker_profiles: Mapping[str, WorkerProfile],
+        data_profile_results: (
+            Mapping[str, Sequence[DataProfileResultRow]] | None
+        ) = None,
+    ) -> Schedule:
+        time.sleep(0.6)
+        worker = worker_names[0] if worker_names else "worker-1"
+        return Schedule(worker_assignment={worker: [f"pid-{os.getpid()}"]})
 
 
 class _PidOptimizer(BaseOptimizer):
@@ -82,6 +98,7 @@ class _WarmProvider:
     def list_optimizers(self) -> list[str]:
         return [
             SLOW_OPTIMIZER_TYPE,
+            DELAY_OPTIMIZER_TYPE,
             PID_OPTIMIZER_TYPE,
             TOKEN_OPTIMIZER_TYPE,
             DEAD_OPTIMIZER_TYPE,
@@ -90,6 +107,7 @@ class _WarmProvider:
     def create_optimizer(self, optimizer_type: str, **kwargs: Any) -> OptimizerHandle:
         classes: dict[str, type[BaseOptimizer]] = {
             SLOW_OPTIMIZER_TYPE: _SlowOptimizer,
+            DELAY_OPTIMIZER_TYPE: _DelayOptimizer,
             PID_OPTIMIZER_TYPE: _PidOptimizer,
             TOKEN_OPTIMIZER_TYPE: _TokenOptimizer,
             DEAD_OPTIMIZER_TYPE: _DeadOptimizer,
