@@ -15,6 +15,7 @@ _column = _RUNTIME._column
 decode = _RUNTIME.decode
 _walk_path = _RUNTIME._walk_path
 _rows = _RUNTIME._rows
+_stage_result = _RUNTIME._stage_result
 _decoded_cell = _RUNTIME._decoded_cell
 _decoded_rows = _RUNTIME._decoded_rows
 failure_of = _RUNTIME.failure_of

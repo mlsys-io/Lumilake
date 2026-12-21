@@ -318,6 +318,13 @@ def decode(value: Any) -> Any:
     return value
 
 
+def _stage_result(inputs: dict[str, str], node: str) -> dict[str, Any]:
+    """The result object inside a stage task's ``results.json`` envelope."""
+    with open(os.path.join(inputs[node], "results.json"), encoding="utf-8") as fh:
+        envelope = json.load(fh)
+    return envelope.get("result", envelope)
+
+
 def _rows(
     columns: list[list[Any]], plan: list[dict[str, Any]], op_id: str
 ) -> list[tuple[Any, ...]]:
@@ -350,9 +357,7 @@ def _column(
         else:
             values = entry["values"]
         return [read(v) for v in values]
-    with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
-        envelope = json.load(fh)
-    result = envelope.get("result", envelope)
+    result = _stage_result(inputs, entry["node"])
     items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):
         items = result["value"].get("items")
