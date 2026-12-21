@@ -514,8 +514,7 @@ class RowRepeatController:
                 if attempt.values.get(branch_port) == []:
                     self._skip_route_chat(attempt, step)
                     continue
-            route_port = _route_keyed_reader_port(step)
-            if route_port is not None and attempt.values.get(route_port) == []:
+            if self._empty_route_reader_port(step, attempt) is not None:
                 self._skip_route_chat(attempt, step)
                 continue
             self._issue(attempt, step)
@@ -598,6 +597,17 @@ class RowRepeatController:
         return any(
             isinstance(item, dict) and list(item) == ["_fail"] for item in values
         )
+
+    def _empty_route_reader_port(self, step: RowStep, attempt: _Attempt) -> str | None:
+        """The empty branch port a keyed row route reader reads, if any."""
+        port = _route_keyed_reader_port(step)
+        if port is None or port not in self._branch_selectors:
+            return None
+        if not _is_route_keyed_reader(step, port):
+            return None
+        if attempt.values.get(port) != []:
+            return None
+        return port
 
     def _skip_route_chat(self, attempt: _Attempt, step: RowStep) -> None:
         """Settle an empty branch chat locally with []; no credit or result."""
@@ -907,8 +917,7 @@ class RowRepeatController:
                     self._skip_route_chat(attempt, step)
                     self._release_ready(attempt)
                     continue
-            route_port = _route_keyed_reader_port(step)
-            if route_port is not None and attempt.values.get(route_port) == []:
+            if self._empty_route_reader_port(step, attempt) is not None:
                 self._skip_route_chat(attempt, step)
                 self._release_ready(attempt)
                 continue

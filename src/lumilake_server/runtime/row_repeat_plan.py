@@ -256,8 +256,7 @@ class RowRepeatPlan(BaseModel):
     job_seed: StrictInt | None = None
     """The job seed the plan's keyed body steps draw under.
 
-    Absent for a plan restored from before keyed seeds were frozen; such a plan
-    is only admitted when no body step declares a keyed seed.
+    ``None`` is admitted only when no body step declares a keyed seed.
     """
     active_attempts: int = 64
     outstanding_cap: int = 128
@@ -397,7 +396,7 @@ class RowRepeatPlan(BaseModel):
             authored_branch = (
                 f"{selector.authored_id}{ROW_BRANCH_SEPARATOR}{chat.branch}"
             )
-            sources = _chat_row_sources(step.op)
+            sources = chat_row_sources(step.op)
             if sources not in ([authored_branch], [chat.branch_port]):
                 raise ValueError(
                     f"row repeat '{self.authored_id}' route chat step"
@@ -578,7 +577,7 @@ def _check_seeded_chat(
         )
     if sampling.get("use_beam_search"):
         raise ValueError(f"{where}: a keyed seed is not admitted with beam search")
-    sources = _chat_row_sources(op)
+    sources = chat_row_sources(op)
     if len(sources) != 1:
         raise ValueError(
             f"{where}: a keyed chat reads exactly one row source, got {sources!r}"
@@ -648,7 +647,7 @@ def _body_step(entry: DocumentOp) -> BodyStep | None:
     return None
 
 
-def _chat_row_sources(op: ChatDoc) -> list[str]:
+def chat_row_sources(op: ChatDoc) -> list[str]:
     """The distinct nodes a rowwise chat reads its row set from, in order."""
     nodes: list[str] = []
     messages = op.rowwise_messages
@@ -905,7 +904,7 @@ def plan_from_repeat(
             sources = [slot.name for slot in step.inputs if slot.kind == "port"]
             if len(sources) != 1 or sources[0] not in branches:
                 continue
-            authored_sources = _chat_row_sources(step.op)
+            authored_sources = chat_row_sources(step.op)
             if [ids.get(ref) for ref in authored_sources] != [sources[0]]:
                 continue
             route_chats.append(
@@ -1020,7 +1019,7 @@ def _join_attaches(
                 f"{where} attach field {field!r}: target '{target}' is not a direct"
                 " rowwise chat over one row column"
             )
-        sources = _chat_row_sources(op)
+        sources = chat_row_sources(op)
         if len(sources) != 1:
             raise ValueError(
                 f"{where} attach field {field!r}: target '{target}' reads ambiguous"
