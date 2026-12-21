@@ -10,6 +10,7 @@ from lumilake_server.parser.native import read_native_payload
 from lumilake_server.runtime import memo, memo_types
 from lumilake_server.runtime.memo_types import NodePathRead, ReuseIneligible
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 from tests.support.data_specs import runtime_op
 from tests.support.workflows import compile_yaml
 
@@ -56,113 +57,93 @@ def python_node(data: Any = None):
     return runtime_op("p", "python", "python", "", data or {"fn_name": "f"}, {}, {})
 
 
+UNAVAILABLE = ReuseIneligible.UNAVAILABLE_VERSION
+UNSUPPORTED = ReuseIneligible.UNSUPPORTED_INPUT
+KEYED = ReuseIneligible.KEYED_SEED
+UNPINNED = ReuseIneligible.UNPINNED
+AGGREGATE = ReuseIneligible.AGGREGATE
+PYTHON = python_node()
+MODEL = model_node(CHAT)
+SEEDED = model_node(CHAT, inference={"seed": 1})
+COMPLETION_SEEDED = model_node(COMPLETION, inference={"seed": 1})
+
+
+def admit(
+    node: RuntimeOp,
+    version: str | None = RUNTIME_VERSION,
+    image: str | None = IMAGE_DIGEST,
+    reads: tuple[NodePathRead, ...] = PROVEN,
+) -> ReuseIneligible | None:
+    return memo.eligibility(node, version, image, reads)
+
+
+@pytest.mark.parametrize(
+    "node,expected,options",
+    [
+        pytest.param(PYTHON, UNAVAILABLE, {"version": None}, id="no-version"),
+        pytest.param(PYTHON, UNAVAILABLE, {"version": "dev"}, id="dev-version"),
+        pytest.param(MODEL, UNAVAILABLE, {"version": "dev"}, id="model-dev-version"),
+        pytest.param(
+            python_node({"fn_name": "seed_for_row"}), KEYED, None, id="keyed-seed"
+        ),
+        pytest.param(
+            runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {}),
+            ReuseIneligible.RETRIEVAL,
+            None,
+            id="retrieval",
+        ),
+        pytest.param(
+            runtime_op("r", "api", "api", "m", {}, {}, {}),
+            ReuseIneligible.API,
+            None,
+            id="api",
+        ),
+        pytest.param(SEEDED, None, None, id="seeded"),
+        pytest.param(MODEL, UNAVAILABLE, {"version": "unknown"}, id="unknown-version"),
+        pytest.param(MODEL, UNAVAILABLE, {"image": "sha256:bad"}, id="bad-image"),
+        pytest.param(
+            model_node(CHAT, revision="main"), UNPINNED, None, id="unpinned-revision"
+        ),
+        pytest.param(model_node(GRAPH_TEMPLATE), AGGREGATE, None, id="aggregate"),
+        pytest.param(
+            model_node(CHAT, inference={"temperature": 0}), None, None, id="greedy"
+        ),
+        pytest.param(
+            model_node(CHAT, inference={"num_beams": 2}), None, None, id="beams"
+        ),
+        pytest.param(
+            model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1}),
+            None,
+            None,
+            id="partial-seeds",
+        ),
+        pytest.param(
+            model_node(CHAT | {"seeds": [1, 0]}, inference={"seed": 1}),
+            None,
+            None,
+            id="row-seeds",
+        ),
+        pytest.param(
+            model_node(NESTED, inference={"seed": 1}),
+            UNSUPPORTED,
+            None,
+            id="nested-read",
+        ),
+        pytest.param(SEEDED, UNSUPPORTED, {"reads": ()}, id="unproven-read"),
+        pytest.param(COMPLETION_SEEDED, None, None, id="completion"),
+        pytest.param(
+            COMPLETION_SEEDED, UNSUPPORTED, {"reads": ()}, id="unproven-completion-read"
+        ),
+    ],
+)
+def test_eligibility(
+    node: RuntimeOp, expected: ReuseIneligible | None, options: dict[str, Any]
+) -> None:
+    assert admit(node, **(options or {})) is expected
+
+
 def test_admission_and_fingerprints() -> None:
     unavailable = ReuseIneligible.UNAVAILABLE_VERSION
-    keyed_seed = ReuseIneligible.KEYED_SEED
-    unsupported_input = ReuseIneligible.UNSUPPORTED_INPUT
-    retrieval_node = runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {})
-    api_node = runtime_op("r", "api", "api", "m", {}, {}, {})
-    rows = [
-        (python_node(), None, IMAGE_DIGEST, PROVEN, unavailable),
-        (python_node(), "dev", IMAGE_DIGEST, PROVEN, unavailable),
-        (model_node(CHAT), "dev", IMAGE_DIGEST, PROVEN, unavailable),
-        (
-            python_node({"fn_name": "seed_for_row"}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            keyed_seed,
-        ),
-        (
-            retrieval_node,
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            ReuseIneligible.RETRIEVAL,
-        ),
-        (api_node, RUNTIME_VERSION, IMAGE_DIGEST, PROVEN, ReuseIneligible.API),
-        (
-            model_node(CHAT, inference={"seed": 1}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            None,
-        ),
-        (model_node(CHAT), "unknown", IMAGE_DIGEST, PROVEN, unavailable),
-        (model_node(CHAT), RUNTIME_VERSION, "sha256:bad", PROVEN, unavailable),
-        (
-            model_node(CHAT, revision="main"),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            ReuseIneligible.UNPINNED,
-        ),
-        (
-            model_node(GRAPH_TEMPLATE),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            ReuseIneligible.AGGREGATE,
-        ),
-        (
-            model_node(CHAT, inference={"temperature": 0}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            None,
-        ),
-        (
-            model_node(CHAT, inference={"num_beams": 2}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            None,
-        ),
-        (
-            model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            None,
-        ),
-        (
-            model_node(CHAT | {"seeds": [1, 0]}, inference={"seed": 1}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            None,
-        ),
-        (
-            model_node(NESTED, inference={"seed": 1}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            unsupported_input,
-        ),
-        (
-            model_node(CHAT, inference={"seed": 1}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            (),
-            unsupported_input,
-        ),
-        (
-            model_node(COMPLETION, inference={"seed": 1}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            PROVEN,
-            None,
-        ),
-        (
-            model_node(COMPLETION, inference={"seed": 1}),
-            RUNTIME_VERSION,
-            IMAGE_DIGEST,
-            (),
-            unsupported_input,
-        ),
-    ]
-    for node, version, image, proven, expected in rows:
-        assert memo.eligibility(node, version, image, proven) is expected
     assert memo.fingerprint(python_node(), "dev", IMAGE_DIGEST) is unavailable
     assert memo.fingerprint(model_node(CHAT), "dev", IMAGE_DIGEST) is unavailable
     receipt = memo_types.UnitReceipt(
