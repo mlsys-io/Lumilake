@@ -62,6 +62,10 @@ class _Attempt:
         default_factory=dict
     )
     chat_seeds: dict[str, list[int | None]] = field(default_factory=dict)
+    routed: set[str] = field(default_factory=set)
+    """Router private source step ids whose partition is settled and valid."""
+    route_sources: set[str] = field(default_factory=set)
+    """Router source step ids whose one-row mapping input was checked."""
 
 
 @dataclass(frozen=True)
@@ -139,6 +143,19 @@ class RowRepeatController:
         self._chat_lanes: dict[tuple[int, int, int, str], _ChatLane] = {}
         self._chat_calls: dict[StepKey, tuple[int, int, int, str]] = {}
         self._chat_index: dict[StepKey, tuple[int, int, int, str, int]] = {}
+        self._route_by_source: dict[str, tuple[str, ...]] = {
+            route.source_port: tuple(branch.step_id for branch in route.branches)
+            for route in plan.routes
+        }
+        self._selector_route: dict[str, str] = {
+            branch.step_id: route.source_port
+            for route in plan.routes
+            for branch in route.branches
+        }
+        self._route_chats: dict[str, str] = {
+            chat.step_id: chat.branch_port for chat in plan.route_chats
+        }
+        self._branch_selectors: set[str] = set(self._selector_route)
         for step in plan.steps:
             op = step.op
             if isinstance(op, ChatDoc):
@@ -176,11 +193,36 @@ class RowRepeatController:
                     f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
                     " condition is not yet supported in the row controller"
                 )
-        if plan.routes:
-            route = plan.routes[0]
+        for route in plan.routes:
+            if route.error_branch:
+                raise RowRepeatError(
+                    f"repeat '{plan.authored_id}' router '{route.authored_id}': an"
+                    " error branch is not admitted in the row controller"
+                )
+        for step in plan.steps:
+            depend_on_selector = [
+                dep for dep in step.dependencies if dep in self._branch_selectors
+            ]
+            if not depend_on_selector:
+                continue
+            if isinstance(step.op, LambdaDoc):
+                if step.op.mode.value != "list":
+                    raise RowRepeatError(
+                        f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
+                        " router branch reader must be a list-mode LambdaOp"
+                    )
+                continue
+            if step.step_id in self._route_chats:
+                if len(depend_on_selector) != 1:
+                    raise RowRepeatError(
+                        f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
+                        " route chat reads exactly one branch selector"
+                    )
+                continue
             raise RowRepeatError(
-                f"repeat '{plan.authored_id}' router '{route.authored_id}': a"
-                " routed body is not yet supported in the row controller"
+                f"repeat '{plan.authored_id}' step '{step.authored_id}': a routed"
+                " body admits only list-mode LambdaOp readers and direct rowwise"
+                " chats over a branch"
             )
         output_step = self._steps.get(plan.output.port)
         if output_step is None or not isinstance(output_step.op, LambdaDoc):
@@ -193,6 +235,8 @@ class RowRepeatController:
             )
         reachable = _steps_reaching_output(plan)
         for step in plan.steps:
+            if step.step_id in self._branch_selectors:
+                continue
             if step.step_id not in reachable:
                 raise RowRepeatError(
                     f"repeat '{plan.authored_id}' step '{step.authored_id}': the"
@@ -441,7 +485,84 @@ class RowRepeatController:
                 continue
             if not all(dep in attempt.values for dep in step.dependencies):
                 continue
+            if not self._route_ready(attempt, step):
+                continue
+            if step.step_id in self._route_chats:
+                branch_port = self._route_chats[step.step_id]
+                if attempt.values.get(branch_port) == []:
+                    self._skip_route_chat(attempt, step)
+                    continue
             self._issue(attempt, step)
+
+    def _route_ready(self, attempt: _Attempt, step: RowStep) -> bool:
+        """Validate every router partition ``step`` reads; False while pending."""
+        for dep in step.dependencies:
+            if dep not in self._branch_selectors:
+                continue
+            source = self._selector_route[dep]
+            if source in attempt.routed:
+                continue
+            if not all(
+                selector in attempt.values for selector in self._route_by_source[source]
+            ):
+                return False
+            self._validate_partition(attempt, source)
+        return True
+
+    def _check_route_source(self, attempt: _Attempt, source: str) -> None:
+        """The route input is one live mapping before any selector is submitted."""
+        if source in attempt.route_sources:
+            return
+        if source == CARRY_PORT:
+            rows = [attempt.carry]
+        else:
+            rows = list(attempt.values.get(source, []))
+        if len(rows) != 1 or not isinstance(rows[0], dict) or self._has_marker(rows):
+            raise self._fail(
+                f"repeat '{self._plan.authored_id}' position {attempt.position} key"
+                f" {attempt.key!r}: router input '{source}' is not one live mapping"
+            )
+        attempt.route_sources.add(source)
+
+    def _validate_partition(self, attempt: _Attempt, source: str) -> None:
+        """Check one selector per branch: exactly one singleton, others empty."""
+        where = (
+            f"repeat '{self._plan.authored_id}' position {attempt.position} key"
+            f" {attempt.key!r} step '{source}'"
+        )
+        nonempty: list[str] = []
+        for selector in self._route_by_source[source]:
+            value = list(attempt.values[selector])
+            if value and self._has_marker(value):
+                raise self._fail(
+                    f"{where}: a router branch value carries a failure marker"
+                )
+            if len(value) > 1:
+                raise self._fail(
+                    f"{where}: a router branch holds {len(value)} rows; a router on"
+                    " a singleton row must produce one row or none"
+                )
+            if len(value) == 1:
+                if not isinstance(value[0], dict):
+                    raise self._fail(f"{where}: a router branch row is not an object")
+                nonempty.append(selector)
+        if len(nonempty) != 1:
+            raise self._fail(
+                f"{where}: the router partition must have exactly one branch row,"
+                f" got {len(nonempty)}"
+            )
+        attempt.routed.add(source)
+
+    def _has_marker(self, values: Sequence[JsonValue]) -> bool:
+        """Whether any value is a carried failure marker."""
+        return any(
+            isinstance(item, dict) and list(item) == ["_fail"] for item in values
+        )
+
+    def _skip_route_chat(self, attempt: _Attempt, step: RowStep) -> None:
+        """Settle an empty branch chat locally with []; no credit or result."""
+        attempt.issued.add(step.step_id)
+        attempt.values[step.step_id] = []
 
     def _issue(self, attempt: _Attempt, step: RowStep) -> None:
         """Issue a ready step, or queue it behind earlier deferred steps."""
@@ -468,6 +589,8 @@ class RowRepeatController:
         self._issue_now(attempt, step)
 
     def _issue_now(self, attempt: _Attempt, step: RowStep) -> None:
+        if step.step_id in self._branch_selectors:
+            self._check_route_source(attempt, self._selector_route[step.step_id])
         op = step.op
         if isinstance(op, ChatDoc):
             self._issue_chat(attempt, step, op)
@@ -516,22 +639,26 @@ class RowRepeatController:
             self._flush_deferred()
             return
         seeds = _chat_seeds(op, refs, width, step.authored_id)
-        rendered = []
+        rendered_messages = []
         for index in range(width):
             row = {
                 label: values[index] if len(values) > 1 else values[0]
                 for label, values in columns.items()
             }
-            rendered.append(
-                _render_template(op.rowwise_template or "", row, step.authored_id)
+            header = tuple(
+                StepMessage(
+                    role="system",
+                    content=_render_template(content, row, step.authored_id),
+                )
+                for content in (op.system_messages or ())
             )
-        header = tuple(
-            StepMessage(role="system", content=content)
-            for content in (op.system_messages or ())
-        )
-        rendered_messages = tuple(
-            header + (StepMessage(role="user", content=text),) for text in rendered
-        )
+            user = StepMessage(
+                role="user",
+                content=_render_template(
+                    op.rowwise_template or "", row, step.authored_id
+                ),
+            )
+            rendered_messages.append(header + (user,))
         self._start_chat_lane(attempt, step, rendered_messages, seeds)
 
     def _start_chat_lane(
@@ -658,6 +785,13 @@ class RowRepeatController:
                 continue
             if not all(dep in attempt.values for dep in step.dependencies):
                 continue
+            if not self._route_ready(attempt, step):
+                continue
+            if step.step_id in self._route_chats:
+                branch_port = self._route_chats[step.step_id]
+                if attempt.values.get(branch_port) == []:
+                    self._skip_route_chat(attempt, step)
+                    continue
             self._issue_now(attempt, step)
 
     def _charge(self, result: StepResult) -> None:
@@ -858,6 +992,8 @@ class RowRepeatController:
         attempt.chat_rows = {}
         attempt.chat_messages = {}
         attempt.chat_seeds = {}
+        attempt.routed = set()
+        attempt.route_sources = set()
         self._deferred = deque(
             item
             for item in self._deferred
