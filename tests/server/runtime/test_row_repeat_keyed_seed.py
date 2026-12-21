@@ -1082,3 +1082,102 @@ def test_one_row_expiring_twice_draws_three_times_and_no_fourth() -> None:
     assert output is not None and len(output) == 1
     assert output[0]["seed"] == third.seed
     assert len(sink.pythons()) == 3
+
+
+def _chat_chain_doc() -> dict[str, Any]:
+    doc = _keyed_chat_doc()
+    body = doc["ops"][0]["body"]
+    prep = {
+        "id": "Prep",
+        "op": "LambdaOp",
+        "inputs": ["$in"],
+        "mode": "list",
+        "fn_name": "prep",
+        "code": (
+            "def prep(items):\n"
+            "    row = dict(items[0][0])\n"
+            "    row['text'] = 't'\n"
+            "    return [row]\n"
+        ),
+    }
+    chat = body[0]
+    chat["inputs"] = ["Prep"]
+    chat["rowwise_columns"] = [
+        {"label": "p", "node": "Prep", "path": "items.output.text"}
+    ]
+    chat["rowwise_seed"] = {"key": {"node": "Prep", "path": "items.output.node_id"}}
+    step = body[1]
+    step["inputs"] = ["$in", "Say"]
+    body.insert(0, prep)
+    return doc
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ({"node_id": 999, "text": "t"}, "does not match the admission key"),
+        ({"node_id": None, "text": "t"}, "null key"),
+        ({"text": "t"}, "has no key"),
+    ],
+)
+@pytest.mark.parametrize("chat", [False, True])
+def test_keyed_reader_refuses_a_changed_null_or_missing_source_key(
+    chat: bool, row: dict[str, Any], message: str
+) -> None:
+    plan = _plan_for(_chat_chain_doc() if chat else _chain_doc(False))
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, _Clock(), {})
+    controller.admit([{"node_id": 172}])
+    prep = sink.last_python(0, ids["Prep"])
+    with pytest.raises(RowRepeatError, match=message):
+        _ok(controller, prep.key, [row])
+    assert controller.failed
+    assert sink.chats() == []
+    assert [step for step in sink.pythons() if step.seed is not None] == []
+
+
+def test_keyed_chat_refuses_a_seed_beside_rowwise_messages() -> None:
+    doc = _keyed_chat_doc()
+    chat = doc["ops"][0]["body"][0]
+    chat.pop("rowwise_template")
+    chat.pop("rowwise_columns")
+    chat["rowwise_messages"] = {"node": "$in", "path": "items.output.messages"}
+    with pytest.raises(ValueError, match="rowwise_template"):
+        parse_yaml_payload(doc)
+
+
+def test_keyed_step_refuses_shared_pairing_at_planning() -> None:
+    doc = _keyed_chat_doc()
+    doc["ops"][0]["body"][0]["rowwise_seed"]["pairing"] = "shared"
+    with pytest.raises(ValueError, match="pair uniquely per row"):
+        parse_yaml_payload(doc)
+
+
+def test_keyed_step_refuses_another_node_as_its_key_source() -> None:
+    doc = _creation_doc()
+    decide = doc["ops"][0]["body"][-1]
+    decide["seed"] = {"key": {"node": "$in", "path": "items.output.node_id"}}
+    with pytest.raises(ValueError, match="which is not listed"):
+        parse_yaml_payload(doc)
+
+
+def test_keyed_step_refuses_an_invariant_as_its_key_source() -> None:
+    doc = _creation_doc()
+    body = doc["ops"][0]["body"]
+    body.insert(
+        0,
+        {
+            "id": "Topics",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "list",
+            "fn_name": "topic",
+            "code": "def topic(items):\n    return items[0]\n",
+        },
+    )
+    decide = body[-1]
+    decide["inputs"] = ["Prep", "Topics"]
+    decide["seed"] = {"key": {"node": "Topics", "path": "items.output.node_id"}}
+    with pytest.raises(ValueError, match="exactly one row input, got 2"):
+        parse_yaml_payload(doc)
