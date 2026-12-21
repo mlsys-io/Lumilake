@@ -160,15 +160,15 @@ def decode_body(body: bytes, limit: int = MAX_FRAME_BYTES) -> _Strict:
     kind = raw.get("type")
     if not isinstance(kind, str):
         raise RowWireError("frame lacks a type")
-    bound = MAX_CONTROL_BYTES if kind in _CONTROL_TYPES else None
-    if bound is not None and len(body) > bound:
+    bound = limit_for(kind)
+    if len(body) > bound:
         raise RowWireError(f"{kind} frame of {len(body)} bytes exceeds {bound}")
     return _FRAME_ADAPTER.validate_python(raw)
 
 
 def limit_for(frame_type: str) -> int:
-    """The byte bound for an outgoing frame of ``frame_type``."""
-    if frame_type in _CONTROL_TYPES:
+    """The byte bound for a frame of ``frame_type``."""
+    if frame_type in _CONTROL_TYPES or frame_type == "member_start":
         return MAX_CONTROL_BYTES
     if frame_type == "reply":
         return MAX_REPLY_BYTES

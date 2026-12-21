@@ -4304,8 +4304,6 @@ def _task_usage_from_result(
             wall_sec=result.usage_summary.wall_sec,
         )
     if isinstance(result, InferenceResult):
-        if not isinstance(result.usage, GenerationUsage):
-            return _UNKNOWN_USAGE
         return _inference_usage(result)
     if isinstance(result, ClassificationResult):
         return _classification_usage(result)
@@ -4341,10 +4339,12 @@ def _is_skipped_task(result: AnyExecutorResult) -> bool:
     return type(result) is BaseExecutorResult and not (result.__pydantic_extra__ or {})
 
 
-def _inference_usage(result: InferenceResult) -> WorkflowUsage:
+def _inference_usage(result: InferenceResult) -> WorkflowUsage | _UnknownUsage:
     """Map an inference result; a merged parent's usage is the batch total, so
     subtract the children's shares, which are fetched on their own."""
     usage = result.usage
+    if usage is None:
+        return _UNKNOWN_USAGE
     prompt = usage.prompt_tokens
     completion = usage.completion_tokens
     calls = usage.num_requests

@@ -148,14 +148,8 @@ files = [
 ]
 
 [[tool.mypy.overrides]]
-# flowmesh* and dill ship without type stubs or py.typed markers.
-module = [
-    "flowmesh",
-    "flowmesh.*",
-    "flowmesh_cli_stack.*",
-    "flowmesh_stack.*",
-    "dill",
-]
+# dill ships without type stubs or a py.typed marker.
+module = ["dill"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
