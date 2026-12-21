@@ -1,5 +1,6 @@
 """Keyed RepeatOp submissions must run as one unsliced invocation."""
 
+import json
 import logging
 from typing import Any
 
@@ -88,8 +89,6 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 
 @pytest.mark.anyio
 async def test_submit_refuses_a_sliced_keyed_repeat(app: FastAPI) -> None:
-    import json
-
     body = {
         "data": [
             {
@@ -117,8 +116,6 @@ async def test_submit_refuses_a_sliced_keyed_repeat(app: FastAPI) -> None:
 
 @pytest.mark.anyio
 async def test_submit_accepts_one_unsliced_keyed_repeat(app: FastAPI) -> None:
-    import json
-
     body = {
         "data": [
             {
@@ -149,8 +146,6 @@ async def test_submit_accepts_one_unsliced_keyed_repeat(app: FastAPI) -> None:
 
 @pytest.mark.anyio
 async def test_preview_refuses_a_sliced_keyed_repeat(app: FastAPI) -> None:
-    import json
-
     body = {
         "data": [
             {
