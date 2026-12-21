@@ -172,6 +172,15 @@ class RowRepeatController:
                 f"repeat '{plan.authored_id}' router '{route.authored_id}': a"
                 " routed body is not yet supported in the row controller"
             )
+        output_step = self._steps.get(plan.output.port)
+        if output_step is None or not isinstance(output_step.op, LambdaDoc):
+            authored = (
+                output_step.authored_id if output_step is not None else plan.output.port
+            )
+            raise RowRepeatError(
+                f"repeat '{plan.authored_id}' step '{authored}': the output step"
+                " must be a LambdaOp; a chat step cannot finish the iteration"
+            )
         reachable = _steps_reaching_output(plan)
         for step in plan.steps:
             if step.step_id not in reachable:

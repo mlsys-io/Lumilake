@@ -7,6 +7,7 @@ the replies in row order. An empty lane issues nothing and settles with ``[]``.
 """
 
 import asyncio
+import gzip
 import hashlib
 import json
 import re
@@ -19,7 +20,7 @@ import yaml
 
 from lumilake_server.parser.constructs import LambdaDoc, RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
-from lumilake_server.runtime.row_repeat import RowRepeatController
+from lumilake_server.runtime.row_repeat import RowRepeatController, RowRepeatError
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan, plan_from_repeat
 from lumilake_server.runtime.row_steps import (
     ChatStep,
@@ -308,11 +309,8 @@ def test_empty_lane_alone_settles_without_any_chat_call() -> None:
     assert finishes[0].inputs[1] == []
 
 
-HABERMAS_YAML = Path(
-    "/home/zhengyuan/lumilake/lumilake.experiment-habermas-live"
-    "/workloads/habermas_machine/lumilake/habermas-machine-live.yaml"
-)
-HABERMAS_SCRATCH = Path("/home/zhengyuan/lumilake/scratch")
+HABERMAS_YAML = Path(__file__).parent / "fixtures" / "habermas-machine-live.yaml"
+HABERMAS_EXCERPT = Path(__file__).parent / "fixtures" / "habermas-keys-excerpt.json.gz"
 
 
 def _habermas_plan() -> RowRepeatPlan:
@@ -328,22 +326,8 @@ def _habermas_plan() -> RowRepeatPlan:
     )
 
 
-def _habermas_replies(raw_dir: Path) -> dict[str, str]:
-    by_sha: dict[str, str] = {}
-    for path in sorted(raw_dir.glob("results_wfl-*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            record = json.loads(line)
-            if record.get("task_type") != "inference":
-                continue
-            for item in (record.get("result") or {}).get("items") or []:
-                outputs = item.get("output") if isinstance(item, dict) else None
-                if isinstance(outputs, list):
-                    for reply in outputs:
-                        if isinstance(reply, str):
-                            by_sha.setdefault(
-                                hashlib.sha256(reply.encode()).hexdigest(), reply
-                            )
-    return by_sha
+def _habermas_excerpt() -> dict[str, Any]:
+    return json.loads(gzip.decompress(HABERMAS_EXCERPT.read_bytes()).decode("utf-8"))
 
 
 class _QueueSink:
@@ -366,27 +350,12 @@ class _QueueSink:
         return None
 
 
-@pytest.mark.skipif(
-    not (
-        HABERMAS_YAML.is_file()
-        and (HABERMAS_SCRATCH / "habermas-64slot/keys.json").is_file()
-    ),
-    reason="the Habermas harness checkout and scratch keys are not present",
-)
 def test_habermas_plan_matches_keys_json_messages_seeds_and_order() -> None:
     plan = _habermas_plan()
     steps = {step.step_id: step for step in plan.steps}
-    keys = json.loads(
-        (HABERMAS_SCRATCH / "habermas-64slot/keys.json").read_text(encoding="utf-8")
-    )
-    replies = _habermas_replies(HABERMAS_SCRATCH / "habermas-refill-replay/raw")
-    units = [
-        json.loads(line)
-        for line in (HABERMAS_SCRATCH / "habermas-parity-091537/iterations.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-        if line.strip()
-    ][:2]
+    excerpt = _habermas_excerpt()
+    keys = excerpt["calls"]
+    replies = excerpt["replies"]
     rows = [
         {
             "debate_id": unit["id"],
@@ -395,7 +364,7 @@ def test_habermas_plan_matches_keys_json_messages_seeds_and_order() -> None:
             "critiques": list(unit["critiques"]),
             "seed": unit["seed"],
         }
-        for unit in units
+        for unit in excerpt["rows"]
     ]
     document = yaml.safe_load(HABERMAS_YAML.read_text(encoding="utf-8"))
     namespace: dict[str, Any] = {"json": json, "re": re, "np": np}
@@ -430,13 +399,14 @@ def test_habermas_plan_matches_keys_json_messages_seeds_and_order() -> None:
         user_messages = [m for m in step.messages if m.role == "user"]
         assert len(step.messages) == 1 and len(user_messages) == 1
         prompt = user_messages[0].content
+        prompt_sha256 = hashlib.sha256(prompt.encode()).hexdigest()
         authored = steps[step.key.step_id].authored_id
         unit = step.key.position
         matches = [
             call
-            for call in keys["calls"]
+            for call in keys
             if call["unit"] == unit
-            and call["prompt"] == prompt
+            and call["prompt_sha256"] == prompt_sha256
             and call["seed"] == step.seed
             and (call["unit"], call["stage_name"], call["row"], call["attempt"])
             not in made
@@ -468,18 +438,17 @@ def test_habermas_plan_matches_keys_json_messages_seeds_and_order() -> None:
         )
         # Every keyed call of a lane is issued once per attempt; a lane that
         # issued no rows (later stages) must not have produced a chat step.
-    for call in keys["calls"]:
-        if call["unit"] in (0, 1):
-            assert (
-                call["unit"],
-                call["stage_name"],
-                call["row"],
-                call["attempt"],
-            ) in made
+    for call in keys:
+        assert (
+            call["unit"],
+            call["stage_name"],
+            call["row"],
+            call["attempt"],
+        ) in made
     assert not any(step.key.position not in (0, 1) for step in sink.pending)
     output = controller.output
     assert output is not None and len(output) == 2
-    results = {item["unit"]: item for item in keys["results"]}
+    results = {item["unit"]: item for item in excerpt["results"]}
     for index, row in enumerate(output):
         assert isinstance(row, dict)
         want = results[index]
@@ -489,10 +458,9 @@ def test_habermas_plan_matches_keys_json_messages_seeds_and_order() -> None:
         assert [str(v) for v in sorted_statements] == [
             str(v) for v in want["final_sorted_statements"]
         ]
-    expected_total = sum(1 for call in keys["calls"] if call["unit"] in (0, 1))
-    assert len(made) == expected_total
-    assert _expected_order(keys["calls"], 0) == calls_for_unit[0]
-    assert _expected_order(keys["calls"], 1) == calls_for_unit[1]
+    assert len(made) == len(keys)
+    assert _expected_order(keys, 0) == calls_for_unit[0]
+    assert _expected_order(keys, 1) == calls_for_unit[1]
 
 
 def _expected_order(
@@ -503,3 +471,11 @@ def _expected_order(
         for call in calls
         if call["unit"] == unit
     ]
+
+
+def test_chat_step_as_body_output_is_refused() -> None:
+    document = _two_lane_document()
+    document["ops"][0]["output"] = "TwoLane"
+    plan = _plan_from_document(document)
+    with pytest.raises(RowRepeatError, match="step 'TwoLane': the output step"):
+        RowRepeatController(plan, _RecordingSink(), _FakeClock(), {})
