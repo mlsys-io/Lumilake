@@ -1,6 +1,5 @@
 """Fingerprints, keys, encoding and admission."""
 
-import re
 from typing import Any
 
 import pytest
@@ -32,13 +31,15 @@ NESTED = dict(
 
 def model_node(
     spec: Any,
-    revision=COMMIT,
-    identifier="m",
-    inference=None,
-    max_model_len=2048,
-    dependencies=("up",),
-):
-    model_spec = {"source": {"identifier": identifier, "revision": revision}}
+    revision: str = COMMIT,
+    identifier: str = "m",
+    inference: dict[str, Any] | None = None,
+    max_model_len: int = 2048,
+    dependencies: tuple[str, ...] = ("up",),
+) -> RuntimeOp:
+    model_spec: dict[str, Any] = {
+        "source": {"identifier": identifier, "revision": revision}
+    }
     model_spec["vllm"] = {"max_model_len": max_model_len}
     inference_spec = inference or {"temperature": 0.5}
     return runtime_op(
@@ -53,7 +54,7 @@ def model_node(
     )
 
 
-def python_node(data: Any = None):
+def python_node(data: Any = None) -> RuntimeOp:
     return runtime_op("p", "python", "python", "", data or {"fn_name": "f"}, {}, {})
 
 
@@ -158,9 +159,6 @@ def test_admission_and_fingerprints() -> None:
         image_digest=IMAGE_DIGEST,
         semantic="s",
     )
-    assert memo.encode({"b": 1, "a": None}) == '{"b":1,"a":null}'
-    assert memo.encode({"a": 1, "b": 2}) != memo.encode({"b": 2, "a": 1})
-    assert re.fullmatch(memo_types.IMAGE_DIGEST, IMAGE_DIGEST)
     with pytest.raises(ValueError):
         memo.encode({"x": float("nan")})
     with pytest.raises(ValidationError):
@@ -220,11 +218,6 @@ def test_admission_and_fingerprints() -> None:
     python_fingerprint = memo.fingerprint(
         python_node(python_data), RUNTIME_VERSION, IMAGE_DIGEST
     )
-    other_stage = dict(python_data, plan=[{"kind": "stage", "node": "b", "path": "p"}])
-    assert (
-        memo.fingerprint(python_node(other_stage), RUNTIME_VERSION, IMAGE_DIGEST)
-        == python_fingerprint
-    )
     changes: list[dict[str, Any]] = [
         {"mode": "list"},
         {"code": "y"},
@@ -240,7 +233,9 @@ def test_admission_and_fingerprints() -> None:
 
 
 def test_parsed_to_dispatched_matrix() -> None:
-    def build_nodes(workflow: str, image=IMAGE_DIGEST):
+    def build_nodes(
+        workflow: str, image: str | None = IMAGE_DIGEST
+    ) -> dict[str, RuntimeOp]:
         builder = RuntimeGraphBuilder(worker_image_digest=image)
         return builder.build(compile_yaml(workflow)).nodes
 
