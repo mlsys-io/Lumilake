@@ -1862,13 +1862,6 @@ def chain_runner(task_runtime_path: Path, tmp_path: Path) -> _ChainRunner:
             None,
             id="non-finite-float",
         ),
-        pytest.param(
-            PythonMode.LIST,
-            '[{"x": "a\\ud800b"}]',
-            "json.dumps(x)",
-            None,
-            id="lone-surrogate",
-        ),
     ],
 )
 def test_a_fused_chain_equals_its_members_run_separately(
@@ -1893,13 +1886,30 @@ def test_a_fused_chain_equals_its_members_run_separately(
         [{"kind": "stage", "node": "first"}],
         mode,
     )
-    try:
-        separate = chain_runner.run_separately(first, second, inputs)
-    except (RuntimeError, ValueError):
-        with pytest.raises((RuntimeError, ValueError)):
-            chain_runner.run_chain([first, second], inputs)
-        return
+    separate = chain_runner.run_separately(first, second, inputs)
     assert chain_runner.run_chain([first, second], inputs) == separate
+
+
+def test_a_lone_surrogate_fails_in_the_chain_and_separately(
+    chain_runner: _ChainRunner,
+) -> None:
+    inputs: dict[str, str] = {}
+    first = _chain_member(
+        "first",
+        'def f(x): return [{"x": "a\\ud800b"}]',
+        [{"kind": "literal", "values": ["v"]}],
+        PythonMode.LIST,
+    )
+    second = _chain_member(
+        "second",
+        "def f(x): return json.dumps(x)",
+        [{"kind": "stage", "node": "first"}],
+        PythonMode.LIST,
+    )
+    with pytest.raises((RuntimeError, ValueError)):
+        chain_runner.run_separately(first, second, inputs)
+    with pytest.raises((RuntimeError, ValueError)):
+        chain_runner.run_chain([first, second], inputs)
 
 
 def test_a_whole_result_reader_gets_its_own_copy(chain_runner) -> None:
