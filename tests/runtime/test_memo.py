@@ -79,68 +79,65 @@ def admit(
 
 
 @pytest.mark.parametrize(
-    "node,expected,options",
+    "result,expected",
     [
-        pytest.param(PYTHON, UNAVAILABLE, {"version": None}, id="no-version"),
-        pytest.param(PYTHON, UNAVAILABLE, {"version": "dev"}, id="dev-version"),
-        pytest.param(MODEL, UNAVAILABLE, {"version": "dev"}, id="model-dev-version"),
+        pytest.param(admit(PYTHON, version=None), UNAVAILABLE, id="no-version"),
+        pytest.param(admit(PYTHON, version="dev"), UNAVAILABLE, id="dev-version"),
+        pytest.param(admit(MODEL, version="dev"), UNAVAILABLE, id="model-dev-version"),
         pytest.param(
-            python_node({"fn_name": "seed_for_row"}), KEYED, None, id="keyed-seed"
+            admit(python_node({"fn_name": "seed_for_row"})), KEYED, id="keyed-seed"
         ),
         pytest.param(
-            runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {}),
+            admit(runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {})),
             ReuseIneligible.RETRIEVAL,
-            None,
             id="retrieval",
         ),
         pytest.param(
-            runtime_op("r", "api", "api", "m", {}, {}, {}),
+            admit(runtime_op("r", "api", "api", "m", {}, {}, {})),
             ReuseIneligible.API,
-            None,
             id="api",
         ),
-        pytest.param(SEEDED, None, None, id="seeded"),
-        pytest.param(MODEL, UNAVAILABLE, {"version": "unknown"}, id="unknown-version"),
-        pytest.param(MODEL, UNAVAILABLE, {"image": "sha256:bad"}, id="bad-image"),
+        pytest.param(admit(SEEDED), None, id="seeded"),
+        pytest.param(admit(MODEL, version="unknown"), UNAVAILABLE, id="unknown"),
+        pytest.param(admit(MODEL, image="sha256:bad"), UNAVAILABLE, id="bad-image"),
         pytest.param(
-            model_node(CHAT, revision="main"), UNPINNED, None, id="unpinned-revision"
+            admit(model_node(CHAT, revision="main")), UNPINNED, id="unpinned-revision"
         ),
-        pytest.param(model_node(GRAPH_TEMPLATE), AGGREGATE, None, id="aggregate"),
+        pytest.param(admit(model_node(GRAPH_TEMPLATE)), AGGREGATE, id="aggregate"),
         pytest.param(
-            model_node(CHAT, inference={"temperature": 0}), None, None, id="greedy"
-        ),
-        pytest.param(
-            model_node(CHAT, inference={"num_beams": 2}), None, None, id="beams"
+            admit(model_node(CHAT, inference={"temperature": 0})), None, id="greedy"
         ),
         pytest.param(
-            model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1}),
-            None,
+            admit(model_node(CHAT, inference={"num_beams": 2})), None, id="beams"
+        ),
+        pytest.param(
+            admit(model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1})),
             None,
             id="partial-seeds",
         ),
         pytest.param(
-            model_node(CHAT | {"seeds": [1, 0]}, inference={"seed": 1}),
-            None,
+            admit(model_node(CHAT | {"seeds": [1, 0]}, inference={"seed": 1})),
             None,
             id="row-seeds",
         ),
         pytest.param(
-            model_node(NESTED, inference={"seed": 1}),
+            admit(model_node(NESTED, inference={"seed": 1})),
             UNSUPPORTED,
-            None,
             id="nested-read",
         ),
-        pytest.param(SEEDED, UNSUPPORTED, {"reads": ()}, id="unproven-read"),
-        pytest.param(COMPLETION_SEEDED, None, None, id="completion"),
+        pytest.param(admit(SEEDED, reads=()), UNSUPPORTED, id="unproven-read"),
+        pytest.param(admit(COMPLETION_SEEDED), None, id="completion"),
         pytest.param(
-            COMPLETION_SEEDED, UNSUPPORTED, {"reads": ()}, id="unproven-completion-read"
+            admit(COMPLETION_SEEDED, reads=()),
+            UNSUPPORTED,
+            id="unproven-read-completion",
         ),
     ],
 )
 def test_eligibility(
-    node: RuntimeOp, expected: ReuseIneligible | None, options: dict[str, Any]
+    result: ReuseIneligible | None, expected: ReuseIneligible | None
 ) -> None:
-    assert admit(node, **(options or {})) is expected
+    assert result is expected
 
 
 def test_admission_and_fingerprints() -> None:
