@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -1125,3 +1126,43 @@ async def test_chat_credit_holds_at_128_and_issues_the_129th_after_release(
     assert usage is not None
     assert usage.prompt_tokens == 129
     assert usage.completion_tokens == 129
+
+
+class _SecondConnectProbe:
+    """Try a second client on the staged socket during the first chat."""
+
+    def __init__(self, gate: _Gate) -> None:
+        self._gate = gate
+        self.socket_path = gate.tmp_path / "ipc" / "current" / "bridge.sock"
+        self.directory = gate.tmp_path / "ipc" / "current"
+        self.error: OSError | None = None
+        self.checked = False
+
+    def __call__(self, n: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if not self.checked:
+            self.checked = True
+            second = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            second.settimeout(0.2)
+            try:
+                second.connect(str(self.socket_path))
+            except OSError as exc:
+                self.error = exc
+            else:
+                second.close()
+                raise AssertionError("a second client connected to the spent door")
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": f"r{n}"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+
+
+@pytest.mark.asyncio
+async def test_second_connect_to_the_staged_socket_is_refused(gate: _Gate) -> None:
+    probe = _SecondConnectProbe(gate)
+    gate.stand_in._chat_reply = probe
+    job_id, record = await _submit(gate, _four_stage_document())
+    assert record.status == "completed", record.error
+    assert probe.checked
+    assert probe.error is not None
+    assert not probe.socket_path.exists()
+    assert not probe.directory.exists()
