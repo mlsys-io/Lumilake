@@ -217,3 +217,61 @@ def test_no_python_step_gives_no_python_placement() -> None:
         {plan.plan_id: plan}, ["cpu-1"], {"cpu-1": _cpu_profile()}
     )
     assert plan_worker(placements[plan.plan_id], plan, gpu=True) is None
+
+
+def test_placement_is_one_gpu_and_one_cpu_across_all_plans() -> None:
+    first = _plan([_prompt_step(), _chat_step(), _decide_step()]).model_copy(
+        update={"plan_id": "p1"}
+    )
+    second = _plan([_prompt_step(), _chat_step(), _decide_step()]).model_copy(
+        update={"plan_id": "p2"}
+    )
+    tight_gpu = WorkerProfile(
+        supported_task_types=frozenset({"inference", "python"}),
+        gpu=WorkerGpu(
+            devices=(GpuDevice(name="H200", memory_total_bytes=140 * 1024**3),)
+        ),
+        gpu_memory_fraction=0.4,
+    )
+    profiles = {
+        "gpu-1": _gpu_profile(utilization=0.6),
+        "gpu-2": _gpu_profile(utilization=0.9),
+        "cpu-1": _cpu_profile(),
+        "cpu-2": _cpu_profile(),
+    }
+    profiles["gpu-2"] = tight_gpu
+    placements = compute_row_placements(
+        {first.plan_id: first, second.plan_id: second},
+        ["gpu-1", "gpu-2", "cpu-1", "cpu-2"],
+        profiles,
+    )
+    for plan in (first, second):
+        assert plan_worker(placements[plan.plan_id], plan, gpu=True) == "gpu-1"
+        assert plan_worker(placements[plan.plan_id], plan, gpu=False) == "cpu-1"
+
+
+def test_placement_refuses_two_plans_naming_two_models() -> None:
+    first = _plan([_prompt_step(), _chat_step(), _decide_step()]).model_copy(
+        update={"plan_id": "p1"}
+    )
+    other = _chat_step()
+    other["id"] = "Reply"
+    other["config"] = {
+        "model": "other/model",
+        "max_tokens": 128,
+        "gpu_memory_utilization": 0.5,
+    }
+    second = _plan([_prompt_step(), other, _decide_step()]).model_copy(
+        update={"plan_id": "p2"}
+    )
+    profiles = {
+        "gpu-1": _gpu_profile(utilization=0.9),
+        "gpu-2": _gpu_profile(utilization=0.9),
+        "cpu-1": _cpu_profile(),
+    }
+    with pytest.raises(RowPlacementError, match="one compatible model placement"):
+        compute_row_placements(
+            {first.plan_id: first, second.plan_id: second},
+            ["gpu-1", "gpu-2", "cpu-1"],
+            profiles,
+        )

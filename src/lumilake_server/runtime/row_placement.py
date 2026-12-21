@@ -77,8 +77,10 @@ def _cpu_step_fits(
     return session_limits_admit(profile, job_cpu, memory_bytes)
 
 
-def _check_one_model(plan: RowRepeatPlan, gpu_steps: Sequence[RowStep]) -> None:
-    """Refuse GPU steps that name different models: one serve runs one model."""
+def _check_one_model(
+    plans: Sequence[RowRepeatPlan], gpu_steps: Sequence[RowStep]
+) -> None:
+    """Refuse GPU steps that name different models: one job runs one serve."""
     models = {
         step.requirement.model
         for step in gpu_steps
@@ -86,7 +88,12 @@ def _check_one_model(plan: RowRepeatPlan, gpu_steps: Sequence[RowStep]) -> None:
     }
     if len(models) <= 1:
         return
-    first = next(step for step in gpu_steps if step.requirement.model is not None)
+    plan, first = next(
+        (plan, step)
+        for plan in plans
+        for step in plan.steps
+        if step.requirement.model is not None
+    )
     raise RowPlacementError(
         f"row repeat '{plan.authored_id}' step '{first.authored_id}': GPU steps"
         f" name models {sorted(str(model) for model in models)}; one row repeat"
@@ -98,71 +105,91 @@ def compute_row_placements(
     plans: Mapping[str, RowRepeatPlan],
     selected_workers: Sequence[str],
     profiles: Mapping[str, WorkerProfile],
-    *,
     hardware: HardwareRequirements | None = None,
 ) -> dict[str, RowPlacement]:
-    """Bind every step of every plan to one selected worker.
+    """Bind every step of every plan to one job-wide GPU and CPU worker.
 
-    ``profiles`` maps each selected worker id to its placement facts, as at
-    schedule validation. Raises :class:`RowPlacementError` naming the repeat
-    and step when a step has no eligible selected worker.
+    All GPU steps of all plans share one compatible model placement on one GPU
+    worker, and every Python step of every plan runs in one CPU sandbox on one
+    CPU worker. ``profiles`` maps each selected worker id to its placement
+    facts, as at schedule validation. Raises :class:`RowPlacementError` naming
+    the repeat and step when one worker cannot carry every step.
     """
     if not plans:
         return {}
+    ordered_plans = [plans[plan_id] for plan_id in sorted(plans)]
     job_cpu = resolve_cpu(hardware)
     job_memory_bytes = parse_memory_to_bytes(resolve_memory(hardware))
     ordered_workers = sorted(selected_workers)
+    gpu_steps = [
+        (plan, step)
+        for plan in ordered_plans
+        for step in plan.steps
+        if _needs_gpu(step)
+    ]
+    cpu_steps = [
+        (plan, step)
+        for plan in ordered_plans
+        for step in plan.steps
+        if not _needs_gpu(step)
+    ]
+    _check_one_model(ordered_plans, [step for _, step in gpu_steps])
+    gpu_worker: str | None = None
+    if gpu_steps:
+        gpu_worker = next(
+            (
+                worker
+                for worker in ordered_workers
+                if worker in profiles
+                and all(_gpu_step_fits(profiles[worker], step) for _, step in gpu_steps)
+            ),
+            None,
+        )
+        if gpu_worker is None:
+            plan, first = gpu_steps[0]
+            raise RowPlacementError(
+                f"row repeat '{plan.authored_id}' step '{first.authored_id}':"
+                " no selected GPU worker can run every GPU step of the job"
+                " with one compatible model placement"
+            )
+    cpu_worker: str | None = None
+    if cpu_steps:
+        cpu_worker = next(
+            (
+                worker
+                for worker in ordered_workers
+                if worker in profiles
+                and all(
+                    _cpu_step_fits(profiles[worker], step, job_cpu, job_memory_bytes)
+                    for _, step in cpu_steps
+                )
+            ),
+            None,
+        )
+        if cpu_worker is None:
+            plan, first = cpu_steps[0]
+            raise RowPlacementError(
+                f"row repeat '{plan.authored_id}' step '{first.authored_id}':"
+                " no selected CPU worker can run every Python step of the job"
+                " in one sandbox"
+            )
     placements: dict[str, RowPlacement] = {}
-    for plan_id in sorted(plans):
-        plan = plans[plan_id]
-        gpu_steps = [step for step in plan.steps if _needs_gpu(step)]
-        cpu_steps = [step for step in plan.steps if not _needs_gpu(step)]
-        _check_one_model(plan, gpu_steps)
+    for plan in ordered_plans:
         step_workers: dict[str, str] = {}
-        if gpu_steps:
-            gpu_worker = next(
-                (
-                    worker
-                    for worker in ordered_workers
-                    if worker in profiles
-                    and all(
-                        _gpu_step_fits(profiles[worker], step) for step in gpu_steps
+        for step in plan.steps:
+            if _needs_gpu(step):
+                if gpu_worker is None:
+                    raise RowPlacementError(
+                        f"row repeat '{plan.authored_id}' step"
+                        f" '{step.authored_id}': no GPU worker was placed"
                     )
-                ),
-                None,
-            )
-            if gpu_worker is None:
-                first = gpu_steps[0]
-                raise RowPlacementError(
-                    f"row repeat '{plan.authored_id}' step '{first.authored_id}':"
-                    " no selected GPU worker can run every GPU step of the repeat"
-                    " with one compatible model placement"
-                )
-            for step in gpu_steps:
                 step_workers[step.step_id] = gpu_worker
-        if cpu_steps:
-            cpu_worker = next(
-                (
-                    worker
-                    for worker in ordered_workers
-                    if worker in profiles
-                    and all(
-                        _cpu_step_fits(
-                            profiles[worker], step, job_cpu, job_memory_bytes
-                        )
-                        for step in cpu_steps
+            else:
+                if cpu_worker is None:
+                    raise RowPlacementError(
+                        f"row repeat '{plan.authored_id}' step"
+                        f" '{step.authored_id}': no CPU worker was placed"
                     )
-                ),
-                None,
-            )
-            if cpu_worker is None:
-                first = cpu_steps[0]
-                raise RowPlacementError(
-                    f"row repeat '{plan.authored_id}' step '{first.authored_id}':"
-                    " no selected CPU worker can run every Python step of the repeat"
-                    " in one sandbox"
-                )
-            for step in cpu_steps:
                 step_workers[step.step_id] = cpu_worker
         placements[plan.plan_id] = RowPlacement(
             plan_id=plan.plan_id,
@@ -171,9 +198,7 @@ def compute_row_placements(
     return placements
 
 
-def plan_worker(
-    placement: RowPlacement, plan: RowRepeatPlan, *, gpu: bool
-) -> str | None:
+def plan_worker(placement: RowPlacement, plan: RowRepeatPlan, gpu: bool) -> str | None:
     """The one worker of ``placement`` running ``plan``'s GPU or CPU steps."""
     workers = {
         placement.step_workers[step.step_id]
