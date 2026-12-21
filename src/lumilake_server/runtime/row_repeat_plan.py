@@ -19,7 +19,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lumilake_server.data_specs import GpuRequest, PythonMode
 from lumilake_server.ops.router_ops import ERROR_BRANCH, branch_lambda_code
-from lumilake_server.parser.common import make_id
 from lumilake_server.parser.constructs import (
     ChatDoc,
     ClassificationDoc,
@@ -35,6 +34,7 @@ from lumilake_server.parser.constructs import (
     RowRepeatOp,
     VisionDoc,
 )
+from lumilake_server.parser.ids import make_id
 
 CARRY_PORT = "carry"
 """The port name of the private carry row the body reads through ``$in``."""

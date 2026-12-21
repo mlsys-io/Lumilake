@@ -46,7 +46,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops.entries import LambdaOpEntry, OpType
 from lumilake_server.ops.spec_validation import describe_errors
-from lumilake_server.parser.common import make_id
+from lumilake_server.parser.ids import make_id
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.runtime.scripts.seed_helpers import seed_prf
 

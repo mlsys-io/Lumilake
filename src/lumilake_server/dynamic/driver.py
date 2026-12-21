@@ -50,7 +50,7 @@ from lumilake_server.ops.join_ops import JoinOp
 from lumilake_server.ops.llm_ops import LLMOp
 from lumilake_server.ops.spec_validation import describe_errors
 from lumilake_server.ops.util_ops import LambdaOp
-from lumilake_server.parser.common import ParsedGraph, make_id
+from lumilake_server.parser.common import ParsedGraph
 from lumilake_server.parser.constructs import (
     DocumentOp,
     DocumentOpKindField,
@@ -59,6 +59,7 @@ from lumilake_server.parser.constructs import (
     RowRepeatOp,
 )
 from lumilake_server.parser.forwarding import forward_document_op
+from lumilake_server.parser.ids import make_id
 from lumilake_server.parser.lowering import lower_workflow
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime.runtime_manager import (
