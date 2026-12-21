@@ -64,6 +64,7 @@ UNAVAILABLE = ReuseIneligible.UNAVAILABLE_VERSION
 UNSUPPORTED = ReuseIneligible.UNSUPPORTED_INPUT
 UNPINNED = ReuseIneligible.UNPINNED
 AGGREGATE = ReuseIneligible.AGGREGATE
+DISABLED = ReuseIneligible.DISABLED
 PYTHON = python_node()
 MODEL = model_node(CHAT)
 SEEDED = model_node(CHAT, inference={"seed": 1})
@@ -168,17 +169,13 @@ def test_admission_and_fingerprints() -> None:
         model_node(CHAT | {"messages": messages}, inference=seeded),
         model_node(COMPLETION, inference={"temperature": 0.5, "seed": 1}),
     ]
-    variant_fingerprints = [fp(variant) for variant in variants]
-    assert all(
-        isinstance(fingerprint, MemoFingerprint) for fingerprint in variant_fingerprints
-    )
-    assert all(fingerprint != first for fingerprint in variant_fingerprints)
+    found = [fp(variant) for variant in variants]
+    assert all(isinstance(item, MemoFingerprint) for item in found)
+    assert all(item != first for item in found)
     moved = model_node(CHAT | {"columns": [COLUMN | {"path": "x"}]}, inference=seeded)
     moved_fingerprint = fp(moved, reads=(NodePathRead("up", "x"),))
-    assert isinstance(moved_fingerprint, MemoFingerprint)
-    assert moved_fingerprint != first
-    aggregate = fp(model_node(GRAPH_TEMPLATE, inference=seeded))
-    assert aggregate is ReuseIneligible.AGGREGATE
+    assert isinstance(moved_fingerprint, MemoFingerprint) and moved_fingerprint != first
+    assert fp(model_node(GRAPH_TEMPLATE, inference=seeded)) is AGGREGATE
     python_data: dict[str, Any] = {"fn_name": "f", "code": "x", "mode": "row"}
     python_data |= {
         "parse": {"format": "json"},
@@ -243,15 +240,10 @@ ops:
     infer = nodes[op_id + "__infer"]
     assert infer.model_spec["source"]["revision"] == COMMIT
     assert "revision" not in infer.inference_spec
-    assert (
-        build_nodes(workflow, None)[op_id].memo is ReuseIneligible.UNAVAILABLE_VERSION
-    )
-    assert build_nodes(workflow.replace("true", "false"))[op_id].memo is (
-        ReuseIneligible.DISABLED
-    )
-    assert build_nodes(workflow.replace("model: m", "model: q"))[op_id].memo != (
-        lookup.memo
-    )
+    assert build_nodes(workflow, None)[op_id].memo is UNAVAILABLE
+    assert build_nodes(workflow.replace("true", "false"))[op_id].memo is DISABLED
+    other_model = build_nodes(workflow.replace("model: m", "model: q"))[op_id]
+    assert other_model.memo != lookup.memo
     serialized = compile_yaml(workflow).graph.serialize()
     assert sum(entry.get("reuse") is False for entry in serialized.values()) == 1
     assert read_native_payload({"graph": serialized, "reuse": True}, "w").reuse
