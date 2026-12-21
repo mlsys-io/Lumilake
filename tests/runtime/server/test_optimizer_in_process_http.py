@@ -1,4 +1,4 @@
-"""A remote optimizer runs in-process; other optimizers keep their subprocess."""
+"""A remote optimizer runs in-process; other optimizers share the warm process."""
 
 import asyncio
 from typing import Any
@@ -42,10 +42,6 @@ def remote(monkeypatch: pytest.MonkeyPatch) -> RemoteOptimizer:
     return optimizer
 
 
-async def _no_subprocess(**kwargs: Any) -> Schedule:
-    raise AssertionError("a remote optimizer must not start a subprocess")
-
-
 @pytest.mark.asyncio
 async def test_remote_optimizer_runs_in_process(
     server_factory, remote: RemoteOptimizer, monkeypatch: pytest.MonkeyPatch
@@ -56,7 +52,11 @@ async def test_remote_optimizer_runs_in_process(
     monkeypatch.setattr(remote, "generate_schedule_async", _answer)
     server = server_factory()
     server.runtime_manager = RecordingRuntimeManager()
-    monkeypatch.setattr(server, "_generate_schedule_in_subprocess", _no_subprocess)
+    monkeypatch.setattr(
+        server_module,
+        "get_optimizer_process",
+        lambda: pytest.fail("a remote optimizer must not use the warm process"),
+    )
 
     assert await _schedule(server, "remote-halo") == _SCHEDULE
 
@@ -88,17 +88,3 @@ async def test_cancelling_the_request_stops_the_remote_call(
     with pytest.raises(RequestCancelledError):
         await call
     assert cancelled.is_set()
-
-
-@pytest.mark.asyncio
-async def test_a_built_in_optimizer_still_runs_in_a_subprocess(
-    server_factory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _subprocess(**kwargs: Any) -> Schedule:
-        return _SCHEDULE
-
-    server = server_factory()
-    server.runtime_manager = RecordingRuntimeManager()
-    monkeypatch.setattr(server, "_generate_schedule_in_subprocess", _subprocess)
-
-    assert await _schedule(server, "halo") == _SCHEDULE

@@ -7,7 +7,6 @@ hooks.register(), making provider-advertised types visible.
 """
 
 import logging
-import queue
 import sys
 import types
 from collections.abc import Generator, Mapping, Sequence
@@ -21,11 +20,9 @@ from lumilake_hook import BaseBindings, DataProfileResultRow, WorkerProfile
 from lumilake_server.hooks import IDENTITY_PROVIDERS
 from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS, OPTIMIZER_TYPES
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
+from lumilake_server.runtime.optimizer.process import OptimizerProcess
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
-from lumilake_server.runtime.server import (
-    _install_plugins_sync,
-    _optimizer_subprocess_entry,
-)
+from lumilake_server.runtime.server import _install_plugins_sync
 from tests.support.data_specs import runtime_op
 
 pytestmark = pytest.mark.usefixtures("clean_providers")
@@ -136,16 +133,14 @@ def test_install_plugins_sync_none_return_is_safe(
     assert OPTIMIZER_PROVIDERS == []
 
 
-def test_optimizer_subprocess_entry_uses_registered_provider(
-    fake_plugin: types.ModuleType,
+@pytest.mark.asyncio
+async def test_warm_process_uses_registered_provider(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """_optimizer_subprocess_entry must succeed with a provider-advertised type.
-
-    This test calls the entry function in-process (bypassing mp.Process) so
-    that monkeypatching of envs and hooks is effective.  It verifies the full
-    install → register → create_optimizer path rather than the subprocess
-    transport layer.
-    """
+    """The warm process installs plugins and resolves provider optimizers."""
+    plugin_module = "tests.support.optimizer_bulk_schedule_plugin"
+    monkeypatch.setenv("LUMILAKE_PLUGINS", plugin_module)
+    monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", [plugin_module])
     op = runtime_op(
         node_id="n1",
         task_type="inference",
@@ -162,23 +157,18 @@ def test_optimizer_subprocess_entry_uses_registered_provider(
         output_node_map={"n1": "out"},
         dsl_to_runtime={},
     )
+    process = OptimizerProcess(logging.getLogger("test.optimizer.warm"))
+    try:
+        schedule = await process.generate_schedule(
+            optimizer_type="bulk-schedule",
+            runtime_graph=graph,
+            worker_names=["w1"],
+            worker_profiles={"w1": WorkerProfile()},
+            data_profile_results={},
+        )
+    finally:
+        process.stop()
 
-    result_q: queue.Queue[Any] = queue.Queue(maxsize=1)
-    _optimizer_subprocess_entry(
-        optimizer_type="fake-remote-x",
-        runtime_graph=graph,
-        selected_workers=["w1"],
-        worker_profiles={"w1": WorkerProfile()},
-        data_profile_results={},
-        result_queue=result_q,
-    )
-
-    payload = result_q.get_nowait()
-    assert payload.get("ok") is True, (
-        f"_optimizer_subprocess_entry failed: {payload.get('error')}\n"
-        f"{payload.get('traceback', '')}"
-    )
-    schedule = payload["schedule"]
     assert "w1" in schedule.worker_assignment
 
 
