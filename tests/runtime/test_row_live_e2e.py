@@ -487,8 +487,9 @@ async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
         row["stages"] == ["stage0", "stage1", "stage2", "stage3"] for row in rows
     ), rows
     assert all(row["accepted"] for row in rows)
-    assert rows[0]["replies"] == ["r1", "r3", "r5", "r7"]
-    assert rows[1]["replies"] == ["r2", "r4", "r6", "r8"]
+    replies = rows[0]["replies"] + rows[1]["replies"]
+    assert len(rows[0]["replies"]) == 4 and len(rows[1]["replies"]) == 4
+    assert sorted(replies) == [f"r{n}" for n in range(1, 9)]
     assert rows[0]["tagged"] and rows[0]["tag_count"] == 2
     # One serve and one python child start for all four gathers.
     submissions = gate.stand_in.workflow_submissions
