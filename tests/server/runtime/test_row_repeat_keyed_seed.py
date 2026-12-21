@@ -557,3 +557,434 @@ def test_keyed_plan_survives_prefix_merge_and_restore() -> None:
     assert (
         RowRepeatPlan.model_validate(merged_plan.model_dump()).job_seed == plan.job_seed
     )
+
+
+def _creation_doc(seed: int | None = 20261104) -> dict[str, Any]:
+    """Workflow ``rows``, repeat ``Create``, body step ``Decide``."""
+    doc = _chain_doc(False)
+    if seed is None:
+        doc.pop("seed")
+    else:
+        doc["seed"] = seed
+    return doc
+
+
+def _creation_plan(seed: int | None = 20261104) -> RowRepeatPlan:
+    return _plan_for(_creation_doc(seed))
+
+
+def _drive_one(
+    plan: RowRepeatPlan, rows: list[Any], *, active: int | None = None
+) -> dict[str, Any]:
+    if active is not None:
+        plan = plan.model_copy(update={"active_attempts": active})
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, _Clock(), {})
+    controller.admit(rows)
+    seen: set[StepKey] = set()
+    for _ in range(200):
+        if controller.completed:
+            break
+        pending = [step for step in sink.pythons() if step.key not in seen]
+        if not pending:
+            raise AssertionError("controller waiting with no pending step")
+        step = pending[0]
+        seen.add(step.key)
+        if step.seed is None:
+            row = dict(step.inputs[0][0])
+            row["text"] = "t"
+            value = [row]
+        else:
+            row = dict(step.inputs[0][0])
+            row["text"] = "t"
+            row["seed"] = step.seed
+            row["accepted"] = True
+            value = [row]
+        _ok(controller, step.key, value)
+    assert controller.completed, controller.committed
+    return {
+        step.key.position: step.seed for step in sink.pythons() if step.seed is not None
+    }
+
+
+def test_creation_private_id_and_seed_vectors() -> None:
+    plan = _creation_plan()
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    assert ids["Decide"] == "rowstep_repeat_rows_Create_6872_Decide_4021"
+    assert plan.job_seed == 20261104
+    # Admission 1, iteration 1, integer key 172.
+    assert _drive_one(plan, [{"node_id": 172}]) == {0: 1029829618}
+    # String key "172" on the first invocation.
+    assert _drive_one(plan, [{"node_id": "172"}]) == {0: 443562276}
+    # Key zero.
+    zero = _drive_one(plan, [{"node_id": 0}])
+    assert zero == {0: keyed_seed(20261104, ids["Decide"], 1, [0, 1])}
+
+
+def test_creation_admission_and_iteration_counters_are_distinct() -> None:
+    plan = _creation_plan()
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    # Admission 1 draws iteration 1's seed; its Prep settles, Decide issues and
+    # reports no stop, so iteration 2 issues a new seed. The second admission
+    # after an expiry restarts iteration at 1 with the next admission ordinal.
+    clock = _Clock()
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, clock, {})
+    controller.admit([{"node_id": 172}])
+    first_prep = sink.last_python(0, ids["Prep"])
+    _ok(controller, first_prep.key, [{"node_id": 172, "text": "t", "accepted": False}])
+    first_decide = sink.last_python(0, ids["Decide"])
+    assert first_decide.key.attempt == 0 and first_decide.key.iteration == 0
+    assert first_decide.seed == 1029829618
+    _ok(
+        controller, first_decide.key, [{"node_id": 172, "text": "t", "accepted": False}]
+    )
+    second_prep = [
+        step
+        for step in sink.pythons()
+        if step.key.step_id == ids["Prep"] and step.key.iteration == 1
+    ]
+    assert len(second_prep) == 1
+    _ok(
+        controller,
+        second_prep[0].key,
+        [{"node_id": 172, "text": "t", "accepted": False}],
+    )
+    second_decide = [
+        step
+        for step in sink.pythons()
+        if step.key.step_id == ids["Decide"] and step.key.iteration == 1
+    ]
+    assert len(second_decide) == 1
+    assert second_decide[0].key.attempt == 0
+    assert second_decide[0].seed == 1392010770
+    # Expire the attempt at its 40 s deadline: the next admission resets the
+    # iteration to 1 and advances the admission ordinal to 2.
+    clock.advance(40.0)
+    admitted = controller.expire_due()
+    assert admitted == [0]
+    fresh_prep = [
+        step
+        for step in sink.pythons()
+        if step.key.step_id == ids["Prep"] and step.key.attempt == 1
+    ]
+    assert len(fresh_prep) == 1
+    _ok(
+        controller,
+        fresh_prep[0].key,
+        [{"node_id": 172, "text": "t", "accepted": False}],
+    )
+    fresh_decide = [
+        step
+        for step in sink.pythons()
+        if step.key.step_id == ids["Decide"] and step.key.attempt == 1
+    ]
+    assert len(fresh_decide) == 1
+    assert fresh_decide[0].key.iteration == 0
+    assert fresh_decide[0].seed == 77514615
+
+
+def test_creation_seed_is_stable_across_restore_prefix_merge_and_concurrency() -> None:
+    plan = _creation_plan()
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+
+    def node(node_id: str, deps: tuple[str, ...] = ()) -> RuntimeOp:
+        return RuntimeOp(
+            node_id=node_id,
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec=PythonData(
+                mode=PythonMode.LIST,
+                fn_name="g",
+                code="def g(items):\n    return items",
+                plan=[ColumnPlanEntry(kind=PlanKind.LITERAL, values=[1])],
+            ),
+            dependencies=deps,
+        )
+
+    node_map = {
+        plan.input_id: node(plan.input_id),
+        plan.gather_id: node(plan.gather_id, (plan.input_id,)),
+    }
+    graph = RuntimeGraph(
+        nodes=node_map,
+        node_order=list(node_map),
+        output_node_map={plan.gather_id: "rows"},
+        row_repeats={plan.plan_id: plan},
+    )
+    restored = RowRepeatPlan.model_validate_json(plan.model_dump_json())
+    prefixed = graph.with_node_prefix("grp").row_repeats[plan.plan_id]
+    merged, _ = merge_runtime_graphs({"g1": graph})
+    merged_plan = next(iter(merged.row_repeats.values()))
+    expected = keyed_seed(20261104, ids["Decide"], 1, [172, 1])
+    assert expected == 1029829618
+    for candidate in (restored, prefixed, merged_plan):
+        assert _drive_one(candidate, [{"node_id": 172}]) == {0: expected}
+    # Reordered inputs and different concurrency give the same seed per key.
+    both = _drive_one(plan, [{"node_id": 172}, {"node_id": 5}])
+    flipped = _drive_one(plan, [{"node_id": 5}, {"node_id": 172}])
+    assert both[0] == flipped[1]
+    assert both[1] == flipped[0]
+    for active in (1, 2, 64):
+        assert _drive_one(plan, [{"node_id": 172}], active=active) == {0: expected}
+
+
+def _expiry_doc() -> dict[str, Any]:
+    return {
+        "name": "rows",
+        "seed": 20261104,
+        "inputs": {"Rows": []},
+        "ops": [
+            {
+                "id": "Create",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 40],
+                "output": "Decide",
+                "body": [
+                    {
+                        "id": "Decide",
+                        "op": "LambdaOp",
+                        "inputs": ["$in"],
+                        "mode": "row",
+                        "seed": {
+                            "key": {"node": "$in", "path": "items.output.node_id"}
+                        },
+                        "fn_name": "eligibility",
+                        "code": (
+                            "def eligibility(row, seed):\n"
+                            "    import random\n"
+                            "    user = dict(row[0])\n"
+                            "    if 'eligible' in user:\n"
+                            "        return user\n"
+                            "    user['seed'] = seed\n"
+                            "    draw = random.Random(seed).random()\n"
+                            "    user['eligible'] = draw > 0.9\n"
+                            "    user['accepted'] = True\n"
+                            "    return user\n"
+                        ),
+                    },
+                ],
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Create"}],
+    }
+
+
+def _run_python_step(op: Any, step: PythonStep) -> list[Any]:
+    namespace: dict[str, Any] = {}
+    exec(compile(op.code, step.key.step_id, "exec"), namespace)
+    fn = namespace[op.fn_name]
+    if op.mode is PythonMode.ROW:
+        if step.seed is None:
+            raise AssertionError("a seeded row step must carry its seed")
+        return [fn((cell,), step.seed) for cell in step.inputs[0]]
+    result: Any = fn(tuple(step.inputs))
+    if not isinstance(result, list):
+        raise AssertionError("a list step must return a list")
+    return result
+
+
+def test_real_expiry_readmits_at_tail_and_late_results_do_not_redraw() -> None:
+    plan = _plan_for(_expiry_doc())
+    plan = plan.model_copy(update={"active_attempts": 1, "outstanding_cap": 4})
+    ops = {step.step_id: step.op for step in plan.steps}
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    assert ids["Decide"] == "rowstep_repeat_rows_Create_6872_Decide_4021"
+    clock = _Clock()
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, clock, {})
+    controller.admit(
+        [
+            {"node_id": 172, "message_list": []},
+            {"node_id": 5, "message_list": []},
+        ]
+    )
+    first = sink.last_python(0, ids["Decide"])
+    assert first.seed == 1029829618
+    assert first.key.attempt == 0 and first.key.iteration == 0
+    # Expire at the first 40 s deadline; the position re-enters at the tail.
+    clock.advance(40.0)
+    assert controller.expire_due() == [1]
+    row1 = sink.last_python(1, ids["Decide"])
+    assert row1.seed == keyed_seed(20261104, ids["Decide"], 1, [5, 1])
+    assert row1.key.attempt == 0
+    # Expire position 1 at its deadline; position 0 returns as admission 2.
+    clock.advance(40.0)
+    assert controller.expire_due() == [0]
+    second = sink.last_python(0, ids["Decide"])
+    assert second.key.attempt == 1
+    assert second.key.iteration == 0
+    assert second.seed == 77514615
+    assert second.seed != first.seed
+    # Settle the expired attempt 0 call late, once: charged, no commit, no draw.
+    draws = len(sink.pythons())
+    _ok(
+        controller,
+        first.key,
+        [{"node_id": 172, "accepted": True}],
+        StepUsage(prompt_tokens=7, completion_tokens=3),
+    )
+    assert controller.usage.prompt_tokens == 7
+    assert controller.usage.completion_tokens == 3
+    assert controller.charged_calls == 1
+    assert all(row is None for row in controller.committed)
+    assert len(sink.pythons()) == draws
+    assert controller.failed is False
+    # Complete admission 2 (position 0) for real.
+    _ok(controller, second.key, _run_python_step(ops[ids["Decide"]], second))
+    assert controller.committed[0] is not None
+    assert controller.completed is False
+    # Position 1 was expired and comes back as admission 2.
+    third = sink.last_python(1, ids["Decide"])
+    assert third.key.attempt == 1
+    assert third.seed == keyed_seed(20261104, ids["Decide"], 1, [5, 2])
+    # Settle expired position 1 attempt 0 late: still no commit and no draw.
+    _ok(
+        controller,
+        row1.key,
+        [{"node_id": 5, "accepted": True}],
+        StepUsage(prompt_tokens=1, completion_tokens=1),
+    )
+    assert controller.committed[1] is None
+    assert len(sink.pythons()) == draws + 1
+    _ok(controller, third.key, _run_python_step(ops[ids["Decide"]], third))
+    assert controller.completed is True
+    output = controller.output
+    assert output is not None
+    assert [row["node_id"] for row in output] == [172, 5]
+    assert output[0]["seed"] == 77514615
+    assert output[1]["seed"] == keyed_seed(20261104, ids["Decide"], 1, [5, 2])
+    # Two expired calls settled late with usage; both were charged once.
+    assert controller.charged_calls == 2
+    assert controller.usage.prompt_tokens == 8
+    assert controller.usage.completion_tokens == 4
+    assert len(sink.pythons()) == 4
+
+
+def test_a_duplicate_late_result_fails_closed_without_a_new_draw() -> None:
+    plan = _plan_for(_expiry_doc()).model_copy(
+        update={"active_attempts": 1, "outstanding_cap": 4}
+    )
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    clock = _Clock()
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, clock, {})
+    controller.admit([{"node_id": 172, "message_list": []}])
+    first = sink.last_python(0, ids["Decide"])
+    clock.advance(40.0)
+    assert controller.expire_due() == [0]
+    _ok(controller, first.key, [{"node_id": 172, "accepted": True}])
+    draws = len(sink.pythons())
+    with pytest.raises(RowRepeatError, match="duplicate result"):
+        _ok(controller, first.key, [{"node_id": 172, "accepted": True}])
+    assert controller.failed is True
+    assert len(sink.pythons()) == draws
+    assert controller.committed == [None]
+
+
+def test_keyed_chat_refuses_multiple_rows_from_its_source() -> None:
+    doc = _keyed_chat_doc()
+    doc["ops"][0]["body"].insert(
+        0,
+        {
+            "id": "Two",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "list",
+            "fn_name": "two",
+            "code": (
+                "def two(items):\n"
+                "    row = dict(items[0][0])\n"
+                "    return [row, dict(row)]\n"
+            ),
+        },
+    )
+    chat = doc["ops"][0]["body"][1]
+    chat["inputs"] = ["Two"]
+    chat["rowwise_columns"] = [
+        {"label": "p", "node": "Two", "path": "items.output.text"}
+    ]
+    chat["rowwise_seed"] = {"key": {"node": "Two", "path": "items.output.node_id"}}
+    step = doc["ops"][0]["body"][2]
+    step["inputs"] = ["$in", "Say"]
+    plan = _plan_for(doc)
+    ids = {s.authored_id: s.step_id for s in plan.steps}
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, _Clock(), {})
+    controller.admit([{"node_id": 172, "text": "hi"}])
+    two = next(s for s in sink.pythons() if s.key.step_id == ids["Two"])
+    with pytest.raises(RowRepeatError, match="keyed chat needs one row, got 2"):
+        _ok(
+            controller,
+            two.key,
+            [
+                {"node_id": 172, "text": "hi"},
+                {"node_id": "173", "text": "hi"},
+            ],
+        )
+    assert controller.failed
+    assert sink.chats() == []
+
+
+def test_seeded_python_refuses_multiple_cells_from_its_source() -> None:
+    body = [
+        {
+            "id": "Two",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "list",
+            "fn_name": "two",
+            "code": (
+                "def two(items):\n"
+                "    row = dict(items[0][0])\n"
+                "    return [row, dict(row)]\n"
+            ),
+        },
+        {
+            "id": "Decide",
+            "op": "LambdaOp",
+            "inputs": ["Two"],
+            "mode": "row",
+            "seed": {"key": {"node": "Two", "path": "items.output.node_id"}},
+            "fn_name": "decide",
+            "code": _decide_code(),
+        },
+    ]
+    doc = {
+        "name": "rows",
+        "seed": 20261104,
+        "inputs": {"Rows": []},
+        "ops": [
+            {
+                "id": "Create",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 80],
+                "output": "Decide",
+                "body": body,
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Create"}],
+    }
+    plan = _plan_for(doc)
+    ids = {s.authored_id: s.step_id for s in plan.steps}
+    sink = _Sink()
+    controller = RowRepeatController(plan, sink, _Clock(), {})
+    controller.admit([{"node_id": 172}])
+    two = next(s for s in sink.pythons() if s.key.step_id == ids["Two"])
+    with pytest.raises(RowRepeatError, match="keyed seed needs one row, got 2"):
+        _ok(
+            controller,
+            two.key,
+            [{"node_id": 172}, {"node_id": 172}],
+        )
+    assert controller.failed
+    assert [s for s in sink.pythons() if s.key.step_id == ids["Decide"]] == []
