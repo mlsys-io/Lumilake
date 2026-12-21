@@ -1,4 +1,7 @@
 import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,18 +19,28 @@ ON_EMPTY = ds.ExpandOnEmpty.DROP
 JOIN = ds.JoinDescription(node="J", by=["k"], inputs=[0, 1], attach=[])
 
 
-def literal_plan(*columns, seed=None):
-    entries = [{"kind": "literal", "values": column} for column in columns]
+def literal_plan(
+    *columns: list[Any], seed: list[Any] | None = None
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = [
+        {"kind": "literal", "values": column} for column in columns
+    ]
     if seed:
         entries.append({"kind": "literal", "values": seed, "role": "seed"})
     return entries
 
 
 @pytest.fixture
-def build(task_runtime_path):
+def build(task_runtime_path: Path) -> Callable[..., Any]:
     mount = python_step.TASK_RUNTIME_MOUNT
 
-    def build_main(plan, kind="", code=None, mode=MODE.ROW, by=None):
+    def build_main(
+        plan: list[dict[str, Any]],
+        kind: str = "",
+        code: str | None = None,
+        mode: ds.PythonMode = MODE.ROW,
+        by: str | None = None,
+    ) -> Callable[..., dict[str, Any]]:
         entries = [ds.ColumnPlanEntry.model_validate(entry) for entry in plan]
         if code:
             function_name = code[4 : code.index("(")]
@@ -42,7 +55,7 @@ def build(task_runtime_path):
             source = python_step.pairs_source("R", entries)
         else:
             raise ValueError(f"unknown step kind {kind!r}")
-        namespace = {}
+        namespace: dict[str, Any] = {}
         exec(source.replace(mount, str(task_runtime_path)), namespace)
         return namespace["main"]
 
@@ -50,8 +63,8 @@ def build(task_runtime_path):
 
 
 @pytest.fixture
-def mount(tmp_path, monkeypatch):
-    def put(view):
+def mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
+    def put(view: Any) -> None:
         monkeypatch.delenv(MEMO_MOUNT_ENV, raising=False)
         if view is not None:
             view_file = tmp_path / "v.json"
@@ -63,7 +76,7 @@ def mount(tmp_path, monkeypatch):
     return put
 
 
-def key_of(main):
+def key_of(main: Callable[..., dict[str, Any]]) -> str:
     return main({})["receipts"][0]["key"]
 
 
@@ -97,7 +110,16 @@ CASES = [
 
 
 @pytest.mark.parametrize("kind,mode,by,plan,changed_plan,code", CASES)
-def test_calls(build, mount, kind, mode, by, plan, changed_plan, code):
+def test_calls(
+    build: Callable[..., Any],
+    mount: Callable[[Any], None],
+    kind: str | None,
+    mode: ds.PythonMode | None,
+    by: str | None,
+    plan: list[dict[str, Any]],
+    changed_plan: list[dict[str, Any]],
+    code: str | None,
+) -> None:
     mount(None)
     main = build(plan, kind, code, mode, by)
     assert "receipts" not in main({})
@@ -115,7 +137,9 @@ def test_calls(build, mount, kind, mode, by, plan, changed_plan, code):
 
 
 @pytest.mark.parametrize("view", [None, False, "{", "[]", VIEW % "[]", {}])
-def test_fallback(build, mount, view):
+def test_fallback(
+    build: Callable[..., Any], mount: Callable[[Any], None], view: Any
+) -> None:
     mount(None)
     main = build(literal_plan(["a"]), code="def f(r):return r[0]")
     baseline = main({})
@@ -125,7 +149,7 @@ def test_fallback(build, mount, view):
     assert ("receipts" in output) == (view == {})
 
 
-def test_rows(build, mount):
+def test_rows(build: Callable[..., Any], mount: Callable[[Any], None]) -> None:
     code = "def f(r,s):return None if r[0] is None else '%s:%s' % (r[0], s)"
     rows = ["a", None, "", json.dumps(MARKER)]
     main = build(literal_plan(rows, seed=list("1234")), code=code)

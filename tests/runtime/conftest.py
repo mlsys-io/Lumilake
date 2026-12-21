@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -7,25 +9,34 @@ from lumilake_server.runtime.scripts import render
 
 
 @pytest.fixture
-def pipe(task_runtime_path, tmp_path, monkeypatch):
-    def load_main(program_name, **slots):
+def pipe(
+    task_runtime_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    def load_main(program_name: str, **slots: Any) -> Any:
         base_slots = {
             "__OP_ID__": "O",
             "__MODULE__": "m",
             "__MOUNT__": str(task_runtime_path),
         }
-        namespace = {}
+        namespace: dict[str, Any] = {}
         source = render.render(render.program(program_name), base_slots | slots)
         exec(source, namespace)
         return namespace["main"]
 
-    def engine(prompts, whole):
+    def engine(prompts: list[Any], whole: bool) -> list[dict[str, Any]]:
         outputs = ["s" + json.dumps(prompt) for prompt in prompts]
         if whole:
             return [{"output": [output, output + "+"]} for output in outputs]
         return [{"output": outputs, "validation_ok": [True] * len(outputs)}]
 
-    def run(plan, entries=None, reply=None, whole=False, seed=None, sampled=False):
+    def run(
+        plan: list[dict[str, Any]],
+        entries: dict[str, Any] | None = None,
+        reply: Any = None,
+        whole: bool = False,
+        seed: Any = None,
+        sampled: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         monkeypatch.delenv(MEMO_MOUNT_ENV, raising=False)
         if entries is not None:
             view = tmp_path / "view"

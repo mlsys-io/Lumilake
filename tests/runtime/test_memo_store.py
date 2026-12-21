@@ -3,7 +3,10 @@
 import asyncio
 import json
 import sqlite3
+from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import unquote
 
 import pytest
@@ -12,6 +15,9 @@ import lumilake_server.runtime.runtime_manager as runtime_manager
 import lumilake_server.utils.job_storage as job_storage
 from lumilake_server.records import JobStatus
 from lumilake_server.runtime import memo, memo_types
+from lumilake_server.runtime.request import RequestInfo
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from lumilake_server.utils.job_storage import JobStorage
 from tests.support.job_storage import MemBlobStore, job_record
 from tests.support.memo_graph import PLAIN, WORKFLOW_HEAD, build, trio, worker
 
@@ -22,12 +28,12 @@ REPORT_FIELDS = (
 )
 
 
-def flip(items):
+def flip(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"output": ["other"] * len(items)}]
 
 
 @pytest.fixture
-def volume(tmp_path, monkeypatch):
+def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(job_storage, "_job_storage", job_storage.InMemoryJobStorage())
     import lumilake_server.routes.jobs as routes  # reads the storage on import
 
@@ -36,7 +42,7 @@ def volume(tmp_path, monkeypatch):
     for name in ("put_blob", "get_blob"):
         monkeypatch.setattr(job_storage.lumid_data_client, name, getattr(blobs, name))
 
-    def reopen(store=None):
+    def reopen(store: JobStorage | None = None) -> JobStorage:
         """A restarted server on the same volume, or the given store."""
         store = store or job_storage.SqliteJobStorage(
             db_path=str(tmp_path / "jobs.sqlite")
@@ -48,12 +54,20 @@ def volume(tmp_path, monkeypatch):
     return SimpleNamespace(reopen=reopen, blobs=blobs.store, routes=routes)
 
 
-def run(volume, pipe, graph, job, scope=ALICE, reply=None, publish=True):
+def run(
+    volume: SimpleNamespace,
+    pipe: Callable[..., Any],
+    graph: RuntimeGraph,
+    job: str,
+    scope: memo_types.Scope = ALICE,
+    reply: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+    publish: bool = True,
+) -> memo.ReuseState:
     """One job's dispatch: mount its view, run the helpers, fold in the results."""
     state = memo.ReuseState(job, scope)
     manager = runtime_manager.FlowmeshRuntimeManager()
     manager.set_reuse(job, state)
-    info = SimpleNamespace(request_id=job, hardware_requirements=None)
+    info = RequestInfo(job, {"g": graph}, {})
     info.member_request_ids = {job}
     spec, _, _ = asyncio.run(manager._build_task_spec(info, graph))
     if not any(node.endswith("__memo") for node in graph.nodes):
@@ -84,21 +98,25 @@ def run(volume, pipe, graph, job, scope=ALICE, reply=None, publish=True):
     return state
 
 
-def only_op(state):
+def only_op(state: memo.ReuseState) -> memo_types.OpReuse:
     (op,) = state.ops.values()
     return op
 
 
-def report_counts(state):
+def report_counts(state: memo.ReuseState) -> tuple[Any, ...]:
     return tuple(only_op(state).model_dump(include=set(REPORT_FIELDS)).values())
 
 
-def stored_rows(store, graph):
-    digest = memo.fingerprint_id(trio(graph)[2].memo)
+def stored_rows(store: JobStorage, graph: RuntimeGraph) -> dict[str, Any]:
+    public = trio(graph)[2]
+    assert isinstance(public.memo, memo_types.MemoFingerprint)
+    digest = memo.fingerprint_id(public.memo)
     return store.reuse_read(ALICE, [digest], 1 << 20)[digest]
 
 
-def test_warm_jobs_after_a_restart_keep_the_first_origin_and_the_owner(volume, pipe):
+def test_warm_jobs_after_a_restart_keep_the_first_origin_and_the_owner(
+    volume: SimpleNamespace, pipe: Callable[..., Any]
+) -> None:
     graph = build(PLAIN)
     volume.reopen()
     assert report_counts(run(volume, pipe, graph, "j1")) == (0, 4, 2, 2)
@@ -117,7 +135,9 @@ def test_warm_jobs_after_a_restart_keep_the_first_origin_and_the_owner(volume, p
         assert only_op(state).positions_served == 0
 
 
-def test_disagreement_tombstones_the_key_and_a_retry_changes_nothing(volume, pipe):
+def test_disagreement_tombstones_the_key_and_a_retry_changes_nothing(
+    volume: SimpleNamespace, pipe: Callable[..., Any]
+) -> None:
     store = volume.reopen()
     graph = build(PLAIN)
     first = run(volume, pipe, graph, "j1", publish=False)
@@ -134,7 +154,7 @@ def test_disagreement_tombstones_the_key_and_a_retry_changes_nothing(volume, pip
 
 
 @pytest.mark.parametrize("bad", [{"_fail": {"op": "A"}}, "Bearer abcdefghijk"])
-def test_failures_and_redacted_values_are_never_stored(bad):
+def test_failures_and_redacted_values_are_never_stored(bad: Any) -> None:
     graph = build(PLAIN)
     state = memo.ReuseState("j1", ALICE)
     node = trio(graph)[2].node_id
@@ -148,7 +168,12 @@ def test_failures_and_redacted_values_are_never_stored(bad):
 
 
 @pytest.mark.parametrize("how", ["mounted", "too big", "blob only", "opted out"])
-def test_a_view_mounts_or_the_op_computes_normally(volume, pipe, monkeypatch, how):
+def test_a_view_mounts_or_the_op_computes_normally(
+    volume: SimpleNamespace,
+    pipe: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
     volume.reopen()
     run(volume, pipe, build(PLAIN), "j1")
     max_bytes = 1 if how == "too big" else 1 << 20
@@ -169,8 +194,8 @@ def test_a_view_mounts_or_the_op_computes_normally(volume, pipe, monkeypatch, ho
 
 @pytest.mark.parametrize("status", list(JobStatus)[2:])
 def test_only_a_completed_job_publishes_and_a_failed_commit_leaves_a_warning(
-    volume, pipe, status
-):
+    volume: SimpleNamespace, pipe: Callable[..., Any], status: JobStatus
+) -> None:
     store = volume.reopen()
     graph = build(PLAIN)
     state = run(volume, pipe, graph, "j1", publish=False)
@@ -184,10 +209,16 @@ def test_only_a_completed_job_publishes_and_a_failed_commit_leaves_a_warning(
     )
 
 
-def test_a_failing_store_read_still_computes_the_job(volume, pipe, monkeypatch):
+def test_a_failing_store_read_still_computes_the_job(
+    volume: SimpleNamespace,
+    pipe: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store = volume.reopen()
 
-    def unreadable(scope, fingerprints, limit):
+    def unreadable(
+        scope: memo_types.Scope, fingerprints: list[str], limit: int
+    ) -> dict[str, Any]:
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(store, "reuse_read", unreadable)

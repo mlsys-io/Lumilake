@@ -1,11 +1,14 @@
+from collections.abc import Callable
+from typing import Any
+
 import pytest
 
 
-def literal(label, values, **more):
+def literal(label: str, values: list[Any], **more: Any) -> dict[str, Any]:
     return {"kind": "literal", "label": label, "values": values, **more}
 
 
-def test_rows(pipe):
+def test_rows(pipe: Callable[..., Any]) -> None:
     plan = [
         literal("q", ["a", "b", "a", "a"]),
         literal("seed", [0, 1, 0, 1], role="seed"),
@@ -32,7 +35,7 @@ def test_rows(pipe):
     assert hot["receipts"] == [{"key": key, "disposition": "served"} for key in keys]
 
 
-def test_exclusion_and_missing_reply(pipe):
+def test_exclusion_and_missing_reply(pipe: Callable[..., Any]) -> None:
     plan = [literal("q", ["a", "b", "c", "d"])]
     outputs = ["x", '{"_fail": 1}', None, ""]
     invalid_reply = [{"output": outputs, "validation_ok": [False, True, None, True]}]
@@ -46,7 +49,7 @@ def test_exclusion_and_missing_reply(pipe):
         pipe(plan, {}, lambda items: [{"output": outputs[:3]}])
 
 
-def test_shapes(pipe):
+def test_shapes(pipe: Callable[..., Any]) -> None:
     lookup, _ = pipe([literal("q", ["a", "b"]), literal("t", ["T"])], {})
     rows = [item["output"] for item in lookup["items"]]
     assert rows == [{"q": "a", "t": "T"}, {"q": "b", "t": "T"}]
@@ -64,7 +67,7 @@ def test_shapes(pipe):
         assert merged.get("receipts") == expected
 
 
-def test_whole(pipe):
+def test_whole(pipe: Callable[..., Any]) -> None:
     plan = [literal("p", ["p1", "p2"])]
     lookup, cold = pipe(plan, {}, whole=True, seed=7)
     (receipt,) = cold["receipts"]

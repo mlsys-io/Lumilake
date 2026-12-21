@@ -1,8 +1,11 @@
 import json
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from flowmesh.models.result import PythonResult
 
+from lumilake_server.data_specs import PythonData
 from lumilake_server.runtime.memo_types import ReuseIneligible
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.support.memo_graph import (
@@ -19,7 +22,7 @@ from tests.support.memo_graph import (
 
 
 @pytest.mark.parametrize("op,misses,receipts", CASES)
-def test_trio(pipe, op, misses, receipts):
+def test_trio(pipe: Callable[..., Any], op: str, misses: int, receipts: int) -> None:
     graph = build(op)
     lookup, infer, public = trio(graph)
     flags = [(node.task_type, node.skip_when_all_inputs_empty) for node in trio(graph)]
@@ -29,7 +32,10 @@ def test_trio(pipe, op, misses, receipts):
     assert graph.output_paths == {public.node_id: "items.output"}
     dependencies = (infer.dependencies, public.dependencies)
     assert dependencies == ((lookup.node_id,), (lookup.node_id, infer.node_id))
-    whole = lookup.data_spec.memo.whole
+    spec = lookup.data_spec
+    assert isinstance(spec, PythonData)
+    assert spec.memo is not None
+    whole = spec.memo.whole
     run = worker(graph, pipe)
     lookup_result, cold = run({})
     keys = [receipt["key"] for receipt in cold["receipts"]]
@@ -84,14 +90,16 @@ def test_trio(pipe, op, misses, receipts):
         ),
     ],
 )
-def test_bypass_keeps_the_ordinary_node(op, build_options, reason):
+def test_bypass_keeps_the_ordinary_node(
+    op: str, build_options: dict[str, Any], reason: ReuseIneligible
+) -> None:
     graph = build(op, **build_options)
     (node,) = [node for node in graph.nodes.values() if node.task_type == "inference"]
     assert len(graph.nodes) == 2
     assert node.memo is reason
 
 
-def test_false_condition_reaches_all_three():
+def test_false_condition_reaches_all_three() -> None:
     gate = ", condition: {node: G, expr: \"G == 'x'\"}"
     graph = build(CHAT % (SAMPLED, PINNED_REVISION, "Q", gate))
     nodes = trio(graph)
