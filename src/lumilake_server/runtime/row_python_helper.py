@@ -1,13 +1,14 @@
 """CPU host helper: the private one-use socket directory for a row Python child.
 
 The helper runs on the CPU host where the dedicated worker and its Docker
-daemon both see ``ipc_host_root`` (for example ``/run/ll-row/current``). For
-each child it creates a fresh directory inode at that path holding only a Unix
-socket, fixtures the dropped UID so the child can connect, and accepts exactly
-one connection carrying the one-use challenge. On the first valid connection it
-unlinks the socket so no second client can reach it; on exit it removes the
-directory. The socket turns away absent or mismatched roots instead of starting
-a child that cannot connect.
+daemon both see ``ipc_host_root`` (for example ``/run/ll-row/current``). The
+directory is stable because FlowMesh pins a read-only bind of it into the
+worker container at worker start; each child rotates only the socket file
+inside it, fixtures the dropped UID so the child can connect, and accepts
+exactly one connection carrying the one-use challenge. On the first valid
+connection it unlinks the socket so no second client can reach it; on exit it
+removes the socket and keeps the directory. The socket turns away absent or
+mismatched roots instead of starting a child that cannot connect.
 """
 
 import fcntl
@@ -19,7 +20,6 @@ import shutil
 import socket
 import stat
 import struct
-import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +28,7 @@ from typing import Self
 from lumilake_server.runtime.row_python_wire import HelloFrame, RowWireError, read_frame
 
 SOCKET_NAME = "bridge.sock"
+KEEP_NAME = ".keep"
 UNPRIVILEGED_UID = 65534
 CHALLENGE_BYTES = 32
 DEFAULT_ACCEPT_TIMEOUT_S = 300.0
@@ -63,7 +64,7 @@ class StagedDoor:
 
 
 class HostIpcHelper:
-    """Owns ``ipc_host_root`` and stages one fresh socket directory per child."""
+    """Owns ``ipc_host_root`` and rotates one fresh socket in it per child."""
 
     def __init__(
         self,
@@ -130,59 +131,56 @@ class HostIpcHelper:
             )
 
     def stage(self) -> Path:
-        """Create a fresh directory with the socket at ``host_root``.
+        """Create the stable directory and bind a fresh socket inside it.
 
-        A stale directory at ``host_root`` (from a crash or an old mount) is
-        moved aside and removed, then a fresh directory inode is created at the
-        host path and the socket bound inside it. The returned path is the
-        socket the child connects to through its container-side mount.
+        ``host_root`` is kept as the same directory inode because the worker's
+        shared read-only mirror pins it at worker start. Stale entries from a
+        crash are removed except the keep file, so the directory stays
+        non-empty for FlowMesh's mount check; then a fresh socket is bound at
+        ``bridge.sock`` and the returned path is the socket the child connects
+        to through its container-side mount.
         """
         with self._lock:
             if self._closed:
                 raise RowHelperError("helper is closed")
             if self._dir is not None:
                 raise RowHelperError("a socket directory is already staged")
-            stale: Path | None = None
-            if self._host_root.exists() or self._host_root.is_symlink():
-                stale = Path(
-                    tempfile.mkdtemp(prefix="row-stale-", dir=self._parent.as_posix())
-                )
-                stale.rmdir()
-                try:
-                    os.rename(self._host_root, stale)
-                except OSError as exc:
-                    raise RowHelperError(
-                        f"cannot move the stale IPC directory {self._host_root}: {exc}"
-                    ) from exc
-            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock_path = self._host_root / SOCKET_NAME
+            root = self._host_root
+            if root.is_symlink() or (root.exists() and not root.is_dir()):
+                raise RowHelperError(f"IPC host root is not a directory: {root}")
+            sock_path = root / SOCKET_NAME
             try:
-                self._host_root.mkdir(mode=0o755)
-                os.chmod(self._host_root, 0o755)
+                root.mkdir(mode=0o755, parents=False, exist_ok=True)
+                os.chmod(root, 0o755)
+                for entry in root.iterdir():
+                    if entry.name == KEEP_NAME and entry.is_file():
+                        continue
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+                keep = root / KEEP_NAME
+                if not keep.exists():
+                    keep.touch()
+                    os.chmod(keep, 0o644)
+            except OSError as exc:
+                raise RowHelperError(
+                    f"cannot prepare the IPC socket directory at {root}: {exc}"
+                ) from exc
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock_path.unlink(missing_ok=True)
                 listener.bind(sock_path.as_posix())
                 os.chmod(sock_path, 0o666)
                 listener.listen(1)
             except OSError as exc:
                 listener.close()
-                shutil.rmtree(self._host_root, ignore_errors=True)
                 raise RowHelperError(
-                    f"cannot stage the IPC socket directory at {self._host_root}: {exc}"
+                    f"cannot stage the IPC socket directory at {root}: {exc}"
                 ) from exc
-            if stale is not None:
-                self._remove_tree(stale)
-            self._dir = self._host_root
+            self._dir = root
             self._listener = listener
             return sock_path
-
-    @staticmethod
-    def _remove_tree(path: Path) -> None:
-        try:
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
-        except OSError:
-            pass
 
     def check_socket_permissions(self) -> None:
         """Check the staged socket lets the dropped uid traverse and connect.
@@ -279,7 +277,7 @@ class HostIpcHelper:
         return conn
 
     def close(self) -> None:
-        """Stop listening, remove the staged directory and release the lock."""
+        """Stop listening, remove the staged socket and release the lock."""
         with self._lock:
             if self._closed:
                 return
@@ -296,7 +294,10 @@ class HostIpcHelper:
             except OSError:
                 pass
         if dir_path is not None:
-            self._remove_tree(dir_path)
+            try:
+                (dir_path / SOCKET_NAME).unlink(missing_ok=True)
+            except OSError:
+                pass
         if lock_fd is not None:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)

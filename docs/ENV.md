@@ -161,6 +161,8 @@ A relative path in `REDIS_TLS_DIR`, `SERVER_TLS_DIR`, `SERVER_WORKER_CONFIG` or 
 
 `lumilake deploy init --flowmesh` writes `.env.flowmesh`. On hosts that also run another FlowMesh stack, check the common defaults before `deploy up`: HTTP `8000`, gRPC `50051`, Redis control `6379`, and Redis telemetry `6380`.
 
+On every FlowMesh stack up, `lumilake deploy up` rewrites `WORKER_SHARED_RO_MOUNTS` to `/run/ll-row/current:/mnt/ll-row` and `WORKER_SHARED_RO_MOUNTS_GPU_ONLY` to `false` in `.env.flowmesh`, replacing any operator value: the row Python child requires exactly that one mount on CPU python tasks. Hosts share the fixed `/run/ll-row` path; a second stack's row Python helper is refused by the helper's lock rather than sharing the socket.
+
 ## SDK / CLI Client
 
 Consumed by the SDK and deploy CLI helpers.

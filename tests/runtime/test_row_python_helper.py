@@ -30,10 +30,9 @@ def _connect(path: str, challenge: str) -> socket.socket:
     return client
 
 
-def test_stage_creates_a_fresh_traversable_socket_inode(tmp_path: Path) -> None:
+def test_stage_keeps_the_directory_inode_and_rotates_the_socket(tmp_path: Path) -> None:
     root = tmp_path / "r" / "c"
     root.parent.mkdir(parents=True)
-    first_inode = None
     with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         sock_path = helper.stage()
         assert sock_path == root / SOCKET_NAME
@@ -44,12 +43,25 @@ def test_stage_creates_a_fresh_traversable_socket_inode(tmp_path: Path) -> None:
         door = helper.door()
         assert door.container_socket == "/mnt/ll-row/bridge.sock"
         helper.close()
-        assert not root.exists()
-    # a second session gets a fresh directory inode at the same path
-    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
-        helper.stage()
-        assert root.stat().st_ino != first_inode
-        helper.close()
+        assert not (root / SOCKET_NAME).exists()
+        assert (root / ".keep").is_file()
+    # A worker-side mirror pins the directory inode; the next session must see
+    # its socket through that same directory.
+    pinned = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for _ in range(2):
+            with HostIpcHelper(
+                str(root), "/mnt/ll-row", expected_uid=os.getuid()
+            ) as helper:
+                helper.stage()
+                assert root.stat().st_ino == first_inode
+                assert SOCKET_NAME in os.listdir(pinned)
+                assert set(os.listdir(pinned)) == {".keep", SOCKET_NAME}
+                helper.close()
+            assert SOCKET_NAME not in os.listdir(pinned)
+            assert set(os.listdir(pinned)) == {".keep"}
+    finally:
+        os.close(pinned)
 
 
 def test_one_connection_with_the_right_challenge_then_closed(tmp_path: Path) -> None:
@@ -82,7 +94,8 @@ def test_one_connection_with_the_right_challenge_then_closed(tmp_path: Path) -> 
     client.close()
     srv.close()
     helper.close()
-    assert not root.exists()
+    assert not (root / SOCKET_NAME).exists()
+    assert root.is_dir()
 
 
 def test_mismatched_challenge_is_refused_and_the_door_is_spent(tmp_path: Path) -> None:
@@ -127,17 +140,20 @@ def test_absent_or_mismatched_bind_is_refused(tmp_path: Path) -> None:
         HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()).door()
 
 
-def test_stale_directory_at_the_host_path_is_replaced(tmp_path: Path) -> None:
+def test_stale_entries_at_the_host_path_are_removed(tmp_path: Path) -> None:
     root = tmp_path / "r" / "c"
     root.parent.mkdir(parents=True)
     root.mkdir()
     (root / "stale-file").write_text("x")
+    (root / "stale-dir").mkdir()
     old_inode = root.stat().st_ino
     with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         helper.stage()
-        assert root.stat().st_ino != old_inode
+        assert root.stat().st_ino == old_inode
         assert not (root / "stale-file").exists()
+        assert not (root / "stale-dir").exists()
         assert (root / SOCKET_NAME).is_socket()
+        assert (root / ".keep").is_file()
 
 
 def test_relative_or_root_roots_are_refused(tmp_path: Path) -> None:
