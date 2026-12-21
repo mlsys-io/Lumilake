@@ -86,8 +86,6 @@ A body may route its rows with a `RouterOp`, and a later body op reads a branch 
 
 `$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a nested `RepeatOp`, a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
 
-Inside a per-row `RepeatOp`, a seeded body op derives its seed from the row key, the iteration and the admission, so a retry of the same invocation keeps its seed and an expired row re-admitted later draws a new one.
-
 ### Per-row repeat (`key`, `until`, `attempt_seconds`)
 
 A `RepeatOp` that names `key`, `until` and `attempt_seconds` runs the body once per keyed row instead of a fixed number of times. All three fields are required together, with a positive integer `max_iter` and no `times`:
@@ -111,6 +109,8 @@ ops:
 ```
 
 Each input row enters the body as its own carry row, `$in`. `key` names the field that identifies a row, `until` names the boolean stop field a finished body row carries, and `attempt_seconds` gives the first and every later attempt deadline in seconds. A false stop field feeds the row back into another iteration; true commits it. The gathered output is one list in input order, and the repeat id reads that list when the gather finishes. Submit lowers one body template per repeat and binds the body's references through the ordinary lowering: body ids resolve to private steps, `$in` is the carry port, and outer ids become read-only whole invariant lists. Submit refuses a nested repeat, a body id read from outside the repeat, an output that is not a body op, an output disconnected from the carry, a non-output observer in the body, an unknown reference, a cycle and a bare router output, naming the repeat and body op.
+
+Inside a per-row repeat, a body `LambdaOp` takes a keyed seed as `seed: {key: {node, path}}` and a rowwise `LLMChatOp` takes one as `rowwise_seed: {key: {node, path}}`. The key's node must be the op's only row source, `$in` or one earlier body op, and its path must read the repeat's `key` field, for example `items.output.node_id`. A seeded `LambdaOp` runs in `mode: row` and is called as `fn(row, seed)`; a seeded chat sends one row with `n` 1 and no beam search, and cannot use `rowwise_messages`. Each seed is derived from the job `seed`, the body op, the iteration and the row's admission, so a retry of the same invocation keeps its seed, while a later iteration or a row re-admitted after expiry draws a new one. Submit refuses any other form, such as a list-mode op, a second input, another node or an invariant as the key source, or `pairing: shared`; a key that is missing, null or different from the row's key fails the job.
 
 A graph with a per-row repeat is planned and placed once per job before execution: its schedule, template length and worker placement do not grow with the row count or `max_iter`. Until row execution is enabled, submitting one is refused with a clear error before any work starts.
 
