@@ -547,6 +547,7 @@ def _lower_row_repeat(
         input_id=input_id,
         gather_id=gather_id,
         invariant_nodes=invariants,
+        job_seed=lowering.job_seed,
     )
 
 

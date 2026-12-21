@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from lumilake_server.data_specs import (
     GpuRequest,
@@ -27,9 +27,11 @@ from lumilake_server.data_specs import (
     NodeColumn,
     NodeRead,
     OnMissing,
+    Pairing,
     PythonMode,
 )
 from lumilake_server.ops.router_ops import ERROR_BRANCH, branch_lambda_code
+from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.constructs import (
     ChatDoc,
     ClassificationDoc,
@@ -249,6 +251,12 @@ class RowRepeatPlan(BaseModel):
     joins: tuple[RowJoinAttach, ...] = ()
     carry_port: RowPort = RowPort(port=CARRY_PORT)
     output: RowPort
+    job_seed: StrictInt | None = None
+    """The job seed the plan's keyed body steps draw under.
+
+    Absent for a plan restored from before keyed seeds were frozen; such a plan
+    is only admitted when no body step declares a keyed seed.
+    """
     active_attempts: int = 64
     outstanding_cap: int = 128
 
@@ -295,6 +303,12 @@ class RowRepeatPlan(BaseModel):
                             f" reads port '{slot.name}' before it is ordered"
                         )
             seen.add(step.step_id)
+            _check_seeded_step(self, step)
+        if any(_seeded_op(step.op) for step in self.steps) and self.job_seed is None:
+            raise ValueError(
+                f"row repeat '{self.authored_id}' declares a keyed seed but its"
+                " plan carries no job seed"
+            )
         if self.output.port != CARRY_PORT and self.output.port not in known:
             raise ValueError(
                 f"row repeat '{self.authored_id}' output port '{self.output.port}'"
@@ -406,6 +420,109 @@ class RowRepeatPlan(BaseModel):
                     " port the join does not list"
                 )
         return self
+
+
+def _seeded_op(op: PlanBodyOp) -> KeySeed | None:
+    """The key form ``op`` carries, or ``None`` when it declares none."""
+    if isinstance(op, LambdaDoc):
+        seed = op.seed
+    elif isinstance(op, ChatDoc):
+        seed = op.rowwise_seed
+    else:
+        return None
+    return seed if isinstance(seed, KeySeed) else None
+
+
+def _check_seeded_step(plan: RowRepeatPlan, step: RowStep) -> None:
+    """Validate a needed key form against the step's bound row source."""
+    spec = _seeded_op(step.op)
+    if spec is None:
+        return
+    where = f"row repeat '{plan.authored_id}' step '{step.authored_id}'"
+    if spec.pairing is not Pairing.UNIQUE:
+        raise ValueError(
+            f"{where}: a keyed seed in a row body must pair uniquely per row;"
+            f" pairing '{spec.pairing.value}' is not admitted"
+        )
+    parts = _key_parts_or_refuse(spec, where)
+    if parts != [plan.key]:
+        raise ValueError(
+            f"{where}: keyed seed path '{spec.key.path}' must read the repeat"
+            f" key '{plan.key}'"
+        )
+    if isinstance(step.op, LambdaDoc):
+        _check_seeded_lambda(step, spec, where)
+        return
+    if isinstance(step.op, ChatDoc):
+        _check_seeded_chat(step, spec, where)
+
+
+def _key_parts_or_refuse(spec: KeySeed, where: str) -> list[str | int]:
+    """The key path's parts below ``items``, refusing a malformed path."""
+    try:
+        return keyed_seed.key_parts(spec.key.path)
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+
+
+def _check_seeded_lambda(step: RowStep, spec: KeySeed, where: str) -> None:
+    """A seeded row-mode Lambda reads one input list, the key's source."""
+    if step.op.mode is not PythonMode.ROW:
+        raise ValueError(
+            f"{where}: a keyed seed needs a row-mode LambdaOp, got mode"
+            f" '{step.op.mode.value}'"
+        )
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        raise ValueError(
+            f"{where}: a seeded row-mode LambdaOp takes exactly one row input,"
+            f" got {len(step.inputs)}"
+        )
+    authored = list(step.op.inputs)
+    if len(authored) != 1:
+        raise ValueError(
+            f"{where}: a seeded row-mode LambdaOp takes exactly one row input,"
+            f" got {len(authored)}"
+        )
+    if spec.key.node != authored[0]:
+        raise ValueError(
+            f"{where}: keyed seed reads '{spec.key.node}', which is not the"
+            f" step's sole row source '{authored[0]}'"
+        )
+
+
+def _check_seeded_chat(step: RowStep, spec: KeySeed, where: str) -> None:
+    """A seeded chat reads one row source carrying its key, one sample per row."""
+    op = step.op
+    if not isinstance(op, ChatDoc):
+        return
+    if op.rowwise_messages is not None:
+        raise ValueError(
+            f"{where}: a keyed seed is not admitted beside rowwise_messages"
+        )
+    config = op.config
+    if config.n is not None and config.n != 1:
+        raise ValueError(f"{where}: a keyed seed needs config.n 1, got {config.n}")
+    if config.num_beams is not None and config.num_beams > 1:
+        raise ValueError(
+            f"{where}: a keyed seed is not admitted with num_beams"
+            f" {config.num_beams}"
+        )
+    sources = _chat_row_sources(op)
+    if len(sources) != 1:
+        raise ValueError(
+            f"{where}: a keyed chat reads exactly one row source, got {sources!r}"
+        )
+    source = sources[0]
+    if spec.key.node != source:
+        raise ValueError(
+            f"{where}: keyed seed reads '{spec.key.node}', which is not the"
+            f" chat's row source '{source}'"
+        )
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        raise ValueError(
+            f"{where}: a keyed chat reads exactly one row source port, got"
+            f" {[(slot.kind, slot.name) for slot in step.inputs]!r}"
+        )
 
 
 def row_step_id(repeat_id: str, authored_id: str) -> str:
@@ -562,6 +679,7 @@ def plan_from_repeat(
     input_id: str,
     gather_id: str,
     invariant_nodes: dict[str, str],
+    job_seed: int = 0,
 ) -> RowRepeatPlan:
     """Build the deterministic plan skeleton of one keyed repeat."""
     first_s, second_s = repeat.attempt_seconds
@@ -750,6 +868,7 @@ def plan_from_repeat(
         route_chats=tuple(route_chats),
         joins=tuple(joins),
         output=RowPort(port=output),
+        job_seed=job_seed,
     )
 
 
