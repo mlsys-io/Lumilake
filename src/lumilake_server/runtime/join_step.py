@@ -5,6 +5,7 @@ checks cover the program the worker runs.
 """
 
 import json
+from collections.abc import Sequence
 
 from lumilake_server.data_specs import ColumnPlanEntry, JoinDescription
 from lumilake_server.runtime.scripts.render import program, render
@@ -29,4 +30,31 @@ def join_source(
                 ensure_ascii=False,
             ),
         },
+    )
+
+
+def join_singleton_code(
+    node_id: str,
+    fn_name: str,
+    by: str,
+    inputs: Sequence[str],
+    columns: Sequence[str],
+    attach: Sequence[tuple[str, str, str]],
+) -> str:
+    """The generated list-Lambda source of one lowered singleton join."""
+    body = render(
+        program("row_join_task"),
+        {
+            "__NODE__": node_id,
+            "__BY__": by,
+            "__INPUTS__": list(inputs),
+            "__COLUMNS__": list(columns),
+            "__ATTACH__": [tuple(item) for item in attach],
+        },
+    )
+    return (
+        body.rstrip()
+        + "\n\n\ndef "
+        + fn_name
+        + "(inputs):\n    return _join_singleton(inputs)\n"
     )

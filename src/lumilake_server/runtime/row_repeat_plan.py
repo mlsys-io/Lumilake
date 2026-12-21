@@ -12,6 +12,7 @@ The parser builds the plan and threads it through the compiled job; the
 runtime controller executes it. Serialization keeps the plan unchanged.
 """
 
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -19,9 +20,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lumilake_server.data_specs import (
     GpuRequest,
+    JoinCardinality,
+    JoinHow,
     KeySeed,
+    LiteralColumn,
     NodeColumn,
     NodeRead,
+    OnMissing,
     PythonMode,
 )
 from lumilake_server.ops.router_ops import ERROR_BRANCH, branch_lambda_code
@@ -35,12 +40,14 @@ from lumilake_server.parser.constructs import (
     FormatDoc,
     HttpFetchDoc,
     ImageGenDoc,
+    JoinOpEntry,
     LambdaDoc,
     RepeatOp,
     RouterOp,
     RowRepeatOp,
     VisionDoc,
 )
+from lumilake_server.runtime.join_step import join_singleton_code
 
 CARRY_PORT = "carry"
 """The port name of the private carry row the body reads through ``$in``."""
@@ -61,7 +68,7 @@ type BodyStep = (
 )
 """One typed executable body op; a router is expanded into branch steps."""
 
-type PlanBodyOp = BodyStep | RouterOp
+type PlanBodyOp = BodyStep | RouterOp | JoinOpEntry
 
 
 class RowTaskType(StrEnum):
@@ -142,6 +149,33 @@ class RowRouteClosure(BaseModel):
     error_branch: bool = False
 
 
+class RowRouteChat(BaseModel):
+    """A rowwise chat step that reads one router branch as its only row source."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    step_id: str
+    router_id: str
+    """The authored id of the body router this chat reads its rows from."""
+    branch: str
+    branch_port: str
+    """The private step id of the selector whose result is this chat's row source."""
+
+
+class RowJoinAttach(BaseModel):
+    """One attach field of a lowered singleton join: its chat column and base."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    join_id: str
+    """The private step id of the lowered join step."""
+    field: str
+    value_port: str
+    """The private step id of the chat whose cell attaches."""
+    source_port: str
+    """The private step id of the column holding the rows it attaches to."""
+
+
 class RowResourceRequirement(BaseModel):
     """The existing resource facts of one typed step that placement reads."""
 
@@ -211,6 +245,8 @@ class RowRepeatPlan(BaseModel):
     attempt_seconds: tuple[float, float]
     steps: tuple[RowStep, ...]
     routes: tuple[RowRouteClosure, ...] = ()
+    route_chats: tuple[RowRouteChat, ...] = ()
+    joins: tuple[RowJoinAttach, ...] = ()
     carry_port: RowPort = RowPort(port=CARRY_PORT)
     output: RowPort
     active_attempts: int = 64
@@ -264,11 +300,17 @@ class RowRepeatPlan(BaseModel):
                 f"row repeat '{self.authored_id}' output port '{self.output.port}'"
                 " is unknown"
             )
+        by_id = {step.step_id: step for step in self.steps}
         for route in self.routes:
             if route.source_port != CARRY_PORT and route.source_port not in known:
                 raise ValueError(
                     f"row repeat '{self.authored_id}' router '{route.authored_id}'"
                     f" reads unknown port '{route.source_port}'"
+                )
+            if route.error_branch:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' router '{route.authored_id}':"
+                    " an error branch is not admitted in a row body"
                 )
             for branch in route.branches:
                 if branch.step_id not in known:
@@ -282,6 +324,67 @@ class RowRepeatPlan(BaseModel):
                             f"row repeat '{self.authored_id}' router"
                             f" '{route.authored_id}' closure step '{user}' unknown"
                         )
+        route_by_selector: dict[str, RowRouteClosure] = {
+            branch.step_id: route for route in self.routes for branch in route.branches
+        }
+        if len(route_by_selector) != sum(len(route.branches) for route in self.routes):
+            raise ValueError(
+                f"row repeat '{self.authored_id}': a router branch selector is listed"
+                " twice"
+            )
+        for route in self.routes:
+            if route.source_port in route_by_selector:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' router '{route.authored_id}':"
+                    " a nested route is not admitted in a row body"
+                )
+        for chat in self.route_chats:
+            if chat.step_id not in known:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' route chat step"
+                    f" '{chat.step_id}' is unknown"
+                )
+            selector = route_by_selector.get(chat.branch_port)
+            if selector is None or selector.authored_id != chat.router_id:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' route chat step"
+                    f" '{chat.step_id}' reads branch '{chat.branch}' of router"
+                    f" '{chat.router_id}', which is not its selector"
+                )
+            step = by_id[chat.step_id]
+            if not isinstance(step.op, ChatDoc):
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' route chat step"
+                    f" '{step.authored_id}' is not a chat step"
+                )
+            authored_branch = (
+                f"{selector.authored_id}{ROW_BRANCH_SEPARATOR}{chat.branch}"
+            )
+            sources = _chat_row_sources(step.op)
+            if sources not in ([authored_branch], [chat.branch_port]):
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' route chat step"
+                    f" '{step.authored_id}' must read only its branch port"
+                )
+        for attach in self.joins:
+            if attach.join_id not in known:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' join attach field"
+                    f" '{attach.field}' names unknown join step '{attach.join_id}'"
+                )
+            join = by_id[attach.join_id]
+            if not isinstance(join.op, LambdaDoc):
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' join step"
+                    f" '{join.authored_id}' is not a lowered lambda step"
+                )
+            ports = [slot.name for slot in join.inputs]
+            if attach.value_port not in ports or attach.source_port not in ports:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' join step"
+                    f" '{join.authored_id}' attach field '{attach.field}' names a"
+                    " port the join does not list"
+                )
         return self
 
 
@@ -339,6 +442,26 @@ def _body_step(entry: DocumentOp) -> BodyStep | None:
     if isinstance(entry, _BODY_STEP_TYPES):
         return entry
     return None
+
+
+def _chat_row_sources(op: ChatDoc) -> list[str]:
+    """The distinct nodes a rowwise chat reads its row set from, in order."""
+    nodes: list[str] = []
+    messages = op.rowwise_messages
+    if (
+        messages is not None
+        and messages.node is not None
+        and messages.node not in nodes
+    ):
+        nodes.append(messages.node)
+    for column in op.rowwise_columns or []:
+        if isinstance(column, NodeColumn) and column.node not in nodes:
+            nodes.append(column.node)
+    seed = op.rowwise_seed
+    if isinstance(seed, NodeRead) and not isinstance(seed, KeySeed):
+        if seed.node not in nodes:
+            nodes.append(seed.node)
+    return nodes
 
 
 def chat_slot_refs(entry: ChatDoc) -> list[str]:
@@ -426,14 +549,32 @@ def plan_from_repeat(
     ids = body_step_ids(plan_id, body)
     steps: list[RowStep] = []
     routes: list[RowRouteClosure] = []
+    joins: list[RowJoinAttach] = []
+    body_by_id = {entry.id: entry for entry in body}
+    routers_by_source: dict[str, list[RouterOp]] = {}
+    for entry in body:
+        if isinstance(entry, RouterOp) and entry.inputs:
+            routers_by_source.setdefault(entry.inputs[0], []).append(entry)
     for entry in body:
         if isinstance(entry, (RepeatOp, RowRepeatOp)):
             raise ValueError(
                 f"RepeatOp '{repeat.id}' body op '{entry.id}' is a nested RepeatOp,"
                 " which a row body does not admit"
             )
+        if isinstance(entry, JoinOpEntry):
+            step, attaches = _lower_join(
+                repeat, entry, ids, body_by_id, routers_by_source
+            )
+            steps.append(step)
+            joins.extend(attaches)
+            continue
         if isinstance(entry, RouterOp):
             source = entry.inputs[0] if entry.inputs else "$in"
+            if source != "$in" and source not in body_by_id:
+                raise ValueError(
+                    f"RepeatOp '{repeat.id}' router '{entry.id}' reads '{source}',"
+                    " which is not a body op; a nested route is not admitted"
+                )
             source_port = CARRY_PORT if source == "$in" else ids.get(source, "")
             if not source_port:
                 raise ValueError(
@@ -544,6 +685,26 @@ def plan_from_repeat(
                 }
             )
         )
+    route_chats: list[RowRouteChat] = []
+    for route in closed_routes:
+        branches = {branch.step_id: branch.branch for branch in route.branches}
+        for step in steps:
+            if not isinstance(step.op, ChatDoc):
+                continue
+            sources = [slot.name for slot in step.inputs if slot.kind == "port"]
+            if len(sources) != 1 or sources[0] not in branches:
+                continue
+            authored_sources = _chat_row_sources(step.op)
+            if [ids.get(ref) for ref in authored_sources] != [sources[0]]:
+                continue
+            route_chats.append(
+                RowRouteChat(
+                    step_id=step.step_id,
+                    router_id=route.authored_id,
+                    branch=branches[sources[0]],
+                    branch_port=sources[0],
+                )
+            )
     invariants = tuple(
         RowInvariantBinding(name=name, node=node)
         for name, node in invariant_nodes.items()
@@ -560,8 +721,177 @@ def plan_from_repeat(
         attempt_seconds=(float(first_s), float(second_s)),
         steps=tuple(steps),
         routes=tuple(closed_routes),
+        route_chats=tuple(route_chats),
+        joins=tuple(joins),
         output=RowPort(port=output),
     )
+
+
+def _join_attaches(
+    repeat: RowRepeatOp,
+    entry: JoinOpEntry,
+    ids: Mapping[str, str],
+    body_by_id: Mapping[str, DocumentOp],
+    routers_by_source: Mapping[str, list[RouterOp]],
+) -> tuple[list[str], list[tuple[str, str, str]], str]:
+    """The lowerable join's row column ports, attach ports and where text.
+
+    Rejects every shape outside the admitted local singleton join: ``left``,
+    ``one_to_one``, one ``by`` path, no ``row_key``, ``require_match`` false and
+    ``null_fill``; the first column is the singleton base, every other row
+    column is a branch of one router over that base, and every attach target is
+    a listed direct rowwise chat over exactly one listed row column.
+    """
+    where = f"RepeatOp '{repeat.id}' JoinOp '{entry.id}'"
+    if entry.how is not JoinHow.LEFT:
+        raise ValueError(f"{where}: how '{entry.how.value}' is not admitted; use left")
+    if entry.cardinality is not JoinCardinality.ONE_TO_ONE:
+        raise ValueError(
+            f"{where}: cardinality '{entry.cardinality.value}' is not admitted;"
+            " use one_to_one"
+        )
+    if entry.row_key is not None:
+        raise ValueError(f"{where}: row_key is not admitted in a row body")
+    if len(entry.by) != 1:
+        raise ValueError(f"{where}: by must be one path, got {entry.by!r}")
+    if entry.require_match:
+        raise ValueError(f"{where}: require_match is not admitted; keep it false")
+    if entry.on_missing is not OnMissing.NULL_FILL:
+        raise ValueError(
+            f"{where}: on_missing '{entry.on_missing.value}' is not admitted; use"
+            " null_fill"
+        )
+    if not entry.inputs:
+        raise ValueError(f"{where}: needs at least one input")
+    if len(set(entry.inputs)) != len(entry.inputs):
+        raise ValueError(f"{where}: lists an input twice: {entry.inputs!r}")
+    for ref in entry.inputs:
+        if ref not in ids or ref == "$in":
+            raise ValueError(f"{where}: references unknown or forward id '{ref}'")
+    targets: dict[str, str] = {}
+    for field, target in entry.attach.items():
+        if target not in entry.inputs:
+            raise ValueError(
+                f"{where} attach field {field!r}: target '{target}' is not listed in"
+                " its inputs"
+            )
+        if target in targets.values():
+            raise ValueError(
+                f"{where} attach field {field!r}: target '{target}' attaches more"
+                " than once"
+            )
+        targets[field] = target
+    columns = [ref for ref in entry.inputs if ref not in targets.values()]
+    if not columns:
+        raise ValueError(f"{where}: needs a row column besides its attach targets")
+    base = columns[0]
+    allowed_ports = {ids[base]}
+    router_ids = {router.id for router in routers_by_source.get(base, [])}
+    for other in columns[1:]:
+        owner = other.split(".", 1)[0]
+        if "." not in other or owner not in router_ids:
+            raise ValueError(
+                f"{where}: row column '{other}' is not a router branch of the base"
+                f" '{base}'"
+            )
+        allowed_ports.add(ids[other])
+    attaches: list[tuple[str, str, str]] = []
+    for field, target in targets.items():
+        if target not in body_by_id:
+            raise ValueError(
+                f"{where} attach field {field!r}: target '{target}' is not a direct"
+                " rowwise chat body op"
+            )
+        op = body_by_id[target]
+        if not isinstance(op, ChatDoc) or not _direct_row_chat(op):
+            raise ValueError(
+                f"{where} attach field {field!r}: target '{target}' is not a direct"
+                " rowwise chat over one row column"
+            )
+        sources = _chat_row_sources(op)
+        if len(sources) != 1:
+            raise ValueError(
+                f"{where} attach field {field!r}: target '{target}' reads ambiguous"
+                f" row sources {sources!r}"
+            )
+        source = sources[0]
+        if source not in columns or source == target:
+            raise ValueError(
+                f"{where} attach field {field!r}: target '{target}' reads row column"
+                f" '{source}', which is not one of the listed row columns"
+            )
+        if source != base and ids[source] not in allowed_ports:
+            raise ValueError(
+                f"{where} attach field {field!r}: target '{target}' reads row column"
+                f" '{source}', which is not the base's router output"
+            )
+        attaches.append((field, ids[target], ids[source]))
+    return [ids[ref] for ref in columns], attaches, where
+
+
+def _direct_row_chat(op: ChatDoc) -> bool:
+    """Whether ``op`` is a direct 1:1 rowwise chat over one row column."""
+    if op.condition is not None:
+        return False
+    if op.aggregate_table:
+        return False
+    if any(isinstance(col, LiteralColumn) for col in op.rowwise_columns or []):
+        return False
+    if op.rowwise_messages is not None:
+        return True
+    if op.rowwise_template is None or not op.rowwise_columns:
+        return False
+    return bool(op.rowwise_columns)
+
+
+def _lower_join(
+    repeat: RowRepeatOp,
+    entry: JoinOpEntry,
+    ids: Mapping[str, str],
+    body_by_id: Mapping[str, DocumentOp],
+    routers_by_source: Mapping[str, list[RouterOp]],
+) -> tuple[RowStep, list[RowJoinAttach]]:
+    """Lower one admitted singleton join to one generated list Lambda step."""
+    columns, attaches, _where = _join_attaches(
+        repeat, entry, ids, body_by_id, routers_by_source
+    )
+    step_id = ids[entry.id]
+    fn_name = f"join_{entry.id}"
+    code = join_singleton_code(
+        entry.id,
+        fn_name,
+        entry.by[0],
+        [ids[ref] for ref in entry.inputs],
+        columns,
+        attaches,
+    )
+    join_doc = LambdaDoc(
+        id=entry.id,
+        op="LambdaOp",
+        inputs=list(entry.inputs),
+        mode=PythonMode.LIST,
+        fn_name=fn_name,
+        code=code,
+    )
+    slots = tuple(RowInputSlot(kind="port", name=ids[ref]) for ref in entry.inputs)
+    step = RowStep(
+        step_id=step_id,
+        authored_id=entry.id,
+        op=join_doc,
+        inputs=slots,
+        requirement=requirement_for(join_doc),
+        dependencies=tuple(dict.fromkeys(slot.name for slot in slots)),
+    )
+    rows = [
+        RowJoinAttach(
+            join_id=step_id,
+            field=field,
+            value_port=value_port,
+            source_port=source_port,
+        )
+        for field, value_port, source_port in attaches
+    ]
+    return step, rows
 
 
 class RowPlacement(BaseModel):
