@@ -861,3 +861,62 @@ async def test_missing_usage_fails_closed_without_result(gate: _Gate) -> None:
     assert len(child) == 1
     assert len(serve) == 1
     assert len(gate.stand_in.chat_requests) == 2
+
+
+class _ReplacementReplies:
+    """Return a fresh key from the proxy on the second chat call."""
+
+    def __init__(self, stand_in: FlowMeshStandIn) -> None:
+        self._stand_in = stand_in
+        self._lock = threading.Lock()
+        self.calls = 0
+
+    def __call__(self, n: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            self.calls += 1
+            call = self.calls
+        if call == 2:
+            task = next(
+                task
+                for task in self._stand_in._tasks.values()
+                if task.spec.get("taskType") == "serve"
+            )
+            with self._stand_in._lock:
+                task.serve_key = "replacement-key"
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": f"r{n}"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+
+
+@pytest.mark.asyncio
+async def test_replacement_key_fails_closed_without_refresh(gate: _Gate) -> None:
+    replies = _ReplacementReplies(gate.stand_in)
+    gate.stand_in._chat_reply = replies
+    job_id, record = await _submit(gate, _four_stage_document())
+    assert record.status == "failed", record.error
+    assert record.result is not None and record.result.outputs == {}
+    assert replies.calls == 2
+    records = gate.records(job_id)
+    unknown = [
+        r
+        for r in records
+        if r.kind.value == "step_result" and r.outcome.value == "unknown"
+    ]
+    assert len(unknown) == 2
+    assert any("401" in (r.error or "") for r in unknown)
+    assert all(r.usage is None for r in unknown)
+    assert gate.stand_in.stop_calls
+    assert len(gate.stand_in.chat_requests) == 2
+    # Only positions that finished before the failure may commit; no output.
+    commits = [r for r in records if r.kind.value == "row_commit"]
+    assert len(commits) <= 2
+    assert all(r.position in {0, 1} for r in commits)
+    assert not any(key.startswith("data/out/") for key in gate.storage._blobs)
+    # The client never adopted the replacement key or started a new serve.
+    stages = [
+        entry["workflow"]["spec"]["stages"][0]["spec"]
+        for entry in gate.stand_in.workflow_submissions
+        if "stages" in entry["workflow"]["spec"]
+    ]
+    assert sum(spec["taskType"] == "serve" for spec in stages) == 1
