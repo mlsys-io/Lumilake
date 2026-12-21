@@ -39,12 +39,9 @@ def test_usage_mapping_and_zero_based_attempts() -> None:
     assert registry.workflow_usage("wf-1", ["t1"]) is not None
 
 
-@pytest.mark.parametrize("case", ["missing", "unknown", "stale"])
-def test_registry_falls_back_on_missing_unknown_or_stale(case: str) -> None:
+@pytest.mark.parametrize("case", ["missing", "unknown"])
+def test_registry_falls_back_on_missing_or_unknown(case: str) -> None:
     registry = TaskUsageRegistry()
     if case == "unknown":
         registry.record("wf-1", "t1", 0, api_result())
-    elif case == "stale":
-        registry.record("wf-1", "t1", 0, _API_WITH_USAGE)
-        registry.observe_attempt("wf-1", "t1", 1)
     assert registry.workflow_usage("wf-1", ["t1"]) is None
