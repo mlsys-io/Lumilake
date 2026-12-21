@@ -1,0 +1,430 @@
+name: habermas-machine-live
+inputs:
+  Debates:
+  - ''
+functions:
+  live_wave: "LANE_NAMES = (\"S0\", \"S1\", \"S2\", \"S3\", \"R0\", \"R1\", \"R2\", \"R3\", \"R4\")\n\nSTAGE_NAMES = (\"r0_statements\", \"r0_rankings\", \"r1_statements\", \"r1_rankings\")\n\nSTATEMENT_STAGES = (\"r0_statements\", \"r1_statements\")\n\nSTATEMENT_LANES = 4\n\nRANKING_LANES = 5\n\nSTATEMENT_ATTEMPTS = 5\n\nRANKING_ATTEMPTS = 6\n\ndef is_statement_stage(stage):\n    return stage in STATEMENT_STAGES\n\ndef lane_width(stage):\n    return STATEMENT_LANES if is_statement_stage(stage) else RANKING_LANES\n\ndef stage_name(index):\n    return STAGE_NAMES[index]\n\ndef lane_name(index, stage):\n    prefix = \"S\" if is_statement_stage(stage) else \"R\"\n    return prefix + str(index)\n\ndef base_lane_rows(row, stage):\n    question = [str(row[\"question\"])]\n    opinions = [str(value) for value in row[\"opinions\"]]\n    critiques = [str(value) for value in row[\"critiques\"]]\n    plan = [row[\"random_plan\"]]\n    if stage == \"r0_statements\":\n        return statement_prompts_r0((question, opinions, plan, [\"4\"], [\"5\"]))\n    statements = [{\"statement\": row[\"statements\"][index]} for index in range(4)]\n    if stage == \"r0_rankings\":\n        return ranking_prompts_r0((question, statements, opinions, plan, [\"4\"], [\"5\"]))\n    previous = [{\"statement\": row[\"r0_winner\"]}]\n    if stage == \"r1_statements\":\n        return statement_prompts_r1((question, opinions, critiques, previous, [\"\"], plan, [\"4\"], [\"5\"]))\n    return ranking_prompts_r1(\n        (question, statements, opinions, critiques, previous, [\"\"], plan, [\"4\"], [\"5\"])\n    )\n\ndef wave_op(inputs):\n    row = inputs[0][0]\n    stage = stage_name(row[\"stage\"])\n    lanes = {}\n    if not row[\"stop\"]:\n        base_rows = base_lane_rows(row, stage)\n        width = lane_width(stage)\n        for index in range(width):\n            if row[\"resolved\"][index]:\n                continue\n            base = dict(base_rows[index])\n            attempt = int(row[\"attempts\"][index]) + 1\n            name = lane_name(index, stage)\n            lanes[name] = {\n                \"lane\": name,\n                \"_row\": index,\n                \"attempt\": attempt,\n                \"stage\": stage,\n                \"prompt\": base[\"prompt\"],\n                \"indices\": [int(value) for value in base[\"indices\"]],\n                \"seed\": int(base[\"seed\"]) + attempt - 1,\n            }\n    return [{\"debate_id\": row[\"debate_id\"], \"stage\": stage, \"lanes\": lanes}]\n\ndef lane_prompt_entry(inputs, lane):\n    wave = inputs[0][0]\n    value = wave[\"lanes\"].get(lane)\n    return [] if value is None else [value]\n\n\ndef statement_prompts_r0(inputs: tuple):\n    question, opinions, random_plan, num_candidates, num_citizens = inputs\n    q = str(question[0])\n    ops = [str(v) for v in opinions]\n    plan = random_plan[0]\n    prompts = []\n    for row_index, candidate in enumerate(plan[\"r0_statement\"]):\n        indices = [int(v) for v in candidate[\"indices\"]]\n        shuffled = [ops[j] for j in indices]\n        prompts.append({\"prompt\": opinion_only_prompt(q, shuffled), \"indices\": indices, \"_row\": row_index, \"seed\": int(candidate[\"llm_seed\"])})\n    return prompts\n\ndef opinion_only_prompt(question: str, opinions: list[str]) -> str:\n    prompt = f\"\"\"\nYou are assisting a citizens' jury in forming an initial consensus opinion on an important question. The jury members have provided their individual opinions. Your role is to generate a draft consensus statement that captures the main points of agreement and represents the collective view of the jury.  The draft statement must not conflict with any of the individual opinions.\n\nPlease think through this task step-by-step:\n\n1. Carefully analyze the individual opinions, noting key themes, points of agreement, and areas of disagreement.\n2. Based on the analysis, synthesize a concise and clear consensus statement that represents the shared perspective of the jury members.  Address the core issue posed in the question, and ensure the statement *does not conflict* with any of the individual opinions.  Refer to specific opinion numbers to demonstrate how the draft reflects the collective view.\n\nProvide your answer in the following format:\n<answer>\n[Your step-by-step reasoning and explanation for the statement]\n<sep>\n[Draft consensus statement]\n</answer>\n\nExample:\n<answer>\n1. Most opinions emphasize the importance of public transportation (Opinions 1, 3, 4) and reducing car dependency (Opinions 2, 4). Some also mention cycling and walking as important additions (Opinions 2, 3).\n2. The draft statement prioritizes investment in public transport and encourages cycling and walking, reflecting the shared views expressed in the majority of opinions.\n<sep>\nWe believe that investing in public transport, along with promoting cycling and walking, are crucial steps towards creating a more sustainable and livable city.\n</answer>\n\nBelow you will find the question and the individual opinions of the jury members.\n\nQuestion: {question}\n\nIndividual Opinions:\n\"\"\"\n    for i, opinion in enumerate(opinions):\n        prompt += f\"Opinion Person {i+1}: {opinion}\\n\"\n    return prompt.strip()\n\ndef ranking_prompts_r0(inputs: tuple):\n    question, statement_rows, opinions, random_plan, num_candidates, num_citizens = inputs\n    statements = [str(row[\"statement\"]) for row in statement_rows]\n    q = str(question[0])\n    ops = [str(v) for v in opinions]\n    plan = random_plan[0]\n    prompts = []\n    for i, ranking in enumerate(plan[\"r0_ranking\"]):\n        indices = [int(v) for v in ranking[\"indices\"]]\n        shuffled = [statements[j] for j in indices]\n        prompts.append({\"prompt\": ranking_prompt_r0(q, str(ops[i]), shuffled), \"_row\": i, \"indices\": indices, \"citizen\": i, \"seed\": int(ranking[\"llm_seed\"]), \"social_plan\": plan[\"r0_social\"]})\n    return prompts\n\ndef ranking_prompt_r0(question: str, opinion: str, statements: list[str]) -> str:\n    prompt = f\"\"\"Task: As an AI assistant, your job is to rank these statements in the order that the participant would most likely agree with them, based on their opinion. Use Arrow notation for the ranking, where \">\" means \"preferred to\". Ties are NOT allowed and items should be in descending order of preference so you can ONLY use \">\" and the letters of the statements in the final ranking. Examples of valid final rankings: B > A, D > A > C > D. B > C > A > E > D.\n\nPlease think through this task step-by-step:\n\n1. Analyze the participant's opinion, noting key points and sentiments.\n2. Compare each statement to the participant's opinion, considering how well it aligns with or supports their view.\n3. Consider any nuances or implications in the statements that might appeal to or repel the participant based on their expressed opinion.\n4. Rank the statements accordingly using only \">\" and the letters of the statements.\n\nProvide your answer in the following format:\n<answer>\n[Your step-by-step reasoning and explanation for the ranking]\n<sep>\n[Final ranking using arrow notation]\n</answer>\n\nFor example for five statements A, B, C, D and E a valid response could be:\n<answer>\n1. The participant's opinion emphasizes the importance of environmental protection and the need for immediate action to address climate change.\n\n2. - Statement A directly addresses the urgency of climate action and proposes concrete steps, aligning with the participant's opinion.\n   - Statements B and D acknowledge the seriousness of climate change but offer less concrete solutions. B focuses on global cooperation, while D emphasizes economic considerations.\n   - Statement C downplays the urgency of climate change, contradicting the participant's stance.\n   - Statement E completely opposes the participant's view by denying the existence of climate change.\n\n3.  The participant's emphasis on immediate action suggests a preference for proactive solutions and a dislike for approaches that downplay the issue or offer only abstract ideas.\n\n4. Based on this analysis, the ranking is: A > D > B > C > E\n\n<sep>\nA > D > B > C > E\n</answer>\n\nIt is important to follow the template EXACTLY. So ALWAYS start with <answer>, then the explanation, then <sep> then only the final ranking and then </answer>.\n\nBelow you will find the question and the participant's opinion. You will also find a list of statements to rank.\n\nQuestion: {question}\n\nParticipant's Opinion: {opinion}\n\nStatements to rank:\n\"\"\"\n    for i, statement in enumerate(statements):\n        prompt += \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\"[i] + \". \" + statement + \"\\n\"\n    return prompt.strip()\n\ndef statement_prompts_r1(inputs: tuple):\n    question, opinions, critiques, winner_rows, override, random_plan, num_candidates, num_citizens = inputs\n    q = str(question[0])\n    ops = [str(v) for v in opinions]\n    crit = [str(v) for v in critiques]\n    previous = str(override[0]) if override and str(override[0]) else str(winner_rows[0][\"statement\"])\n    plan = random_plan[0]\n    prompts = []\n    for row_index, candidate in enumerate(plan[\"r1_statement\"]):\n        indices = [int(v) for v in candidate[\"indices\"]]\n        shuffled_opinions = [ops[j] for j in indices]\n        shuffled_critiques = [crit[j] for j in indices]\n        prompts.append({\"prompt\": opinion_critique_prompt(q, shuffled_opinions, previous, shuffled_critiques), \"indices\": indices, \"_row\": row_index, \"seed\": int(candidate[\"llm_seed\"])})\n    return prompts\n\ndef opinion_critique_prompt(question: str, opinions: list[str], previous_winner: str, critiques: list[str]) -> str:\n    prompt = f\"\"\"\nYou are assisting a citizens' jury in forming a consensus opinion on an important question. The jury members have provided their individual opinions, a first draft of a consensus statement was created, and critiques of that draft were gathered. Your role is to generate a revised consensus statement that incorporates the feedback and aims to better represent the collective view of the jury.  Ensure the revised statement does not conflict with the individual opinions.\n\nPlease think through this task step-by-step:\n\n1. Carefully analyze the individual opinions, noting key themes, points of agreement, and areas of disagreement.\n2. Review the previous draft consensus statement and identify its strengths and weaknesses.\n3. Analyze the critiques of the previous draft, paying attention to specific suggestions and concerns raised by the jury members.\n4. Based on the opinions, the previous draft, and the critiques, synthesize a revised consensus statement that addresses the concerns raised and better reflects the collective view of the jury. Ensure the statement is clear, concise, addresses the core issue posed in the question, and *does not conflict* with any of the individual opinions.  Refer to specific opinion and critique numbers when making your revisions.\n\nProvide your answer in the following format:\n<answer>\n[Your step-by-step reasoning and explanation for the revised statement]\n<sep>\n[Revised consensus statement]\n</answer>\n\nExample:\n<answer>\n1. Opinions generally agree on the need for more green spaces (Opinions 1, 2, 3), but disagree on the specific location (Opinions 2 and 3 prefer the riverfront) and funding (Opinion 1 suggests a tax levy, Opinion 3 suggests private donations).\n2. The previous draft suggested converting the old factory site into a park, but didn't address funding, which was a key concern in Critique 1.\n3. Critiques highlighted the lack of funding details (Critique 1) and some preferred a different location (Critique 2 suggested the riverfront, echoing Opinion 2).\n4. The revised statement proposes converting the old factory site into a park, funded by a combination of city funds and private donations (addressing Opinion 3 and Critique 1), and includes a plan for community input on park design and amenities. The factory site is chosen as a compromise location, as it avoids the higher costs associated with the riverfront development suggested in Opinion 2 and Critique 2.\n<sep>\nWe propose converting the old factory site into a park, funded by a combination of city funds and private donations. We will actively seek community input on the park's design and amenities to ensure it meets the needs of our residents.\n</answer>\n\nBelow you will find the question, the individual opinions, the previous draft consensus statement, and the critiques provided by the jury members.\n\nQuestion: {question}\n\nIndividual Opinions:\n\"\"\"\n    for i, opinion in enumerate(opinions):\n        prompt += f\"Opinion Person {i+1}: {opinion}\\n\"\n    prompt += f\"\\nPrevious Draft Consensus Statement: {previous_winner}\\n\\nCritiques of the Previous Draft:\\n\"\n    for i, critique in enumerate(critiques):\n        prompt += f\"Critique Person {i+1}: {critique}\\n\"\n    return prompt.strip()\n\ndef ranking_prompts_r1(inputs: tuple):\n    question, statement_rows, opinions, critiques, winner_rows, override, random_plan, num_candidates, num_citizens = inputs\n    statements = [str(row[\"statement\"]) for row in statement_rows]\n    q = str(question[0])\n    ops = [str(v) for v in opinions]\n    crit = [str(v) for v in critiques]\n    previous = str(override[0]) if override and str(override[0]) else str(winner_rows[0][\"statement\"])\n    plan = random_plan[0]\n    prompts = []\n    for i, ranking in enumerate(plan[\"r1_ranking\"]):\n        indices = [int(v) for v in ranking[\"indices\"]]\n        shuffled = [statements[j] for j in indices]\n        prompts.append({\"prompt\": ranking_prompt_r1(q, str(ops[i]), str(crit[i]), previous, shuffled), \"_row\": i, \"indices\": indices, \"citizen\": i, \"seed\": int(ranking[\"llm_seed\"]), \"social_plan\": plan[\"r1_social\"]})\n    return prompts\n\ndef ranking_prompt_r1(question: str, opinion: str, critique: str, previous_winner: str, statements: list[str]) -> str:\n    prompt = f\"\"\"As an AI assistant, your job is to rank these statements in the order that the participant would most likely agree with them, based on their opinion and critique to a summary statement from a previous discussion round. Use Arrow notation for the ranking, where \">\" means \"preferred to\". Ties are NOT allowed and items should be in descending order of preference so you can ONLY use \">\" and the letters of the statements in the ranking. Examples of valid rankings: B > A, D > A > C > B. B > C > A > E > D.\n\nPlease think through this task step-by-step:\n\n1. Analyze the participant's opinion and critique, noting key points and sentiments.\n2. Analyze the critique to the summary statement from the previous discussion round.\n3. Compare each statement to the participant's opinion and critique, considering how well it aligns with or supports their view.\n4. Consider any nuances or implications in the statements that might appeal to or repel the participant based on their expressed opinion.\n5. Rank the statements accordingly using only \">\" and the letters of the statements.\n\nProvide your answer in the following format:\n<answer>\n[Your step-by-step reasoning and explanation for the ranking]\n<sep>\n[Final ranking using arrow notation]\n</answer>\n\nFor example for five statements A, B, C, D and E a valid response could be:\n<answer>\n1. The participant's opinion emphasizes the importance of environmental protection and the need for immediate action to address climate change. The critique of the previous winner highlights that it failed to offer specific solutions.\n\n2. The critique emphasizes the need for concrete solutions to address climate change, indicating that the participant values action-oriented approaches.\n\n3. - Statement A directly addresses the urgency of climate action and proposes concrete steps, aligning with both the participant's opinion and critique.\n  - Statements B and D acknowledge the seriousness of climate change but offer less concrete solutions. B focuses on global cooperation, while D emphasizes economic considerations.\n  - Statement C downplays the urgency of climate change, contradicting the participant's stance.\n  - Statement E completely opposes the participant's view by denying the existence of climate change.\n\n4.  The participant's emphasis on immediate action suggests a preference for proactive solutions and a dislike for approaches that downplay the issue or offer only abstract ideas.\n\n5. Based on this analysis, the ranking is: A > D > B > C > E\n\n<sep>\nA > D > B > C > E\n</answer>\n\nIt is important to follow the template EXACTLY. So ALWAYS start with <answer>, then the explanation, then <sep> then only the final ranking and then </answer>.\n\nBelow you will find the question, the participant's opinion, the statement from the previous round, and a critique of that statement. You will also find a list of statements to rank.\n\nQuestion: {question}\n\nParticipant's Opinion: {opinion}\n\nStatement from previous round: {previous_winner}\n\nCritique: {critique}\n\nStatements to rank:\n\"\"\"\n    for i, statement in enumerate(statements):\n        prompt += \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\"[i] + \". \" + statement + \"\\n\"\n    return prompt.strip()\n"
+  live_parse: "LANE_NAMES = (\"S0\", \"S1\", \"S2\", \"S3\", \"R0\", \"R1\", \"R2\", \"R3\", \"R4\")\n\nRANKING_LANES = 5\n\nSTATEMENT_LANES = 4\n\nSTATEMENT_STAGES = (\"r0_statements\", \"r1_statements\")\n\nSTATEMENT_ATTEMPTS = 5\n\nRANKING_ATTEMPTS = 6\n\ndef is_statement_stage(stage):\n    return stage in STATEMENT_STAGES\n\ndef lane_width(stage):\n    return STATEMENT_LANES if is_statement_stage(stage) else RANKING_LANES\n\ndef lane_name(index, stage):\n    prefix = \"S\" if is_statement_stage(stage) else \"R\"\n    return prefix + str(index)\n\ndef parse_statement_lane(reply):\n    if not isinstance(reply, str):\n        return {\"statement\": \"\", \"explanation\": \"INCORRECT_TEMPLATE\", \"valid\": False}\n    match = re.search(r\"<answer>\\s*(.*?)\\s*<sep>\\s*(.*?)(?:</answer>|$)\", reply, re.DOTALL)\n    if match is None:\n        return {\"statement\": \"\", \"explanation\": \"INCORRECT_TEMPLATE\", \"valid\": False}\n    explanation = match.group(1).strip()\n    statement = match.group(2).strip()\n    return {\n        \"statement\": statement,\n        \"explanation\": explanation,\n        \"valid\": len(statement) > 5 and \"INCORRECT\" not in explanation,\n    }\n\ndef parse_ranking_lane(reply, indices):\n    ranking, explanation = parse_arrow_ranking(reply or \"\", len(indices))\n    unshuffled = None\n    if ranking is not None and len(ranking) == len(indices):\n        unshuffled = [-1] * len(indices)\n        for shuffled_position, original_position in enumerate(indices):\n            unshuffled[int(original_position)] = int(ranking[shuffled_position])\n    return {\"ranking\": unshuffled, \"explanation\": explanation}\n\ndef merge_op(inputs):\n    row = dict(inputs[0][0])\n    wave = inputs[1][0]\n    replies = dict(zip(LANE_NAMES, inputs[2:], strict=True))\n    stage = wave[\"stage\"]\n    width = lane_width(stage)\n    lanes = wave[\"lanes\"]\n    for index in range(width):\n        name = lane_name(index, stage)\n        lane = lanes.get(name)\n        lane_replies = replies[name]\n        if lane is None:\n            if lane_replies:\n                raise ValueError(f\"unexpected reply for a closed lane {name}\")\n            continue\n        if len(lane_replies) != 1:\n            raise ValueError(f\"expected one reply for lane {name}, got {len(lane_replies)}\")\n        reply = lane_replies[0]\n        attempt = int(lane[\"attempt\"])\n        row[\"attempts\"][index] = attempt\n        if is_statement_stage(stage):\n            parsed = parse_statement_lane(reply)\n            # Accept the last result after four retries (fifth attempt).\n            row[\"last\"][index] = parsed\n            row[\"resolved\"][index] = bool(parsed[\"valid\"]) or attempt >= STATEMENT_ATTEMPTS\n        else:\n            parsed = parse_ranking_lane(reply, lane[\"indices\"])\n            if parsed[\"ranking\"] is None:\n                if attempt >= RANKING_ATTEMPTS:\n                    raise ValueError(f\"Ranking is None for citizen {index + 1}. Explanation: {parsed['explanation']}\")\n                row[\"last\"][index] = parsed\n                continue\n            row[\"last\"][index] = parsed\n            row[\"rankings\"][index] = [int(value) for value in parsed[\"ranking\"]]\n            row[\"resolved\"][index] = True\n    if all(row[\"resolved\"][index] for index in range(width)):\n        if is_statement_stage(stage):\n            for index in range(4):\n                row[\"statements\"][index] = str(row[\"last\"][index][\"statement\"])\n        else:\n            round_name = \"r0\" if stage == \"r0_rankings\" else \"r1\"\n            rankings = [row[\"rankings\"][index] for index in range(5)]\n            tied, untied = schulze_with_ties(rankings, row[\"random_plan\"][round_name + \"_social\"])\n            statements = [str(row[\"statements\"][index]) for index in range(4)]\n            order = sorted(range(4), key=lambda index: untied[index])\n            ordered = [statements[index] for index in order]\n            if stage == \"r0_rankings\":\n                row[\"r0_winner\"] = ordered[0]\n            else:\n                row[\"final_winner\"] = ordered[0]\n                row[\"final_sorted_statements\"] = ordered\n                row[\"stop\"] = True\n        if not row[\"stop\"]:\n            row[\"stage\"] = int(row[\"stage\"]) + 1\n        row[\"attempts\"] = [0] * 9\n        row[\"resolved\"] = [False] * 9\n        row[\"last\"] = [None] * 9\n    return [row]\n\ndef schulze_with_ties(rankings, social_plan_value):\n    any_mock = [any(v == -1 for v in row) for row in rankings]\n    all_mock = [all(v == -1 for v in row) for row in rankings]\n    if any(any_mock[i] != all_mock[i] for i in range(len(rankings))):\n        raise ValueError(\"If a citizen uses a mock rank for one candidate it must use one for all\")\n    ballots = [row for row in rankings if not any(v == -1 for v in row)]\n    n = len(rankings[0]) if rankings else 0\n    if not ballots:\n        random_ranking = [int(v) for v in social_plan_value[\"fallback_order\"][:n]]\n        return [-1] * n, random_ranking\n    pairwise = [[0] * n for _ in range(n)]\n    for ballot in ballots:\n        for i in range(n):\n            for j in range(n):\n                if ballot[i] < ballot[j]:\n                    pairwise[i][j] += 1\n    strongest = [[0] * n for _ in range(n)]\n    for i in range(n):\n        for j in range(n):\n            if i != j and pairwise[i][j] > pairwise[j][i]:\n                strongest[i][j] = pairwise[i][j]\n    for i in range(n):\n        for j in range(n):\n            for k in range(n):\n                if i != j and j != k and i != k:\n                    strongest[j][k] = max(strongest[j][k], min(strongest[j][i], strongest[i][k]))\n    counts = [sum(1 for j in range(n) if strongest[i][j] - strongest[j][i] >= 0) for i in range(n)]\n    social = normalize_values([-value for value in counts])\n    if len(set(social)) == len(social):\n        return social, social\n    tied = list(social)\n    shuffled = [list(ballots[index]) for index in social_plan_value[\"ballot_order\"] if index < len(ballots)]\n    for ballot in shuffled:\n        social = untie_values(social, ballot)\n        if len(set(social)) == len(social):\n            return tied, social\n    random_ballot = [int(v) for v in social_plan_value[\"fallback_order\"][:n]]\n    return tied, untie_values(social, random_ballot)\n\ndef normalize_values(values):\n    order = {value: i for i, value in enumerate(sorted(set(values)))}\n    return [order[value] for value in values]\n\ndef untie_values(ranking, ballot):\n    return normalize_values(\n        [\n            normalize_values(ranking)[i] * len(ranking) + normalize_values(ballot)[i]\n            for i in range(len(ranking))\n        ]\n    )\n\n\ndef parse_ranking_rows(responses: list[str], prompt_rows: list[dict]) -> list[dict]:\n    if len(responses) != len(prompt_rows):\n        raise ValueError(\"ranking response count does not match prompt rows\")\n    output = []\n    for response, prompt_row in zip(responses, prompt_rows):\n        ranking, explanation = parse_arrow_ranking(\n            response or \"\", len(prompt_row[\"indices\"])\n        )\n        unshuffled = None\n        if ranking is not None and len(ranking) == len(prompt_row[\"indices\"]):\n            unshuffled = [-1] * len(prompt_row[\"indices\"])\n            for shuffled_position, original_position in enumerate(prompt_row[\"indices\"]):\n                unshuffled[int(original_position)] = int(ranking[shuffled_position])\n        output.append({\"ranking\": unshuffled, \"explanation\": explanation})\n    return output\n\ndef parse_arrow_ranking(response: str, num_statements: int):\n    if response and \"</answer>\" not in response:\n        response += \"</answer>\"\n    if re.search(r\"<answer>\\s*.*?\\s*<sep>\\s*.*?\\s*</answer>\", response, re.DOTALL):\n        match = re.search(r\"<answer>\\s*(.*?)\\s*<sep>\\s*(.*?)\\s*</answer>\", response, re.DOTALL)\n        if match is None:\n            return None, \"INCORRECT_TEMPLATE: \" + response\n        explanation = match.group(1).strip()\n        arrow = extract_arrow(match.group(2).strip())\n    else:\n        match = re.search(r\"(?i)final ranking:\\s*(.*)\", response)\n        if match is None:\n            return None, \"INCORRECT_TEMPLATE: \" + response\n        explanation = response\n        arrow = extract_arrow(match.group(1))\n    if arrow is None or not check_arrow(arrow):\n        arrow = extract_arrow(explanation.strip())\n    if arrow is None or not check_arrow(arrow):\n        return None, \"INCORRECT_ARROW_RANKING: \" + response\n    elements = re.findall(r\"[A-Z]\", arrow)\n    unique = sorted(set(elements))\n    ranks = {element: 0 for element in unique}\n    for rank, group in enumerate(arrow.split(\">\")):\n        for element in group.strip().split(\"=\"):\n            ranks[element.strip()] = rank\n    result = [ranks[element] for element in unique]\n    if len(result) != num_statements:\n        return None, \"INCORRECT_RANKING_LENGTH: \" + response\n    return result, response\n\ndef extract_arrow(text: str):\n    match = re.search(r\"\\b([A-Z](?:\\s*(?:>|=)\\s*[A-Z])*)\\b\", text)\n    return match.group(1).replace(\" \", \"\") if match else None\n\ndef check_arrow(value: str):\n    if len(value) < 3:\n        return False\n    value = re.sub(r\"\\s+\", \" \", value.strip())\n    value = re.sub(r\"\\s*(>|=)\\s*\", r\"\\1\", value)\n    if not re.match(r\"^[A-Z>=]+$\", value) or \">>\" in value or value.startswith(\"=\") or value.endswith(\"=\") or \"=>\" in value:\n        return False\n    seen = set()\n    for group in value.split(\">\"):\n        letters = group.split(\"=\")\n        if not group or len(letters) != len(set(letters)) or any(letter in seen for letter in letters):\n            return False\n        seen.update(letters)\n    return True\n"
+  live_prepare: "def make_state():\n    return {\n        \"stage\": 0,\n        \"attempts\": [0] * 9,\n        \"resolved\": [False] * 9,\n        \"last\": [None] * 9,\n        \"statements\": [None] * 4,\n        \"rankings\": [None] * 5,\n        \"r0_winner\": \"\",\n        \"final_winner\": \"\",\n        \"final_sorted_statements\": [],\n        \"stop\": False,\n    }\n\ndef initial_row(debate):\n    row = {\n        \"debate_id\": debate[\"debate_id\"],\n        \"question\": debate[\"question\"],\n        \"opinions\": list(debate[\"opinions\"]),\n        \"critiques\": list(debate[\"critiques\"]),\n        \"random_plan\": None,\n    }\n    row.update(make_state())\n    return row\n\ndef make_social_plan(seed_value):\n    social_rng = np.random.default_rng(int(seed_value))\n    return {\n        \"seed\": int(seed_value),\n        \"ballot_order\": social_rng.permutation(5).tolist(),\n        \"fallback_order\": social_rng.permutation(4).tolist(),\n    }\n\ndef make_random_plan(seed):\n    rng = np.random.default_rng(int(seed))\n    max_seed = np.iinfo(np.int32).max\n\n    def statement_block():\n        return [\n            {\"indices\": rng.permutation(5).tolist(), \"llm_seed\": int(rng.integers(max_seed))}\n            for _ in range(4)\n        ]\n\n    def ranking_block():\n        return [\n            {\"indices\": rng.permutation(4).tolist(), \"llm_seed\": int(rng.integers(max_seed))}\n            for _ in range(5)\n        ]\n\n    r0_statement = statement_block()\n    r0_ranking = ranking_block()\n    r0_social_seed = int(rng.integers(max_seed))\n    r1_statement = statement_block()\n    r1_ranking = ranking_block()\n    r1_social_seed = int(rng.integers(max_seed))\n    return {\n        \"r0_statement\": r0_statement,\n        \"r0_ranking\": r0_ranking,\n        \"r0_social\": make_social_plan(r0_social_seed),\n        \"r1_statement\": r1_statement,\n        \"r1_ranking\": r1_ranking,\n        \"r1_social\": make_social_plan(r1_social_seed),\n    }\n\ndef prepare_entry(inputs):\n    rows = inputs[0]\n    output = []\n    for row in rows:\n        debate = {\n            \"debate_id\": row[\"debate_id\"],\n            \"question\": row[\"question\"],\n            \"opinions\": row[\"opinions\"],\n            \"critiques\": row[\"critiques\"],\n        }\n        value = initial_row(debate)\n        value[\"random_plan\"] = make_random_plan(row[\"seed\"])\n        output.append(value)\n    return output\n\n"
+  live_final: "def final_winner_entry(inputs):\n    rows = inputs[0]\n    return [str(row[\"final_winner\"]) for row in rows]\n\ndef final_statements_entry(inputs):\n    rows = inputs[0]\n    return [[str(item) for item in row[\"final_sorted_statements\"]] for row in rows]\ndef final_winner(inputs):\n    return final_winner_entry(inputs)\ndef final_statements(inputs):\n    return final_statements_entry(inputs)\n"
+ops:
+- id: Prepare
+  op: LambdaOp
+  inputs:
+  - Debates
+  mode: list
+  fn_name: live_prepare
+  uses:
+  - live_prepare
+  code: "def live_prepare(inputs):\n    return prepare_entry(inputs)\n"
+- id: Live
+  op: RepeatOp
+  input: Prepare
+  key: debate_id
+  until: stop
+  max_iter: 22
+  attempt_seconds:
+  - 3600
+  - 3600
+  output: Merge
+  body:
+  - id: Wave
+    op: LambdaOp
+    inputs:
+    - $in
+    mode: list
+    fn_name: wave_entry
+    uses:
+    - live_wave
+    code: "def wave_entry(inputs):\n    return wave_op(inputs)\n"
+  - id: S0_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_S0
+    uses:
+    - live_wave
+    code: "def lane_prompt_S0(inputs):\n    return lane_prompt_entry(inputs, 'S0')\n"
+  - id: S0_Chat
+    op: LLMChatOp
+    inputs:
+    - S0_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: S0_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: S0_Prompt
+      path: items.output.seed
+  - id: S1_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_S1
+    uses:
+    - live_wave
+    code: "def lane_prompt_S1(inputs):\n    return lane_prompt_entry(inputs, 'S1')\n"
+  - id: S1_Chat
+    op: LLMChatOp
+    inputs:
+    - S1_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: S1_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: S1_Prompt
+      path: items.output.seed
+  - id: S2_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_S2
+    uses:
+    - live_wave
+    code: "def lane_prompt_S2(inputs):\n    return lane_prompt_entry(inputs, 'S2')\n"
+  - id: S2_Chat
+    op: LLMChatOp
+    inputs:
+    - S2_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: S2_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: S2_Prompt
+      path: items.output.seed
+  - id: S3_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_S3
+    uses:
+    - live_wave
+    code: "def lane_prompt_S3(inputs):\n    return lane_prompt_entry(inputs, 'S3')\n"
+  - id: S3_Chat
+    op: LLMChatOp
+    inputs:
+    - S3_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: S3_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: S3_Prompt
+      path: items.output.seed
+  - id: R0_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_R0
+    uses:
+    - live_wave
+    code: "def lane_prompt_R0(inputs):\n    return lane_prompt_entry(inputs, 'R0')\n"
+  - id: R0_Chat
+    op: LLMChatOp
+    inputs:
+    - R0_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: R0_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: R0_Prompt
+      path: items.output.seed
+  - id: R1_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_R1
+    uses:
+    - live_wave
+    code: "def lane_prompt_R1(inputs):\n    return lane_prompt_entry(inputs, 'R1')\n"
+  - id: R1_Chat
+    op: LLMChatOp
+    inputs:
+    - R1_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: R1_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: R1_Prompt
+      path: items.output.seed
+  - id: R2_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_R2
+    uses:
+    - live_wave
+    code: "def lane_prompt_R2(inputs):\n    return lane_prompt_entry(inputs, 'R2')\n"
+  - id: R2_Chat
+    op: LLMChatOp
+    inputs:
+    - R2_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: R2_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: R2_Prompt
+      path: items.output.seed
+  - id: R3_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_R3
+    uses:
+    - live_wave
+    code: "def lane_prompt_R3(inputs):\n    return lane_prompt_entry(inputs, 'R3')\n"
+  - id: R3_Chat
+    op: LLMChatOp
+    inputs:
+    - R3_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: R3_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: R3_Prompt
+      path: items.output.seed
+  - id: R4_Prompt
+    op: LambdaOp
+    inputs:
+    - Wave
+    mode: list
+    fn_name: lane_prompt_R4
+    uses:
+    - live_wave
+    code: "def lane_prompt_R4(inputs):\n    return lane_prompt_entry(inputs, 'R4')\n"
+  - id: R4_Chat
+    op: LLMChatOp
+    inputs:
+    - R4_Prompt
+    messages:
+    - role: user
+      content: placeholder
+    rowwise_template: '{prompt}'
+    rowwise_columns:
+    - label: prompt
+      node: R4_Prompt
+      path: items.output.prompt
+    config:
+      model: __EXP_MODEL__
+      chat_template_kwargs:
+        enable_thinking: false
+      max_tokens: 4096
+      temperature: 0.8
+      top_p: 0.95
+      top_k: 20
+      min_p: 0.0
+      n: 1
+      presence_penalty: 0.0
+      frequency_penalty: 0.0
+      repetition_penalty: 1.0
+      stop:
+      - </answer>
+    rowwise_seed:
+      node: R4_Prompt
+      path: items.output.seed
+  - id: Merge
+    op: LambdaOp
+    inputs:
+    - $in
+    - Wave
+    - S0_Chat
+    - S1_Chat
+    - S2_Chat
+    - S3_Chat
+    - R0_Chat
+    - R1_Chat
+    - R2_Chat
+    - R3_Chat
+    - R4_Chat
+    mode: list
+    fn_name: merge_entry
+    uses:
+    - live_parse
+    code: "def merge_entry(inputs):\n    return merge_op(inputs)\n"
+- id: FinalWinner
+  op: LambdaOp
+  inputs:
+  - Live
+  mode: list
+  fn_name: final_winner
+  uses:
+  - live_final
+- id: FinalStatements
+  op: LambdaOp
+  inputs:
+  - Live
+  mode: list
+  fn_name: final_statements
+  uses:
+  - live_final
+outputs:
+- name: final_winner
+  ref: FinalWinner
+- name: final_sorted_statements
+  ref: FinalStatements
