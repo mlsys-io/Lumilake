@@ -2902,10 +2902,22 @@ class LumilakeServer:
         journal: RowJournal,
     ) -> RowServiceOwner:
         """The gather runner of one row-repeat batch: its journaled service owner."""
+        execution_id = batch_request_info.request_id
+        member_ids = set(batch_request_info.member_request_ids)
+
+        async def _is_cancelled() -> bool:
+            if await self.runtime_manager.is_request_cancelled(execution_id):
+                return True
+            if not member_ids:
+                return False
+            cancelled = await self._collect_cancelled_requests(member_ids)
+            return len(cancelled) == len(member_ids)
+
         return RowServiceOwner.for_context(
             plans=batch_request_info.runtime_graph.row_repeats,
             placements=batch_request_info.row_placements,
             journal=journal,
+            is_cancelled=_is_cancelled,
         )
 
     async def _run_row_batch(

@@ -16,6 +16,7 @@ from typing import Final
 
 from pydantic import JsonValue
 
+from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.row_journal import (
     RowJournal,
     step_issue_record,
@@ -81,11 +82,17 @@ class GatherDriver:
         sink: StepSink,
         journal: RowJournal,
         job_deadline: float | None = None,
+        is_cancelled: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self._sink = sink
         self._journal = journal
         self._job_deadline = job_deadline
+        self._is_cancelled = is_cancelled
         self._clock = MonotonicClock()
+
+    async def _check_cancelled(self) -> None:
+        if self._is_cancelled is not None and await self._is_cancelled():
+            raise RequestCancelledError("row gather cancelled")
 
     async def run(
         self,
@@ -166,6 +173,7 @@ class GatherDriver:
         try:
             await flush_submits()
             while not controller.completed:
+                await self._check_cancelled()
                 results = await collect()
                 if results:
                     await settle(results)

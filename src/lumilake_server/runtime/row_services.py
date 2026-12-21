@@ -11,7 +11,7 @@ sink after each gather while the two services stay alive for the next cut.
 
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, Self
 
@@ -511,6 +511,7 @@ class RowServiceOwner:
         outer_ttl_s: float | None = None,
         expected_uid: int | None = None,
         serve_http_client: httpx.AsyncClient | None = None,
+        is_cancelled: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self._plans = {plan_id: plans[plan_id] for plan_id in sorted(plans)}
         self._placements = dict(placements)
@@ -521,6 +522,7 @@ class RowServiceOwner:
         self._outer_ttl_s = outer_ttl_s
         self._expected_uid = expected_uid
         self._serve_http_client = serve_http_client
+        self._is_cancelled = is_cancelled
         self._serve: ServeChatSink | None = None
         self._python: RowPythonSink | None = None
         self._sink: RowStepSink | None = None
@@ -539,6 +541,7 @@ class RowServiceOwner:
         outer_ttl_s: float | None = None,
         expected_uid: int | None = None,
         serve_http_client: httpx.AsyncClient | None = None,
+        is_cancelled: Callable[[], Awaitable[bool]] | None = None,
     ) -> Self:
         """The owner for a job thread: the request's FlowMesh client."""
         return cls(
@@ -551,6 +554,7 @@ class RowServiceOwner:
             outer_ttl_s=outer_ttl_s,
             expected_uid=expected_uid,
             serve_http_client=serve_http_client,
+            is_cancelled=is_cancelled,
         )
 
     @classmethod
@@ -695,7 +699,12 @@ class RowServiceOwner:
         self._plan_invariants[plan.plan_id] = {
             name: list(values) for name, values in invariants.items()
         }
-        driver = GatherDriver(self._step_sink(), self._journal, self._job_deadline)
+        driver = GatherDriver(
+            self._step_sink(),
+            self._journal,
+            self._job_deadline,
+            is_cancelled=self._is_cancelled,
+        )
         return await driver.run(plan, rows, invariants)
 
     async def close(self) -> None:

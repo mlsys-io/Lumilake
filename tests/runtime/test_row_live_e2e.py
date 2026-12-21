@@ -351,26 +351,12 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gat
             registry[:] = entries
 
 
-async def _wait_job(
-    job_id: str,
-    *,
-    timeout: float = 30.0,
-) -> JobRecord:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        record = await job_routes_module._load_job_record(job_id)
-        if record is not None and record.status in {"completed", "failed", "cancelled"}:
-            return record
-        await asyncio.sleep(0.02)
-    raise AssertionError(f"job {job_id} did not finish in {timeout}s")
-
-
-async def _submit(
+async def _post_job(
     gate: _Gate,
     document: dict[str, Any],
     *,
     inputs: dict[str, list[str]] | None = None,
-) -> tuple[str, JobRecord]:
+) -> str:
     resolved_inputs = inputs if inputs is not None else document["inputs"]
     payload = {
         "data": [
@@ -394,32 +380,42 @@ async def _submit(
             headers={"Workflow-Format": "yaml"},
         )
     assert response.status_code == 200, response.text
-    job_id = response.json()["data"]["job_id"]
+    return response.json()["data"]["job_id"]
+
+
+async def _cancel(gate: _Gate, job_id: str) -> None:
+    transport = httpx.ASGITransport(app=gate.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(f"/jobs/{job_id}/cancel")
+    assert response.status_code == 200, response.text
+
+
+async def _wait_job(
+    job_id: str,
+    *,
+    timeout: float = 30.0,
+) -> JobRecord:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        record = await job_routes_module._load_job_record(job_id)
+        if record is not None and record.status in {"completed", "failed", "cancelled"}:
+            return record
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not finish in {timeout}s")
+
+
+async def _submit(
+    gate: _Gate,
+    document: dict[str, Any],
+    *,
+    inputs: dict[str, list[str]] | None = None,
+) -> tuple[str, JobRecord]:
+    job_id = await _post_job(gate, document, inputs=inputs)
     tasks = list(gate.app.state.background_tasks)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
     record = await _wait_job(job_id)
     return job_id, record
-
-
-@pytest.mark.asyncio
-async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
-    gate: _Gate,
-) -> None:
-    document = _four_stage_document()
-    job_id, record = await _submit(gate, document)
-    assert record.status == "completed", record.error
-    result = record.result
-    assert result is not None
-    outputs = (
-        result.outputs if isinstance(result, dict) else result.model_dump()["outputs"]
-    )
-    rows = json.loads(outputs["rows"]["result"][0])
-    assert [row["node_id"] for row in rows] == ["a", "b"]
-    assert all(
-        row["stages"] == ["stage0", "stage1", "stage2", "stage3"] for row in rows
-    ), rows
-    assert all(row["accepted"] for row in rows)
 
 
 def _bypass_document() -> dict[str, Any]:
@@ -470,6 +466,26 @@ def _bypass_document() -> dict[str, Any]:
         ],
         "outputs": [{"name": "result", "ref": "Endpoints"}],
     }
+
+
+@pytest.mark.asyncio
+async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
+    gate: _Gate,
+) -> None:
+    document = _four_stage_document()
+    job_id, record = await _submit(gate, document)
+    assert record.status == "completed", record.error
+    result = record.result
+    assert result is not None
+    outputs = (
+        result.outputs if isinstance(result, dict) else result.model_dump()["outputs"]
+    )
+    rows = json.loads(outputs["rows"]["result"][0])
+    assert [row["node_id"] for row in rows] == ["a", "b"]
+    assert all(
+        row["stages"] == ["stage0", "stage1", "stage2", "stage3"] for row in rows
+    ), rows
+    assert all(row["accepted"] for row in rows)
 
 
 @pytest.mark.asyncio
@@ -602,3 +618,42 @@ async def test_reversed_replies_commit_in_input_order(gate: _Gate) -> None:
         if r.kind.value == "step_issue" and "Chat0" in r.key.step_id
     ]
     assert [r.key.position for r in issues] == [0, 1]
+
+
+class _BlockingReplies:
+    """Hold every chat call until released, so the job can be cancelled."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, n: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        self.entered.set()
+        self.release.wait(timeout=10.0)
+        return 200, {
+            "choices": [{"message": {"role": "assistant", "content": f"late-{n}"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+
+
+@pytest.mark.asyncio
+async def test_cancelled_job_stops_services_and_leaves_no_result(gate: _Gate) -> None:
+    replies = _BlockingReplies()
+    gate.stand_in._chat_reply = replies
+    job_id = await _post_job(gate, _four_stage_document())
+    assert await asyncio.to_thread(replies.entered.wait, 10.0)
+    await _cancel(gate, job_id)
+    replies.release.set()
+    tasks = list(gate.app.state.background_tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    record = await _wait_job(job_id)
+    assert record.status == "cancelled", record.error
+    assert record.result is None
+    assert gate.stand_in.stop_calls, "serve task was not stopped"
+    services = gate.manifest(job_id).services
+    assert {service.service.value for service in services} == {"python", "serve"}
+    for service in services:
+        assert service.workflow_id is not None
+    records = gate.records(job_id)
+    assert not any(r.kind.value == "row_commit" for r in records)
