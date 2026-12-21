@@ -565,6 +565,7 @@ def test_deploy_up_points_both_flowmesh_urls_at_the_stack_port(
     monkeypatch.setattr(setup_mod, "check_docker", lambda: None)
     monkeypatch.setattr(setup_mod, "require_commands", lambda _cmds: None)
     monkeypatch.setattr(setup_mod, "_check_port_collisions", lambda *_a: None)
+    monkeypatch.setattr(setup_mod, "prepare_row_ipc_dir", lambda *_a: None)
     monkeypatch.setattr(setup_mod.fm_mod, "stack_pull", lambda *_a: None)
     monkeypatch.setattr(setup_mod.fm_mod, "stack_up", lambda *_a: None)
     monkeypatch.setattr(setup_mod.fm_mod, "wait_healthy", lambda *_a, **_kw: True)
@@ -596,6 +597,42 @@ def test_deploy_up_points_both_flowmesh_urls_at_the_stack_port(
         setup_mod.run_setup(tmp_path, setup_mod.SetupOptions(no_server=True))
         assert remote in env.read_text()
         assert "FLOWMESH_BASE_URL=flowmesh.lan:8000\n" in fm_env.read_text()
+    finally:
+        os.environ.pop("LUMILAKE_STACK_NAME", None)
+        importlib.reload(envs)
+
+
+def test_deploy_up_prepares_the_row_ipc_dir_and_renders_worker_mount_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deploy bind-mounts /run/ll-row and renders the CPU worker IPC mount."""
+    from lumilake_deploy.assets import compose_path
+
+    compose = compose_path().read_text()
+    assert "/run/ll-row:/run/ll-row:rw" in compose
+
+    monkeypatch.setenv("HOME", tmp_path.as_posix())
+    monkeypatch.setattr(setup_mod, "check_docker", lambda: None)
+    monkeypatch.setattr(setup_mod, "require_commands", lambda _cmds: None)
+    monkeypatch.setattr(setup_mod, "_check_port_collisions", lambda *_a: None)
+    prepared: list[str] = []
+    monkeypatch.setattr(setup_mod, "prepare_row_ipc_dir", prepared.append)
+    monkeypatch.setattr(setup_mod.fm_mod, "stack_pull", lambda *_a: None)
+    monkeypatch.setattr(setup_mod.fm_mod, "wait_healthy", lambda *_a, **_kw: True)
+    monkeypatch.setattr(setup_mod.fm_mod, "create_workers", lambda *_a, **_kw: None)
+    monkeypatch.setattr(fm, "check_ports", lambda _ports: [])
+    monkeypatch.setattr(
+        fm._stack, "run", lambda *_a, **_k: SimpleNamespace(returncode=0)
+    )
+
+    deploy_cmd.init(_fake_ctx(tmp_path), flowmesh=True, force=True)
+    fm_env = tmp_path / ".env.flowmesh"
+    try:
+        setup_mod.run_setup(tmp_path, setup_mod.SetupOptions(no_server=True))
+        assert prepared == ["ghcr.io/mlsys-io/lumilake_server:dev"]
+        rendered = fm_env.read_text()
+        assert "WORKER_SHARED_RO_MOUNTS=/run/ll-row/current:/mnt/ll-row\n" in rendered
+        assert "WORKER_SHARED_RO_MOUNTS_GPU_ONLY=false\n" in rendered
     finally:
         os.environ.pop("LUMILAKE_STACK_NAME", None)
         importlib.reload(envs)

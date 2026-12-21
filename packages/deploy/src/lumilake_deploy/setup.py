@@ -12,7 +12,7 @@ from lumilake import envs
 from . import flowmesh as fm_mod
 from .assets import compose_path
 from .containers import compose_project_args, read_stack_name, server_container
-from .docker_client import image_exists, image_pull
+from .docker_client import image_exists, image_pull, prepare_row_ipc_dir
 from .env import (
     ENV_FILE_NAME,
     FLOWMESH_ENV_FILE_NAME,
@@ -241,6 +241,9 @@ def run_setup(project_root: Path, options: SetupOptions) -> None:
         _reset_stack(project_root)
 
     _check_port_collisions(project_root, layout)
+
+    if layout.deploy_fm or (not options.no_server and options.background):
+        prepare_row_ipc_dir(server_image_ref(image_tag))
 
     if layout.deploy_fm:
         fm_mod.stack_pull(env_fm)

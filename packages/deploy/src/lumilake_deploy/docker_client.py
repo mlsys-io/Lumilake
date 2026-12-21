@@ -188,3 +188,39 @@ def volume_remove(name: str) -> bool:
     except APIError as exc:
         raise DeployError(f"Failed to remove volume {name}: {exc}") from exc
     return True
+
+
+ROW_IPC_HOST_DIR = "/run/ll-row"
+ROW_IPC_CURRENT_DIR = "/run/ll-row/current"
+ROW_IPC_SERVER_UID = 10001
+
+
+def prepare_row_ipc_dir(image: str) -> None:
+    """Create the host row IPC directory, owned by the server's uid.
+
+    The server container bind-mounts this directory and writes the rotated
+    ``current`` socket directory inside it; FlowMesh workers mirror
+    ``/run/ll-row/current`` read-only. ``/run`` is root-owned on most hosts, so
+    a one-shot root container performs the create and chown through Docker.
+    """
+    client = get_docker_client()
+    script = (
+        f"mkdir -p /host-run/ll-row/current && "
+        f"chown -R {ROW_IPC_SERVER_UID}:{ROW_IPC_SERVER_UID} /host-run/ll-row && "
+        "chmod 0755 /host-run/ll-row /host-run/ll-row/current && "
+        "touch /host-run/ll-row/current/.keep && "
+        "chmod 0644 /host-run/ll-row/current/.keep"
+    )
+    try:
+        client.containers.run(
+            image,
+            entrypoint=["/bin/sh", "-c", script],
+            user="0:0",
+            volumes={"/run": {"bind": "/host-run", "mode": "rw"}},
+            remove=True,
+            detach=False,
+        )
+    except (APIError, ImageNotFound) as exc:
+        raise DeployError(
+            f"Failed to prepare row IPC dir {ROW_IPC_HOST_DIR}: {exc}"
+        ) from exc
