@@ -268,7 +268,10 @@ def test_ordered_multi_input_list_joins_carry_their_slot_order() -> None:
         _lambda("Prompt", ["$in", "TopicStrings"], fn="profile_prompt"),
         _chat("Chat", "Prompt"),
         _lambda("Join", ["Chat", "$in", "Prompt"], fn="step"),
-        _lambda("Step", ["Join", "Prompt", "TopicStrings"], fn="profile_decide"),
+        _lambda("Echo", ["$in", "TopicStrings", "$in"], fn="step"),
+        _lambda(
+            "Step", ["Join", "Echo", "Prompt", "TopicStrings"], fn="profile_decide"
+        ),
     ]
     graph = _graph(
         _doc(
@@ -289,9 +292,16 @@ def test_ordered_multi_input_list_joins_carry_their_slot_order() -> None:
         _step(plan, "Chat").step_id,
         _step(plan, "Prompt").step_id,
     )
+    echo = _step(plan, "Echo")
+    assert [(s.kind, s.name) for s in echo.inputs] == [
+        ("port", CARRY_PORT),
+        ("invariant", "TopicStrings"),
+        ("port", CARRY_PORT),
+    ]
     step = _step(plan, "Step")
     assert [(s.kind, s.name) for s in step.inputs] == [
         ("port", join.step_id),
+        ("port", echo.step_id),
         ("port", _step(plan, "Prompt").step_id),
         ("invariant", "TopicStrings"),
     ]
@@ -391,23 +401,97 @@ def test_a_keyed_repeat_cycle_is_refused() -> None:
         _graph(_doc([one, two, _lambda("Endpoints", ["One"], fn="endpoints")]))
 
 
-def test_a_bad_body_lambda_names_repeat_and_body_op() -> None:
-    bad = {
-        "id": "Bad",
-        "op": "LambdaOp",
-        "inputs": ["$in"],
-        "mode": "list",
-        "fn_name": "bad",
-        "code": "def other(x):\n    return x",
-    }
+@pytest.mark.parametrize(
+    ("op_entry", "expects_invariant"),
+    [
+        (
+            {
+                "op": "LLMCompletionOp",
+                "inputs": ["Prompt"],
+                "prompt": "TopicStrings",
+                "config": {"model": "m"},
+            },
+            True,
+        ),
+        (
+            {
+                "op": "EmbeddingOp",
+                "inputs": ["Prompt"],
+                "input": "TopicStrings",
+                "config": {"model": "m"},
+            },
+            True,
+        ),
+        (
+            {
+                "op": "ImageGenerationOp",
+                "inputs": ["Prompt"],
+                "content": "TopicStrings",
+                "config": {"model": "m"},
+            },
+            True,
+        ),
+        (
+            {
+                "op": "ClassificationOp",
+                "inputs": ["Prompt"],
+                "query": "$in",
+                "candidates": "TopicStrings",
+                "config": {"model": "m"},
+            },
+            True,
+        ),
+        (
+            {
+                "op": "HttpFetchOp",
+                "inputs": ["Prompt"],
+                "query": "$in",
+                "url": "https://example.invalid/{query}",
+                "method": "GET",
+            },
+            False,
+        ),
+    ],
+)
+def test_a_body_op_reference_outside_inputs_binds_as_an_invariant(
+    op_entry: dict[str, Any], expects_invariant: bool
+) -> None:
+    body = [
+        _lambda("Prompt", ["$in"], fn="profile_prompt"),
+        {"id": "Finish", **op_entry},
+        _lambda("Step", ["$in", "Finish"], fn="profile_decide"),
+    ]
+    graph = _graph(
+        _doc(
+            [
+                _repeat("Updated", "Touched", "Step", body),
+                _lambda("Endpoints", ["Updated"], fn="endpoints"),
+            ]
+        )
+    )
+    (plan,) = graph.row_repeats.values()
+    if expects_invariant:
+        assert [item.name for item in plan.invariants] == ["TopicStrings"]
+        assert graph.ops[plan.gather_id].inputs[1] == plan.invariants[0].node
+    else:
+        assert plan.invariants == ()
+        assert graph.ops[plan.gather_id].inputs == [plan.input_id]
+
+
+def test_a_body_chat_messages_ref_must_name_a_message_op() -> None:
+    body = [
+        _lambda("Prompt", ["$in"], fn="profile_prompt"),
+        _chat("Chat", "Prompt", messages=None, messages_ref="Prompt"),
+        _lambda("Step", ["$in", "Chat"], fn="profile_decide"),
+    ]
     with pytest.raises(
         ValueError,
-        match="RepeatOp 'Updated' body op 'Bad' LambdaOp function 'bad'",
+        match="RepeatOp 'Updated' body op 'Chat': LLMChatOp 'Chat' messages_ref",
     ):
         _graph(
             _doc(
                 [
-                    _repeat("Updated", "Touched", "Bad", [bad]),
+                    _repeat("Updated", "Touched", "Step", body),
                     _lambda("Endpoints", ["Updated"], fn="endpoints"),
                 ]
             )
