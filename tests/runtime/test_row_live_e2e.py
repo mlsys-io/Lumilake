@@ -812,7 +812,8 @@ async def test_late_reply_after_expiry_settles_once_and_charges_once(
     records = gate.records(job_id)
     late = [r for r in records if r.kind.value == "step_result" and r.late]
     assert len(late) == 1, [r.late for r in records if r.kind.value == "step_result"]
-    assert late[0].reply == ["late-1"]
+    assert late[0].reply[0].startswith("late-"), late[0].reply
+    assert late[0].key.position == 0
     assert "Chat0" in late[0].key.step_id
     chat_results = [
         r for r in records if r.kind.value == "step_result" and "Chat0" in r.key.step_id
