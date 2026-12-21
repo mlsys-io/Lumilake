@@ -17,30 +17,30 @@ ROWS_FN = "def f(rows):return len(rows)"
 ON_FAIL = ds.ReduceOnFail.FAIL_GROUP
 ON_EMPTY = ds.ExpandOnEmpty.DROP
 JOIN = ds.JoinDescription(node="J", by=["k"], inputs=[0, 1], attach=[])
+Main = Callable[..., dict[str, Any]]
+Plan = list[dict[str, Any]]
+Builder = Callable[..., Main]
+Put = Callable[[Any], None]
 
 
-def literal_plan(
-    *columns: list[Any], seed: list[Any] | None = None
-) -> list[dict[str, Any]]:
-    entries: list[dict[str, Any]] = [
-        {"kind": "literal", "values": column} for column in columns
-    ]
+def literal_plan(*columns: Any, seed: Any = None) -> Plan:
+    entries: Plan = [{"kind": "literal", "values": column} for column in columns]
     if seed:
         entries.append({"kind": "literal", "values": seed, "role": "seed"})
     return entries
 
 
 @pytest.fixture
-def build(task_runtime_path: Path) -> Callable[..., Any]:
+def build(task_runtime_path: Path) -> Builder:
     mount = python_step.TASK_RUNTIME_MOUNT
 
     def build_main(
-        plan: list[dict[str, Any]],
+        plan: Plan,
         kind: str = "",
         code: str | None = None,
         mode: ds.PythonMode = MODE.ROW,
         by: str | None = None,
-    ) -> Callable[..., dict[str, Any]]:
+    ) -> Main:
         entries = [ds.ColumnPlanEntry.model_validate(entry) for entry in plan]
         if code:
             function_name = code[4 : code.index("(")]
@@ -63,7 +63,7 @@ def build(task_runtime_path: Path) -> Callable[..., Any]:
 
 
 @pytest.fixture
-def mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
+def mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Put:
     def put(view: Any) -> None:
         monkeypatch.delenv(MEMO_MOUNT_ENV, raising=False)
         if view is not None:
@@ -76,7 +76,7 @@ def mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], No
     return put
 
 
-def key_of(main: Callable[..., dict[str, Any]]) -> str:
+def key_of(main: Main) -> str:
     return main({})["receipts"][0]["key"]
 
 
@@ -111,13 +111,13 @@ CASES = [
 
 @pytest.mark.parametrize("kind,mode,by,plan,changed_plan,code", CASES)
 def test_calls(
-    build: Callable[..., Any],
-    mount: Callable[[Any], None],
+    build: Builder,
+    mount: Put,
     kind: str | None,
     mode: ds.PythonMode | None,
     by: str | None,
-    plan: list[dict[str, Any]],
-    changed_plan: list[dict[str, Any]],
+    plan: Plan,
+    changed_plan: Plan,
     code: str | None,
 ) -> None:
     mount(None)
@@ -137,9 +137,7 @@ def test_calls(
 
 
 @pytest.mark.parametrize("view", [None, False, "{", "[]", VIEW % "[]", {}])
-def test_fallback(
-    build: Callable[..., Any], mount: Callable[[Any], None], view: Any
-) -> None:
+def test_fallback(build: Builder, mount: Put, view: Any) -> None:
     mount(None)
     main = build(literal_plan(["a"]), code="def f(r):return r[0]")
     baseline = main({})
@@ -149,7 +147,7 @@ def test_fallback(
     assert ("receipts" in output) == (view == {})
 
 
-def test_rows(build: Callable[..., Any], mount: Callable[[Any], None]) -> None:
+def test_rows(build: Builder, mount: Put) -> None:
     code = "def f(r,s):return None if r[0] is None else '%s:%s' % (r[0], s)"
     rows = ["a", None, "", json.dumps(MARKER)]
     main = build(literal_plan(rows, seed=list("1234")), code=code)
