@@ -34,6 +34,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops.router_ops import ERROR_BRANCH, branch_lambda_code
 from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.constructs import (
+    INPUT_REF,
     ChatDoc,
     ClassificationDoc,
     CompletionDoc,
@@ -268,6 +269,14 @@ class RowRepeatPlan(BaseModel):
             raise ValueError(f"row repeat '{self.authored_id}' has duplicate step ids")
         known = set(step_ids)
         invariant_names = {item.name for item in self.invariants}
+        by_authored: dict[str, RowStep] = {}
+        for step in self.steps:
+            if step.authored_id in by_authored:
+                raise ValueError(
+                    f"row repeat '{self.authored_id}' has duplicate authored step"
+                    f" ids '{step.authored_id}'"
+                )
+            by_authored[step.authored_id] = step
         seen: set[str] = set()
         for step in self.steps:
             for dep in step.dependencies:
@@ -304,7 +313,7 @@ class RowRepeatPlan(BaseModel):
                             f" reads port '{slot.name}' before it is ordered"
                         )
             seen.add(step.step_id)
-            _check_seeded_step(self, step)
+            _check_seeded_step(self, step, by_authored)
         if any(_seeded_op(step.op) for step in self.steps) and self.job_seed is None:
             raise ValueError(
                 f"row repeat '{self.authored_id}' declares a keyed seed but its"
@@ -434,8 +443,10 @@ def _seeded_op(op: PlanBodyOp) -> KeySeed | None:
     return seed if isinstance(seed, KeySeed) else None
 
 
-def _check_seeded_step(plan: RowRepeatPlan, step: RowStep) -> None:
-    """Validate a needed key form against the step's bound row source."""
+def _check_seeded_step(
+    plan: RowRepeatPlan, step: RowStep, by_authored: dict[str, RowStep]
+) -> None:
+    """Validate a keyed seed against the step's actual bound row source."""
     spec = _seeded_op(step.op)
     if spec is None:
         return
@@ -452,10 +463,10 @@ def _check_seeded_step(plan: RowRepeatPlan, step: RowStep) -> None:
             f" key '{plan.key}'"
         )
     if isinstance(step.op, LambdaDoc):
-        _check_seeded_lambda(step, spec, where)
+        _check_seeded_lambda(step, spec, by_authored, where)
         return
     if isinstance(step.op, ChatDoc):
-        _check_seeded_chat(step, spec, where)
+        _check_seeded_chat(step, spec, by_authored, where)
 
 
 def _key_parts_or_refuse(spec: KeySeed, where: str) -> list[str | int]:
@@ -466,17 +477,58 @@ def _key_parts_or_refuse(spec: KeySeed, where: str) -> list[str | int]:
         raise ValueError(f"{where}: {exc}") from exc
 
 
-def _check_seeded_lambda(step: RowStep, spec: KeySeed, where: str) -> None:
+def _check_bound_source(
+    step: RowStep,
+    spec: KeySeed,
+    by_authored: dict[str, RowStep],
+    where: str,
+) -> None:
+    """The sole input slot must bind the declared key source, not a substitute."""
+    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
+        raise ValueError(
+            f"{where}: a keyed step reads exactly one row source port, got"
+            f" {[(slot.kind, slot.name) for slot in step.inputs]!r}"
+        )
+    source = spec.key.node
+    slot = step.inputs[0]
+    if source == INPUT_REF:
+        if slot.name != CARRY_PORT:
+            raise ValueError(
+                f"{where}: keyed seed reads '{source}', but its slot reads port"
+                f" '{slot.name}'"
+            )
+        if step.dependencies:
+            raise ValueError(
+                f"{where}: a carry-bound keyed seed takes no step dependency, got"
+                f" {list(step.dependencies)!r}"
+            )
+        return
+    producer = by_authored.get(source)
+    if producer is None:
+        raise ValueError(f"{where}: keyed seed reads unknown body source '{source}'")
+    if slot.name != producer.step_id:
+        raise ValueError(
+            f"{where}: keyed seed reads '{source}', but its slot reads port"
+            f" '{slot.name}'"
+        )
+    if producer.step_id not in step.dependencies:
+        raise ValueError(
+            f"{where}: keyed seed reads '{source}' without a dependency on its"
+            " private port"
+        )
+
+
+def _check_seeded_lambda(
+    step: RowStep,
+    spec: KeySeed,
+    by_authored: dict[str, RowStep],
+    where: str,
+) -> None:
     """A seeded row-mode Lambda reads one input list, the key's source."""
     if step.op.mode is not PythonMode.ROW:
         raise ValueError(
             f"{where}: a keyed seed needs a row-mode LambdaOp, got mode"
             f" '{step.op.mode.value}'"
-        )
-    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
-        raise ValueError(
-            f"{where}: a seeded row-mode LambdaOp takes exactly one row input,"
-            f" got {len(step.inputs)}"
         )
     authored = list(step.op.inputs)
     if len(authored) != 1:
@@ -489,6 +541,7 @@ def _check_seeded_lambda(step: RowStep, spec: KeySeed, where: str) -> None:
             f"{where}: keyed seed reads '{spec.key.node}', which is not the"
             f" step's sole row source '{authored[0]}'"
         )
+    _check_bound_source(step, spec, by_authored, where)
 
 
 def _effective_sampling(config: GenerationConfig, where: str) -> dict[str, Any]:
@@ -499,7 +552,12 @@ def _effective_sampling(config: GenerationConfig, where: str) -> dict[str, Any]:
         raise ValueError(f"{where}: {exc}") from exc
 
 
-def _check_seeded_chat(step: RowStep, spec: KeySeed, where: str) -> None:
+def _check_seeded_chat(
+    step: RowStep,
+    spec: KeySeed,
+    by_authored: dict[str, RowStep],
+    where: str,
+) -> None:
     """A seeded chat reads one row source carrying its key, one sample per row."""
     op = step.op
     if not isinstance(op, ChatDoc):
@@ -530,11 +588,7 @@ def _check_seeded_chat(step: RowStep, spec: KeySeed, where: str) -> None:
             f"{where}: keyed seed reads '{spec.key.node}', which is not the"
             f" chat's row source '{source}'"
         )
-    if len(step.inputs) != 1 or step.inputs[0].kind != "port":
-        raise ValueError(
-            f"{where}: a keyed chat reads exactly one row source port, got"
-            f" {[(slot.kind, slot.name) for slot in step.inputs]!r}"
-        )
+    _check_bound_source(step, spec, by_authored, where)
 
 
 def row_step_id(repeat_id: str, authored_id: str) -> str:

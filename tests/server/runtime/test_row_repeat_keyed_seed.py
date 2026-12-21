@@ -5,6 +5,12 @@ from typing import Any
 
 import pytest
 
+from lumilake_server.data_specs import (
+    ColumnPlanEntry,
+    PlanKind,
+    PythonData,
+    PythonMode,
+)
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.keyed_seed import keyed_seed
 from lumilake_server.runtime.row_repeat import RowRepeatController, RowRepeatError
@@ -19,6 +25,8 @@ from lumilake_server.runtime.row_steps import (
     StepResult,
     StepUsage,
 )
+from lumilake_server.runtime.runtime_graph import RuntimeGraph, merge_runtime_graphs
+from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
 class _Clock:
@@ -353,3 +361,199 @@ def test_keyed_chat_with_one_sample_sends_seed_zero_in_request_body() -> None:
     )
     assert body["seed"] == chat[0].seed
     assert "n" not in body or body["n"] == 1
+
+
+def _chain_doc(chat: bool) -> dict[str, Any]:
+    reader: dict[str, Any] = (
+        {
+            "id": "Decide",
+            "op": "LambdaOp",
+            "inputs": ["Prep"],
+            "mode": "row",
+            "seed": {"key": {"node": "Prep", "path": "items.output.node_id"}},
+            "fn_name": "decide",
+            "code": _decide_code(),
+        }
+        if not chat
+        else {
+            "id": "Say",
+            "op": "LLMChatOp",
+            "inputs": ["Prep"],
+            "messages": [{"role": "user", "content": "{p}"}],
+            "rowwise_template": "P:{p}",
+            "rowwise_columns": [
+                {"label": "p", "node": "Prep", "path": "items.output.text"}
+            ],
+            "rowwise_seed": {"key": {"node": "Prep", "path": "items.output.node_id"}},
+            "config": {"model": "m"},
+        }
+    )
+    return {
+        "name": "rows",
+        "seed": 20261104,
+        "inputs": {"Rows": []},
+        "ops": [
+            {
+                "id": "Create",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 10,
+                "attempt_seconds": [40, 80],
+                "output": reader["id"],
+                "body": [
+                    {
+                        "id": "Prep",
+                        "op": "LambdaOp",
+                        "inputs": ["$in"],
+                        "mode": "list",
+                        "fn_name": "prep",
+                        "code": (
+                            "def prep(items):\n"
+                            "    row = dict(items[0][0])\n"
+                            "    row['text'] = 't'\n"
+                            "    return [row]\n"
+                        ),
+                    },
+                    reader,
+                ],
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Create"}],
+    }
+
+
+@pytest.mark.parametrize("chat", [False, True])
+def test_restored_keyed_reader_refuses_a_carry_port_substitute(chat: bool) -> None:
+    plan = _plan_for(_chain_doc(chat))
+    reader = next(step for step in plan.steps if step.authored_id in {"Decide", "Say"})
+    broken_slot = reader.inputs[0].model_copy(update={"name": "carry"})
+    broken = plan.model_copy(
+        update={
+            "steps": tuple(
+                (
+                    step.model_copy(update={"inputs": (broken_slot,)})
+                    if step.step_id == reader.step_id
+                    else step
+                )
+                for step in plan.steps
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="slot reads port 'carry'"):
+        RowRepeatPlan.model_validate(broken.model_dump())
+
+
+def test_restored_keyed_reader_refuses_a_swapped_prior_source() -> None:
+    doc = _chain_doc(False)
+    body = doc["ops"][0]["body"]
+    body.insert(
+        1,
+        {
+            "id": "Other",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "list",
+            "fn_name": "other",
+            "code": "def other(items):\n    return items[0]\n",
+        },
+    )
+    # Other must reach the output; route it through Prep so Decide stays keyed.
+    prepared = body[0]
+    prepared["inputs"] = ["$in", "Other"]
+    prepared["code"] = (
+        "def prep(items):\n"
+        "    row = dict(items[1][0])\n"
+        "    row['text'] = 't'\n"
+        "    return [row]\n"
+    )
+    plan = _plan_for(doc)
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    reader = next(step for step in plan.steps if step.authored_id == "Decide")
+    assert reader.inputs[0].name == ids["Prep"]
+    swapped = plan.model_copy(
+        update={
+            "steps": tuple(
+                (
+                    step.model_copy(
+                        update={
+                            "inputs": (
+                                step.inputs[0].model_copy(
+                                    update={"name": ids["Other"]}
+                                ),
+                            ),
+                            "dependencies": (ids["Other"],),
+                        }
+                    )
+                    if step.step_id == reader.step_id
+                    else step
+                )
+                for step in plan.steps
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="slot reads port"):
+        RowRepeatPlan.model_validate(swapped.model_dump())
+
+
+def test_restored_keyed_reader_refuses_a_missing_dependency() -> None:
+    plan = _plan_for(_chain_doc(False))
+    reader = next(step for step in plan.steps if step.authored_id == "Decide")
+    missing = plan.model_copy(
+        update={
+            "steps": tuple(
+                (
+                    step.model_copy(update={"dependencies": ()})
+                    if step.step_id == reader.step_id
+                    else step
+                )
+                for step in plan.steps
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="without a dependency"):
+        RowRepeatPlan.model_validate(missing.model_dump())
+
+
+def test_keyed_plan_survives_prefix_merge_and_restore() -> None:
+    plan = _plan_for(_chain_doc(False))
+
+    def node(node_id: str, deps: tuple[str, ...] = ()) -> RuntimeOp:
+        return RuntimeOp(
+            node_id=node_id,
+            task_type="python",
+            backend="python",
+            model="",
+            data_spec=PythonData(
+                mode=PythonMode.LIST,
+                fn_name="g",
+                code="def g(items):\n    return items",
+                plan=[ColumnPlanEntry(kind=PlanKind.LITERAL, values=[1])],
+            ),
+            dependencies=deps,
+        )
+
+    node_map = {
+        plan.input_id: node(plan.input_id),
+        plan.gather_id: node(plan.gather_id, (plan.input_id,)),
+    }
+    graph = RuntimeGraph(
+        nodes=node_map,
+        node_order=list(node_map),
+        output_node_map={plan.gather_id: "rows"},
+        row_repeats={plan.plan_id: plan},
+    )
+    prefixed = graph.with_node_prefix("grp")
+    restored = RuntimeGraph.model_validate(prefixed.serialize())
+    prefixed_plan = restored.row_repeats[plan.plan_id]
+    assert prefixed_plan.job_seed == plan.job_seed
+    assert [step.step_id for step in prefixed_plan.steps] == [
+        step.step_id for step in plan.steps
+    ]
+    merged, _ = merge_runtime_graphs({"g1": prefixed})
+    merged_plan = next(iter(merged.row_repeats.values()))
+    assert merged_plan.job_seed == plan.job_seed
+    assert (
+        RowRepeatPlan.model_validate(merged_plan.model_dump()).job_seed == plan.job_seed
+    )
