@@ -85,6 +85,15 @@ def admit(
     return memo.eligibility(node, version, image, reads)
 
 
+def fp(
+    node: RuntimeOp,
+    version: str | None = RUNTIME_VERSION,
+    image: str | None = IMAGE_DIGEST,
+    reads: tuple[NodePathRead, ...] = PROVEN,
+) -> memo_types.MemoFingerprint | ReuseIneligible:
+    return memo.fingerprint(node, version, image, reads)
+
+
 @pytest.mark.parametrize(
     "result,expected",
     [
@@ -117,8 +126,8 @@ def test_eligibility(
 
 def test_admission_and_fingerprints() -> None:
     unavailable = ReuseIneligible.UNAVAILABLE_VERSION
-    assert memo.fingerprint(python_node(), "dev", IMAGE_DIGEST) is unavailable
-    assert memo.fingerprint(model_node(CHAT), "dev", IMAGE_DIGEST) is unavailable
+    assert fp(python_node(), "dev") is unavailable
+    assert fp(model_node(CHAT), "dev") is unavailable
     receipt = memo_types.UnitReceipt(
         key="x", disposition=memo_types.ReuseDisposition.SERVED
     )
@@ -138,18 +147,14 @@ def test_admission_and_fingerprints() -> None:
             python_identity.model_dump() | {"image_digest": "x"}
         )
     seeded = {"temperature": 0.5, "seed": 1}
-    first = memo.fingerprint(
-        model_node(CHAT, inference=seeded), RUNTIME_VERSION, IMAGE_DIGEST, PROVEN
-    )
+    first = fp(model_node(CHAT, inference=seeded))
     renamed_upstream = model_node(
         CHAT | {"columns": [COLUMN | {"node": "up2"}]},
         inference=seeded,
         dependencies=("up2",),
     )
     renamed_proven = (NodePathRead("up2", "value.items.value"),)
-    assert first == memo.fingerprint(
-        renamed_upstream, RUNTIME_VERSION, IMAGE_DIGEST, renamed_proven
-    )
+    assert first == fp(renamed_upstream, reads=renamed_proven)
     messages = [{"role": "user", "content": "y"}]
     variants = [
         model_node(CHAT, revision="c" * 40, inference=seeded),
@@ -160,36 +165,24 @@ def test_admission_and_fingerprints() -> None:
         model_node(CHAT | {"messages": messages}, inference=seeded),
         model_node(COMPLETION, inference={"temperature": 0.5, "seed": 1}),
     ]
-    variant_fingerprints = [
-        memo.fingerprint(variant, RUNTIME_VERSION, IMAGE_DIGEST, PROVEN)
-        for variant in variants
-    ]
+    variant_fingerprints = [fp(variant) for variant in variants]
     assert all(
         isinstance(fingerprint, memo_types.MemoFingerprint)
         for fingerprint in variant_fingerprints
     )
     assert all(fingerprint != first for fingerprint in variant_fingerprints)
     moved = model_node(CHAT | {"columns": [COLUMN | {"path": "x"}]}, inference=seeded)
-    moved_fingerprint = memo.fingerprint(
-        moved, RUNTIME_VERSION, IMAGE_DIGEST, (NodePathRead("up", "x"),)
-    )
+    moved_fingerprint = fp(moved, reads=(NodePathRead("up", "x"),))
     assert isinstance(moved_fingerprint, memo_types.MemoFingerprint)
     assert moved_fingerprint != first
-    aggregate = memo.fingerprint(
-        model_node(GRAPH_TEMPLATE, inference=seeded),
-        RUNTIME_VERSION,
-        IMAGE_DIGEST,
-        PROVEN,
-    )
+    aggregate = fp(model_node(GRAPH_TEMPLATE, inference=seeded))
     assert aggregate is ReuseIneligible.AGGREGATE
     python_data: dict[str, Any] = {"fn_name": "f", "code": "x", "mode": "row"}
     python_data |= {
         "parse": {"format": "json"},
         "plan": [{"kind": "stage", "node": "a", "path": "p"}],
     }
-    python_fingerprint = memo.fingerprint(
-        python_node(python_data), RUNTIME_VERSION, IMAGE_DIGEST
-    )
+    python_fingerprint = fp(python_node(python_data))
     changes: list[dict[str, Any]] = [
         {"mode": "list"},
         {"code": "y"},
@@ -198,10 +191,7 @@ def test_admission_and_fingerprints() -> None:
         {"plan": []},
     ]
     for change in changes:
-        changed = memo.fingerprint(
-            python_node(python_data | change), RUNTIME_VERSION, IMAGE_DIGEST
-        )
-        assert changed != python_fingerprint
+        assert fp(python_node(python_data | change)) != python_fingerprint
 
 
 def test_parsed_to_dispatched_matrix() -> None:
