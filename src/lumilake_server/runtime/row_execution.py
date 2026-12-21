@@ -604,12 +604,13 @@ class RowExecution:
             )
         return _rows_from_flat(result.flat_outputs[node_id], node_id, plan.authored_id)
 
-    async def run(
+    async def execute(
         self,
         request_info: RequestInfo,
         schedule: Schedule,
         selected_workers: Sequence[str],
-    ) -> dict[str, Any]:
+    ) -> RowExecutionResult:
+        """Run every cut and gather and return the full execution result."""
         self.validate(request_info)
         graph = request_info.runtime_graph
         steps = self.plan_cuts(graph)
@@ -618,6 +619,15 @@ class RowExecution:
             await self._run_cut(request_info, schedule, graph, step.before, result)
             if step.before.kind is CutKind.ANCESTOR:
                 await self._run_gather(request_info, step, result)
+        return result
+
+    async def run(
+        self,
+        request_info: RequestInfo,
+        schedule: Schedule,
+        selected_workers: Sequence[str],
+    ) -> dict[str, Any]:
+        result = await self.execute(request_info, schedule, selected_workers)
         return result.as_connector_result()
 
 

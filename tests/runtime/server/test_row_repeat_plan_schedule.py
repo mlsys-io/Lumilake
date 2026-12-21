@@ -12,7 +12,6 @@ from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.runtime.job_manager.base import BatchSelection
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.protocol import LumilakeRequestConfig
-from lumilake_server.runtime.row_execution import RowRepeatGuardError
 from lumilake_server.runtime.row_placement import (
     RowPlacementError,
     graph_requires_gpu,
@@ -245,18 +244,54 @@ async def test_schedule_count_is_one_for_1_and_2000_rows_and_placement_binds_onc
 
         monkeypatch.setattr(envs, "LUMILAKE_DISABLE_DATA_PROFILE", True)
         monkeypatch.setattr(server, "_generate_schedule_in_subprocess", _fake_schedule)
-        with pytest.raises(RowRepeatGuardError, match="RowExecution"):
-            await server._process_batch(
-                batch,
-                "batch-1",
-                ["worker-1"],
-                {"worker-1": WorkerProfile(supported_task_types=frozenset({"python"}))},
-                execution_request_id="exec-1",
-                member_request_ids={"req-rows"},
-            )
+        gather = _FakeGatherRunner()
+        monkeypatch.setattr(server, "_row_gather_runner", lambda *a, **k: gather)
+        await server._process_batch(
+            batch,
+            "batch-1",
+            ["worker-1"],
+            {"worker-1": WorkerProfile(supported_task_types=frozenset({"python"}))},
+            execution_request_id="exec-1",
+            member_request_ids={"req-rows"},
+        )
         assert len(schedule_calls) == calls_before + 1
         assert schedule_calls[-1] == rows
         assert server._requests["req-rows"].plan_cache
+        assert len(gather.calls) == 1
+
+
+class _FakeGatherRunner:
+    """Records each gather's rows and invariants; commits accepted rows."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def run_gather(
+        self,
+        plan: Any,
+        rows: Any,
+        invariants: Any,
+        request_info: Any,
+    ) -> Any:
+        from lumilake_server.runtime.row_gather import GatherOutcome
+        from lumilake_server.runtime.row_steps import StepUsage
+
+        self.calls.append(
+            {
+                "plan_id": plan.plan_id,
+                "rows": list(rows),
+                "invariants": {k: list(v) for k, v in invariants.items()},
+            }
+        )
+        return GatherOutcome(
+            rows=list(rows),
+            usage=StepUsage(prompt_tokens=len(rows), completion_tokens=1),
+            issued_steps=len(rows),
+            settled_steps=len(rows),
+        )
+
+    async def close(self) -> None:
+        return None
 
 
 class _FixedBuilder:
@@ -400,38 +435,29 @@ async def test_process_batch_binds_placement_on_a_cache_hit(
 
     seen: list[dict[str, Any]] = []
 
-    async def _capture_process_request(
-        request_info: Any, schedule: Schedule, worker_ids: list[str]
-    ) -> dict[str, Any]:
+    def _capture_gather_runner(request_info: Any, journal: Any) -> _FakeGatherRunner:
         seen.append(dict(request_info.row_placements))
-        raise RowRepeatGuardError("outside RowExecution")
+        return _FakeGatherRunner()
 
     monkeypatch.setattr(envs, "LUMILAKE_DISABLE_DATA_PROFILE", True)
     monkeypatch.setattr(server, "_generate_schedule_in_subprocess", _fake_schedule)
-    monkeypatch.setattr(runtime_manager, "process_request", _capture_process_request)
-    # Step 4 routes row repeats here; until then record the bound placement.
-    monkeypatch.setattr(
-        "lumilake_server.runtime.server.require_no_row_repeats",
-        lambda *args, **kwargs: None,
+    monkeypatch.setattr(server, "_row_gather_runner", _capture_gather_runner)
+    await server._process_batch(
+        batch,
+        "batch-1",
+        ["gpu-1", "cpu-1"],
+        profiles,
+        execution_request_id="exec-1",
+        member_request_ids={"req-rows"},
     )
-    with pytest.raises(Exception, match="outside RowExecution"):
-        await server._process_batch(
-            batch,
-            "batch-1",
-            ["gpu-1", "cpu-1"],
-            profiles,
-            execution_request_id="exec-1",
-            member_request_ids={"req-rows"},
-        )
-    with pytest.raises(Exception, match="outside RowExecution"):
-        await server._process_batch(
-            batch,
-            "batch-2",
-            ["gpu-1", "cpu-1"],
-            profiles,
-            execution_request_id="exec-1",
-            member_request_ids={"req-rows"},
-        )
+    await server._process_batch(
+        batch,
+        "batch-2",
+        ["gpu-1", "cpu-1"],
+        profiles,
+        execution_request_id="exec-1",
+        member_request_ids={"req-rows"},
+    )
     assert len(schedule_calls) == 1
     assert len(seen) == 2
     plan = next(iter(runtime_graph.row_repeats.values()))

@@ -75,13 +75,18 @@ from lumilake_server.runtime.request import (
     RequestInfo,
     WorkflowSliceMeta,
 )
-from lumilake_server.runtime.row_execution import require_no_row_repeats
+from lumilake_server.runtime.row_execution import (
+    RowExecution,
+    require_no_row_repeats,
+)
+from lumilake_server.runtime.row_journal import RowJournal
 from lumilake_server.runtime.row_placement import (
     compute_row_placements,
     graph_requires_gpu,
     row_plan_gated_nodes,
     row_plan_gpu_utilizations,
 )
+from lumilake_server.runtime.row_services import RowServiceOwner
 from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
     RuntimeGraphBuilder,
@@ -203,6 +208,8 @@ class RequestState:
     successful_workflow_ids: set[str] = field(default_factory=set)
     list_lambda_outputs: dict[str, set[str]] = field(default_factory=dict)
     own_row_count_outputs: dict[str, set[str]] = field(default_factory=dict)
+    row_chat_prompt_tokens: int = 0
+    row_chat_completion_tokens: int = 0
     ready: bool = False
 
 
@@ -2866,6 +2873,86 @@ class LumilakeServer:
             await state.handler.put_result(response)
             # Keep request state available for progress polling after completion.
 
+    def _row_gather_runner(
+        self,
+        batch_request_info: RequestInfo,
+        journal: RowJournal,
+    ) -> RowServiceOwner:
+        """The gather runner of one row-repeat batch: its journaled service owner."""
+        return RowServiceOwner.for_context(
+            plans=batch_request_info.runtime_graph.row_repeats,
+            placements=batch_request_info.row_placements,
+            journal=journal,
+        )
+
+    async def _run_row_batch(
+        self,
+        batch_request_info: RequestInfo,
+        schedule: Schedule,
+        selected_workers: list[str],
+        *,
+        execution_request_id: str,
+    ) -> dict[str, Any]:
+        """Run one row-repeat batch through RowExecution and its service owner."""
+        graph = batch_request_info.runtime_graph
+        job_ids = sorted(batch_request_info.member_request_ids)
+        job_id = job_ids[0] if job_ids else execution_request_id
+        journal = RowJournal(
+            get_job_storage(),
+            job_id,
+            execution_request_id,
+        )
+        journal.start()
+        owner = self._row_gather_runner(batch_request_info, journal)
+        execution = RowExecution(self.runtime_manager, owner)
+        try:
+            result = await execution.execute(
+                batch_request_info,
+                schedule,
+                selected_workers,
+            )
+            await owner.close()
+            await journal.close()
+        except BaseException:
+            try:
+                await owner.close()
+            except Exception:
+                self.logger.exception(
+                    "Closing row services after failure left errors (batch %s)",
+                    batch_request_info.batch_id,
+                )
+            try:
+                await journal.close()
+            except Exception:
+                self.logger.exception(
+                    "Closing row journal after failure left errors (batch %s)",
+                    batch_request_info.batch_id,
+                )
+            raise
+        if result.chat_usage.prompt_tokens or result.chat_usage.completion_tokens:
+            for request_id in batch_request_info.member_request_ids:
+                state = self._requests.get(request_id)
+                if state is not None:
+                    state.row_chat_prompt_tokens += result.chat_usage.prompt_tokens
+                    state.row_chat_completion_tokens += (
+                        result.chat_usage.completion_tokens
+                    )
+        outputs = {
+            node_id: value
+            for node_id, value in result.flat_outputs.items()
+            if node_id in graph.output_node_map
+        }
+        histories = {
+            node_id: value
+            for node_id, value in result.chat_histories.items()
+            if node_id in graph.output_node_map
+        }
+        return {
+            "flat_outputs": outputs,
+            "chat_histories": histories,
+            "task_node_map": dict(result.task_node_map),
+        }
+
     async def _process_batch(
         self,
         batch: BatchSelection,
@@ -3266,11 +3353,12 @@ class LumilakeServer:
             worker_profiles,
             batch.config.hardware_requirements,
         )
-        # A row-repeat graph runs through RowExecution only.
-        require_no_row_repeats(
-            batch_request_info.runtime_graphs.values(),
-            "LumilakeServer._process_batch",
-        )
+        has_row_repeats = RowExecution.has_row_repeats(batch_request_info)
+        if not has_row_repeats:
+            require_no_row_repeats(
+                batch_request_info.runtime_graphs.values(),
+                "LumilakeServer._process_batch",
+            )
         # Step 3: Submit to runtime backend with schedule hint and worker assignment
         if await self._should_cancel_execution(
             execution_request_id,
@@ -3289,11 +3377,19 @@ class LumilakeServer:
             selected_workers,
         )
         try:
-            connector_result = await self.runtime_manager.process_request(
-                batch_request_info,
-                schedule,
-                selected_workers,
-            )
+            if has_row_repeats:
+                connector_result = await self._run_row_batch(
+                    batch_request_info,
+                    schedule,
+                    selected_workers,
+                    execution_request_id=execution_request_id,
+                )
+            else:
+                connector_result = await self.runtime_manager.process_request(
+                    batch_request_info,
+                    schedule,
+                    selected_workers,
+                )
         except RequestCancelledError:
             raise
         except Exception as exc:
@@ -4027,7 +4123,6 @@ class LumilakeServer:
             name: self._runtime_builder.build(graph, node_prefix=name)
             for name, graph in graphs.items()
         }
-        require_no_row_repeats(runtime_graphs.values(), "LumilakeServer.execute")
         data_profile_graphs = (
             {
                 name: self._runtime_builder.build(
