@@ -101,31 +101,33 @@ def fp(
 
 
 @pytest.mark.parametrize(
-    "result,expected",
+    "node,overrides,expected",
     [
-        pytest.param(admit(PYTHON, version=None), UNAVAILABLE, id="no-version"),
-        pytest.param(admit(PYTHON, "dev"), UNAVAILABLE, id="dev-version"),
-        pytest.param(admit(MODEL, "dev"), UNAVAILABLE, id="model-dev-version"),
-        pytest.param(admit(KEYED), ReuseIneligible.KEYED_SEED, id="keyed-seed"),
-        pytest.param(admit(RETRIEVAL), ReuseIneligible.RETRIEVAL, id="retrieval"),
-        pytest.param(admit(API), ReuseIneligible.API, id="api"),
-        pytest.param(admit(SEEDED), None, id="seeded"),
-        pytest.param(admit(MODEL, "unknown"), UNAVAILABLE, id="unknown-version"),
-        pytest.param(admit(MODEL, image="sha256:bad"), UNAVAILABLE, id="bad-image"),
-        pytest.param(admit(UNPINNED_MODEL), UNPINNED, id="unpinned-revision"),
-        pytest.param(admit(AGGREGATE_MODEL), AGGREGATE, id="aggregate"),
-        pytest.param(admit(GREEDY), None, id="greedy-temperature"),
-        pytest.param(admit(BEAMS), None, id="beams"),
-        pytest.param(admit(PARTIAL), None, id="partial-row-seeds"),
-        pytest.param(admit(ROWS), None, id="row-seeds"),
-        pytest.param(admit(NESTED_MODEL), UNSUPPORTED, id="nested-input"),
-        pytest.param(admit(SEEDED, reads=()), UNSUPPORTED, id="unproven-read"),
-        pytest.param(admit(DONE), None, id="completion"),
-        pytest.param(admit(DONE, reads=()), UNSUPPORTED, id="unproven-completion-read"),
+        pytest.param(PYTHON, {"version": None}, UNAVAILABLE, id="no-version"),
+        pytest.param(PYTHON, {"version": "dev"}, UNAVAILABLE, id="dev-version"),
+        pytest.param(MODEL, {"version": "dev"}, UNAVAILABLE, id="model-version"),
+        pytest.param(KEYED, {}, ReuseIneligible.KEYED_SEED, id="keyed-seed"),
+        pytest.param(RETRIEVAL, {}, ReuseIneligible.RETRIEVAL, id="retrieval"),
+        pytest.param(API, {}, ReuseIneligible.API, id="api"),
+        pytest.param(SEEDED, {}, None, id="seeded"),
+        pytest.param(MODEL, {"version": "unknown"}, UNAVAILABLE, id="unknown-version"),
+        pytest.param(MODEL, {"image": "sha256:bad"}, UNAVAILABLE, id="bad-image"),
+        pytest.param(UNPINNED_MODEL, {}, UNPINNED, id="unpinned-revision"),
+        pytest.param(AGGREGATE_MODEL, {}, AGGREGATE, id="aggregate"),
+        pytest.param(GREEDY, {}, None, id="greedy-temperature"),
+        pytest.param(BEAMS, {}, None, id="beams"),
+        pytest.param(PARTIAL, {}, None, id="partial-row-seeds"),
+        pytest.param(ROWS, {}, None, id="row-seeds"),
+        pytest.param(NESTED_MODEL, {}, UNSUPPORTED, id="nested-input"),
+        pytest.param(SEEDED, {"reads": ()}, UNSUPPORTED, id="unproven-read"),
+        pytest.param(DONE, {}, None, id="completion"),
+        pytest.param(DONE, {"reads": ()}, UNSUPPORTED, id="unproven-read-completion"),
     ],
 )
-def test_eligibility(result: Eligibility, expected: Eligibility) -> None:
-    assert result is expected
+def test_eligibility(
+    node: RuntimeOp, overrides: dict[str, Any], expected: Eligibility
+) -> None:
+    assert admit(node, **overrides) is expected
 
 
 def test_admission_and_fingerprints() -> None:
@@ -174,7 +176,8 @@ def test_admission_and_fingerprints() -> None:
     assert all(item != first for item in found)
     moved = model_node(CHAT | {"columns": [COLUMN | {"path": "x"}]}, inference=seeded)
     moved_fingerprint = fp(moved, reads=(NodePathRead("up", "x"),))
-    assert isinstance(moved_fingerprint, MemoFingerprint) and moved_fingerprint != first
+    assert isinstance(moved_fingerprint, MemoFingerprint)
+    assert moved_fingerprint != first
     assert fp(model_node(GRAPH_TEMPLATE, inference=seeded)) is AGGREGATE
     python_data: dict[str, Any] = {"fn_name": "f", "code": "x", "mode": "row"}
     python_data |= {
