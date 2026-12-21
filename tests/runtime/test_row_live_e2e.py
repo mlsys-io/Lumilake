@@ -486,6 +486,92 @@ async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
         row["stages"] == ["stage0", "stage1", "stage2", "stage3"] for row in rows
     ), rows
     assert all(row["accepted"] for row in rows)
+    assert rows[0]["replies"] == ["r1", "r3", "r5", "r7"]
+    assert rows[1]["replies"] == ["r2", "r4", "r6", "r8"]
+    assert rows[0]["tagged"] and rows[0]["tag_count"] == 2
+    # One serve and one python child start for all four gathers.
+    submissions = gate.stand_in.workflow_submissions
+    specs = [entry["workflow"]["spec"] for entry in submissions]
+    graphs = [spec for spec in specs if "graph" in spec]
+    stages = [spec["stages"][0]["spec"] for spec in specs if "stages" in spec]
+    assert len(graphs) == 5
+    assert sorted(spec["taskType"] for spec in stages) == ["python", "serve"]
+    assert len(gate.stand_in.chat_requests) == 8
+    manifest = gate.manifest(job_id)
+    services = {
+        service.service.value: (service.workflow_id, service.task_id)
+        for service in manifest.services
+    }
+    assert set(services) == {"python", "serve"}
+    assert len(manifest.services) == 2
+    assert len({service.plan_id for service in manifest.services}) == 1
+    assert len({service.submit_id for service in manifest.services}) == 2
+    assert gate.stand_in.stop_calls == [services["serve"][1]]
+    submitted_ids = {entry["workflow_id"] for entry in submissions}
+    assert {workflow for workflow, _ in services.values()} <= submitted_ids
+    records = gate.records(job_id)
+    issues = [r for r in records if r.kind.value == "step_issue"]
+    results = [r for r in records if r.kind.value == "step_result"]
+    commits = [r for r in records if r.kind.value == "row_commit"]
+    assert len(issues) == 24
+    assert len(results) == 24
+    assert [r.position for r in commits] == [0, 1, 0, 1, 0, 1, 0, 1]
+    assert [r.row["node_id"] for r in commits if r.position == 0] == ["a"] * 4
+    assert [r.row["node_id"] for r in commits if r.position == 1] == ["b"] * 4
+    assert [r.late for r in results] == [False] * 24
+    chat_results = [r for r in results if "Chat" in r.key.step_id]
+    assert len(chat_results) == 8
+    assert all(r.usage is not None for r in chat_results)
+    assert sum(r.usage.prompt_tokens for r in chat_results if r.usage) == 76
+    assert sum(r.usage.completion_tokens for r in chat_results if r.usage) == 16
+    usage = record.progress.usage
+    assert usage is not None
+    assert usage.prompt_tokens == 76
+    assert usage.completion_tokens == 16
+    exec_id = manifest.execution_id
+    artifacts = gate.storage._artifacts
+    assert list(artifacts) == [exec_id]
+    names = sorted(artifacts[exec_id])
+    assert any(
+        name.startswith("runtime/batch-")
+        and name.endswith("/flowmesh_data_profile_result.yaml")
+        for name in names
+    )
+    cut_names = [name for name in names if ":rowcut" in name]
+    assert len(cut_names) == 20
+    for cut in range(5):
+        prefix = next(
+            name.split(f":rowcut{cut}/", 1)[0] + f":rowcut{cut}/"
+            for name in cut_names
+            if f":rowcut{cut}/" in name
+        )
+        actual = {name[len(prefix) :] for name in cut_names if name.startswith(prefix)}
+        responses = [name for name in actual if name.startswith("per-task-response/")]
+        assert len(responses) == 1
+        assert actual == {
+            "flowmesh_job.yaml",
+            "lumilake-runtime-graph.yaml",
+            "task-node-map.json",
+            responses[0],
+        }
+        task_map_body = artifacts[exec_id][prefix + "task-node-map.json"][0]
+        task_id = responses[0].split("/")[-1].removesuffix(".json")
+        assert task_id in task_map_body.decode("utf-8")
+    blob_keys = sorted(gate.storage._blobs)
+    other_keys = [k for k in blob_keys if not k.startswith("row-journal/")]
+    assert "data/out/item-000001.txt" in other_keys
+    lambda_keys = [k for k in other_keys if k.startswith("lambda-runtime/")]
+    assert len(lambda_keys) == 1
+    assert len(other_keys) == 2
+    assert all(
+        k == f"row-journal/{exec_id}/manifest.json"
+        or k.startswith(f"row-journal/{exec_id}/segments/")
+        for k in blob_keys
+        if k.startswith("row-journal/")
+    )
+    assert sorted(
+        k for k in blob_keys if k.startswith("row-journal/") and k.endswith(".jsonl")
+    ) == sorted(manifest.segments)
 
 
 @pytest.mark.asyncio
