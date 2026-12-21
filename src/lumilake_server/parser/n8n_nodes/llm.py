@@ -28,7 +28,7 @@ from lumilake_server.ops.entries import (
 )
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
-from ..common import make_id as _make_id
+from ..ids import make_id as _make_id
 from ..n8n_models import (
     AgentOptions,
     ModelConfig,

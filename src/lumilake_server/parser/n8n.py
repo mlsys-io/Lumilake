@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from lumilake_server.ops.entries import OpEntry, OpType, OutputOpEntry
 
 from .common import ParsedGraph
-from .common import make_id as _make_id
+from .ids import make_id as _make_id
 from .n8n_models import (
     ModelSpec,
     N8nChainNode,

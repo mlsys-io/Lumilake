@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from lumilake_server.ops.entries import LambdaOpEntry
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.constructs import RepeatOp, RowRepeatOp
 from lumilake_server.parser.yaml_workflow import YamlWorkflow, read_workflow
@@ -275,13 +276,20 @@ def test_a_fixed_repeat_accepts_max_iter_as_before() -> None:
     assert repeat.max_iter == 3
 
 
-def test_a_keyed_submission_fails_explicitly_before_scheduling() -> None:
-    with pytest.raises(
-        ValueError,
-        match="RepeatOp 'Updated' runs one loop per keyed row, which this server"
-        " cannot execute yet",
-    ):
-        parse_yaml_payload(_approved())
+def test_a_keyed_submission_lowers_to_one_plan_and_a_gather_node() -> None:
+    graph = parse_yaml_payload(_approved())["polarization-row"]
+    (plan,) = graph.row_repeats.values()
+    assert plan.authored_id == "Updated"
+    gather = graph.ops[plan.gather_id]
+    assert isinstance(gather, LambdaOpEntry)
+    assert gather.fn_name == "gather_rows"
+    assert gather.inputs[0] == plan.input_id
+    endpoints = next(
+        op
+        for op in graph.ops.values()
+        if isinstance(op, LambdaOpEntry) and op.fn_name == "endpoints"
+    )
+    assert endpoints.inputs[1] == plan.gather_id
 
 
 _MISSING: Any = object()

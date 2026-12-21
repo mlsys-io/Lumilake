@@ -7,7 +7,7 @@ from lumilake_server.data_specs import NodeRead, RetrievalParam
 from lumilake_server.ops.entries import OpEntry, OpType, RetrievalOpEntry
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
-from ..common import make_id as _make_id
+from ..ids import make_id as _make_id
 from ..n8n_models import (
     N8nPostgresNode,
     N8nS3Node,

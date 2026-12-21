@@ -28,7 +28,7 @@ from lumilake_server.dynamic.driver import (
 )
 from lumilake_server.graphs import Graph
 from lumilake_server.ops.entries import op_id_prefix
-from lumilake_server.parser.common import make_id
+from lumilake_server.parser.ids import make_id
 from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
 from lumilake_server.routes.jobs import (

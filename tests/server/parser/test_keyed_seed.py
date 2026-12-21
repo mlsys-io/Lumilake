@@ -30,7 +30,7 @@ from lumilake_server.ops.entries import (
     OpType,
 )
 from lumilake_server.parser import parse_yaml_payload
-from lumilake_server.parser.common import make_id
+from lumilake_server.parser.ids import make_id
 from lumilake_server.parser.keyed_seed import (
     NATIVE_SCOPE,
     SAMPLE_FN_NAME,
