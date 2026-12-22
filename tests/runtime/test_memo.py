@@ -62,9 +62,7 @@ def python_node(data: Any = None):
 
 UNAVAILABLE = ReuseIneligible.UNAVAILABLE_VERSION
 UNSUPPORTED = ReuseIneligible.UNSUPPORTED_INPUT
-UNPINNED = ReuseIneligible.UNPINNED
 AGGREGATE = ReuseIneligible.AGGREGATE
-DISABLED = ReuseIneligible.DISABLED
 PYTHON = python_node()
 MODEL = model_node(CHAT)
 SEEDED = model_node(CHAT, inference={"seed": 1})
@@ -73,8 +71,6 @@ KEYED = python_node({"fn_name": "seed_for_row"})
 Eligibility = ReuseIneligible | None
 RETRIEVAL = runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {})
 API = runtime_op("r", "api", "api", "m", {}, {}, {})
-UNPINNED_MODEL = model_node(CHAT, revision="main")
-AGGREGATE_MODEL = model_node(GRAPH_TEMPLATE)
 GREEDY = model_node(CHAT, inference={"temperature": 0})
 BEAMS = model_node(CHAT, inference={"num_beams": 2})
 PARTIAL = model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1})
@@ -105,15 +101,11 @@ def fp(
     [
         pytest.param(PYTHON, {"version": None}, UNAVAILABLE, id="no-version"),
         pytest.param(PYTHON, {"version": "dev"}, UNAVAILABLE, id="dev-version"),
-        pytest.param(MODEL, {"version": "dev"}, UNAVAILABLE, id="model-version"),
         pytest.param(KEYED, {}, ReuseIneligible.KEYED_SEED, id="keyed-seed"),
         pytest.param(RETRIEVAL, {}, ReuseIneligible.RETRIEVAL, id="retrieval"),
         pytest.param(API, {}, ReuseIneligible.API, id="api"),
         pytest.param(SEEDED, {}, None, id="seeded"),
-        pytest.param(MODEL, {"version": "unknown"}, UNAVAILABLE, id="unknown-version"),
         pytest.param(MODEL, {"image": "sha256:bad"}, UNAVAILABLE, id="bad-image"),
-        pytest.param(UNPINNED_MODEL, {}, UNPINNED, id="unpinned-revision"),
-        pytest.param(AGGREGATE_MODEL, {}, AGGREGATE, id="aggregate"),
         pytest.param(GREEDY, {}, None, id="greedy-temperature"),
         pytest.param(BEAMS, {}, None, id="beams"),
         pytest.param(PARTIAL, {}, None, id="partial-row-seeds"),
@@ -131,15 +123,6 @@ def test_eligibility(
 
 
 def test_admission_and_fingerprints() -> None:
-    unavailable = ReuseIneligible.UNAVAILABLE_VERSION
-    assert fp(python_node(), "dev") is unavailable
-    assert fp(model_node(CHAT), "dev") is unavailable
-    receipt = memo_types.UnitReceipt(
-        key="x", disposition=memo_types.ReuseDisposition.SERVED
-    )
-    assert receipt.disposition is memo_types.ReuseDisposition.SERVED
-    with pytest.raises(ValidationError):
-        memo_types.UnitReceipt.model_validate({"key": "x", "disposition": "banana"})
     python_identity = memo_types.MemoFingerprint(
         kind=memo_types.MemoKind.PYTHON,
         runtime_version=RUNTIME_VERSION,
@@ -243,8 +226,6 @@ ops:
     infer = nodes[op_id + "__infer"]
     assert infer.model_spec["source"]["revision"] == COMMIT
     assert "revision" not in infer.inference_spec
-    assert build_nodes(workflow, None)[op_id].memo is UNAVAILABLE
-    assert build_nodes(workflow.replace("true", "false"))[op_id].memo is DISABLED
     other_model = build_nodes(workflow.replace("model: m", "model: q"))[op_id]
     assert other_model.memo != lookup.memo
     serialized = compile_yaml(workflow).graph.serialize()

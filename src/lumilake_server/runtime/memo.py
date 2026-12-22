@@ -10,7 +10,7 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from lumilake_server import data_specs as ds
 from lumilake_server.parser import keyed_seed
-from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
+from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY, _result_body
 from lumilake_server.runtime.memo_types import (
     IMAGE_DIGEST,
     RUNTIME_VERSION,
@@ -287,7 +287,7 @@ class ReuseState:
         result: dict[str, Any],
     ) -> None:
         node = graph.nodes.get(node_id)
-        body = result["value"] if isinstance(result.get("value"), dict) else result
+        body = _result_body(result)
         items, receipts = body.get("items"), body.get("receipts")
         if node is None or items is None:
             return

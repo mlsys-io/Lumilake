@@ -7,7 +7,7 @@ import pytest
 
 from lumilake_server import data_specs as ds
 from lumilake_server.runtime import join_step, python_step
-from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
+from tests.support.task_runtime import exec_main
 
 MODE = ds.PythonMode
 VIEW = '{"fingerprint": {}, "entries": %s}'
@@ -55,25 +55,9 @@ def build(task_runtime_path: Path) -> Builder:
             source = python_step.pairs_source("R", entries)
         else:
             raise ValueError(f"unknown step kind {kind!r}")
-        namespace: dict[str, Any] = {}
-        exec(source.replace(mount, str(task_runtime_path)), namespace)
-        return namespace["main"]
+        return exec_main(source, task_runtime_path)
 
     return build_main
-
-
-@pytest.fixture
-def mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Put:
-    def put(view: Any) -> None:
-        monkeypatch.delenv(MEMO_MOUNT_ENV, raising=False)
-        if view is not None:
-            view_file = tmp_path / "v.json"
-            if view is not False:
-                text = view if isinstance(view, str) else VIEW % json.dumps(view)
-                view_file.write_text(text)
-            monkeypatch.setenv(MEMO_MOUNT_ENV, str(view_file))
-
-    return put
 
 
 def key_of(main: Main) -> str:
@@ -171,8 +155,6 @@ def test_rows(build: Builder, mount: Put) -> None:
         for document in orderings
     }
     assert len(ordering_keys) == 2
-    keyed = build(literal_plan(["a"]), code="def seed_for_row(r):return 1")
-    assert "receipts" not in keyed({})
     surrogate = build(literal_plan(["\ud800"]), code="def f(r):return 'ok'")
     for view, extra in ((None, {}), ({}, {"receipts": [None]})):
         mount(view)

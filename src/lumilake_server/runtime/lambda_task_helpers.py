@@ -325,6 +325,11 @@ def _stage_result(inputs: dict[str, str], node: str) -> dict[str, Any]:
     return envelope.get("result", envelope)
 
 
+def _result_body(result: dict[str, Any]) -> dict[str, Any]:
+    """The result payload, unwrapping a ``value`` dictionary when present."""
+    return result["value"] if isinstance(result.get("value"), dict) else result
+
+
 def _rows(
     columns: list[list[Any]], plan: list[dict[str, Any]], op_id: str
 ) -> list[tuple[Any, ...]]:
@@ -357,10 +362,8 @@ def _column(
         else:
             values = entry["values"]
         return [read(v) for v in values]
-    result = _stage_result(inputs, entry["node"])
+    result = _result_body(_stage_result(inputs, entry["node"]))
     items = result.get("items")
-    if items is None and isinstance(result.get("value"), dict):
-        items = result["value"].get("items")
     if items is None and isinstance(result.get("text"), str):
         items = [{"output": result["text"]}]
     if not isinstance(items, list):

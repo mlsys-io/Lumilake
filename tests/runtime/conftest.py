@@ -4,20 +4,37 @@ import pytest
 
 from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
 from lumilake_server.runtime.scripts import render
+from tests.support.task_runtime import exec_main
 
 
 @pytest.fixture
-def pipe(task_runtime_path, tmp_path, monkeypatch):
+def mount(tmp_path, monkeypatch):
+    def put(view):
+        monkeypatch.delenv(MEMO_MOUNT_ENV, raising=False)
+        if view is not None:
+            view_file = tmp_path / "v.json"
+            if view is not False:
+                text = (
+                    view
+                    if isinstance(view, str)
+                    else json.dumps({"fingerprint": {}, "entries": view})
+                )
+                view_file.write_text(text)
+            monkeypatch.setenv(MEMO_MOUNT_ENV, str(view_file))
+
+    return put
+
+
+@pytest.fixture
+def pipe(task_runtime_path, tmp_path, monkeypatch, mount):
     def load_main(program_name, **slots):
         base_slots = {
             "__OP_ID__": "O",
             "__MODULE__": "m",
             "__MOUNT__": str(task_runtime_path),
         }
-        namespace = {}
         source = render.render(render.program(program_name), base_slots | slots)
-        exec(source, namespace)
-        return namespace["main"]
+        return exec_main(source, task_runtime_path)
 
     def engine(prompts, whole):
         outputs = ["s" + json.dumps(prompt) for prompt in prompts]
@@ -26,11 +43,7 @@ def pipe(task_runtime_path, tmp_path, monkeypatch):
         return [{"output": outputs, "validation_ok": [True] * len(outputs)}]
 
     def run(plan, entries=None, reply=None, whole=False, seed=None, sampled=False):
-        monkeypatch.delenv(MEMO_MOUNT_ENV, raising=False)
-        if entries is not None:
-            view = tmp_path / "view"
-            view.write_text(json.dumps({"fingerprint": {}, "entries": entries}))
-            monkeypatch.setenv(MEMO_MOUNT_ENV, str(view))
+        mount(entries)
         slots = {"__WHOLE__": json.dumps(whole), "__PLAN__": json.dumps(plan)}
         seed_slots = {"__SEED_ROLE__": "seed", "__CONFIG_SEED__": json.dumps(seed)}
         lookup_main = load_main(

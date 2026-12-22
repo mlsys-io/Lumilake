@@ -16,6 +16,7 @@ decode = _RUNTIME.decode
 _walk_path = _RUNTIME._walk_path
 _rows = _RUNTIME._rows
 _stage_result = _RUNTIME._stage_result
+_result_body = _RUNTIME._result_body
 _decoded_cell = _RUNTIME._decoded_cell
 _decoded_rows = _RUNTIME._decoded_rows
 failure_of = _RUNTIME.failure_of
@@ -46,11 +47,11 @@ def raw(value: Any) -> Any:
 
 
 class Memo:
-    def __init__(self, reusable: bool = True) -> None:
+    def __init__(self) -> None:
         self.id: str | None = None
         self.entries: dict[str, Any] = {}
         view_path = os.environ.get(_MOUNT_ENV)
-        if view_path and reusable:
+        if view_path:
             try:
                 with open(view_path, encoding="utf-8") as view_file:
                     view = json.load(view_file)

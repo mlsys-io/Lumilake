@@ -18,7 +18,6 @@ _FN_NAME = "__FN_NAME__"
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
 _SEED_ROLE = "__SEED_ROLE__"
-_KEYED_SEED_FUNCTIONS = json.loads("__KEYED_SEED_FUNCTIONS__")
 
 
 def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
@@ -51,7 +50,7 @@ def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
                 f"{_NODE}: seed column has {len(seeds)} rows; expected one per row, so"
                 f" {n}"
             )
-    memo = Memo(reusable=_FN_NAME not in _KEYED_SEED_FUNCTIONS)
+    memo = Memo()
     items = []
     receipts: list[Any] = []
     for i, row in enumerate(rows):

@@ -27,7 +27,6 @@ from lumilake_server.data_specs import (
     ReduceOnFail,
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
-from lumilake_server.parser import keyed_seed
 from lumilake_server.runtime import join_step, lambda_task_helpers
 from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
 from lumilake_server.runtime.scripts.render import program, render
@@ -38,6 +37,7 @@ TASK_RUNTIME_MOUNT = "/mnt/blobs/lumilake-runtime.py"
 TASK_RUNTIME_MODULE = "lumilake_runtime"
 LITERAL_INLINE_MAX_BYTES = 1024
 LITERAL_MOUNT_ROOT = "/mnt/blobs/literals"
+MEMO_VIEW_MOUNT_ROOT = "/mnt/blobs/memo-views"
 
 WHOLE_RESULT_MODES = frozenset({PythonMode.LIST, PythonMode.EXPAND, PythonMode.REDUCE})
 WHOLE_RESULT_LAMBDA_WORDS = "a list, expand or reduce Lambda"
@@ -147,12 +147,21 @@ def runtime_blob() -> PublishedBlob:
     )
 
 
-def view_blob(body: bytes) -> PublishedBlob:
+def _json_blob(prefix: str, body: bytes, mount_root: str) -> PublishedBlob:
     digest = hashlib.sha256(body).hexdigest()
-    key = f"memo-views/{digest}.json"
+    key = f"{prefix}/{digest}.json"
     return PublishedBlob(
-        key, key, body, "application/json", digest, f"/mnt/blobs/{key}"
+        key=key,
+        object_name=key,
+        body=body,
+        content_type="application/json",
+        sha256=digest,
+        mount_path=f"{mount_root}/{digest}.json",
     )
+
+
+def view_blob(body: bytes) -> PublishedBlob:
+    return _json_blob("memo-views", body, MEMO_VIEW_MOUNT_ROOT)
 
 
 def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:
@@ -160,16 +169,7 @@ def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:
     encoded = json.dumps(entry.values, ensure_ascii=False).encode("utf-8")
     if len(encoded) <= LITERAL_INLINE_MAX_BYTES:
         return None
-    digest = hashlib.sha256(encoded).hexdigest()
-    key = f"literals/{digest}.json"
-    return PublishedBlob(
-        key=key,
-        object_name=key,
-        body=encoded,
-        content_type="application/json",
-        sha256=digest,
-        mount_path=f"{LITERAL_MOUNT_ROOT}/{digest}.json",
-    )
+    return _json_blob("literals", encoded, LITERAL_MOUNT_ROOT)
 
 
 def literal_blobs(plan: ColumnPlan) -> dict[str, PublishedBlob]:
@@ -271,9 +271,6 @@ def wrapper_source(
     }
     if mode not in UNSEEDED_MODES:
         slots["__SEED_ROLE__"] = SEED_ROLE
-    if mode is PythonMode.ROW:
-        keyed = [keyed_seed.SEED_FN_NAME, keyed_seed.SAMPLE_FN_NAME]
-        slots["__KEYED_SEED_FUNCTIONS__"] = json.dumps(keyed)
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
         slots["__ON_FAIL__"] = on_fail.value

@@ -3,16 +3,11 @@
 import json
 from typing import Any
 
-from .preamble import Memo, _stage_result
+from .preamble import Memo, _result_body, _stage_result
 
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
 _WHOLE = json.loads("__WHOLE__")
-
-
-def _result(inputs: dict[str, str], node: str) -> dict[str, Any]:
-    result = _stage_result(inputs, node)
-    return result["value"] if isinstance(result.get("value"), dict) else result
 
 
 def _sound(flag: Any) -> bool:
@@ -33,10 +28,12 @@ def _one_reply_per_prompt(
 
 def main(inputs: dict[str, str]) -> dict[str, Any]:
     memo = Memo()
-    plan = _result(inputs, _PLAN[0]["node"])
+    plan = _result_body(_stage_result(inputs, _PLAN[0]["node"]))
     misses = [unit for unit in plan["units"] if not unit["hit"]]
     wanted = plan["items"]
-    fresh = _result(inputs, _PLAN[1]["node"])["items"] if wanted else []
+    fresh = (
+        _result_body(_stage_result(inputs, _PLAN[1]["node"]))["items"] if wanted else []
+    )
     if not _WHOLE:
         fresh = _one_reply_per_prompt(fresh)
     if wanted and len(fresh) != len(wanted):

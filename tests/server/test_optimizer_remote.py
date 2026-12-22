@@ -1,6 +1,7 @@
 """Tests for RemoteOptimizer: bearer forwarding, URL-unset error, response mapping."""
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -49,7 +50,11 @@ def _python_graph() -> RuntimeGraph:
         task_type="python",
         backend="python",
         model="",
-        data_spec={"code": "print(1)", "mode": "row"},
+        data_spec={
+            "code": "print(1)",
+            "mode": "row",
+            "plan": [{"kind": "literal", "values": [{"branch": "patient"}]}],
+        },
         model_spec={},
         inference_spec={},
     )
@@ -128,37 +133,71 @@ def test_remote_optimizer_posts_each_node_spec(
     assert posted["data_spec"] == graph.nodes["n1"].data_spec.model_dump(
         mode="json", exclude_none=True
     )
+    assert posted["data_spec"]["plan"] == [
+        {"kind": "literal", "values": [{"branch": "patient"}]}
+    ]
     assert "node_id" not in posted
+
+    unshared = (
+        "- {id: U, op: LambdaOp, inputs: [Z], reuse: false, fn_name: u,"
+        " code: 'def u(c): return c[0]'}\n"
+    )
+    reuse_graph = build(COMPLETION % PINNED_REVISION + unshared)
+    specs = [node.data_spec for node in reuse_graph.nodes.values()]
+    assert any(isinstance(spec, PythonData) and spec.memo for spec in specs)
+    assert any(not node.reuse for node in reuse_graph.nodes.values())
+    RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
+        reuse_graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
+    )
+
+    posted_nodes = captured_body["graph"]["nodes"]
+    assert posted_nodes.keys() == reuse_graph.nodes.keys()
+    for node in posted_nodes.values():
+        assert "reuse" not in node
+        assert "memo" not in node["data_spec"]
 
 
 @respx.mock
-def test_remote_optimizer_omits_reuse_fields_on_wire(
+def test_remote_optimizer_strips_partition_markers_from_dumped_spec(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
     )
-    route = respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").respond(
-        json={"worker_assignment": {}}
+    captured_body: dict = {}
+
+    def _capture(request: httpx.Request) -> httpx.Response:
+        captured_body.update(json.loads(request.content))
+        return httpx.Response(200, json={"worker_assignment": {"w1": ["n1"]}})
+
+    respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").mock(
+        side_effect=_capture
     )
-    unshared = (
-        "- {id: U, op: LambdaOp, inputs: [Z], reuse: false, fn_name: u,"
-        " code: 'def u(c): return c[0]'}\n"
+
+    base = _python_graph()
+
+    class _MarkedGraph(RuntimeGraph):
+        def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            payload: dict[str, Any] = super().model_dump(*args, **kwargs)
+            spec = payload["nodes"]["n1"]["data_spec"]
+            spec["partition"] = True
+            spec["plan"][0]["branch"] = "patient"
+            return payload
+
+    graph = _MarkedGraph(
+        nodes=base.nodes, node_order=base.node_order, output_node_map={}
     )
-    graph = build(COMPLETION % PINNED_REVISION + unshared)
-    specs = [node.data_spec for node in graph.nodes.values()]
-    assert any(isinstance(spec, PythonData) and spec.memo for spec in specs)
-    assert any(not node.reuse for node in graph.nodes.values())
+    dumped = graph.model_dump(mode="json")["nodes"]["n1"]["data_spec"]
+    assert dumped["partition"] is True
+    assert dumped["plan"][0]["branch"] == "patient"
 
     RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
         graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
     )
 
-    posted = json.loads(route.calls.last.request.content)["graph"]["nodes"]
-    assert posted.keys() == graph.nodes.keys()
-    for node in posted.values():
-        assert "reuse" not in node
-        assert "memo" not in node["data_spec"]
+    posted = captured_body["graph"]["nodes"]["n1"]["data_spec"]
+    assert "partition" not in posted
+    assert posted["plan"] == [{"kind": "literal", "values": [{"branch": "patient"}]}]
 
 
 @respx.mock
