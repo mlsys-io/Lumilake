@@ -476,9 +476,6 @@ class FlowmeshRuntimeManager:
         self._execution_task_errors: dict[str, str] = (
             {}
         )  # task ID -> recorded FlowMesh error for a failed task
-        self._execution_task_attempts: dict[str, int] = (
-            {}
-        )  # task ID -> attempt the status feed last reported
         self._execution_output_tasks: dict[tuple[str, str], set[str]] = (
             {}
         )  # (request_id, batch_id) -> set of output task IDs
@@ -898,7 +895,6 @@ class FlowmeshRuntimeManager:
                     continue
                 task_status[row.task_id] = row.status
                 if row.attempts is not None:
-                    self._execution_task_attempts[row.task_id] = row.attempts
                     task_usage_registry().observe_attempt(
                         workflow_id, row.task_id, row.attempts
                     )
@@ -1553,6 +1549,16 @@ class FlowmeshRuntimeManager:
             return [_coerce_output_value(values)]
         return [_coerce_output_value(value) for value in values]
 
+    async def _retrieve_result(self, tid: str) -> AnyExecutorResult:
+        """Retrieve one task result, retrying transient reads and sanitizing
+        FlowMesh API errors."""
+        try:
+            return await _retry_transient_read(
+                lambda: self.fm.results.retrieve(tid), f"task {tid}"
+            )
+        except APIError as e:
+            raise _sanitize_flowmesh_api_error(e) from None
+
     async def _archive_task_response(
         self,
         request_info: RequestInfo,
@@ -1560,12 +1566,7 @@ class FlowmeshRuntimeManager:
         node_id: str,
     ) -> AnyExecutorResult:
         """Archive a task's redacted FlowMesh response and return the result."""
-        try:
-            result = await _retry_transient_read(
-                lambda: self.fm.results.retrieve(tid), f"task {tid}"
-            )
-        except APIError as e:
-            raise _sanitize_flowmesh_api_error(e) from None
+        result = await self._retrieve_result(tid)
         response_data = result.model_dump(mode="json")
         response_uri = await self._save_json_artifact(
             request_info,
@@ -1592,8 +1593,7 @@ class FlowmeshRuntimeManager:
         workflow_id = self._execution_workflow_id.get(batch_key)
         if workflow_id is None:
             return
-        attempt = self._execution_task_attempts.get(tid, 0)
-        task_usage_registry().record(workflow_id, tid, attempt, result)
+        task_usage_registry().record(workflow_id, tid, result)
 
     def _assert_retrieval_key(
         self,
@@ -1979,13 +1979,7 @@ class FlowmeshRuntimeManager:
 
             output_result = archived_outputs.get(output_task_id)
             if output_result is None:
-                try:
-                    output_result = await _retry_transient_read(
-                        lambda: self.fm.results.retrieve(output_task_id),
-                        f"task {output_task_id}",
-                    )
-                except APIError as e:
-                    raise _sanitize_flowmesh_api_error(e) from None
+                output_result = await self._retrieve_result(output_task_id)
             output_node = request_info.runtime_graph.nodes.get(output_op_id)
             items = self._resolve_output_items(output_result, output_op_id)
 
@@ -3452,14 +3446,6 @@ class FlowmeshRuntimeManager:
                 workflow_id = self._batch_workflow_id.pop(key, None)
                 if workflow_id is not None:
                     task_usage_registry().forget(workflow_id)
-                    task_ids = [
-                        tid
-                        for (_, wf_id), ids in self._request_task_ids.items()
-                        if wf_id == workflow_id
-                        for tid in ids
-                    ]
-                    for tid in task_ids:
-                        self._execution_task_attempts.pop(tid, None)
 
     def release_request_task_ids(self, request_id: str) -> None:
         """Drop the member request's owned task ids; other members of a shared

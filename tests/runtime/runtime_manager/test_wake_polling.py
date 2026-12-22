@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from flowmesh.exceptions import APIError
 from flowmesh.models.tasks import TaskStatusPage
 
 from lumilake_server.runtime.optimizer.base import Schedule
@@ -63,3 +64,52 @@ async def test_poll_wakes_on_change_and_backs_off_when_idle(
         request_info, Schedule(worker_assignment={"w": [row_id]}), worker_ids=["w"]
     )
     assert delays == expected and reads == ["t0"]
+
+
+@pytest.mark.asyncio
+async def test_retrieve_result_retries_transient_then_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_runtime_token(monkeypatch)
+    calls: list[str] = []
+    result = api_result(items=[])
+
+    async def _retrieve(task_id: str) -> Any:
+        calls.append(task_id)
+        if len(calls) == 1:
+            raise APIError(
+                "gateway",
+                status_code=503,
+                method="GET",
+                url=f"http://x/results/{task_id}",
+            )
+        return result
+
+    fake = SimpleNamespace(results=SimpleNamespace(retrieve=_retrieve))
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda _s: fake))
+    delays = record_sleep(monkeypatch)
+    got = await FlowmeshRuntimeManager()._retrieve_result("t1")
+    assert got is result and calls == ["t1", "t1"] and len(delays) == 1
+
+
+@pytest.mark.asyncio
+async def test_retrieve_result_sanitizes_api_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_runtime_token(monkeypatch)
+
+    async def _retrieve(task_id: str) -> Any:
+        raise APIError(
+            "Bearer secret-token rejected",
+            status_code=422,
+            method="GET",
+            url=f"http://x/results/{task_id}",
+            body={"Authorization": "Bearer secret-token"},
+        )
+
+    fake = SimpleNamespace(results=SimpleNamespace(retrieve=_retrieve))
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda _s: fake))
+    with pytest.raises(APIError) as caught:
+        await FlowmeshRuntimeManager()._retrieve_result("t1")
+    assert "secret-token" not in str(caught.value)
+    assert caught.value.status_code == 422

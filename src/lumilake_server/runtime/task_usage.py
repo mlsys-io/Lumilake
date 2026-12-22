@@ -1,6 +1,9 @@
 """Per-task usage collected from archived executor results, keyed by workflow,
 task and attempt."""
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+
 from flowmesh.models.result import (
     AnyExecutorResult,
     APIResult,
@@ -91,12 +94,12 @@ def _is_skipped_task(result: AnyExecutorResult) -> bool:
 
 def _inference_usage(result: InferenceResult) -> WorkflowUsage:
     """Map an inference result; a merged parent's usage is the batch total, so
-    subtract the children's shares, which are fetched on their own."""
+    subtract each valid embedded child's tokens and calls. The batch dispatch
+    runs over one shared interval, so its latency stays on the parent alone."""
     usage = result.usage
     prompt = usage.prompt_tokens
     completion = usage.completion_tokens
     calls = usage.num_requests
-    wall_sec = usage.latency_sec
     for child in result.children.values():
         if not isinstance(child, InferenceResult):
             continue
@@ -106,7 +109,6 @@ def _inference_usage(result: InferenceResult) -> WorkflowUsage:
         prompt -= child_usage.prompt_tokens
         completion -= child_usage.completion_tokens
         calls -= child_usage.num_requests
-        wall_sec -= child_usage.latency_sec
     return WorkflowUsage(
         prompt_tokens=prompt,
         completion_tokens=completion,
@@ -114,8 +116,46 @@ def _inference_usage(result: InferenceResult) -> WorkflowUsage:
         calls=calls,
         retries=0,
         truncated_calls=0,
-        wall_sec=wall_sec,
+        wall_sec=usage.latency_sec,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class TaskUsageRecord:
+    """One task's mapped usage and its embedded inference child task ids."""
+
+    usage: WorkflowUsage | None | UnknownTaskUsage
+    embedded_ids: frozenset[str] = frozenset()
+
+
+def task_usage_record(result: AnyExecutorResult) -> TaskUsageRecord:
+    """Map one task result and keep the child task ids it embeds."""
+    embedded = (
+        frozenset(result.children)
+        if isinstance(result, InferenceResult)
+        else frozenset()
+    )
+    return TaskUsageRecord(task_usage_from_result(result), embedded)
+
+
+def selected_usage(
+    selected: Sequence[tuple[str, TaskUsageRecord]],
+) -> WorkflowUsage | None | UnknownTaskUsage:
+    """Sum the selected task records; an embedded member in the selection has
+    its own wall time zeroed, keeping its tokens and calls. ``UNKNOWN_USAGE``
+    when any selected record is unknown."""
+    embedded = {child_id for _, record in selected for child_id in record.embedded_ids}
+    contributions: list[WorkflowUsage] = []
+    for task_id, record in selected:
+        if isinstance(record.usage, UnknownTaskUsage):
+            return UNKNOWN_USAGE
+        if record.usage is None:
+            continue
+        contribution = record.usage
+        if task_id in embedded:
+            contribution = contribution.model_copy(update={"wall_sec": 0.0})
+        contributions.append(contribution)
+    return sum_usage(contributions)
 
 
 def sum_usage(usages: list[WorkflowUsage]) -> WorkflowUsage:
@@ -134,21 +174,18 @@ class TaskUsageRegistry:
     """Collected per-task usage keyed by workflow, task and attempt."""
 
     def __init__(self) -> None:
-        self._records: dict[
-            tuple[str, str, int], WorkflowUsage | None | UnknownTaskUsage
-        ] = {}
+        self._records: dict[tuple[str, str, int], TaskUsageRecord] = {}
         self._observed_attempts: dict[tuple[str, str], int] = {}
 
     def record(
         self,
         workflow_id: str,
         task_id: str,
-        attempt: int,
         result: AnyExecutorResult,
     ) -> None:
-        self._records[(workflow_id, task_id, attempt)] = task_usage_from_result(result)
-        observed = self._observed_attempts.get((workflow_id, task_id), 0)
-        self._observed_attempts[(workflow_id, task_id)] = max(observed, attempt)
+        """Store a task's usage under the attempt the status feed observed."""
+        attempt = self._observed_attempts.get((workflow_id, task_id), 0)
+        self._records[(workflow_id, task_id, attempt)] = task_usage_record(result)
 
     def observe_attempt(self, workflow_id: str, task_id: str, attempt: int) -> None:
         """Record the attempt the status feed reports for this task."""
@@ -161,18 +198,18 @@ class TaskUsageRegistry:
     ) -> WorkflowUsage | None:
         """Sum the collected usage for ``task_ids``; ``None`` on any missing,
         unknown or stale (superseded-attempt) record."""
-        contributions: list[WorkflowUsage] = []
+        selected: list[tuple[str, TaskUsageRecord]] = []
         for task_id in task_ids:
             attempt = self._observed_attempts.get((workflow_id, task_id), 0)
             key = (workflow_id, task_id, attempt)
-            if key not in self._records:
+            record = self._records.get(key)
+            if record is None:
                 return None
-            contribution = self._records[key]
-            if isinstance(contribution, UnknownTaskUsage):
-                return None
-            if isinstance(contribution, WorkflowUsage):
-                contributions.append(contribution)
-        return sum_usage(contributions)
+            selected.append((task_id, record))
+        total = selected_usage(selected)
+        if isinstance(total, UnknownTaskUsage):
+            return None
+        return total
 
     def forget(self, workflow_id: str) -> None:
         """Drop a released workflow's records and observed attempts."""
