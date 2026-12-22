@@ -49,6 +49,53 @@ class MonotonicClock:
         return time.monotonic()
 
 
+class _Receipts:
+    """Reader-to-driver handoff: received results behind one wake event."""
+
+    def __init__(self) -> None:
+        self._items: deque[StepResult] = deque()
+        self._wake = asyncio.Event()
+        self._finished = False
+        self._error: BaseException | None = None
+
+    @property
+    def error(self) -> BaseException | None:
+        return self._error
+
+    @property
+    def finished(self) -> bool:
+        return self._finished
+
+    def push(self, result: StepResult) -> None:
+        self._items.append(result)
+        self._wake.set()
+
+    def fail(self, error: BaseException) -> None:
+        self._error = error
+        self._finished = True
+        self._wake.set()
+
+    def finish(self) -> None:
+        self._finished = True
+        self._wake.set()
+
+    def drain(self) -> list[StepResult]:
+        items = list(self._items)
+        self._items.clear()
+        self._wake.clear()
+        return items
+
+    async def wait(self, timeout: float) -> None:
+        self._wake.clear()
+        if self._items or self._error is not None or self._finished:
+            return
+        try:
+            async with asyncio.timeout(timeout):
+                await self._wake.wait()
+        except TimeoutError:
+            return
+
+
 class _SubmitBuffer:
     """The sink the controller sees: collects submits for the driver to send."""
 
@@ -122,7 +169,7 @@ class GatherDriver:
         journaled: set[StepKey] = set()
         settled_keys: set[StepKey] = set()
         committed_journaled: set[int] = set()
-        pending: asyncio.Queue[StepResult] = asyncio.Queue()
+        receipts = _Receipts()
         in_hand: dict[StepKey, StepResult] = {}
         storage_failed = False
         fault: BaseException | None = None
@@ -208,10 +255,34 @@ class GatherDriver:
                 apply(result)
             await journal_commits()
 
-        async def collect() -> list[StepResult]:
+        def owed_keys() -> list[StepKey]:
+            return sorted(
+                (key for key in sent if key not in settled_keys),
+                key=lambda k: (
+                    k.position,
+                    k.attempt,
+                    k.iteration,
+                    k.step_id,
+                    k.occurrence,
+                ),
+            )
+
+        def check_reader() -> None:
+            nonlocal fault
+            if receipts.error is not None:
+                if fault is None:
+                    fault = receipts.error
+                raise receipts.error
+            reader_done = reader is None or (reader.done() and not reader.cancelled())
+            if (receipts.finished or reader_done) and owed_keys():
+                raise RowRepeatError(
+                    f"repeat '{plan.authored_id}': result reader exited with"
+                    f" {len(owed_keys())} accepted steps unreceived"
+                )
+
+        def collect() -> list[StepResult]:
             fresh: list[StepResult] = []
-            while not pending.empty():
-                result = pending.get_nowait()
+            for result in receipts.drain():
                 if result.key in in_hand or result.key in settled_keys:
                     raise RowRepeatError(
                         f"repeat '{plan.authored_id}' result for step"
@@ -225,13 +296,12 @@ class GatherDriver:
         controller.admit(rows)
         reader: asyncio.Task[None] | None = None
         if rows:
-            reader = asyncio.create_task(_pump_results(self._sink, pending))
-        storage_wake = asyncio.Event()
+            reader = asyncio.create_task(_pump_results(self._sink, receipts))
         try:
             await flush_submits()
             while not controller.completed:
                 await self._check_cancelled()
-                results = await collect()
+                results = collect()
                 if results:
                     await settle(results)
                     await flush_submits()
@@ -242,13 +312,12 @@ class GatherDriver:
                     if deadline is None
                     else max(0.0, min(_POLL_S, deadline - self._clock.now()))
                 )
-                results = await self._wait_results(
-                    pending, reader, timeout, storage_wake
-                )
-                results.extend(await collect())
+                await receipts.wait(timeout)
+                results = collect()
                 if results:
                     await settle(results)
                 elif not controller.completed:
+                    check_reader()
                     controller.expire_due()
                 await flush_submits()
             await self._journal.flush()
@@ -271,7 +340,7 @@ class GatherDriver:
                 self._sink.cancel(buffer.cancelled.popleft())
             await self._drain_outstanding(
                 controller,
-                pending,
+                receipts,
                 reader,
                 sent=sent,
                 settled_keys=settled_keys,
@@ -291,7 +360,7 @@ class GatherDriver:
     async def _drain_outstanding(
         self,
         controller: RowRepeatController,
-        pending: asyncio.Queue[StepResult],
+        receipts: _Receipts,
         reader: asyncio.Task[None] | None,
         sent: set[StepKey],
         settled_keys: set[StepKey],
@@ -318,7 +387,7 @@ class GatherDriver:
             except Exception:
                 continue
         while True:
-            await self._receive(pending, in_hand, settled_keys)
+            self._receive(receipts, in_hand, settled_keys)
             owed = [
                 key for key in outstanding if key in sent and key not in settled_keys
             ]
@@ -346,79 +415,53 @@ class GatherDriver:
             if not owed:
                 return
             if storage_failed or reader is None or reader.done():
+                unresolved: list[StepResult] = []
                 for key in owed:
-                    if key not in in_hand:
+                    if key in in_hand:
+                        result = in_hand.pop(key)
+                        try:
+                            apply(result)
+                        except Exception:
+                            continue
                         continue
-                    result = in_hand.pop(key)
+                    reason = (
+                        "reader failed"
+                        if receipts.error is not None
+                        else "reader exited"
+                    )
+                    unresolved.append(
+                        StepResult(
+                            key=key,
+                            outcome=StepOutcome.UNKNOWN,
+                            value=[],
+                            usage=None,
+                            error=f"{reason}; reply and usage unavailable",
+                        )
+                    )
+                if unresolved and not storage_failed:
+                    try:
+                        await commit_results(unresolved)
+                    except Exception:
+                        pass
+                for result in unresolved:
                     try:
                         apply(result)
                     except Exception:
                         continue
                 return
-            try:
-                result = await asyncio.wait_for(pending.get(), timeout=_POLL_S)
-            except TimeoutError:
-                continue
-            self._receive_one(result, in_hand, settled_keys)
+            if not in_hand:
+                await receipts.wait(_POLL_S)
 
     @staticmethod
-    def _receive_one(
-        result: StepResult,
+    def _receive(
+        receipts: _Receipts,
         in_hand: dict[StepKey, StepResult],
         settled_keys: set[StepKey],
     ) -> None:
-        if result.key in in_hand or result.key in settled_keys:
-            return
-        in_hand[result.key] = result
-
-    @staticmethod
-    async def _receive(
-        pending: asyncio.Queue[StepResult],
-        in_hand: dict[StepKey, StepResult],
-        settled_keys: set[StepKey],
-    ) -> None:
-        while not pending.empty():
-            result = pending.get_nowait()
+        for result in receipts.drain():
             if result.key in in_hand or result.key in settled_keys:
                 continue
             in_hand[result.key] = result
-
-    @staticmethod
-    async def _collect(pending: asyncio.Queue[StepResult]) -> list[StepResult]:
-        results: list[StepResult] = []
-        while not pending.empty():
-            results.append(pending.get_nowait())
-        return results
-
-    async def _wait_results(
-        self,
-        pending: asyncio.Queue[StepResult],
-        reader: asyncio.Task[None] | None,
-        timeout: float,
-        wake: asyncio.Event,
-    ) -> list[StepResult]:
-        if reader is None or reader.done():
-            await asyncio.sleep(timeout)
-            return []
-        waiter = asyncio.ensure_future(pending.get())
-        waker = asyncio.ensure_future(wake.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {waiter, waker},
-                timeout=timeout,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-        finally:
-            for task in (waiter, waker):
-                if not task.done():
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-        if waiter in done and not waiter.cancelled():
-            return [waiter.result()]
-        return []
 
 
 async def _stop_reader(reader: asyncio.Task[None] | None) -> None:
@@ -431,7 +474,14 @@ async def _stop_reader(reader: asyncio.Task[None] | None) -> None:
         pass
 
 
-async def _pump_results(sink: StepSink, queue: asyncio.Queue[StepResult]) -> None:
-    while True:
-        result = await sink.next_result()
-        queue.put_nowait(result)
+async def _pump_results(sink: StepSink, receipts: _Receipts) -> None:
+    try:
+        while True:
+            result = await sink.next_result()
+            receipts.push(result)
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:
+        receipts.fail(exc)
+    else:
+        receipts.finish()

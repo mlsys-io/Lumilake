@@ -27,6 +27,7 @@ from lumilake_server.runtime.row_steps import (
     StepKey,
     StepOutcome,
     StepResult,
+    StepSink,
     StepUsage,
 )
 from lumilake_server.utils.job_storage import InMemoryJobStorage
@@ -389,6 +390,79 @@ async def test_gather_driver_cancel_settles_late_call_unknown() -> None:
     )
 
 
+class _VirtualClock:
+    def __init__(self, start: float) -> None:
+        self.value = start
+
+    def now(self) -> float:
+        return self.value
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_cancel_parked_in_wait_settles_once() -> None:
+    plan = _plan()
+    sink = _NeverAnsweringSink()
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-parked-cancel")
+    journal.start()
+    task = asyncio.create_task(
+        GatherDriver(sink, journal).run(plan, [{"node_id": "a"}], {"Topics": ["t1"]})
+    )
+    for _ in range(100):
+        if sink.submitted:
+            break
+        await asyncio.sleep(0.01)
+    assert len(sink.submitted) == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2.0)
+    await journal.close()
+    assert sink.cancelled == [sink.submitted[0].key]
+    results = [r for r in _records(storage, journal) if isinstance(r, StepResultRecord)]
+    assert len(results) == 1
+    assert results[0].outcome is StepOutcome.UNKNOWN
+    current = asyncio.all_tasks()
+    for leftover in current:
+        if leftover is not asyncio.current_task():
+            assert "next_result" not in repr(leftover) or leftover.done()
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_reply_at_poll_timeout_is_not_lost() -> None:
+    plan = _plan().model_copy(update={"attempt_seconds": (0.02, 0.02)})
+    clock = _VirtualClock(0.0)
+    sink = _NeverAnsweringSink()
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-poll-boundary")
+    journal.start()
+    task = asyncio.create_task(
+        GatherDriver(sink, journal, clock=clock).run(
+            plan, [{"node_id": "a"}], {"Topics": ["t1"]}
+        )
+    )
+    for _ in range(100):
+        if sink.submitted:
+            break
+        await asyncio.sleep(0.005)
+    clock.value = 0.02
+    await asyncio.sleep(0.0)
+    key = sink.submitted[0].key
+    sink._results.put_nowait(
+        StepResult(
+            key=key,
+            outcome=StepOutcome.SUCCEEDED,
+            value=[{"node_id": "a", "accepted": True}],
+            usage=StepUsage(prompt_tokens=1, completion_tokens=1),
+            error=None,
+        )
+    )
+    outcome = await asyncio.wait_for(task, timeout=2.0)
+    await journal.close()
+    assert outcome.rows == [{"node_id": "a", "accepted": True}]
+    results = [r for r in _records(storage, journal) if isinstance(r, StepResultRecord)]
+    assert len(results) == 1
+
+
 @pytest.mark.asyncio
 async def test_gather_driver_journal_failure_fails_closed() -> None:
     plan = _plan()
@@ -486,6 +560,92 @@ async def test_gather_driver_routing_error_keeps_other_result_journaled_once(
         r for r in _records(storage, journal) if type(r).__name__ == "RowCommitRecord"
     ]
     assert commits == []
+
+
+class _RaisingReaderSink:
+    """Answers the first key once, then raises with the second key still open."""
+
+    def __init__(self) -> None:
+        self.submitted: list[PythonStep] = []
+        self.cancelled: list[StepKey] = []
+        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+        self._reads = 0
+
+    def submit(self, step: ChatStep | PythonStep) -> None:
+        if not isinstance(step, PythonStep):
+            raise AssertionError("only python steps run in the row body")
+        self.submitted.append(step)
+        if step.key.position == 0:
+            self._results.put_nowait(
+                StepResult(
+                    key=step.key,
+                    outcome=StepOutcome.SUCCEEDED,
+                    value=[{"node_id": "a", "accepted": True}],
+                    usage=StepUsage(prompt_tokens=1, completion_tokens=2),
+                    error=None,
+                )
+            )
+
+    async def next_result(self) -> StepResult:
+        self._reads += 1
+        if self._reads > 1:
+            raise OSError("side reader died")
+        return await self._results.get()
+
+    def cancel(self, key: StepKey) -> None:
+        self.cancelled.append(key)
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_dead_reader_fails_closed_without_hanging() -> None:
+    plan = _plan()
+    rows: list[JsonValue] = [{"node_id": "a"}, {"node_id": "b"}]
+    sink = _RaisingReaderSink()
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-dead-reader")
+    journal.start()
+    with pytest.raises(OSError, match="side reader died"):
+        await asyncio.wait_for(
+            GatherDriver(sink, journal).run(plan, rows, {"Topics": ["t1"]}),
+            timeout=2.0,
+        )
+    await journal.close()
+    assert len(sink.submitted) == 2
+    results = [r for r in _records(storage, journal) if isinstance(r, StepResultRecord)]
+    assert len(results) == 2
+    assert sorted(r.outcome.value for r in results) == ["succeeded", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_reader_exit_with_debt_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _plan()
+    rows: list[JsonValue] = [{"node_id": "a"}, {"node_id": "b"}]
+    sink = _FakeSink(
+        {
+            0: [{"node_id": "a", "accepted": True}],
+            1: [{"node_id": "b", "accepted": True}],
+        }
+    )
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-reader-exit")
+    journal.start()
+
+    async def exiting(sink: StepSink, receipts: Any) -> None:
+        return None
+
+    monkeypatch.setattr("lumilake_server.runtime.row_gather._pump_results", exiting)
+    with pytest.raises(Exception, match="reader exited"):
+        await asyncio.wait_for(
+            GatherDriver(sink, journal).run(plan, rows, {"Topics": ["t1"]}),
+            timeout=2.0,
+        )
+    await journal.close()
+    assert len(sink.submitted) == 2
 
 
 class _RejectingSubmitSink:
