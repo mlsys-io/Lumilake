@@ -28,6 +28,23 @@ DELAY_OPTIMIZER_TYPE = "warm-delay"
 PID_OPTIMIZER_TYPE = "warm-pid"
 TOKEN_OPTIMIZER_TYPE = "warm-token"
 DEAD_OPTIMIZER_TYPE = "warm-dead"
+HANDLE_OPTIMIZER_TYPE = "warm-handle"
+
+
+class _PidHandle:
+    """A duck-typed OptimizerHandle, not a BaseOptimizer subclass."""
+
+    def generate_schedule(
+        self,
+        graph: Any,
+        worker_names: list[str],
+        worker_profiles: Mapping[str, WorkerProfile],
+        data_profile_results: (
+            Mapping[str, Sequence[DataProfileResultRow]] | None
+        ) = None,
+    ) -> Schedule:
+        worker = worker_names[0] if worker_names else "worker-1"
+        return Schedule(worker_assignment={worker: [f"handle-pid-{os.getpid()}"]})
 
 
 class _PidOptimizer(BaseOptimizer):
@@ -119,9 +136,11 @@ _WARM_OPTIMIZERS: dict[str, tuple[type[BaseOptimizer], dict[str, Any]]] = {
 
 class _WarmProvider:
     def list_optimizers(self) -> list[str]:
-        return list(_WARM_OPTIMIZERS)
+        return [*_WARM_OPTIMIZERS, HANDLE_OPTIMIZER_TYPE]
 
     def create_optimizer(self, optimizer_type: str, **kwargs: Any) -> OptimizerHandle:
+        if optimizer_type == HANDLE_OPTIMIZER_TYPE:
+            return _PidHandle()
         optimizer_class, defaults = _WARM_OPTIMIZERS[optimizer_type]
         return optimizer_class(**{**defaults, **kwargs})
 

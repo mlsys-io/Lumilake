@@ -103,6 +103,22 @@ async def test_token_is_reset_between_calls(server_factory, warm_plugin: None) -
 
 
 @pytest.mark.asyncio
+async def test_duck_typed_provider_handle_schedules_in_the_warm_process(
+    server_factory, warm_plugin: None
+) -> None:
+    server = server_factory()
+    server.runtime_manager = RecordingRuntimeManager()
+
+    first = await schedule(server, "warm-handle", request_id="req-1")
+    second = await schedule(server, "warm-handle", request_id="req-2")
+
+    first_pid = first.worker_assignment["w1"][0]
+    assert first_pid.startswith("handle-pid-")
+    assert first_pid == second.worker_assignment["w1"][0]
+    assert first_pid != f"handle-pid-{os.getpid()}"
+
+
+@pytest.mark.asyncio
 async def test_dead_child_fails_the_call_and_next_call_starts_a_new_process(
     server_factory, warm_plugin: None
 ) -> None:

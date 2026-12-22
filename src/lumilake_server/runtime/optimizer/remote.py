@@ -6,6 +6,7 @@ at plugin-load time. URL must use ``https://``; ``http://`` only for loopback
 (``localhost``, ``127.0.0.1``, ``::1``).
 """
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -16,6 +17,7 @@ from lumilake import envs
 from lumilake_hook import DataProfileResultRow, WorkerProfile, validate_remote_url
 from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
+from lumilake_server.runtime.optimizer.process import optimizer_call_timeout_s
 from lumilake_server.runtime.optimizer.schemas import ScheduleRequest, ScheduleResponse
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
@@ -133,8 +135,17 @@ class RemoteOptimizer(BaseOptimizer):
         prepared = self._prepare_request(
             graph, worker_names, worker_profiles, data_profile_results
         )
-        async with httpx.AsyncClient(timeout=prepared.timeout) as client:
-            response = await client.post(
-                prepared.url, content=prepared.body, headers=prepared.headers
-            )
+        timeout_s = optimizer_call_timeout_s()
+        try:
+            async with asyncio.timeout(timeout_s):
+                async with httpx.AsyncClient(timeout=prepared.timeout) as client:
+                    response = await client.post(
+                        prepared.url,
+                        content=prepared.body,
+                        headers=prepared.headers,
+                    )
+        except TimeoutError as exc:
+            raise RuntimeError(
+                f"Optimizer schedule call timed out after {timeout_s:.1f}s"
+            ) from exc
         return self._parse_response(response)

@@ -58,12 +58,7 @@ from lumilake_server.runtime.job_manager import (
 )
 from lumilake_server.runtime.optimizer import create_optimizer
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
-from lumilake_server.runtime.optimizer.process import (
-    optimizer_call_timeout_s,
-    schedule_in_process,
-    stop_optimizer_process,
-)
-from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
+from lumilake_server.runtime.optimizer.process import stop_optimizer_process
 from lumilake_server.runtime.protocol import (
     HardwareRequirements,
     LumilakeRequest,
@@ -363,15 +358,7 @@ class LumilakeServer:
 
         self.config = LumilakeServerConfig() if config is None else config
 
-        boot_optimizer = create_optimizer(logger=self.logger)
-        if not isinstance(boot_optimizer, BaseOptimizer):
-            raise RuntimeError(
-                f"LUMILAKE_DEFAULT_OPTIMIZER={envs.LUMILAKE_DEFAULT_OPTIMIZER!r} "
-                "must resolve to a BaseOptimizer in OPTIMIZER_TYPES at boot; "
-                f"got {type(boot_optimizer).__name__}. Provider-advertised "
-                "optimizer types are per-job only."
-            )
-        self.optimizer: BaseOptimizer = boot_optimizer
+        self.optimizer: BaseOptimizer = create_optimizer(logger=self.logger)
 
         # Initialize job manager and runtime manager
         self.job_manager: BaseJobManager = create_job_manager(
@@ -3539,27 +3526,14 @@ class LumilakeServer:
             selected_workers,
         )
         optimizer = create_optimizer(optimizer_type=optimizer_type)
-        if isinstance(optimizer, BaseOptimizer):
-            call = optimizer.generate_schedule_async(
+        task = asyncio.create_task(
+            optimizer.generate_schedule_async(
                 runtime_graph,
                 selected_workers,
                 worker_profiles,
                 data_profile_results,
             )
-            server_timeout = isinstance(optimizer, RemoteOptimizer)
-        else:
-            call = schedule_in_process(
-                optimizer_type,
-                runtime_graph,
-                selected_workers,
-                worker_profiles,
-                data_profile_results,
-            )
-            server_timeout = False
-
-        task = asyncio.create_task(call)
-        timeout_s = optimizer_call_timeout_s()
-        start_time = time.perf_counter()
+        )
         try:
             while True:
                 done, _ = await asyncio.wait({task}, timeout=0.2)
@@ -3576,21 +3550,6 @@ class LumilakeServer:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     raise RequestCancelledError(request_id)
-                elapsed = time.perf_counter() - start_time
-                if server_timeout and elapsed >= timeout_s:
-                    self.logger.error(
-                        "Optimizer schedule call timed out after %.1fs: request=%s"
-                        " batch=%s",
-                        elapsed,
-                        request_id,
-                        batch_id,
-                    )
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-                    raise RuntimeError(
-                        "Optimizer schedule call timed out after "
-                        f"{timeout_s:.1f}s for request={request_id} batch={batch_id}"
-                    )
         finally:
             if not task.done():
                 task.cancel()

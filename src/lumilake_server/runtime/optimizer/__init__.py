@@ -5,9 +5,20 @@ back to ``LUMILAKE_DEFAULT_OPTIMIZER``. Plugins extend via
 ``OPTIMIZER_PROVIDERS``.
 """
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 from lumilake import envs
-from lumilake_hook import OptimizerHandle, OptimizerProvider
+from lumilake.log import Logger, LogLevel
+from lumilake_hook import (
+    DataProfileResultRow,
+    OptimizerHandle,
+    OptimizerProvider,
+    Schedule,
+    WorkerProfile,
+)
 from lumilake_server.hooks.optimizer_providers import OPTIMIZER_PROVIDERS
+from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 from .base import BaseOptimizer
 from .halo import HaloOptimizer
@@ -20,9 +31,39 @@ OPTIMIZER_TYPES: dict[str, type[BaseOptimizer]] = {
 }
 
 
-def create_optimizer(
-    optimizer_type: str | None = None, **kwargs
-) -> BaseOptimizer | OptimizerHandle:
+class _ProviderHandleAdapter(BaseOptimizer):
+    """A provider handle that is not a BaseOptimizer, wrapped as one.
+
+    The schedule call delegates to the handle in the warm optimizer process,
+    keyed by the requested registered type name.
+    """
+
+    def __init__(
+        self,
+        handle: OptimizerHandle,
+        optimizer_type: str,
+        logger: Logger | None = None,
+        log_level: LogLevel | None = None,
+    ) -> None:
+        super().__init__(logger=logger, log_level=log_level)
+        self._handle = handle
+        self.bind_optimizer_type(optimizer_type)
+
+    def generate_schedule(
+        self,
+        graph: RuntimeGraph,
+        worker_names: list[str],
+        worker_profiles: Mapping[str, WorkerProfile],
+        data_profile_results: (
+            Mapping[str, Sequence[DataProfileResultRow]] | None
+        ) = None,
+    ) -> Schedule:
+        return self._handle.generate_schedule(
+            graph, worker_names, worker_profiles, data_profile_results
+        )
+
+
+def create_optimizer(optimizer_type: str | None = None, **kwargs: Any) -> BaseOptimizer:
     """Return an optimizer instance, falling through to registered providers."""
     if optimizer_type is None:
         optimizer_type = envs.LUMILAKE_DEFAULT_OPTIMIZER
@@ -30,8 +71,7 @@ def create_optimizer(
 
     if optimizer_type in OPTIMIZER_TYPES:
         optimizer = OPTIMIZER_TYPES[optimizer_type](**kwargs)
-        if isinstance(optimizer, BaseOptimizer):
-            optimizer.bind_optimizer_type(optimizer_type)
+        optimizer.bind_optimizer_type(optimizer_type)
         return optimizer
 
     for provider in OPTIMIZER_PROVIDERS:
@@ -43,7 +83,13 @@ def create_optimizer(
             )
             if isinstance(handle, BaseOptimizer):
                 handle.bind_optimizer_type(optimizer_type)
-            return handle
+                return handle
+            return _ProviderHandleAdapter(
+                handle,
+                optimizer_type,
+                logger=kwargs.get("logger"),
+                log_level=kwargs.get("log_level"),
+            )
 
     remote_types: list[str] = []
     for p in OPTIMIZER_PROVIDERS:
