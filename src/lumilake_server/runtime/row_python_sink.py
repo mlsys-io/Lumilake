@@ -65,8 +65,6 @@ from lumilake_server.runtime.row_steps import (
     StepResult,
 )
 
-MAX_OUTSTANDING = 64
-"""The most submitted steps that may be outstanding at once."""
 DEFAULT_OUTER_TTL_S = 3600.0
 """Outer FlowMesh python task TTL, the FlowMesh python maximum."""
 DEFAULT_READY_TIMEOUT_S = 300.0
@@ -393,10 +391,11 @@ class RowPythonSink:
             raise RowPythonError(f"row python child failed: {self._fault}")
         if step.key in self._by_key:
             raise ValueError(f"python step {step.key} is already open")
-        if len(self._entries) >= MAX_OUTSTANDING:
-            raise RuntimeError(
-                f"outstanding python step cap reached ({MAX_OUTSTANDING});"
-                " refusing the next submit"
+        cap = self._plan.outstanding_cap
+        if len(self._entries) >= cap:
+            raise RowPythonRefusal(
+                f"row repeat '{self._plan.authored_id}': outstanding python step"
+                f" cap reached ({cap}); refusing the next submit"
             )
         program_id = self._table.by_entry_step.get(step.key.step_id)
         if program_id is None:

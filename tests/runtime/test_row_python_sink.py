@@ -13,10 +13,9 @@ import pytest
 from lumilake_server.parser.constructs import RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.runtime import python_step
-from lumilake_server.runtime.row_python import RowPythonPlacement
+from lumilake_server.runtime.row_python import RowPythonPlacement, RowPythonRefusal
 from lumilake_server.runtime.row_python_programs import compile_row_python
 from lumilake_server.runtime.row_python_sink import (
-    MAX_OUTSTANDING,
     LocalHostGate,
     RowPythonSink,
 )
@@ -345,7 +344,7 @@ class _ScriptedGate:
                     pass
 
 
-def test_the_65th_outstanding_submit_is_refused(
+def test_the_sink_cap_is_read_from_the_plan(
     tmp_path: Path, _job_storage: _NamespacedStorage
 ) -> None:
     plan = _plan()
@@ -360,12 +359,36 @@ def test_the_65th_outstanding_submit_is_refused(
     entry = _entry_id(plan)
 
     async def scenario() -> None:
-        for i in range(MAX_OUTSTANDING):
+        for i in range(plan.outstanding_cap):
             sink.submit(
                 PythonStep(key=_key(i, entry), inputs=([{"node_id": f"n{i}"}], ["t1"]))
             )
-        with pytest.raises(RuntimeError, match="cap reached"):
-            sink.submit(PythonStep(key=_key(98, entry), inputs=([], ["t1"])))
+        with pytest.raises(RowPythonRefusal, match="cap reached"):
+            sink.submit(PythonStep(key=_key(999, entry), inputs=([], ["t1"])))
+
+    asyncio.run(scenario())
+
+
+def test_81_outstanding_python_steps_are_accepted(
+    tmp_path: Path, _job_storage: _NamespacedStorage
+) -> None:
+    plan = _plan()
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+    gate = _ScriptedGate(lambda server: None)
+    lifecycle = _ChildLifecycle(tmp_path, _job_storage)
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+    entry = _entry_id(plan)
+
+    async def scenario() -> None:
+        for i in range(81):
+            sink.submit(
+                PythonStep(key=_key(i, entry), inputs=([{"node_id": f"n{i}"}], ["t1"]))
+            )
+        assert sink.outstanding == 81
 
     asyncio.run(scenario())
 

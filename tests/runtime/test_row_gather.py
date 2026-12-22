@@ -404,3 +404,54 @@ async def test_gather_driver_journal_failure_fails_closed() -> None:
             plan, [{"node_id": "a"}], {"Topics": ["t1"]}
         )
     assert sink.submitted == []
+
+
+class _RejectingSubmitSink:
+    """Accepts one step, rejects the second, and keeps its reader live."""
+
+    def __init__(self) -> None:
+        self.submitted: list[PythonStep] = []
+        self.cancelled: list[StepKey] = []
+        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+
+    def submit(self, step: ChatStep | PythonStep) -> None:
+        if not isinstance(step, PythonStep):
+            raise AssertionError("only python steps run in the row body")
+        if self.submitted:
+            raise RuntimeError("refused the next submit")
+        self.submitted.append(step)
+
+    async def next_result(self) -> StepResult:
+        return await self._results.get()
+
+    def cancel(self, key: StepKey) -> None:
+        self.cancelled.append(key)
+        self._results.put_nowait(
+            StepResult(
+                key=key,
+                outcome=StepOutcome.UNKNOWN,
+                value=[],
+                usage=None,
+                error="cancelled before reply",
+            )
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_rejected_submit_faults_without_hanging() -> None:
+    plan = _plan()
+    rows: list[JsonValue] = [{"node_id": "a"}, {"node_id": "b"}]
+    sink = _RejectingSubmitSink()
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-reject")
+    journal.start()
+    with pytest.raises(Exception, match="submit refused"):
+        await asyncio.wait_for(
+            GatherDriver(sink, journal).run(plan, rows, {"Topics": ["t1"]}),
+            timeout=2.0,
+        )
+    await journal.close()
+    assert len(sink.submitted) == 1

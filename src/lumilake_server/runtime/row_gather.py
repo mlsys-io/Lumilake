@@ -23,7 +23,11 @@ from lumilake_server.runtime.row_journal import (
     step_issue_record,
     step_result_record,
 )
-from lumilake_server.runtime.row_repeat import Clock, RowRepeatController
+from lumilake_server.runtime.row_repeat import (
+    Clock,
+    RowRepeatController,
+    RowRepeatError,
+)
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 from lumilake_server.runtime.row_steps import (
     ChatStep,
@@ -133,8 +137,15 @@ class GatherDriver:
                 self._sink.cancel(buffer.cancelled.popleft())
             for step in batch:
                 started[step.key] = self._clock.now()
+                try:
+                    self._sink.submit(step)
+                except Exception as exc:
+                    raise RowRepeatError(
+                        f"repeat '{plan.authored_id}' position {step.key.position}"
+                        f" step '{step.key.step_id}': submit refused"
+                        f" ({type(exc).__name__}: {exc})"
+                    ) from exc
                 sent.add(step.key)
-                self._sink.submit(step)
                 issued += 1
 
         async def commit_results(results: list[StepResult]) -> None:
