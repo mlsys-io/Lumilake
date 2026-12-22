@@ -220,6 +220,9 @@ class _Gate:
         self.clock = clock
         self.job_routes = job_routes
         self.spans: list[dict[str, Any]] = []
+        # An earlier test's server may still be the class instance; the jobs
+        # route reads it, so this gate's server must take that place.
+        LumilakeServer._instance = None
         self.server = LumilakeServer(
             config=LumilakeServerConfig(
                 is_local=True,
