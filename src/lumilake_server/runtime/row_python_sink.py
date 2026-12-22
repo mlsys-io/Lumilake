@@ -20,6 +20,7 @@ supply a stand-in without a server or Docker.
 """
 
 import asyncio
+import socket
 import struct
 import time
 from collections import OrderedDict
@@ -90,6 +91,8 @@ class ChildConn(Protocol):
     def recv(self, size: int) -> bytes: ...
 
     def settimeout(self, timeout: float | None) -> None: ...
+
+    def shutdown(self, how: int) -> None: ...
 
     def close(self) -> None: ...
 
@@ -704,6 +707,10 @@ class RowPythonSink:
         conn = self._conn
         self._conn = None
         if conn is not None:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 conn.close()
             except OSError:
