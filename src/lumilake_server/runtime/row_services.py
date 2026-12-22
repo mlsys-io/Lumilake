@@ -41,13 +41,12 @@ from lumilake_server.runtime.row_python import (
     PythonStepSink,
     RowPythonPlacement,
 )
-from lumilake_server.runtime.row_python_helper import HostIpcHelper
 from lumilake_server.runtime.row_python_programs import compile_row_python_plans
 from lumilake_server.runtime.row_python_sink import (
     DEFAULT_MEMBER_SLACK_S,
     DEFAULT_OUTER_TTL_S,
     DEFAULT_READY_TIMEOUT_S,
-    RowPythonError,
+    LocalHostGate,
     RowPythonGate,
     RowPythonSink,
     RowPythonTaskHandle,
@@ -396,46 +395,6 @@ class JournaledPythonLifecycle:
         await self._flowmesh.stop_task(task_id)
 
 
-class _OwnerGate:
-    """A row Python gate on this host with an explicit expected uid."""
-
-    def __init__(
-        self,
-        placement: RowPythonPlacement,
-        expected_uid: int | None = None,
-    ) -> None:
-        self._placement = placement
-        self._expected_uid = expected_uid
-        self._helper: HostIpcHelper | None = None
-
-    def stage(self) -> str:
-        if self._expected_uid is None:
-            helper = HostIpcHelper(
-                self._placement.ipc_host_root, self._placement.ipc_container_root
-            )
-        else:
-            helper = HostIpcHelper(
-                self._placement.ipc_host_root,
-                self._placement.ipc_container_root,
-                expected_uid=self._expected_uid,
-            )
-        helper.stage()
-        helper.check_socket_permissions()
-        self._helper = helper
-        return helper.door().container_socket
-
-    def accept(self, challenge: str, timeout_s: float) -> Any:
-        if self._helper is None:
-            raise RowPythonError("gate was not staged")
-        return self._helper.accept_one(challenge, timeout_s=timeout_s)
-
-    def close(self) -> None:
-        helper = self._helper
-        self._helper = None
-        if helper is not None:
-            helper.close()
-
-
 def chat_settings(plans: Mapping[str, RowRepeatPlan]) -> dict[str, GenerationConfig]:
     """The chat settings of every rowwise chat step, keyed by step id."""
     settings: dict[str, GenerationConfig] = {}
@@ -657,7 +616,7 @@ class RowServiceOwner:
             python_plans[0].plan_id,
             placement.worker_id,
         )
-        gate: RowPythonGate = _OwnerGate(placement, self._expected_uid)
+        gate: RowPythonGate = LocalHostGate(placement, self._expected_uid)
         self._python = RowPythonSink(
             python_plans,
             placement,

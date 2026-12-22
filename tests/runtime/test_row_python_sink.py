@@ -803,3 +803,90 @@ def test_two_prefixes_publish_the_same_digest_in_their_own_storage(
         assert sorted(storage._blobs) == [f"{label}/{runtime.key}"]
     assert stores["tenant-one"]._blobs != stores["prefix-b/archive"]._blobs
     assert runtime.object_name == runtime.key
+
+
+def test_close_with_an_unsettled_step_releases_the_ipc_lock_and_stops_the_child(
+    tmp_path: Path,
+    _job_storage: _NamespacedStorage,
+) -> None:
+    import socket
+    import time
+
+    from lumilake_server.runtime.row_python_helper import HostIpcHelper
+    from lumilake_server.runtime.row_python_wire import (
+        HelloFrame,
+        InvokeFrame,
+        ReadyFrame,
+        encode_body,
+        read_frame,
+    )
+
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    plan = _plan()
+    placement = _placement(root)
+    lifecycle = _ScriptedLifecycle()
+    holder: dict[str, Any] = {}
+
+    def child() -> None:
+        deadline = time.monotonic() + 5.0
+        path = root / "bridge.sock"
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(3)
+        client.connect(str(path))
+        challenge = holder["challenge"]
+        client.sendall(
+            encode_body(HelloFrame(challenge=challenge, pid=1, uid=os.getuid()))
+        )
+        assert isinstance(read_frame(client.recv), ReadyFrame)
+        assert isinstance(read_frame(client.recv), InvokeFrame)
+        holder["client"] = client
+        holder["connected"].set()
+        time.sleep(5.0)
+
+    holder["connected"] = threading.Event()
+
+    class _RecordingGate:
+        def __init__(self) -> None:
+            self._helper: HostIpcHelper | None = None
+
+        def stage(self) -> str:
+            helper = HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid())
+            self._helper = helper
+            helper.stage()
+            helper.check_socket_permissions()
+            holder["helper"] = helper
+            return "/mnt/ll-row/bridge.sock"
+
+        def accept(self, challenge: str, timeout_s: float) -> Any:
+            holder["challenge"] = challenge
+            thread = threading.Thread(target=child, daemon=True)
+            thread.start()
+            assert self._helper is not None
+            return self._helper.accept_one(challenge, timeout_s=timeout_s)
+
+        def close(self) -> None:
+            if self._helper is not None:
+                self._helper.close()
+
+    sink = RowPythonSink(
+        plan, placement, {"TopicStrings": ["t1"]}, lifecycle, _RecordingGate()
+    )
+    entry = _entry_id(plan)
+
+    async def scenario() -> None:
+        sink.submit(
+            PythonStep(key=_key(0, entry), inputs=([{"node_id": "n0"}], ["t1"]))
+        )
+        await asyncio.to_thread(holder["connected"].wait, 5.0)
+        assert holder["connected"].is_set()
+        with pytest.raises(RuntimeError, match="unsettled"):
+            await sink.close()
+        holder["client"].close()
+
+    asyncio.run(scenario())
+    assert lifecycle.stopped
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
+        helper.stage()

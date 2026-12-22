@@ -132,9 +132,14 @@ class LocalHostGate:
                 self._placement.ipc_container_root,
                 expected_uid=self._expected_uid,
             )
-        helper.stage()
-        helper.check_socket_permissions()
         self._helper = helper
+        try:
+            helper.stage()
+            helper.check_socket_permissions()
+        except BaseException:
+            self._helper = None
+            helper.close()
+            raise
         return helper.door().container_socket
 
     def accept(self, challenge: str, timeout_s: float) -> ChildConn:
@@ -448,12 +453,8 @@ class RowPythonSink:
     async def close(self) -> None:
         if self._closed:
             return
-        if self._submitted != self._settled:
-            raise RuntimeError(
-                f"close called with {self._submitted - self._settled} unsettled"
-                " python steps"
-            )
         self._closed = True
+        unsettled = self._submitted - self._settled
         if self._pump_task is not None and not self._pump_task.done():
             self._pump_task.cancel()
             try:
@@ -463,7 +464,7 @@ class RowPythonSink:
         fault = self._fault
         exit_error: RowPythonError | None = None
         try:
-            if fault is None and self._conn is not None:
+            if fault is None and unsettled == 0 and self._conn is not None:
                 try:
                     await self._send(CloseFrame())
                     await self._drain_child_exit()
@@ -474,7 +475,10 @@ class RowPythonSink:
             self._gate.close()
             if self._handle is not None:
                 try:
-                    await self._verify_child_exit(self._handle.task_id)
+                    if unsettled:
+                        await self._stop_child(self._handle.task_id)
+                    else:
+                        await self._verify_child_exit(self._handle.task_id)
                 except RowPythonError as exc:
                     if fault is None and exit_error is None:
                         exit_error = exc
@@ -482,6 +486,8 @@ class RowPythonSink:
             raise RowPythonError(f"row python child failed: {fault}") from fault
         if exit_error is not None:
             raise exit_error
+        if unsettled:
+            raise RuntimeError(f"close called with {unsettled} unsettled python steps")
 
     # -- the pump ------------------------------------------------------------
 
@@ -701,6 +707,18 @@ class RowPythonSink:
                 conn.close()
             except OSError:
                 pass
+
+    async def _stop_child(self, task_id: str) -> None:
+        """Stop the child task and wait until it is terminal."""
+        info = await self._lifecycle.retrieve(task_id)
+        if str(info.status) not in _TERMINAL_TASK_STATUSES:
+            await self._lifecycle.stop(task_id)
+        deadline = time.monotonic() + 60.0
+        while str(info.status) not in _TERMINAL_TASK_STATUSES:
+            if time.monotonic() >= deadline:
+                raise RowPythonError(f"child task {task_id} did not stop")
+            await asyncio.sleep(0.05)
+            info = await self._lifecycle.retrieve(task_id)
 
     async def _verify_child_exit(
         self, task_id: str, natural_exit_s: float = 10.0

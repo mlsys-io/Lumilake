@@ -206,3 +206,25 @@ def test_a_peer_with_the_wrong_uid_is_refused(tmp_path: Path) -> None:
     client.close()
     assert "not the dropped uid" in err.get("msg", ""), err
     helper.close()
+
+
+def test_a_gate_stage_failure_releases_the_lock(tmp_path: Path) -> None:
+    from lumilake_server.runtime.row_python import RowPythonPlacement
+    from lumilake_server.runtime.row_python_sink import LocalHostGate
+
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    root.write_text("not a directory")
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(root),
+        ipc_container_root="/mnt/ll-row",
+    )
+    gate = LocalHostGate(placement, expected_uid=os.getuid())
+    with pytest.raises(RowHelperError):
+        gate.stage()
+    gate.close()
+    root.unlink()
+    root.mkdir()
+    with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
+        helper.stage()
