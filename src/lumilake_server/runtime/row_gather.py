@@ -349,7 +349,7 @@ class GatherDriver:
                 outstanding=outstanding,
                 commit_results=commit_results,
                 apply=apply,
-                storage_failed=storage_failed,
+                storage_failed=lambda: storage_failed,
             )
             if exc is not None and exc is not fault:
                 raise exc
@@ -369,7 +369,7 @@ class GatherDriver:
         outstanding: list[StepKey],
         commit_results: Callable[[list[StepResult]], Awaitable[None]],
         apply: Callable[[StepResult], None],
-        storage_failed: bool,
+        storage_failed: Callable[[], bool],
     ) -> None:
         """Journal and settle every call still outstanding, once."""
         for key in outstanding:
@@ -394,15 +394,16 @@ class GatherDriver:
             uncommitted = [
                 in_hand[key] for key in owed if key in in_hand and key not in journaled
             ]
-            if uncommitted and not storage_failed:
+            if uncommitted and not storage_failed():
                 try:
                     await commit_results(uncommitted)
                 except Exception:
                     pass
+            failed = storage_failed()
             ready = [
                 in_hand[key]
                 for key in owed
-                if key in in_hand and (key in journaled or storage_failed)
+                if key in in_hand and (key in journaled or failed)
             ]
             for result in ready:
                 try:
@@ -414,7 +415,7 @@ class GatherDriver:
             ]
             if not owed:
                 return
-            if storage_failed or reader is None or reader.done():
+            if failed or reader is None or reader.done():
                 unresolved: list[StepResult] = []
                 for key in owed:
                     if key in in_hand:
@@ -438,7 +439,7 @@ class GatherDriver:
                             error=f"{reason}; reply and usage unavailable",
                         )
                     )
-                if unresolved and not storage_failed:
+                if unresolved and not failed:
                     try:
                         await commit_results(unresolved)
                     except Exception:
