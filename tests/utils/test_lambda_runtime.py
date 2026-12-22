@@ -627,3 +627,28 @@ def test_inline_wrapper_and_shared_decoder_agree(value: Any) -> None:
     namespace: dict[str, Any] = {"json": json}
     exec(lambda_runtime.decoder_source(), namespace)
     assert namespace["_decode"](value) == decode(value)
+
+
+def test_materialized_functions_of_one_source_share_no_state() -> None:
+    code = (
+        "seen = []\ndef collect(row):\n    seen.append(row[0])\n    return list(seen)"
+    )
+    first = lambda_runtime.materialize(code, "collect")
+    second = lambda_runtime.materialize(code, "collect")
+    assert first((1,)) == [1]
+    assert second((2,)) == [2]
+
+
+def test_materialize_validates_one_source_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    validate = lambda_runtime.validate_source
+
+    def counted(code: str, fn_name: str | None = None, seeded: bool = False) -> str:
+        calls.append(code)
+        return validate(code, fn_name, seeded)
+
+    monkeypatch.setattr(lambda_runtime, "validate_source", counted)
+    code = "def validated_once(row):\n    return row[0] + 41"
+    for _ in range(3):
+        assert lambda_runtime.materialize(code, "validated_once")((1,)) == 42
+    assert calls == [code]

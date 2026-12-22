@@ -434,17 +434,29 @@ def _inline_names() -> frozenset[str]:
     return frozenset({_INLINE_ENTRY_NAME, _INLINE_EXPRESSION_NAME} | decoder_names())
 
 
+@cache
+def _compiled_source(
+    code: str, fn_name: str | None, seeded: bool
+) -> tuple[str, frozenset[str], types.CodeType]:
+    """The validated source's function name, the names it reads and its code."""
+    defined_name = validate_source(code, fn_name, seeded)
+    src = code.strip()
+    tree = ast.parse(src)
+    used = frozenset(node.id for node in ast.walk(tree) if isinstance(node, ast.Name))
+    mode = "eval" if src.startswith("lambda") else "exec"
+    return defined_name, used, compile(src, _SOURCE_NAME, mode)
+
+
 def materialize(
     code: str, fn_name: str | None = None, seeded: bool = False
 ) -> Callable[..., Any]:
     """Build the function from validated source in the LambdaOp namespace.
 
     ``fn_name`` and ``seeded`` are checked against the source as in
-    ``validate_source``; a seeded function takes the row and its seed.
+    ``validate_source``; a seeded function takes the row and its seed. Every
+    call runs the source in a new namespace, so calls share no state.
     """
-    defined_name = validate_source(code, fn_name, seeded)
-    src = code.strip()
-    used = {node.id for node in ast.walk(ast.parse(src)) if isinstance(node, ast.Name)}
+    defined_name, used, compiled = _compiled_source(code, fn_name, seeded)
     namespace: dict[str, Any] = {
         "__name__": "lambda_op",
         "__builtins__": {name: getattr(builtins, name) for name in SAFE_BUILTIN_NAMES},
@@ -466,7 +478,7 @@ def materialize(
 
         namespace["pd"] = pandas
     namespace["__builtins__"]["__import__"] = _lambda_import
-    if src.startswith("lambda"):
-        return eval(compile(src, _SOURCE_NAME, "eval"), namespace)
-    exec(compile(src, _SOURCE_NAME, "exec"), namespace)
+    if code.strip().startswith("lambda"):
+        return eval(compiled, namespace)
+    exec(compiled, namespace)
     return namespace[defined_name]
