@@ -68,11 +68,15 @@ def _body() -> list[dict[str, Any]]:
     ]
 
 
-def _table() -> tuple[RowRepeatPlan, RowPythonTable]:
+def _table(
+    body: list[dict[str, Any]] | None = None,
+    functions: dict[str, str] | None = None,
+    output: str = "ProfileStep",
+) -> tuple[RowRepeatPlan, RowPythonTable]:
     document = {
         "name": "t",
         "inputs": {"Touched": [], "TopicStrings": []},
-        "functions": _FUNCTIONS,
+        "functions": functions or _FUNCTIONS,
         "ops": [
             {
                 "id": "Updated",
@@ -82,8 +86,8 @@ def _table() -> tuple[RowRepeatPlan, RowPythonTable]:
                 "until": "accepted",
                 "max_iter": 10,
                 "attempt_seconds": [40, 80],
-                "output": "ProfileStep",
-                "body": _body(),
+                "output": output,
+                "body": body or _body(),
             }
         ],
         "outputs": [{"name": "rows", "ref": "Updated"}],
@@ -176,18 +180,45 @@ def test_child_accepts_the_challenge_and_returns_strict_outputs(
     hello = seen["hello"]
     assert hello.challenge == "chal-123"
     frames = seen["frames"]
-    # ProfilePrompt and ProfileStep are one chain program: two ordered member
-    # starts, then the exit output.
     assert [type(frame).__name__ for frame in frames] == [
-        "MemberStartFrame",
         "MemberStartFrame",
         "ReplyFrame",
     ]
-    assert [(f.seq, f.index) for f in frames[:2]] == [(0, 0), (0, 1)]
+    assert (frames[0].seq, frames[0].index) == (0, 0)
     reply = frames[-1]
     assert reply.ok is True
-    assert reply.output == [{"node_id": "n1", "accepted": True, "text": "t1"}]
+    assert reply.output == [{"node_id": "n1", "text": "t1", "topics": ["t1"]}]
     assert seen["result"] == {"status": "closed"}
+
+
+def test_members_sharing_a_source_send_it_once(tmp_path: Path) -> None:
+    padding = "#" + "x" * 22_000 + "\n"
+    body = [
+        {
+            "id": f"Step{index}",
+            "op": "LambdaOp",
+            "inputs": ["$in" if index == 0 else f"Step{index - 1}"],
+            "mode": "list",
+            "fn_name": "one" if index % 2 == 0 else "two",
+            "uses": ["common"],
+        }
+        for index in range(12)
+    ]
+    functions = {
+        "common": padding
+        + "def one(rows):\n    return rows[0]\n"
+        + "def two(rows):\n    return rows[0][:1]\n"
+    }
+    plan, table = _table(body, functions, output="Step11")
+    source = child_source(table, "/tmp/none.sock", "chal-123")
+    assert len(table.programs) == 12
+    assert source.count(padding.strip()) == 1
+    namespace = _child_namespace("/tmp/none.sock", "chal-123", table, tmp_path)
+    rows: list[Any] = [{"node_id": "a"}, {"node_id": "b"}]
+    for step in plan.steps:
+        spec = namespace["_PROGRAMS"][table.by_entry_step[step.step_id]]["members"][0]
+        rows = namespace["_run_member"](spec, (rows,), None, None)
+    assert rows == [{"node_id": "a"}]
 
 
 def test_child_refuses_an_unknown_program_and_reports_failed_member(

@@ -233,7 +233,7 @@ def _gate(placement: RowPythonPlacement) -> LocalHostGate:
     return LocalHostGate(placement, expected_uid=os.getuid())
 
 
-def test_one_chain_program_returns_exit_outputs_and_closes_cleanly(
+def test_a_lambda_chain_runs_step_by_step_and_closes_cleanly(
     tmp_path: Path,
     _job_storage: _NamespacedStorage,
 ) -> None:
@@ -251,23 +251,26 @@ def test_one_chain_program_returns_exit_outputs_and_closes_cleanly(
     )
 
     async def scenario() -> list[Any]:
-        entry_id = plan.steps[0].step_id
-        step = PythonStep(
-            key=_key(0, entry_id),
-            inputs=([{"node_id": "n1"}], ["t1"]),
-        )
-        sink.submit(step)
+        prompt, decide = plan.steps
+        carry: list[Any] = [{"node_id": "n1"}]
+        sink.submit(PythonStep(key=_key(0, prompt.step_id), inputs=(carry, ["t1"])))
         first = await sink.next_result()
+        sink.submit(
+            PythonStep(key=_key(0, decide.step_id), inputs=(carry, first.value, ["t1"]))
+        )
+        second = await sink.next_result()
         await sink.close()
-        return [first]
+        return [first, second]
 
     results = asyncio.run(scenario())
     assert lifecycle.errors == []
-    result = results[0]
+    assert results[0].value == [{"node_id": "n1", "text": "t1", "topics": ["t1"]}]
+    result = results[1]
     assert result.outcome is StepOutcome.SUCCEEDED
     assert result.value == [{"node_id": "n1", "accepted": True, "text": "t1"}]
     assert result.usage is None
-    assert sink.submitted == 1 and sink.settled == 1
+    assert sink.submitted == 2
+    assert sink.settled == 2
     assert lifecycle.status == "DONE"
     assert lifecycle.workflow is not None
     spec = lifecycle.workflow["spec"]["stages"][0]["spec"]

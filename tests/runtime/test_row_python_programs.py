@@ -105,7 +105,7 @@ def test_two_independent_lambdas_compile_to_two_singletons():
     assert prompt.members[0].timeout_s == 600.0
 
 
-def test_a_chain_of_lambdas_is_one_program_with_one_entry_and_exit():
+def test_each_step_of_a_lambda_chain_is_its_own_program_with_its_own_slots():
     plan = _plan(
         [
             _PROMPT,
@@ -121,23 +121,14 @@ def test_a_chain_of_lambdas_is_one_program_with_one_entry_and_exit():
         ]
     )
     table = compile_row_python(plan)
-    assert len(table.programs) == 1
-    program = table.programs[0]
-    assert program.entry_step_id == plan.steps[0].step_id
-    assert program.exit_step_id == plan.steps[2].step_id
-    assert [m.authored_id for m in program.members] == [
-        "ProfilePrompt",
-        "Conv",
-        "ProfileStep",
-    ]
-    assert [(slot.kind, slot.name) for slot in program.slots] == [
-        ("port", "carry"),
-        ("invariant", "TopicStrings"),
-    ]
-    assert program.outputs == (plan.steps[2].step_id,)
+    for step in plan.steps:
+        program = table.program_for(step.step_id)
+        assert program.exit_step_id == step.step_id
+        assert [member.step_id for member in program.members] == [step.step_id]
+        assert program.slots == step.inputs
 
 
-def test_a_router_source_ends_a_chain():
+def test_a_router_and_its_branches_compile_to_singletons():
     body = [
         _PROMPT,
         {
@@ -169,9 +160,6 @@ def test_a_router_source_ends_a_chain():
     table = compile_row_python(plan)
     prompt_id = plan.steps[0].step_id
     assert table.program_for(prompt_id).exit_step_id == prompt_id
-    # The router's generated branch partitions are singletons too, and no chain
-    # crosses the router: ProfileStep reads two private ports (Route.ok and
-    # ProfileConfirm) so it starts its own program.
     assert len(table.programs) == 5
     authored = {p.members[0].authored_id for p in table.programs}
     assert authored == {
@@ -365,32 +353,6 @@ def test_a_seeded_row_member_compiles_as_a_singleton_between_unseeded_members():
     assert by_name["Eligibility"].seeded is True
     assert by_name["Eligibility"].kind is PythonMode.ROW
     assert by_name["Tail"].seeded is False
-
-
-def test_a_seeded_row_unseeded_chain_is_unchanged():
-    body = [
-        {
-            "id": "Head",
-            "op": "LambdaOp",
-            "inputs": ["$in", "Topics"],
-            "mode": "list",
-            "fn_name": "profile_prompt",
-            "uses": ["prompt"],
-        },
-        {
-            "id": "Tail",
-            "op": "LambdaOp",
-            "inputs": ["Head", "Topics"],
-            "mode": "list",
-            "fn_name": "profile_decide",
-            "uses": ["decide"],
-        },
-    ]
-    plan = _seeded_plan(body)
-    table = compile_row_python(plan)
-    assert len(table.programs) == 1
-    assert [m.authored_id for m in table.programs[0].members] == ["Head", "Tail"]
-    assert all(m.seeded is False for m in table.programs[0].members)
 
 
 def test_a_seeded_row_member_with_one_argument_is_refused():

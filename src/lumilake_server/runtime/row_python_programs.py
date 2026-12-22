@@ -2,10 +2,10 @@
 
 The table is frozen before the sandbox starts: every program's ordered members,
 code digests, ordered input slots, output contract and member deadlines are
-bound into it. A maximal local chain of lambda steps that only feed each other
-becomes one program with one entry and one exit; every other lambda step is a
-singleton program. A plan whose lambda steps cannot share one sandbox is
-refused with ``RowPythonRefusal`` naming the repeat and body step.
+bound into it. The controller issues each lambda step on its own, so every
+lambda step is its own program, with one slot per step input. A plan whose
+lambda steps cannot share one sandbox is refused with ``RowPythonRefusal``
+naming the repeat and body step.
 """
 
 import hashlib
@@ -20,7 +20,6 @@ from lumilake_server.data_specs import GpuRequest, KeySeed, PythonMode
 from lumilake_server.parser.constructs import LambdaDoc
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.row_python import (
-    MAX_ROW_PYTHON_MEMBERS,
     MAX_ROW_PYTHON_PROGRAMS,
     RowPythonMember,
     RowPythonMemberInput,
@@ -29,8 +28,6 @@ from lumilake_server.runtime.row_python import (
     RowPythonRefusal,
 )
 from lumilake_server.runtime.row_repeat_plan import (
-    CARRY_PORT,
-    RowInputSlot,
     RowRepeatPlan,
     RowStep,
     check_keyed_step,
@@ -142,8 +139,6 @@ def _admit_step(plan: RowRepeatPlan, step: RowStep) -> None:
 def _member(
     plan: RowRepeatPlan,
     step: RowStep,
-    previous_step_id: str | None,
-    slots: tuple[RowInputSlot, ...],
 ) -> RowPythonMember:
     if not isinstance(step.op, LambdaDoc):
         raise _refuse(plan, step, "only Lambda steps compile into the row sandbox")
@@ -157,116 +152,12 @@ def _member(
         kind=_member_kind(plan, step),
         code_sha256=code_digest(step.op.code),
         timeout_s=float(timeout),
-        inputs=_member_inputs(step, previous_step_id, slots),
+        inputs=tuple(
+            RowPythonMemberInput(kind=RowPythonMemberInputKind.SLOT, slot=index)
+            for index in range(len(step.inputs))
+        ),
         seeded=isinstance(step.op.seed, KeySeed),
     )
-
-
-def _private_port_inputs(step: RowStep) -> list[str]:
-    """The private step ids ``step`` reads through its port slots."""
-    return [
-        slot.name
-        for slot in step.inputs
-        if slot.kind == "port" and slot.name != CARRY_PORT
-    ]
-
-
-def _chain_successor(
-    step: RowStep,
-    steps: dict[str, RowStep],
-    consumers: dict[str, list[str]],
-    plan: RowRepeatPlan,
-) -> str | None:
-    """The step that continues ``step``'s chain, or ``None`` when it ends one."""
-    branch_steps = {
-        branch.step_id for route in plan.routes for branch in route.branches
-    }
-    if step.step_id in branch_steps:
-        return None
-    if plan.output.port == step.step_id:
-        return None
-    if any(route.source_port == step.step_id for route in plan.routes):
-        return None
-    used = consumers.get(step.step_id, [])
-    if len(used) != 1:
-        return None
-    successor = steps.get(used[0])
-    if successor is None or not isinstance(successor.op, LambdaDoc):
-        return None
-    if successor.condition is not None:
-        return None
-    if successor.step_id in branch_steps:
-        return None
-    ports = _private_port_inputs(successor)
-    if len(ports) != 1 or ports[0] != step.step_id:
-        return None
-    if not isinstance(step.op, LambdaDoc):
-        return None
-    if _member_kind(plan, successor) is not _member_kind(plan, step):
-        return None
-    if isinstance(step.op.seed, KeySeed) or isinstance(successor.op.seed, KeySeed):
-        return None
-    return successor.step_id
-
-
-def _merge_slots(
-    members: list[RowStep],
-) -> tuple[RowInputSlot, ...]:
-    """One ordered slot list for a chain: every member's slots, deduplicated.
-
-    The carry slot stays ``carry``; a member that reads the previous member's
-    output is not a separate invocation slot, so only invariant slots and the
-    chain entry's own private inputs remain. A lambda member always produces
-    one value for its single consumer, so the chain passes it internally.
-    """
-    slots: list[RowInputSlot] = []
-    seen: set[tuple[str, str]] = set()
-    for index, step in enumerate(members):
-        for slot in step.inputs:
-            previous = members[index - 1].step_id if index > 0 else ""
-            if slot.kind == "port" and slot.name == previous:
-                continue
-            if slot.kind == "port" and slot.name == CARRY_PORT:
-                item = RowInputSlot(kind="port", name=CARRY_PORT)
-            else:
-                item = slot
-            key = (item.kind, item.name)
-            if key not in seen:
-                seen.add(key)
-                slots.append(item)
-    return tuple(slots)
-
-
-def _member_inputs(
-    member: RowStep,
-    previous_step_id: str | None,
-    slots: tuple[RowInputSlot, ...],
-) -> tuple[RowPythonMemberInput, ...]:
-    """Each member input as a program slot index or the previous member's output."""
-    index_of: dict[tuple[str, str], int] = {
-        (slot.kind, slot.name): i for i, slot in enumerate(slots)
-    }
-    out: list[RowPythonMemberInput] = []
-    for slot in member.inputs:
-        if (
-            previous_step_id is not None
-            and slot.kind == "port"
-            and slot.name == previous_step_id
-        ):
-            out.append(RowPythonMemberInput(kind=RowPythonMemberInputKind.PREV))
-            continue
-        lookup: tuple[str, str] = (
-            ("port", CARRY_PORT)
-            if slot.kind == "port" and slot.name == CARRY_PORT
-            else (slot.kind, slot.name)
-        )
-        index = index_of.get(lookup)
-        if index is None:
-            raise ValueError(
-                f"member {member.authored_id} input {slot.name} has no program slot"
-            )
-        out.append(RowPythonMemberInput(kind=RowPythonMemberInputKind.SLOT, slot=index))
-    return tuple(out)
 
 
 def compile_row_python(plan: RowRepeatPlan) -> RowPythonTable:
@@ -286,63 +177,25 @@ def compile_row_python(plan: RowRepeatPlan) -> RowPythonTable:
             )
     if contract is None:
         contract = RowPythonContract()
-    consumers: dict[str, list[str]] = {step_id: [] for step_id in steps}
-    for step in plan.steps:
-        for dep in step.dependencies:
-            consumers.setdefault(dep, []).append(step.step_id)
-    chained_into = {
-        succ
-        for step_id in python_ids
-        if (succ := _chain_successor(steps[step_id], steps, consumers, plan))
-        is not None
-    }
     programs: list[RowPythonProgram] = []
     by_entry: dict[str, str] = {}
     sources: dict[str, str] = {}
     for step_id in python_ids:
-        if step_id in chained_into:
-            continue
-        members: list[RowStep] = [steps[step_id]]
-        current = step_id
-        while True:
-            successor = _chain_successor(steps[current], steps, consumers, plan)
-            if successor is None:
-                break
-            members.append(steps[successor])
-            current = successor
-        if len(members) > MAX_ROW_PYTHON_MEMBERS:
-            head = steps[step_id].authored_id
-            raise RowPythonRefusal(
-                f"row repeat '{plan.authored_id}' chain of step"
-                f" '{head}' has {len(members)} members, above"
-                f" {MAX_ROW_PYTHON_MEMBERS}"
-            )
+        step = steps[step_id]
         program_id = f"{plan.authored_id}:{step_id}"
-        slots = _merge_slots(members)
-        compiled_members: list[RowPythonMember] = []
-        for index, member in enumerate(members):
-            compiled = _member(
-                plan,
-                member,
-                members[index - 1].step_id if index > 0 else None,
-                slots,
-            )
-            compiled_members.append(compiled)
-            if isinstance(member.op, LambdaDoc):
-                if sources.get(member.step_id, member.op.code) != member.op.code:
-                    raise _refuse(plan, member, "two lambdas share one step id")
-                sources[member.step_id] = member.op.code
         programs.append(
             RowPythonProgram(
                 program_id=program_id,
                 entry_step_id=step_id,
-                exit_step_id=members[-1].step_id,
-                members=tuple(compiled_members),
-                slots=slots,
-                outputs=(members[-1].step_id,),
+                exit_step_id=step_id,
+                members=(_member(plan, step),),
+                slots=step.inputs,
+                outputs=(step_id,),
             )
         )
         by_entry[step_id] = program_id
+        if isinstance(step.op, LambdaDoc):
+            sources[step_id] = step.op.code
     if len(programs) > MAX_ROW_PYTHON_PROGRAMS:
         raise RowPythonRefusal(
             f"row repeat '{plan.authored_id}' has {len(programs)} Python programs,"
@@ -418,8 +271,13 @@ def compile_row_python_plans(plans: Sequence[RowRepeatPlan]) -> RowPythonTable:
     )
 
 
-def _staged_programs(table: RowPythonTable) -> dict[str, Any]:
-    """The program table the child receives once, with its member sources."""
+def _staged_programs(table: RowPythonTable) -> tuple[list[str], dict[str, Any]]:
+    """The distinct member sources and the program table the child receives once.
+
+    Members name their source by its index, so a source shared by several
+    members is sent once.
+    """
+    source_ids: dict[str, int] = {}
     programs: dict[str, Any] = {}
     for entry in table.programs:
         members: list[dict[str, Any]] = []
@@ -437,7 +295,7 @@ def _staged_programs(table: RowPythonTable) -> dict[str, Any]:
                     "kind": member.kind.value,
                     "timeout_s": member.timeout_s,
                     "seeded": member.seeded,
-                    "code": code,
+                    "source_id": source_ids.setdefault(code, len(source_ids)),
                     "inputs": [
                         {"kind": item.kind.value, "slot": item.slot}
                         for item in member.inputs
@@ -445,7 +303,7 @@ def _staged_programs(table: RowPythonTable) -> dict[str, Any]:
                 }
             )
         programs[entry.program_id] = {"members": members}
-    return programs
+    return list(source_ids), programs
 
 
 def child_source(table: RowPythonTable, socket_path: str, challenge: str) -> str:

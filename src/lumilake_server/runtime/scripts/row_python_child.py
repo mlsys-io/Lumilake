@@ -16,7 +16,7 @@ from .preamble import (
 
 _SOCKET_PATH = "__SOCKET_PATH__"
 _CHALLENGE = "__CHALLENGE__"
-_PROGRAMS = json.loads("__PROGRAMS__")
+_SOURCES, _PROGRAMS = json.loads("__PROGRAMS__")
 _HEADER = struct.Struct(">I")
 _MAX_REQUEST = 256 * 1024
 _MAX_REPLY = 128 * 1024
@@ -173,7 +173,7 @@ def _run_member(
         raise ValueError(f"seeded member {spec['step_id']} requires an integer seed")
     if not seeded and seed is not None:
         raise ValueError(f"unseeded member {spec['step_id']} takes no seed")
-    fn = materialize(spec["code"], spec["fn_name"], seeded=seeded)
+    fn = materialize(_SOURCES[spec["source_id"]], spec["fn_name"], seeded=seeded)
     step_id = spec["step_id"]
     if spec["kind"] == "row":
         values = _member_inputs(spec, slot_values, previous)
