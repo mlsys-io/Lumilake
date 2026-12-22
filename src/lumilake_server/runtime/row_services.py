@@ -106,6 +106,8 @@ class RowServiceJournal(Protocol):
 
     async def wait_committed(self, target: int) -> None: ...
 
+    def note_service_started(self, record: ServiceStartedRecord) -> None: ...
+
 
 class RowOwnerFlowMesh(Protocol):
     """The FlowMesh calls the owner makes: submits, discovery and task reads."""
@@ -260,16 +262,16 @@ async def _journal_service_started(
     workflow_id: str,
     task_id: str,
 ) -> None:
-    await journal.append(
-        ServiceStartedRecord(
-            service=service,
-            plan_id=plan_id,
-            submit_id=submit_id,
-            workflow_id=workflow_id,
-            task_id=task_id,
-            recorded_at=time.time(),
-        )
+    record = ServiceStartedRecord(
+        service=service,
+        plan_id=plan_id,
+        submit_id=submit_id,
+        workflow_id=workflow_id,
+        task_id=task_id,
+        recorded_at=time.time(),
     )
+    journal.note_service_started(record)
+    await journal.append(record)
 
 
 def _stamp_submit_id(workflow: dict[str, Any], submit_id: str) -> None:

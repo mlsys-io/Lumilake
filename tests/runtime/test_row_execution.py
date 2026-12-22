@@ -259,6 +259,7 @@ async def test_row_execution_runs_cuts_gather_and_injects_crossings() -> None:
             "invariants": {"Topics": ["topic"]},
         }
     ]
+    assert gather.before_cut_calls == [frozenset({"cpu-1"}), frozenset({"cpu-1"})]
     assert result["flat_outputs"]["gather_node"] == [
         json.dumps(
             [
