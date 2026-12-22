@@ -528,7 +528,7 @@ def _bypass_document() -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
+async def test_four_stage_job_runs_with_one_serve_and_a_child_per_competing_cut(
     gate: _Gate,
 ) -> None:
     document = _four_stage_document()
