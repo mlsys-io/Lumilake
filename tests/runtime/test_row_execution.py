@@ -151,6 +151,10 @@ class _FakeManager:
 class _FakeGather:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.before_cut_calls: list[frozenset[str]] = []
+
+    async def before_cut(self, worker_ids: frozenset[str]) -> None:
+        self.before_cut_calls.append(worker_ids)
 
     async def run_gather(
         self,
@@ -255,6 +259,7 @@ async def test_row_execution_runs_cuts_gather_and_injects_crossings() -> None:
             "invariants": {"Topics": ["topic"]},
         }
     ]
+    assert gather.before_cut_calls == [frozenset({"cpu-1"}), frozenset({"cpu-1"})]
     assert result["flat_outputs"]["gather_node"] == [
         json.dumps(
             [

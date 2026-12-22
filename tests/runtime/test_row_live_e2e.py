@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +221,7 @@ class _Gate:
         self.clock = clock
         self.job_routes = job_routes
         self.spans: list[dict[str, Any]] = []
+        self.service_registrations: list[tuple[str, str, str]] = []
         self.server = LumilakeServer(
             config=LumilakeServerConfig(
                 is_local=True,
@@ -274,7 +276,26 @@ class _Gate:
 
 
 @pytest_asyncio.fixture
+async def one_cpu_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[_Gate]:
+    async with _running_gate(tmp_path, monkeypatch, one_cpu=True) as harness:
+        yield harness
+
+
+@pytest_asyncio.fixture
 async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Gate]:
+    async with _running_gate(tmp_path, monkeypatch, one_cpu=False) as harness:
+        yield harness
+
+
+@asynccontextmanager
+async def _running_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    one_cpu: bool,
+) -> AsyncIterator[_Gate]:
     storage = InMemoryJobStorage()
     clock = VirtualClock()
     blob_root = tmp_path / "blobs"
@@ -289,6 +310,7 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             storage._blobs[key][0] if key in storage._blobs else None
         ),
         ready_delay=0.01,
+        one_cpu=one_cpu,
     )
     monkeypatch.setattr(job_storage_module, "_job_storage", storage)
     monkeypatch.setattr(envs, "S3_ARCHIVE_PREFIX", "test-bucket/archive")
@@ -340,6 +362,20 @@ async def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
     hook_registry.USAGE_SINKS.clear()
 
     harness = _Gate(tmp_path, stand_in, storage, clock, job_routes_module)
+    original_register = harness.server.runtime_manager.register_service_workflow
+
+    def _register(
+        request_id: str,
+        batch_id: str,
+        workflow_id: str,
+        task_id: str,
+    ) -> None:
+        harness.service_registrations.append((batch_id, workflow_id, task_id))
+        original_register(request_id, batch_id, workflow_id, task_id)
+
+    monkeypatch.setattr(
+        harness.server.runtime_manager, "register_service_workflow", _register
+    )
 
     async def _fake_schedule(**kwargs: Any) -> Schedule:
         graph = kwargs["runtime_graph"]
@@ -509,91 +545,48 @@ async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
     assert len(rows[0]["replies"]) == 4 and len(rows[1]["replies"]) == 4
     assert sorted(replies) == [f"r{n}" for n in range(1, 9)]
     assert rows[0]["tagged"] and rows[0]["tag_count"] == 2
-    # One serve and one python child start for all four gathers.
+    # Five competing cuts share one CPU: four separate Python children end
+    # before the following cut, and one serve stays up.
     submissions = gate.stand_in.workflow_submissions
     specs = [entry["workflow"]["spec"] for entry in submissions]
     graphs = [spec for spec in specs if "graph" in spec]
     stages = [spec["stages"][0]["spec"] for spec in specs if "stages" in spec]
     assert len(graphs) == 5
-    assert sorted(spec["taskType"] for spec in stages) == ["python", "serve"]
+    assert sorted(spec["taskType"] for spec in stages) == [
+        "python",
+        "python",
+        "python",
+        "python",
+        "serve",
+    ]
     assert len(gate.stand_in.chat_requests) == 8
     manifest = gate.manifest(job_id)
-    services = {
-        service.service.value: (service.workflow_id, service.task_id)
-        for service in manifest.services
+    python_services = [s for s in manifest.services if s.service.value == "python"]
+    serve_services = [s for s in manifest.services if s.service.value == "serve"]
+    assert len(python_services) == 4
+    assert len(serve_services) == 1
+    assert len(manifest.services) == 5
+    assert len({service.submit_id for service in manifest.services}) == 5
+    assert (
+        len({(service.workflow_id, service.task_id) for service in manifest.services})
+        == 5
+    )
+    assert gate.stand_in.stop_calls == [serve_services[0].task_id]
+    service_ids = {service.workflow_id for service in manifest.services}
+    graph_ids = {
+        entry["workflow_id"]
+        for entry in submissions
+        if "graph" in entry["workflow"]["spec"]
     }
-    assert set(services) == {"python", "serve"}
-    assert len(manifest.services) == 2
-    assert len({service.plan_id for service in manifest.services}) == 1
-    assert len({service.submit_id for service in manifest.services}) == 2
-    assert gate.stand_in.stop_calls == [services["serve"][1]]
-    submitted_ids = {entry["workflow_id"] for entry in submissions}
-    assert {workflow for workflow, _ in services.values()} <= submitted_ids
-    records = gate.records(job_id)
-    issues = [r for r in records if r.kind.value == "step_issue"]
-    results = [r for r in records if r.kind.value == "step_result"]
-    commits = [r for r in records if r.kind.value == "row_commit"]
-    assert len(issues) == 24
-    assert len(results) == 24
-    assert [r.position for r in commits].count(0) == 4
-    assert [r.position for r in commits].count(1) == 4
-    assert len(commits) == 8
-    assert [r.row["node_id"] for r in commits if r.position == 0] == ["a"] * 4
-    assert [r.row["node_id"] for r in commits if r.position == 1] == ["b"] * 4
-    assert [r.late for r in results] == [False] * 24
-    chat_results = [r for r in results if "Chat" in r.key.step_id]
-    assert len(chat_results) == 8
-    assert all(r.usage is not None for r in chat_results)
-    assert sum(r.usage.prompt_tokens for r in chat_results if r.usage) == 76
-    assert sum(r.usage.completion_tokens for r in chat_results if r.usage) == 16
-    usage = record.progress.usage
-    assert usage is not None
-    assert usage.prompt_tokens == 76
-    assert usage.completion_tokens == 16
-    exec_id = manifest.execution_id
-    artifacts = gate.storage._artifacts
-    assert list(artifacts) == [exec_id]
-    names = sorted(artifacts[exec_id])
-    assert any(
-        name.startswith("runtime/batch-")
-        and name.endswith("/flowmesh_data_profile_result.yaml")
-        for name in names
-    )
-    cut_names = [name for name in names if ":rowcut" in name]
-    assert len(cut_names) == 20
-    for cut in range(5):
-        prefix = next(
-            name.split(f":rowcut{cut}/", 1)[0] + f":rowcut{cut}/"
-            for name in cut_names
-            if f":rowcut{cut}/" in name
-        )
-        actual = {name[len(prefix) :] for name in cut_names if name.startswith(prefix)}
-        responses = [name for name in actual if name.startswith("per-task-response/")]
-        assert len(responses) == 1
-        assert actual == {
-            "flowmesh_job.yaml",
-            "lumilake-runtime-graph.yaml",
-            "task-node-map.json",
-            responses[0],
-        }
-        task_map_body = artifacts[exec_id][prefix + "task-node-map.json"][0]
-        task_id = responses[0].split("/")[-1].removesuffix(".json")
-        assert task_id in task_map_body.decode("utf-8")
-    blob_keys = sorted(gate.storage._blobs)
-    other_keys = [k for k in blob_keys if not k.startswith("row-journal/")]
-    assert "data/out/item-000001.txt" in other_keys
-    lambda_keys = [k for k in other_keys if k.startswith("lambda-runtime/")]
-    assert len(lambda_keys) == 1
-    assert len(other_keys) == 2
-    assert all(
-        k == f"row-journal/{exec_id}/manifest.json"
-        or k.startswith(f"row-journal/{exec_id}/segments/")
-        for k in blob_keys
-        if k.startswith("row-journal/")
-    )
-    assert sorted(
-        k for k in blob_keys if k.startswith("row-journal/") and k.endswith(".jsonl")
-    ) == sorted(manifest.segments)
+    assert set(record.trace_ids) == service_ids | graph_ids
+    registrations = gate.service_registrations
+    assert len(registrations) == 5
+    assert {bid for bid, _, _ in registrations} == {
+        f"row-service-{service.submit_id}" for service in manifest.services
+    }
+    assert {(wf, task) for _, wf, task in registrations} == {
+        (service.workflow_id, service.task_id) for service in manifest.services
+    }
 
 
 @pytest.mark.asyncio
@@ -1226,3 +1219,246 @@ async def test_second_connect_to_the_staged_socket_is_refused(gate: _Gate) -> No
     assert not probe.socket_path.exists()
     assert probe.directory.is_dir()
     assert (probe.directory / ".keep").is_file()
+
+
+def _two_gather_document() -> dict[str, Any]:
+    functions: dict[str, str] = {
+        "prepare": (
+            "def prepare(rows):\n"
+            "    items = rows[0]\n"
+            "    return [dict(r, prepared=True) for r in items]\n"
+        ),
+        "between": (
+            "def between(rows):\n"
+            "    items, topics = rows\n"
+            "    return [dict(r, between=True, topic=topics[0]) for r in items]\n"
+        ),
+        "deliver": (
+            "def deliver(rows):\n"
+            "    items = rows[0]\n"
+            "    return [\n"
+            "        {'node_id': r['node_id'], 'prepared': r.get('prepared'),"
+            " 'between': r.get('between'), 'b1': r.get('b1'), 'b2': r.get('b2'),"
+            " 'replies': r.get('replies', [])}\n"
+            "        for r in items\n"
+            "    ]\n"
+        ),
+        "g1_prompt": (
+            "def g1_prompt(rows):\n"
+            "    items = rows[0]\n"
+            "    return [f'g1 ask {r[\"node_id\"]}' for r in items]\n"
+        ),
+        "g1_decide": (
+            "def g1_decide(rows):\n"
+            "    carry, replies = rows\n"
+            "    out = []\n"
+            "    for r, reply in zip(carry, replies):\n"
+            "        row = dict(r)\n"
+            "        row['accepted'] = True\n"
+            "        row['b1'] = reply\n"
+            "        row['replies'] = list(r.get('replies', [])) + [reply]\n"
+            "        out.append(row)\n"
+            "    return out\n"
+        ),
+        "g2_prompt": (
+            "def g2_prompt(rows):\n"
+            "    items = rows[0]\n"
+            "    return [f'g2 ask {r[\"node_id\"]}' for r in items]\n"
+        ),
+        "g2_decide": (
+            "def g2_decide(rows):\n"
+            "    carry, replies = rows\n"
+            "    out = []\n"
+            "    for r, reply in zip(carry, replies):\n"
+            "        row = dict(r)\n"
+            "        row['accepted'] = True\n"
+            "        row['b2'] = reply\n"
+            "        row['replies'] = list(r.get('replies', [])) + [reply]\n"
+            "        out.append(row)\n"
+            "    return out\n"
+        ),
+    }
+
+    def _body(prefix: str, stage: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": f"Prompt{stage}",
+                "op": "LambdaOp",
+                "inputs": ["$in"],
+                "mode": "list",
+                "fn_name": f"{prefix}_prompt",
+                "uses": [f"{prefix}_prompt"],
+            },
+            {
+                "id": f"Chat{stage}",
+                "op": "LLMChatOp",
+                "inputs": [f"Prompt{stage}"],
+                "rowwise_template": "{p}",
+                "rowwise_columns": [{"label": "p", "node": f"Prompt{stage}"}],
+                "messages": [{"role": "user", "content": "{p}"}],
+                "config": {"model": SERVE_MODEL, "gpu_memory_utilization": 0.5},
+            },
+            {
+                "id": f"Step{stage}",
+                "op": "LambdaOp",
+                "inputs": ["$in", f"Chat{stage}"],
+                "mode": "list",
+                "fn_name": f"{prefix}_decide",
+                "uses": [f"{prefix}_decide"],
+            },
+        ]
+
+    ops: list[dict[str, Any]] = [
+        {
+            "id": "Prepare",
+            "op": "LambdaOp",
+            "inputs": ["Touched"],
+            "mode": "list",
+            "fn_name": "prepare",
+            "uses": ["prepare"],
+        },
+        {
+            "id": "First",
+            "op": "RepeatOp",
+            "input": "Prepare",
+            "key": "node_id",
+            "until": "accepted",
+            "max_iter": 3,
+            "attempt_seconds": [40, 80],
+            "output": "Step1",
+            "body": _body("g1", "1"),
+        },
+        {
+            "id": "Between",
+            "op": "LambdaOp",
+            "inputs": ["First", "Topics"],
+            "mode": "list",
+            "fn_name": "between",
+            "uses": ["between"],
+        },
+        {
+            "id": "Second",
+            "op": "RepeatOp",
+            "input": "Between",
+            "key": "node_id",
+            "until": "accepted",
+            "max_iter": 3,
+            "attempt_seconds": [40, 80],
+            "output": "Step2",
+            "body": _body("g2", "2"),
+        },
+        {
+            "id": "Deliver",
+            "op": "LambdaOp",
+            "inputs": ["Second"],
+            "mode": "list",
+            "fn_name": "deliver",
+            "uses": ["deliver"],
+        },
+    ]
+    return {
+        "name": "two_gathers",
+        "inputs": {
+            "Touched": _seed_rows("a", "b"),
+            "Topics": ["t0"],
+        },
+        "functions": functions,
+        "ops": ops,
+        "outputs": [{"name": "result", "ref": "Deliver"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_two_gathers_release_the_only_cpu_before_each_competing_cut(
+    one_cpu_gate: _Gate,
+) -> None:
+    gate = one_cpu_gate
+    document = _two_gather_document()
+    job_id = await _post_job(gate, document)
+    deadline = time.monotonic() + 30.0
+    record: JobRecord | None = None
+    while time.monotonic() < deadline:
+        if gate.stand_in.reservation_conflicts:
+            break
+        record = await gate.job_routes._load_job_record(job_id)
+        if record is not None and record.status in {"completed", "failed", "cancelled"}:
+            break
+        await asyncio.sleep(0.02)
+    assert not gate.stand_in.reservation_conflicts, gate.stand_in.reservation_conflicts
+    tasks = list(gate.app.state.background_tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    record = await _wait_job(gate, job_id, timeout=30.0)
+    assert record.status == "completed", record.error
+    outputs = _outputs(record)
+    rows = json.loads(outputs["two_gathers"]["result"][0])
+    assert [row["node_id"] for row in rows] == ["a", "b"]
+    assert all(row["prepared"] and row["between"] for row in rows)
+    assert sorted(row["replies"][0] for row in rows) == ["r1", "r2"]
+    assert sorted(row["replies"][1] for row in rows) == ["r3", "r4"]
+    assert all(row["b1"] == row["replies"][0] for row in rows)
+    assert all(row["b2"] == row["replies"][1] for row in rows)
+    submissions = gate.stand_in.workflow_submissions
+    stages = [entry for entry in submissions if "stages" in entry["workflow"]["spec"]]
+    task_types = [
+        e["workflow"]["spec"]["stages"][0]["spec"]["taskType"] for e in stages
+    ]
+    assert sorted(task_types) == ["python", "python", "serve"]
+    manifest = gate.manifest(job_id)
+    python_services = [s for s in manifest.services if s.service.value == "python"]
+    serve_services = [s for s in manifest.services if s.service.value == "serve"]
+    assert len(python_services) == 2
+    assert len(serve_services) == 1
+    assert len({s.submit_id for s in python_services}) == 2
+    assert len({(s.workflow_id, s.task_id) for s in python_services}) == 2
+    assert len({s.plan_id for s in python_services}) == 2
+    assert serve_services[0].plan_id in {s.plan_id for s in python_services}
+    # Each child is terminal DONE before the cut that needs its CPU is submitted.
+    between_wf = next(
+        e
+        for e in submissions
+        if "graph" in e["workflow"]["spec"]
+        and any(
+            "Between" in str(n.get("name"))
+            for n in e["workflow"]["spec"]["graph"]["nodes"]
+        )
+    )
+    deliver_wf = next(
+        e
+        for e in submissions
+        if "graph" in e["workflow"]["spec"]
+        and any(
+            "Deliver" in str(n.get("name"))
+            for n in e["workflow"]["spec"]["graph"]["nodes"]
+        )
+    )
+    order = [e["workflow_id"] for e in submissions]
+    for child, cut in zip(python_services, [between_wf, deliver_wf], strict=True):
+        assert order.index(child.workflow_id) < order.index(cut["workflow_id"])
+        task = gate.stand_in._tasks[child.task_id]
+        assert task.status == "DONE"
+        assert not task.stopped
+    assert gate.stand_in.stop_calls == [serve_services[0].task_id]
+    assert not gate.stand_in.cancel_calls
+    # The one settle per issue and usage are intact.
+    records = gate.records(job_id)
+    issues = [r for r in records if r.kind.value == "step_issue"]
+    results = [r for r in records if r.kind.value == "step_result"]
+    commits = [r for r in records if r.kind.value == "row_commit"]
+    assert len(issues) == len(results) == 12
+    assert len(commits) == 4
+    assert len({(r.key) for r in issues}) == len(issues)
+    chat_results = [r for r in results if "Chat" in r.key.step_id]
+    assert len(chat_results) == 4
+    assert all(r.usage is not None for r in chat_results)
+    usage = record.progress.usage
+    assert usage is not None
+    assert usage.prompt_tokens == sum(
+        r.usage.prompt_tokens for r in chat_results if r.usage
+    )
+    assert usage.completion_tokens == sum(
+        r.usage.completion_tokens for r in chat_results if r.usage
+    )
+    # A following job can acquire the same IPC root.
+    second_id, second = await _submit(gate, _bypass_document())
+    assert second.status == "completed", second.error

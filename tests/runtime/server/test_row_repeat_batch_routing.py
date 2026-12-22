@@ -36,6 +36,9 @@ class _RecordingGather:
         self.calls: list[dict[str, Any]] = []
         self.closed = False
 
+    async def before_cut(self, worker_ids: frozenset[str]) -> None:
+        return None
+
     async def run_gather(
         self,
         plan: RowRepeatPlan,

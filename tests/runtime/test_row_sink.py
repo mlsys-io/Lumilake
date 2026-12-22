@@ -396,3 +396,156 @@ async def test_failed_submit_leaves_no_open_key_or_count(
     assert sink.submitted == 1
     with pytest.raises(ValueError, match="already open"):
         sink.submit(_python("py1"))
+
+
+class _ReopenPythonSink(_FakePythonSink):
+    async def close(self) -> None:
+        await super().close()
+
+
+@pytest.mark.asyncio
+async def test_release_python_closes_only_the_python_side_and_reopens_fresh(
+    stand_in: _StandInServer,
+) -> None:
+    created: list[_FakePythonSink] = []
+
+    class _Factory:
+        def __call__(self) -> _FakePythonSink:
+            sink = _FakePythonSink()
+            created.append(sink)
+            return sink
+
+    chat = ServeChatSink(
+        lifecycle=_Lifecycle(stand_in),
+        access=DirectAccess(),
+        settings=_settings(),
+        poll_interval=0.005,
+        stop_timeout=2.0,
+    )
+    sink = RowStepSink(chat, _Factory())
+    sink.submit(_chat(1))
+    sink.submit(_python("py1"))
+    created[0].release.put_nowait(
+        StepResult(
+            key=_key("py1"),
+            outcome=StepOutcome.SUCCEEDED,
+            value=[1],
+            usage=None,
+            error=None,
+        )
+    )
+    settled = {
+        (await sink.next_result()).key.step_id,
+        (await sink.next_result()).key.step_id,
+    }
+    assert settled == {"chat", "py1"}
+    await sink.release_python()
+    assert created[0].closed
+    assert sink.pumps == 1
+    sink.submit(_python("py2"))
+    assert len(created) == 2
+    created[1].release.put_nowait(
+        StepResult(
+            key=_key("py2"),
+            outcome=StepOutcome.SUCCEEDED,
+            value=[2],
+            usage=None,
+            error=None,
+        )
+    )
+    assert (await sink.next_result()).key.step_id == "py2"
+    await sink.close()
+
+
+@pytest.mark.asyncio
+async def test_release_python_refuses_while_a_step_is_unsettled(
+    stand_in: _StandInServer,
+) -> None:
+    python_sink = _FakePythonSink()
+    sink = _sink(stand_in, python_sink)
+    sink.submit(_python("py1"))
+    with pytest.raises(RuntimeError, match="unsettled"):
+        await sink.release_python()
+    assert not python_sink.closed
+    python_sink.release.put_nowait(
+        StepResult(
+            key=_key("py1"),
+            outcome=StepOutcome.SUCCEEDED,
+            value=[1],
+            usage=None,
+            error=None,
+        )
+    )
+    await sink.next_result()
+    await sink.release_python()
+    assert python_sink.closed
+    await sink.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_release_blocks_the_next_submit_and_close(
+    stand_in: _StandInServer,
+) -> None:
+    class _FailingClose(_FakePythonSink):
+        async def close(self) -> None:
+            self.closed = True
+            raise RuntimeError("python close failed")
+
+    python_sink = _FailingClose()
+    sink = _sink(stand_in, python_sink)
+    sink.submit(_python("py1"))
+    python_sink.release.put_nowait(
+        StepResult(
+            key=_key("py1"),
+            outcome=StepOutcome.SUCCEEDED,
+            value=[1],
+            usage=None,
+            error=None,
+        )
+    )
+    await sink.next_result()
+    with pytest.raises(RuntimeError, match="python close failed"):
+        await sink.release_python()
+    with pytest.raises(RuntimeError, match="python close failed"):
+        sink.submit(_python("py2"))
+    with pytest.raises(RuntimeError, match="python close failed"):
+        await sink.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_release_blocks_the_next_submit_and_close(
+    stand_in: _StandInServer,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _SlowClose(_FakePythonSink):
+        async def close(self) -> None:
+            started.set()
+            await release.wait()
+            self.closed = True
+
+    python_sink = _SlowClose()
+    sink = _sink(stand_in, python_sink)
+    sink.submit(_python("py1"))
+    python_sink.release.put_nowait(
+        StepResult(
+            key=_key("py1"),
+            outcome=StepOutcome.SUCCEEDED,
+            value=[1],
+            usage=None,
+            error=None,
+        )
+    )
+    await sink.next_result()
+    task = asyncio.create_task(sink.release_python())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with pytest.raises(asyncio.CancelledError):
+        sink.submit(_python("py2"))
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await sink.close()
+    assert python_sink.closed

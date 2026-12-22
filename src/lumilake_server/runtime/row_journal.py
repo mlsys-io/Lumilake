@@ -433,6 +433,16 @@ class RowJournal:
         """Every service issue and start queued or committed so far."""
         return tuple(self._services.values())
 
+    def note_service_started(self, record: ServiceStartedRecord) -> None:
+        """Record a confirmed service handle before its started write lands."""
+        self._services[record.submit_id] = ManifestService(
+            service=record.service,
+            plan_id=record.plan_id,
+            submit_id=record.submit_id,
+            workflow_id=record.workflow_id,
+            task_id=record.task_id,
+        )
+
     async def _write_manifest(self) -> None:
         manifest = RowJournalManifest(
             execution_id=self._execution_id,

@@ -53,6 +53,7 @@ class RowStepSink:
         self._submitted = 0
         self._settled = 0
         self._closed = False
+        self._release_error: BaseException | None = None
 
     @property
     def submitted(self) -> int:
@@ -70,6 +71,8 @@ class RowStepSink:
     def submit(self, step: ChatStep | PythonStep) -> None:
         if self._closed:
             raise RuntimeError("row step sink is closed")
+        if self._release_error is not None:
+            raise self._release_error
         if step.key in self._side_by_key:
             raise ValueError(f"row step {step.key} is already open")
         if isinstance(step, ChatStep):
@@ -90,6 +93,45 @@ class RowStepSink:
         if self._python is None:
             self._python = self._create_python()
         return self._python
+
+    async def release_python(self) -> None:
+        """Close the Python side once its work has settled and detach it.
+
+        The chat side, its pump and the shared result queue stay intact. A
+        failed close keeps the Python side attached so ``close`` sees it again.
+        """
+        if self._closed:
+            raise RuntimeError("row step sink is closed")
+        if self._release_error is not None:
+            raise self._release_error
+        if self._submitted != self._settled or self._side_by_key:
+            raise RuntimeError(
+                "cannot release the Python side with unsettled row steps"
+            )
+        if not self._results.empty():
+            raise RuntimeError("cannot release the Python side with buffered results")
+        pump = self._pumps.get(StepSide.PYTHON)
+        if pump is not None and pump.done():
+            if pump.cancelled():
+                raise RuntimeError("the Python pump ended unexpectedly")
+            pump.result()
+            raise RuntimeError("the Python pump ended unexpectedly")
+        sink = self._python
+        if sink is None:
+            return
+        try:
+            if pump is not None:
+                pump.cancel()
+                try:
+                    await pump
+                except asyncio.CancelledError:
+                    pass
+                self._pumps.pop(StepSide.PYTHON, None)
+            await sink.close()
+        except BaseException as exc:
+            self._release_error = exc
+            raise
+        self._python = None
 
     def _ensure_pump(self, side: StepSide) -> None:
         if side in self._pumps:
@@ -142,7 +184,6 @@ class RowStepSink:
         if self._closed:
             return
         self._closed = True
-        unsettled = self._submitted - self._settled
         errors: list[BaseException] = []
         try:
             if self._chat is not None:
@@ -166,5 +207,10 @@ class RowStepSink:
             self._pumps.clear()
         if errors:
             raise errors[0]
-        if unsettled:
-            raise RuntimeError(f"close called with {unsettled} unsettled row steps")
+        if self._submitted != self._settled or self._side_by_key:
+            raise RuntimeError(
+                "close called with"
+                f" {self._submitted - self._settled} unsettled row steps"
+            )
+        if self._release_error is not None:
+            raise self._release_error
