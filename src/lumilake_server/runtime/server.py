@@ -3002,7 +3002,7 @@ class LumilakeServer:
                 continue
             self.runtime_manager.register_service_workflow(
                 execution_request_id,
-                f"row-service-{service.plan_id}",
+                f"row-service-{service.submit_id}",
                 service.workflow_id,
                 service.task_id,
             )

@@ -96,6 +96,7 @@ class FlowMeshStandIn:
         chat_reply: ChatReply | None = None,
         python_hook: PythonHook | None = None,
         ready_delay: float = 0.01,
+        one_cpu: bool = False,
     ) -> None:
         self._blob_root = blob_root
         self._blob_root.mkdir(parents=True, exist_ok=True)
@@ -104,11 +105,14 @@ class FlowMeshStandIn:
         self._chat_reply = chat_reply
         self._python_hook = python_hook
         self._ready_delay = ready_delay
+        self._one_cpu = one_cpu
         self._lock = threading.Lock()
         self._tasks: dict[str, _Task] = {}
         self._workflows: dict[str, list[str]] = {}
         self._workflow_submitted: dict[str, str] = {}
         self._next = 0
+        self._cpu_owner: _Task | None = None
+        self.reservation_conflicts: list[tuple[str, str]] = []
         self.workflow_submissions: list[dict[str, Any]] = []
         self.chat_requests: list[dict[str, Any]] = []
         self.stop_calls: list[str] = []
@@ -398,15 +402,38 @@ class FlowMeshStandIn:
                     else:
                         task.status = "FAILED"
                         task.error = str(payload)
+                self._finish_task(task)
                 return
         with self._lock:
             if task.status != "PENDING" or task.stopped:
                 return
+            if self._one_cpu:
+                owner = self._cpu_owner
+                if owner is not None and owner is not task:
+                    conflict = (task.task_id, owner.task_id)
+                    if conflict not in self.reservation_conflicts:
+                        self.reservation_conflicts.append(conflict)
+                    return
+                self._cpu_owner = task
             task.status = "DISPATCHED"
+            task.dispatched = True
         task.thread = threading.Thread(
             target=self._run_python_task, args=(task,), daemon=True
         )
         task.thread.start()
+
+    def _finish_task(self, task: _Task) -> None:
+        """Release a terminal task's CPU and wake every eligible PENDING task."""
+        with self._lock:
+            if self._cpu_owner is task:
+                self._cpu_owner = None
+            pending = [
+                candidate
+                for candidate in self._tasks.values()
+                if candidate.status == "PENDING" and not candidate.stopped
+            ]
+        for candidate in pending:
+            self._maybe_dispatch(candidate)
 
     def _task_by_node(self, workflow_id: str, node_name: str) -> _Task | None:
         for task in self._tasks.values():
@@ -437,7 +464,7 @@ class FlowMeshStandIn:
                     task.status = "FAILED"
                 task.error = f"{type(exc).__name__}: {exc}"
         finally:
-            self._dispatch_dependents(task)
+            self._finish_task(task)
 
     def _prepare_code(self, spec: dict[str, Any]) -> str:
         code = spec["code"]
@@ -565,8 +592,11 @@ class FlowMeshStandIn:
                 )
         if task is not None and task.thread is not None:
             task.thread.join(timeout=10.0)
+        if task is not None:
+            self._finish_task(task)
 
     def _cancel(self, workflow_id: str) -> dict[str, Any] | None:
+        cancelled: list[_Task] = []
         with self._lock:
             if workflow_id not in self._workflows:
                 return None
@@ -576,7 +606,11 @@ class FlowMeshStandIn:
                 task.stopped = True
                 if task.status in ("PENDING", "DISPATCHED"):
                     task.status = "CANCELLED"
-            return self._workflow_info_locked(workflow_id)
+                    cancelled.append(task)
+            info = self._workflow_info_locked(workflow_id)
+        for task in cancelled:
+            self._finish_task(task)
+        return info
 
     # -- read models ----------------------------------------------------------
 

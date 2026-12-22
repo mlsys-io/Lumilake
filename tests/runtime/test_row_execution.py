@@ -151,6 +151,10 @@ class _FakeManager:
 class _FakeGather:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.before_cut_calls: list[frozenset[str]] = []
+
+    async def before_cut(self, worker_ids: frozenset[str]) -> None:
+        self.before_cut_calls.append(worker_ids)
 
     async def run_gather(
         self,

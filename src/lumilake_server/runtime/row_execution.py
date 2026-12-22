@@ -128,6 +128,10 @@ class RowGatherRunner(Protocol):
         request_info: RequestInfo,
     ) -> GatherOutcome: ...
 
+    async def before_cut(self, worker_ids: frozenset[str]) -> None:
+        """Release any gather resource a competing cut on ``worker_ids`` needs."""
+        ...
+
 
 class _UnconfiguredGather:
     async def run_gather(
@@ -140,6 +144,9 @@ class _UnconfiguredGather:
         raise RowExecutionError(
             f"row repeat '{plan.authored_id}': no gather runner is configured"
         )
+
+    async def before_cut(self, worker_ids: frozenset[str]) -> None:
+        return None
 
 
 def node_reads(node: RuntimeOp) -> set[str]:
@@ -536,6 +543,7 @@ class RowExecution:
                 )
         sub_graph = self._cut_graph(graph, cut, crossings)
         sub_schedule = self._projected_schedule(schedule, cut.nodes)
+        await self._gather.before_cut(frozenset(sub_schedule.worker_assignment))
         sub_info = RequestInfo(
             request_id=request_info.request_id,
             runtime_graphs=request_info.runtime_graphs,
