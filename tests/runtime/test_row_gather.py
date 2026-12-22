@@ -19,6 +19,7 @@ from lumilake_server.runtime.row_journal import (
     parse_manifest,
     parse_segment,
 )
+from lumilake_server.runtime.row_repeat import RowRepeatController
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan, plan_from_repeat
 from lumilake_server.runtime.row_steps import (
     ChatStep,
@@ -404,6 +405,87 @@ async def test_gather_driver_journal_failure_fails_closed() -> None:
             plan, [{"node_id": "a"}], {"Topics": ["t1"]}
         )
     assert sink.submitted == []
+
+
+class _FailingResultStorage(InMemoryJobStorage):
+    """Fails the blob write that carries the first StepResultRecord."""
+
+    def __init__(self, mode: str) -> None:
+        super().__init__()
+        self.mode = mode
+        self.failed = False
+
+    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        if not self.failed and b'"step_result"' in data:
+            self.failed = True
+            if self.mode == "append":
+                raise OSError("result segment append failed")
+            self._blobs[key] = (data, content_type)
+            raise TimeoutError("result commit acknowledgement lost")
+        return super().save_blob(key, data, content_type)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["append", "commit"])
+async def test_gather_driver_result_storage_failure_fails_without_waiting(
+    mode: str,
+) -> None:
+    plan = _plan()
+    sink = _FakeSink({0: [{"node_id": "a", "accepted": True}]})
+    storage = _FailingResultStorage(mode)
+    journal = RowJournal(storage, "job-1", f"exec-result-{mode}")
+    journal.start()
+    with pytest.raises(RowJournalError):
+        await asyncio.wait_for(
+            GatherDriver(sink, journal).run(
+                plan, [{"node_id": "a"}], {"Topics": ["t1"]}
+            ),
+            timeout=2.0,
+        )
+    assert len(sink.submitted) == 1
+    assert journal.committed_records == 1
+    with pytest.raises(RowJournalError):
+        await journal.close()
+
+
+@pytest.mark.asyncio
+async def test_gather_driver_routing_error_keeps_other_result_journaled_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _plan()
+    rows: list[JsonValue] = [{"node_id": "a"}, {"node_id": "b"}]
+    replies = {
+        0: [{"node_id": "a", "accepted": False}, {"node_id": "a", "accepted": True}],
+        1: [{"node_id": "b", "accepted": False}, {"node_id": "b", "accepted": True}],
+    }
+    sink = _FakeSink(replies)
+    storage = InMemoryJobStorage()
+    journal = RowJournal(storage, "job-1", "exec-route-raise")
+    journal.start()
+    original = RowRepeatController.on_result
+    raised = {"done": False}
+
+    def raising(self: RowRepeatController, result: StepResult) -> list[int]:
+        if not raised["done"]:
+            raised["done"] = True
+            raise RuntimeError("routing raised")
+        return original(self, result)
+
+    monkeypatch.setattr(RowRepeatController, "on_result", raising)
+    with pytest.raises(RuntimeError, match="routing raised"):
+        await asyncio.wait_for(
+            GatherDriver(sink, journal).run(plan, rows, {"Topics": ["t1"]}),
+            timeout=2.0,
+        )
+    await journal.close()
+    assert len(sink.submitted) == 2
+    results = [r for r in _records(storage, journal) if isinstance(r, StepResultRecord)]
+    assert len(results) == 2
+    assert len({r.key for r in results}) == 2
+    commits = [
+        r for r in _records(storage, journal) if type(r).__name__ == "RowCommitRecord"
+    ]
+    assert commits == []
 
 
 class _RejectingSubmitSink:
