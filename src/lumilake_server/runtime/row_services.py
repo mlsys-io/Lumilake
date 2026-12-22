@@ -27,6 +27,7 @@ from lumilake_server.runtime.flowmesh_client import (
     flowmesh_for_context,
     flowmesh_for_server,
 )
+from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.row_gather import GatherDriver, GatherOutcome
 from lumilake_server.runtime.row_journal import (
@@ -528,6 +529,8 @@ class RowServiceOwner:
         self._clock = clock
         self._serve: ServeChatSink | None = None
         self._python: RowPythonSink | None = None
+        self._python_worker_id: str | None = None
+        self._current_plan_id: str | None = None
         self._sink: RowStepSink | None = None
         self._plan_invariants: dict[str, dict[str, list[JsonValue]]] = {}
         self._closed = False
@@ -651,10 +654,11 @@ class RowServiceOwner:
         if not python_plans or placement is None:
             raise RowOwnerError("no Python step exists in the row-repeat job")
         compile_row_python_plans(python_plans)
+        chosen_plan_id = self._current_plan_id or python_plans[0].plan_id
         lifecycle = JournaledPythonLifecycle(
             self._flowmesh,
             self._journal,
-            python_plans[0].plan_id,
+            chosen_plan_id,
             placement.worker_id,
         )
         gate: RowPythonGate = _OwnerGate(placement, self._expected_uid)
@@ -675,7 +679,24 @@ class RowServiceOwner:
                 if plan_id in {item.plan_id for item in python_plans}
             },
         )
+        self._python_worker_id = placement.worker_id
         return self._python
+
+    async def _check_cancelled(self) -> None:
+        if self._is_cancelled is not None and await self._is_cancelled():
+            raise RequestCancelledError("row gather cancelled")
+
+    async def before_cut(self, worker_ids: frozenset[str]) -> None:
+        """Release the warm Python child before a cut that may use its worker."""
+        if self._python is None or self._sink is None:
+            return
+        if self._python_worker_id not in worker_ids:
+            return
+        await self._check_cancelled()
+        await self._sink.release_python()
+        self._python = None
+        self._python_worker_id = None
+        await self._check_cancelled()
 
     def _has_chat_step(self) -> bool:
         return any(
@@ -704,6 +725,7 @@ class RowServiceOwner:
         self._plan_invariants[plan.plan_id] = {
             name: list(values) for name, values in invariants.items()
         }
+        self._current_plan_id = plan.plan_id
         driver = GatherDriver(
             self._step_sink(),
             self._journal,

@@ -266,6 +266,9 @@ class _FakeGatherRunner:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
+    async def before_cut(self, worker_ids: frozenset[str]) -> None:
+        return None
+
     async def run_gather(
         self,
         plan: Any,
