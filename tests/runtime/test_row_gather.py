@@ -648,6 +648,28 @@ async def test_gather_driver_reader_exit_with_debt_fails_closed(
     assert len(sink.submitted) == 2
 
 
+@pytest.mark.asyncio
+async def test_gather_driver_cancel_drain_with_result_storage_failure_returns() -> None:
+    plan = _plan()
+    sink = _NeverAnsweringSink()
+    storage = _FailingResultStorage("append")
+    journal = RowJournal(storage, "job-1", "exec-spin-probe")
+    journal.start()
+    task = asyncio.create_task(
+        GatherDriver(sink, journal).run(plan, [{"node_id": "a"}], {"Topics": ["t1"]})
+    )
+    for _ in range(100):
+        if sink.submitted:
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2.0)
+    assert sink.cancelled == [sink.submitted[0].key]
+    results = [r for r in _records(storage, journal) if isinstance(r, StepResultRecord)]
+    assert results == []
+
+
 class _RejectingSubmitSink:
     """Accepts one step, rejects the second, and keeps its reader live."""
 
