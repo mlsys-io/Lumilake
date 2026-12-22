@@ -2963,6 +2963,11 @@ class LumilakeServer:
                     "Closing row journal after failure left errors (batch %s)",
                     batch_request_info.batch_id,
                 )
+            services = journal.services()
+            if services:
+                await self._register_row_service_workflows(
+                    execution_request_id, services
+                )
             raise
         if result.chat_usage.prompt_tokens or result.chat_usage.completion_tokens:
             for request_id in batch_request_info.member_request_ids:

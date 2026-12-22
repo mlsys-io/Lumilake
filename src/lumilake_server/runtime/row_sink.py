@@ -62,6 +62,8 @@ class RowStepSink:
     def submit(self, step: ChatStep | PythonStep) -> None:
         if self._closed:
             raise RuntimeError("row step sink is closed")
+        if self._release_error is not None:
+            raise self._release_error
         if step.key in self._side_by_key:
             raise ValueError(f"row step {step.key} is already open")
         if isinstance(step, ChatStep):
@@ -100,12 +102,10 @@ class RowStepSink:
             raise RuntimeError("cannot release the Python side with buffered results")
         pump = self._pumps.get(StepSide.PYTHON)
         if pump is not None and pump.done():
-            try:
-                pump.result()
-            except asyncio.CancelledError:
-                raise RuntimeError("the Python pump ended unexpectedly") from None
-            else:
+            if pump.cancelled():
                 raise RuntimeError("the Python pump ended unexpectedly")
+            pump.result()
+            raise RuntimeError("the Python pump ended unexpectedly")
         sink = self._python
         if sink is None:
             return
