@@ -260,7 +260,8 @@ class PersistentJobStorage(JobStorage):
         self._index_lock = threading.Lock()
 
     def _put_blob(self, key: str, body: bytes, content_type: str) -> None:
-        lumid_data_client.put_blob(key, body, content_type)
+        with span("blob_write", logger=self.logger, key=key, bytes=len(body)):
+            lumid_data_client.put_blob(key, body, content_type)
 
     def _get_blob(self, key: str) -> tuple[bytes, str]:
         try:
@@ -393,13 +394,7 @@ class PersistentJobStorage(JobStorage):
         return object_name
 
     def _put_json(self, object_name: str, body: bytes) -> None:
-        with span(
-            "blob_write",
-            logger=self.logger,
-            kind="json",
-            bytes=len(body),
-        ):
-            self._put_blob(object_name, body, "application/json")
+        self._put_blob(object_name, body, "application/json")
 
     def _get_json(self, object_name: str) -> dict[str, Any]:
         body, _ = self._get_blob(object_name)
