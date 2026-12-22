@@ -3538,7 +3538,19 @@ class LumilakeServer:
             while True:
                 done, _ = await asyncio.wait({task}, timeout=0.2)
                 if done:
-                    return task.result()
+                    try:
+                        return task.result()
+                    except RuntimeError as exc:
+                        self.logger.error(
+                            "Optimizer schedule failed for request=%s batch=%s: %s",
+                            request_id,
+                            batch_id,
+                            exc,
+                        )
+                        raise RuntimeError(
+                            f"Optimizer schedule failed for request={request_id}"
+                            f" batch={batch_id}: {exc}"
+                        ) from exc
                 if check_cancel and await self._optimizer_cancel_requested(
                     request_id, member_request_ids
                 ):

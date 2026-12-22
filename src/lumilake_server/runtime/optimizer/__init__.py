@@ -63,11 +63,21 @@ class _ProviderHandleAdapter(BaseOptimizer):
         )
 
 
-def create_optimizer(optimizer_type: str | None = None, **kwargs: Any) -> BaseOptimizer:
+def create_optimizer(
+    optimizer_type: str | None = None,
+    *,
+    logger: Logger | None = None,
+    log_level: LogLevel | None = None,
+    **kwargs: Any,
+) -> BaseOptimizer:
     """Return an optimizer instance, falling through to registered providers."""
     if optimizer_type is None:
         optimizer_type = envs.LUMILAKE_DEFAULT_OPTIMIZER
     optimizer_type = optimizer_type.lower()
+    if logger is not None:
+        kwargs["logger"] = logger
+    if log_level is not None:
+        kwargs["log_level"] = log_level
 
     if optimizer_type in OPTIMIZER_TYPES:
         optimizer = OPTIMIZER_TYPES[optimizer_type](**kwargs)
@@ -87,8 +97,8 @@ def create_optimizer(optimizer_type: str | None = None, **kwargs: Any) -> BaseOp
             return _ProviderHandleAdapter(
                 handle,
                 optimizer_type,
-                logger=kwargs.get("logger"),
-                log_level=kwargs.get("log_level"),
+                logger=logger,
+                log_level=log_level,
             )
 
     remote_types: list[str] = []

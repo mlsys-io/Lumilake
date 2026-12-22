@@ -92,3 +92,24 @@ async def test_remote_optimizer_times_out_with_a_clear_error(
         await optimizer.generate_schedule_async(
             graph(), ["w1"], {"w1": WorkerProfile()}, {}
         )
+
+
+@pytest.mark.asyncio
+async def test_remote_timeout_names_the_request_and_batch_in_the_server(
+    server_factory, remote: RemoteOptimizer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(envs, "LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS", 0.1)
+
+    async def _hang(self: Any, *args: Any, **kwargs: Any) -> Any:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _hang)
+    server = server_factory()
+    server.runtime_manager = RecordingRuntimeManager()
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await schedule(server, "remote-halo", request_id="req-timeout")
+    message = str(exc_info.value)
+    assert "request=req-timeout" in message
+    assert "batch=batch-1" in message
+    assert "timed out after 0.1s" in message
