@@ -81,6 +81,10 @@ async def test_api_backend_returns_chat_history_like_local_backend(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
         lambda: storage,
     )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
+    )
 
     request_info, row_id = single_row_api_request()
     sent_messages = request_info.runtime_graph.nodes[row_id].api_spec["json"][
@@ -184,9 +188,14 @@ async def _run_failing_request(
     Workflow cancels are appended to ``cancelled_workflows``."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: InMemoryJobStorage(),
+        lambda: storage,
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
     )
 
     request_info, row0_id, row1_id = _build_two_row_request()
@@ -397,9 +406,14 @@ async def test_api_output_node_reads_content(
     tasks fan out over ``items.rows``."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: InMemoryJobStorage(),
+        lambda: storage,
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
     )
 
     request_info, row_id = _build_api_output_request(rowwise=rowwise)
@@ -470,9 +484,14 @@ async def test_list_lambda_output_aggregates_whole_list_into_one_value(
     holding the whole list, not one output per item."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: InMemoryJobStorage(),
+        lambda: storage,
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
     )
 
     request_info, row_id = _build_list_lambda_output_request(mode)
@@ -528,9 +547,14 @@ async def test_empty_list_lambda_output_archives_as_empty_output(
     failure."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: InMemoryJobStorage(),
+        lambda: storage,
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
     )
 
     request_info, row_id = _build_list_lambda_output_request("list")
@@ -651,9 +675,14 @@ async def test_fail_fast_reports_every_failed_task_reason(
     reported, not only the first's."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: InMemoryJobStorage(),
+        lambda: storage,
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
     )
 
     stock = input_placeholder("Stock")
@@ -791,9 +820,14 @@ async def test_rowwise_lambda_output_yields_one_value_per_input_row(
     single value."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: InMemoryJobStorage(),
+        lambda: storage,
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
     )
 
     request_info, lambda_row_id, llm_row_id = _build_rowwise_lambda_output_request()
@@ -873,9 +907,14 @@ async def test_rowwise_lambda_output_emits_no_history_when_grouped(
     outputs."""
     set_runtime_token(monkeypatch)
     manager = FlowmeshRuntimeManager()
+    storage = InMemoryJobStorage()
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage",
-        lambda: InMemoryJobStorage(),
+        lambda: storage,
+    )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
     )
 
     request_info, lambda_row_id, llm_row_id = _build_rowwise_lambda_output_request()

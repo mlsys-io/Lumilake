@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -627,7 +627,6 @@ class FlowmeshRuntimeManager:
         """Store each task blob once and return its persisted metadata."""
         if not plans:
             return {}
-        storage = get_job_storage()
         runtime_blob = python_step.runtime_blob()
         blobs = {runtime_blob.key: runtime_blob}
         for plan in plans:
@@ -635,10 +634,7 @@ class FlowmeshRuntimeManager:
         published: dict[str, python_step.PublishedBlob] = {}
 
         async def _publish(key: str, blob: python_step.PublishedBlob) -> None:
-            object_name = await asyncio.to_thread(
-                storage.save_blob, key, blob.body, blob.content_type
-            )
-            published[key] = replace(blob, object_name=object_name)
+            published[key] = await python_step.publish_blob(blob)
 
         await asyncio.gather(*(_publish(key, blob) for key, blob in blobs.items()))
         return published

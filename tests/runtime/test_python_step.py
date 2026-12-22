@@ -63,6 +63,10 @@ def _job_storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
         "lumilake_server.runtime.runtime_manager.get_job_storage",
         lambda: storage,
     )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
+    )
     return storage
 
 

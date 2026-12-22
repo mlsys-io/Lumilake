@@ -4,11 +4,12 @@ A LambdaOp that is an output, or feeds only other LambdaOps, runs as its own
 FlowMesh ``python`` task in a per-task container.
 """
 
+import asyncio
 import hashlib
 import inspect
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from typing import Any
 
@@ -29,6 +30,7 @@ from lumilake_server.runtime import join_step, lambda_task_helpers
 from lumilake_server.runtime.scripts import cell_decode
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
+from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.lumid_data_client import encode_blob_key
 
 TASK_RUNTIME_MOUNT = "/mnt/blobs/lumilake-runtime.py"
@@ -161,6 +163,19 @@ def runtime_blob() -> PublishedBlob:
         sha256=digest,
         mount_path=TASK_RUNTIME_MOUNT,
     )
+
+
+async def publish_blob(blob: PublishedBlob) -> PublishedBlob:
+    """Store one task blob in job storage and return it with its object name.
+
+    The worker fetches the blob by the object name the archive returns, which
+    carries the archive prefix. The cached descriptor is never mutated.
+    """
+    storage = get_job_storage()
+    object_name = await asyncio.to_thread(
+        storage.save_blob, blob.key, blob.body, blob.content_type
+    )
+    return replace(blob, object_name=object_name)
 
 
 def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:

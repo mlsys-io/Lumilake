@@ -76,6 +76,9 @@ def job_storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
     monkeypatch.setattr(
         "lumilake_server.runtime.runtime_manager.get_job_storage", lambda: storage
     )
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage", lambda: storage
+    )
     set_lumid_env(monkeypatch)
     return storage
 
