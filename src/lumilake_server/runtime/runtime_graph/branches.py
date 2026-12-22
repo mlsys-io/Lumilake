@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     Column,
     ColumnPlanEntry,
@@ -17,7 +18,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.runtime.runtime_graph.outputs import OpOutput
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
-BRANCHES_ROOT = "value.branches"
+BRANCHES_ROOT = str(paths.DotPath(paths.VALUE_FIELD, "branches"))
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ def branch_path(path: str | None, branch: str) -> str:
         return head
     if path.startswith(f"{head}."):
         return path
-    for root in ("value.items.output", "items.output"):
+    for root in (str(paths.VALUE_WHOLE_OUTPUT), str(paths.WHOLE_OUTPUT)):
         if path == root:
             return head
         if path.startswith(f"{root}.") or path.startswith(f"{root}["):

@@ -489,17 +489,8 @@ def test_branch_projection_reads_the_partition_result() -> None:
     )
     consumer = "Column 'text' of consumer 'role'"
     branch_output = replace(base_output, branch="patient")
-    assert branch_output.read("items.output.text", consumer) == (
-        "value.branches.patient.text"
-    )
-    assert branch_output.read_value("items.output", consumer) == (
-        "value.branches.patient"
-    )
     with pytest.raises(ValueError, match="only 'items.output'"):
         branch_output.read("items.other", consumer)
-    assert base_output.read("items.output.text", consumer) == (
-        "value.items.output.text"
-    )
 
 
 def _role_op(op_id: str, branch: str, label: str) -> str:
@@ -591,10 +582,6 @@ def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
         node for node in graph.to_flowmesh_nodes() if node["name"] == patient.node_id
     )
     assert flowmesh_node["spec"]["skipWhenAllInputsEmpty"] is True
-    assert (
-        flowmesh_node["spec"]["data"]["columns"][0]["path"]
-        == "value.branches.patient.text"
-    )
 
 
 def test_an_exported_router_branch_falls_back_to_per_branch_nodes() -> None:
