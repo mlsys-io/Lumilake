@@ -184,45 +184,6 @@ async def test_gather_driver_empty_input_issues_nothing() -> None:
     assert _records(storage, journal) == []
 
 
-class _BlockingStorage(InMemoryJobStorage):
-    """Blocks the first segment commit so a send cannot happen before it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.gate = threading.Event()
-        self.entered = threading.Event()
-        self.blocked = False
-
-    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
-        if key.endswith(".jsonl") and not self.blocked:
-            self.blocked = True
-            self.entered.set()
-            self.gate.wait(timeout=10)
-        return super().save_blob(key, data, content_type)
-
-
-@pytest.mark.asyncio
-async def test_gather_driver_commits_a_chat_issue_before_sending() -> None:
-    plan = _chat_plan()
-    sink = _EchoSink()
-    storage = _BlockingStorage()
-    journal = RowJournal(storage, "job-1", "exec-gate")
-    journal.start()
-    task = asyncio.create_task(
-        GatherDriver(sink, journal).run(plan, [{"node_id": "a", "text": "hi"}], {})
-    )
-    await asyncio.to_thread(storage.entered.wait, 5)
-    await asyncio.sleep(0.05)
-    assert sink.submitted == []
-    storage.gate.set()
-    outcome = await task
-    await journal.close()
-    assert len(sink.submitted) >= 2
-    assert outcome.rows == [
-        {"node_id": "a", "text": "hi", "reply": "ok", "accepted": True}
-    ]
-
-
 class _ExpiringSink:
     """Never answers the first attempt; answers the retry after expiry."""
 
@@ -856,7 +817,7 @@ async def test_python_step_runs_without_waiting_for_its_journal_group() -> None:
 
 
 @pytest.mark.asyncio
-async def test_chat_step_is_not_sent_before_its_issue_is_stored() -> None:
+async def test_chat_step_runs_while_the_journal_is_slow_and_returns_after_it() -> None:
     plan = _chat_plan()
     sink = _EchoSink()
     storage = _SlowStore()
@@ -866,9 +827,12 @@ async def test_chat_step_is_not_sent_before_its_issue_is_stored() -> None:
         GatherDriver(sink, journal).run(plan, [{"node_id": "a", "text": "hi"}], {})
     )
     await asyncio.to_thread(storage.entered.wait, 5)
-    await asyncio.sleep(0.05)
-    chats = [step for step in sink.submitted if isinstance(step, ChatStep)]
-    assert chats == [], "the chat step was sent before its issue was stored"
+    for _ in range(100):
+        if len(sink.submitted) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert len(sink.submitted) == 2, "a step waited for the journal"
+    assert not task.done(), "the gather returned before its records were stored"
     storage.gate.set()
     outcome = await asyncio.wait_for(task, timeout=5.0)
     await journal.close()

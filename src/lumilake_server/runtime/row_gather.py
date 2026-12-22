@@ -3,8 +3,9 @@
 The controller is synchronous and never awaits. This module owns the asyncio
 loop around it: every step the controller submits is first appended to the
 journal, and every settled result is journaled with its actual usage before
-the controller releases credits or successors. Expiry is driven by the
-controller's own deadlines.
+the controller releases credits or successors. The journal stores records in
+the background, and a gather returns only once all of them are stored. Expiry
+is driven by the controller's own deadlines.
 """
 
 import asyncio
@@ -173,7 +174,6 @@ class GatherDriver:
         in_hand: dict[StepKey, StepResult] = {}
         storage_failed = False
         fault: BaseException | None = None
-        chat_keys: set[StepKey] = set()
 
         async def flush_submits() -> None:
             nonlocal issued
@@ -182,13 +182,9 @@ class GatherDriver:
                 batch.append(buffer.pending.popleft())
             for step in batch:
                 await self._journal.append(step_issue_record(step, now=time.time()))
-            if any(isinstance(step, ChatStep) for step in batch):
-                await self._journal.wait_committed(self._journal.barrier())
             while buffer.cancelled:
                 self._sink.cancel(buffer.cancelled.popleft())
             for step in batch:
-                if isinstance(step, ChatStep):
-                    chat_keys.add(step.key)
                 started[step.key] = self._clock.now()
                 try:
                     self._sink.submit(step)
@@ -216,16 +212,12 @@ class GatherDriver:
                             now=time.time(),
                         )
                     )
-                    if result.key not in chat_keys:
-                        journaled.add(result.key)
-                if any(r.key in chat_keys for r in fresh):
-                    await self._journal.wait_committed(self._journal.barrier())
+                    journaled.add(result.key)
             except Exception as exc:
                 storage_failed = True
                 if fault is None:
                     fault = exc
                 raise
-            journaled.update(r.key for r in fresh)
 
         async def journal_commits() -> None:
             fresh = [
@@ -243,9 +235,7 @@ class GatherDriver:
                         now=time.time(),
                     )
                 )
-            if fresh:
-                await self._journal.wait_committed(self._journal.barrier())
-                committed_journaled.update(fresh)
+                committed_journaled.add(position)
 
         def apply(result: StepResult) -> None:
             nonlocal settled
