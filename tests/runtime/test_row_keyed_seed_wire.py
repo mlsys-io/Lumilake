@@ -200,7 +200,7 @@ class _ChildLifecycle:
     async def retrieve(self, task_id: str) -> Any:
         return _State(self._status)
 
-    async def stop(self, task_id: str) -> None:
+    async def cancel_workflow(self, workflow_id: str) -> None:
         self._status = "CANCELLED"
         if self._thread is not None:
             self._thread.join(timeout=5)

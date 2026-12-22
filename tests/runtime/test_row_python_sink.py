@@ -150,7 +150,7 @@ class _ChildLifecycle:
         self._storage = storage
         self._thread: threading.Thread | None = None
         self._status = "PENDING"
-        self.stopped = False
+        self.cancelled: list[str] = []
         self.workflow: dict[str, Any] | None = None
         self.blob_entry: dict[str, Any] | None = None
         self.errors: list[str] = []
@@ -194,8 +194,8 @@ class _ChildLifecycle:
     async def retrieve(self, task_id: str) -> _State:
         return _State(self._status)
 
-    async def stop(self, task_id: str) -> None:
-        self.stopped = True
+    async def cancel_workflow(self, workflow_id: str) -> None:
+        self.cancelled.append(workflow_id)
         self._status = "CANCELLED"
         if self._thread is not None:
             self._thread.join(timeout=5)
@@ -207,7 +207,7 @@ class _ScriptedLifecycle:
     def __init__(self) -> None:
         self.status = "IDLE"
         self.workflow: dict[str, Any] | None = None
-        self.stopped = False
+        self.cancel_calls: list[str] = []
 
     async def start(self, workflow: dict[str, Any]) -> _Handle:
         self.workflow = workflow
@@ -216,8 +216,8 @@ class _ScriptedLifecycle:
     async def retrieve(self, task_id: str) -> _State:
         return _State(self.status)
 
-    async def stop(self, task_id: str) -> None:
-        self.stopped = True
+    async def cancel_workflow(self, workflow_id: str) -> None:
+        self.cancel_calls.append(workflow_id)
         self.status = "CANCELLED"
 
 
@@ -877,7 +877,15 @@ def test_close_with_an_unsettled_step_releases_the_ipc_lock_and_stops_the_child(
         assert isinstance(read_frame(client.recv), InvokeFrame)
         holder["client"] = client
         holder["connected"].set()
-        time.sleep(5.0)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                if client.recv(1) == b"":
+                    break
+            except TimeoutError:
+                continue
+        lifecycle.status = "DONE"
+        client.close()
 
     holder["connected"] = threading.Event()
 
@@ -920,6 +928,51 @@ def test_close_with_an_unsettled_step_releases_the_ipc_lock_and_stops_the_child(
         holder["client"].close()
 
     asyncio.run(scenario())
-    assert lifecycle.stopped
+    assert lifecycle.cancel_calls == []
     with HostIpcHelper(str(root), "/mnt/ll-row", expected_uid=os.getuid()) as helper:
         helper.stage()
+
+
+def test_unsettled_close_waits_for_natural_exit_and_never_stops_a_python_task(
+    tmp_path: Path,
+) -> None:
+    from lumilake_server.runtime.row_python_wire import InvokeFrame, ReadyFrame
+
+    class _NoStopLifecycle(_ScriptedLifecycle):
+        async def cancel_workflow(self, workflow_id: str) -> None:
+            raise AssertionError("a child that exits on EOF must not be cancelled")
+
+    plan = _plan()
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+    lifecycle = _NoStopLifecycle()
+    attached = threading.Event()
+
+    def script(server: Any) -> None:
+        assert isinstance(_read_frames(server, 1)[0], ReadyFrame)
+        assert isinstance(_read_frames(server, 1)[0], InvokeFrame)
+        attached.set()
+        try:
+            data = server.recv(1)
+        except OSError:
+            data = b""
+        assert data == b""
+        lifecycle.status = "DONE"
+
+    gate = _ScriptedGate(script)
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+    entry = _entry_id(plan)
+
+    async def scenario() -> None:
+        sink.submit(
+            PythonStep(key=_key(0, entry), inputs=([{"node_id": "n0"}], ["t1"]))
+        )
+        await asyncio.to_thread(attached.wait, 5.0)
+        assert attached.is_set()
+        with pytest.raises(RuntimeError, match="unsettled"):
+            await sink.close()
+
+    asyncio.run(scenario())

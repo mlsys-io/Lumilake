@@ -391,8 +391,8 @@ class JournaledPythonLifecycle:
     async def retrieve(self, task_id: str) -> RowPythonTaskState:
         return await self._flowmesh.retrieve_task(task_id)
 
-    async def stop(self, task_id: str) -> None:
-        await self._flowmesh.stop_task(task_id)
+    async def cancel_workflow(self, workflow_id: str) -> None:
+        await self._flowmesh.cancel_workflow(workflow_id)
 
 
 def chat_settings(plans: Mapping[str, RowRepeatPlan]) -> dict[str, GenerationConfig]:

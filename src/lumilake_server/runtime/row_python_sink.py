@@ -183,8 +183,8 @@ class RowPythonLifecycle(Protocol):
         """Read the task's current state."""
         ...
 
-    async def stop(self, task_id: str) -> None:
-        """Ask the worker to stop the child task."""
+    async def cancel_workflow(self, workflow_id: str) -> None:
+        """Cancel the child's workflow, the supported way to end a Python task."""
         ...
 
 
@@ -213,8 +213,8 @@ class _SdkLifecycle:
     async def retrieve(self, task_id: str) -> RowPythonTaskState:
         return await self._fm.tasks.retrieve(task_id)
 
-    async def stop(self, task_id: str) -> None:
-        await self._fm.tasks.stop(task_id)
+    async def cancel_workflow(self, workflow_id: str) -> None:
+        await self._fm.workflows.cancel(workflow_id)
 
 
 class _EntryState(StrEnum):
@@ -476,10 +476,11 @@ class RowPythonSink:
             self._gate.close()
             if self._handle is not None:
                 try:
-                    if unsettled:
-                        await self._stop_child(self._handle.task_id)
-                    else:
-                        await self._verify_child_exit(self._handle.task_id)
+                    await self._verify_child_exit(
+                        self._handle.task_id,
+                        self._handle.workflow_id,
+                        require_done=unsettled == 0,
+                    )
                 except RowPythonError as exc:
                     if fault is None and exit_error is None:
                         exit_error = exc
@@ -709,22 +710,19 @@ class RowPythonSink:
             except OSError:
                 pass
 
-    async def _stop_child(self, task_id: str) -> None:
-        """Stop the child task and wait until it is terminal."""
-        info = await self._lifecycle.retrieve(task_id)
-        if str(info.status) not in _TERMINAL_TASK_STATUSES:
-            await self._lifecycle.stop(task_id)
-        deadline = time.monotonic() + 60.0
-        while str(info.status) not in _TERMINAL_TASK_STATUSES:
-            if time.monotonic() >= deadline:
-                raise RowPythonError(f"child task {task_id} did not stop")
-            await asyncio.sleep(0.05)
-            info = await self._lifecycle.retrieve(task_id)
-
     async def _verify_child_exit(
-        self, task_id: str, natural_exit_s: float = 10.0
+        self,
+        task_id: str,
+        workflow_id: str,
+        natural_exit_s: float = 10.0,
+        require_done: bool = True,
     ) -> None:
-        """Require the child to exit normally, stopping it if it lingers."""
+        """Wait for the child to exit, cancelling its workflow if it lingers.
+
+        FlowMesh refuses ``tasks.stop`` for Python tasks, so a lingering child
+        is ended through workflow cancellation. Without ``require_done`` any
+        terminal status is accepted, for a close that already failed closed.
+        """
         info = await self._lifecycle.retrieve(task_id)
         natural_deadline = time.monotonic() + natural_exit_s
         while (
@@ -734,7 +732,7 @@ class RowPythonSink:
             await asyncio.sleep(0.05)
             info = await self._lifecycle.retrieve(task_id)
         if str(info.status) not in _TERMINAL_TASK_STATUSES:
-            await self._lifecycle.stop(task_id)
+            await self._lifecycle.cancel_workflow(workflow_id)
             deadline = time.monotonic() + 60.0
             while str(info.status) not in _TERMINAL_TASK_STATUSES:
                 if time.monotonic() >= deadline:
@@ -742,7 +740,7 @@ class RowPythonSink:
                 await asyncio.sleep(0.05)
                 info = await self._lifecycle.retrieve(task_id)
         status = str(info.status)
-        if status != "DONE":
+        if require_done and status != "DONE":
             raise RowPythonError(f"child task {task_id} ended with status {status}")
 
 
