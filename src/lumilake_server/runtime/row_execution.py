@@ -589,7 +589,7 @@ class RowExecution:
                 result.chat_usage.completion_tokens + outcome.usage.completion_tokens
             ),
         )
-        result.flat_outputs[plan.gather_id] = list(outcome.rows)
+        result.flat_outputs[plan.gather_id] = [json.dumps(list(outcome.rows))]
 
     @staticmethod
     def _list_values(

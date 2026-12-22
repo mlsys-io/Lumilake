@@ -597,6 +597,24 @@ async def test_four_stage_job_runs_through_api_with_one_serve_and_one_child(
 
 
 @pytest.mark.asyncio
+async def test_gather_node_output_returns_parseable_json_rows(
+    gate: _Gate,
+) -> None:
+    document = _bypass_document()
+    document["outputs"] = [{"name": "result", "ref": "Updated"}]
+    job_id, record = await _submit(gate, document)
+    assert record.status == "completed", record.error
+    outputs = _outputs(record)
+    values = outputs["plain"]["result"]
+    assert len(values) == 1
+    rows = json.loads(values[0])
+    assert rows == [
+        {"node_id": "x", "accepted": True, "words": 1, "topic": "t"},
+        {"node_id": "y", "accepted": True, "words": 1, "topic": "t"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_plain_input_bound_repeat_runs_from_gather_literals(
     gate: _Gate,
 ) -> None:

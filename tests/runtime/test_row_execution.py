@@ -256,8 +256,12 @@ async def test_row_execution_runs_cuts_gather_and_injects_crossings() -> None:
         }
     ]
     assert result["flat_outputs"]["gather_node"] == [
-        {"node_id": "a", "accepted": True, "seen": 1},
-        {"node_id": "b", "accepted": True, "seen": 1},
+        json.dumps(
+            [
+                {"node_id": "a", "accepted": True, "seen": 1},
+                {"node_id": "b", "accepted": True, "seen": 1},
+            ]
+        )
     ]
     assert result["flat_outputs"]["deliver"] == ["[0, 1]"]
 
@@ -502,6 +506,10 @@ async def test_row_execution_gathers_literal_boundary_inputs() -> None:
         }
     ]
     assert result["flat_outputs"]["gather_node"] == [
-        {"node_id": "a", "accepted": True, "seen": 1},
-        {"node_id": "b", "accepted": True, "seen": 1},
+        json.dumps(
+            [
+                {"node_id": "a", "accepted": True, "seen": 1},
+                {"node_id": "b", "accepted": True, "seen": 1},
+            ]
+        )
     ]
