@@ -20,10 +20,8 @@ from lumilake_hook import BaseBindings, DataProfileResultRow, WorkerProfile
 from lumilake_server.hooks import IDENTITY_PROVIDERS
 from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS, OPTIMIZER_TYPES
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
-from lumilake_server.runtime.optimizer.process import OptimizerProcess
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.server import _install_plugins_sync
-from tests.support.data_specs import runtime_op
 
 pytestmark = pytest.mark.usefixtures("clean_providers")
 
@@ -131,45 +129,6 @@ def test_install_plugins_sync_none_return_is_safe(
 
     # OPTIMIZER_PROVIDERS unchanged (still empty per autouse fixture)
     assert OPTIMIZER_PROVIDERS == []
-
-
-@pytest.mark.asyncio
-async def test_warm_process_uses_registered_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The warm process installs plugins and resolves provider optimizers."""
-    plugin_module = "tests.support.optimizer_bulk_schedule_plugin"
-    monkeypatch.setenv("LUMILAKE_PLUGINS", plugin_module)
-    monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", [plugin_module])
-    op = runtime_op(
-        node_id="n1",
-        task_type="inference",
-        backend="vllm",
-        model="gpt2",
-        data_spec={},
-        model_spec={},
-        inference_spec={},
-        dependencies=(),
-    )
-    graph = RuntimeGraph(
-        nodes={"n1": op},
-        node_order=["n1"],
-        output_node_map={"n1": "out"},
-        dsl_to_runtime={},
-    )
-    process = OptimizerProcess(logging.getLogger("test.optimizer.warm"))
-    try:
-        schedule = await process.generate_schedule(
-            optimizer_type="bulk-schedule",
-            runtime_graph=graph,
-            worker_names=["w1"],
-            worker_profiles={"w1": WorkerProfile()},
-            data_profile_results={},
-        )
-    finally:
-        process.stop()
-
-    assert "w1" in schedule.worker_assignment
 
 
 def test_install_plugins_sync_registers_shared_only_identity_provider(

@@ -8,8 +8,7 @@ from typing import Any
 from lumilake.log import Logger, LogLevel, init_child_logger
 from lumilake_hook import DataProfileResultRow, Schedule, WorkerProfile
 from lumilake_server.data_specs import remap_model, remap_node_dict
-from lumilake_server.hooks.security import runtime_token_var
-from lumilake_server.runtime.optimizer.process import get_optimizer_process
+from lumilake_server.runtime.optimizer.process import schedule_in_process
 from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
     chunk_group_parent,
@@ -313,13 +312,12 @@ class BaseOptimizer(ABC):
             raise RuntimeError(
                 f"optimizer {type(self).__name__} has no registered type name"
             )
-        return await get_optimizer_process().generate_schedule(
-            optimizer_type=self._registry_type,
-            runtime_graph=graph,
-            worker_names=worker_names,
-            worker_profiles=worker_profiles,
-            data_profile_results=data_profile_results,
-            bearer_token=runtime_token_var.get(),
+        return await schedule_in_process(
+            self._registry_type,
+            graph,
+            worker_names,
+            worker_profiles,
+            data_profile_results,
         )
 
     def optimize_graphs(

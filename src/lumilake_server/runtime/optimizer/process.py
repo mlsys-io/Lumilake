@@ -7,6 +7,7 @@ call starts a fresh process.
 """
 
 import asyncio
+import math
 import multiprocessing as mp
 import traceback
 from collections.abc import Mapping, Sequence
@@ -30,7 +31,7 @@ def optimizer_call_timeout_s() -> float:
         value = float(raw)
     except (TypeError, ValueError):
         return 60.0
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         return 60.0
     return value
 
@@ -265,6 +266,24 @@ def get_optimizer_process() -> OptimizerProcess:
     if _optimizer_process is None:
         _optimizer_process = OptimizerProcess(init_child_logger("OptimizerProcess"))
     return _optimizer_process
+
+
+async def schedule_in_process(
+    optimizer_type: str,
+    graph: RuntimeGraph,
+    workers: list[str],
+    worker_profiles: Mapping[str, WorkerProfile],
+    data_profile_results: Mapping[str, Sequence[DataProfileResultRow]] | None = None,
+) -> Schedule:
+    """Generate one schedule in the warm optimizer process for the current token."""
+    return await get_optimizer_process().generate_schedule(
+        optimizer_type=optimizer_type,
+        runtime_graph=graph,
+        worker_names=workers,
+        worker_profiles=worker_profiles,
+        data_profile_results=data_profile_results,
+        bearer_token=runtime_token_var.get(),
+    )
 
 
 def stop_optimizer_process() -> None:

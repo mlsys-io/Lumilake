@@ -51,7 +51,6 @@ def _schedule_on_first_worker(
         worker_profiles: dict[str, dict[str, Any]],
         data_profile_results: dict[str, list[DataProfileResultRow]],
         member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
     ) -> Schedule:
         if observed is not None:
             observed.update(data_profile_results)

@@ -59,7 +59,8 @@ from lumilake_server.runtime.job_manager import (
 from lumilake_server.runtime.optimizer import create_optimizer
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
 from lumilake_server.runtime.optimizer.process import (
-    get_optimizer_process,
+    optimizer_call_timeout_s,
+    schedule_in_process,
     stop_optimizer_process,
 )
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
@@ -3176,7 +3177,6 @@ class LumilakeServer:
                 worker_profiles=worker_profiles,
                 data_profile_results=normalized_data_profile_results,
                 member_request_ids=member_request_ids,
-                bearer_token=runtime_token_var.get(),
             )
             self.logger.debug("Schedule for batch %s: %s", batch_id, schedule)
             schedule_elapsed = time.perf_counter() - schedule_start_time
@@ -3507,17 +3507,6 @@ class LumilakeServer:
             )
         return relocated_outputs, relocated_histories
 
-    @staticmethod
-    def _optimizer_subprocess_timeout_s() -> float:
-        raw = envs.LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            return 60.0
-        if not math.isfinite(value) or value <= 0:
-            return 60.0
-        return value
-
     async def _optimizer_cancel_requested(
         self,
         request_id: str,
@@ -3542,39 +3531,13 @@ class LumilakeServer:
         worker_profiles: dict[str, WorkerProfile],
         data_profile_results: dict[str, list[DataProfileResultRow]],
         member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
+        check_cancel: bool = True,
     ) -> Schedule:
         self.logger.debug(
             "Generating schedule for batch %s on workers %s",
             batch_id,
             selected_workers,
         )
-        return await self._run_optimizer_call(
-            optimizer_type=optimizer_type,
-            runtime_graph=runtime_graph,
-            selected_workers=selected_workers,
-            worker_profiles=worker_profiles,
-            data_profile_results=data_profile_results,
-            request_id=request_id,
-            batch_id=batch_id,
-            member_request_ids=member_request_ids,
-            bearer_token=bearer_token,
-        )
-
-    async def _run_optimizer_call(
-        self,
-        *,
-        optimizer_type: str,
-        runtime_graph: Any,
-        selected_workers: list[str],
-        worker_profiles: dict[str, WorkerProfile],
-        data_profile_results: dict[str, list[DataProfileResultRow]],
-        request_id: str,
-        batch_id: str,
-        member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
-        check_cancel: bool = True,
-    ) -> Schedule:
         optimizer = create_optimizer(optimizer_type=optimizer_type)
         if isinstance(optimizer, BaseOptimizer):
             call = optimizer.generate_schedule_async(
@@ -3585,25 +3548,17 @@ class LumilakeServer:
             )
             server_timeout = isinstance(optimizer, RemoteOptimizer)
         else:
-            call = get_optimizer_process().generate_schedule(
-                optimizer_type=optimizer_type,
-                runtime_graph=runtime_graph,
-                worker_names=selected_workers,
-                worker_profiles=worker_profiles,
-                data_profile_results=data_profile_results,
-                bearer_token=bearer_token,
+            call = schedule_in_process(
+                optimizer_type,
+                runtime_graph,
+                selected_workers,
+                worker_profiles,
+                data_profile_results,
             )
             server_timeout = False
 
-        async def _call_with_token() -> Schedule:
-            token_handle = runtime_token_var.set(bearer_token)
-            try:
-                return await call
-            finally:
-                runtime_token_var.reset(token_handle)
-
-        task = asyncio.create_task(_call_with_token())
-        timeout_s = self._optimizer_subprocess_timeout_s()
+        task = asyncio.create_task(call)
+        timeout_s = optimizer_call_timeout_s()
         start_time = time.perf_counter()
         try:
             while True:
@@ -3774,7 +3729,7 @@ class LumilakeServer:
             resolved_data_profile_results = data_profile_results
         preview_optimizer_type = resolved_config.optimizer_type or self._optimizer_type
         optimize_start = time.perf_counter()
-        schedule = await self._run_optimizer_call(
+        schedule = await self._generate_schedule(
             optimizer_type=preview_optimizer_type,
             runtime_graph=merged_graph,
             selected_workers=resolved_workers,
@@ -3782,7 +3737,6 @@ class LumilakeServer:
             data_profile_results=resolved_data_profile_results,
             request_id=resolved_request_id,
             batch_id="preview",
-            bearer_token=runtime_token_var.get(),
             check_cancel=False,
         )
         optimizer_elapsed = time.perf_counter() - optimize_start

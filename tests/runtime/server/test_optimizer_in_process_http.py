@@ -5,32 +5,14 @@ from typing import Any
 
 import pytest
 
-from lumilake_hook import WorkerProfile
 from lumilake_server.runtime import server as server_module
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.optimizer.remote import RemoteOptimizer
 from lumilake_server.runtime.protocol import RequestCancelledError
-from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from tests.runtime.server.conftest import schedule
 from tests.support.runtime_server import RecordingRuntimeManager
 
 _SCHEDULE = Schedule(worker_assignment={"w1": ["n1"]})
-
-
-def _graph() -> RuntimeGraph:
-    return RuntimeGraph(nodes={}, node_order=[], output_node_map={}, dsl_to_runtime={})
-
-
-async def _schedule(server: Any, optimizer_type: str) -> Schedule:
-    schedule: Schedule = await server._generate_schedule(
-        request_id="req-1",
-        batch_id="batch-1",
-        optimizer_type=optimizer_type,
-        runtime_graph=_graph(),
-        selected_workers=["w1"],
-        worker_profiles={"w1": WorkerProfile()},
-        data_profile_results={},
-    )
-    return schedule
 
 
 @pytest.fixture()
@@ -54,11 +36,13 @@ async def test_remote_optimizer_runs_in_process(
     server.runtime_manager = RecordingRuntimeManager()
     monkeypatch.setattr(
         server_module,
-        "get_optimizer_process",
-        lambda: pytest.fail("a remote optimizer must not use the warm process"),
+        "schedule_in_process",
+        lambda *args, **kwargs: pytest.fail(
+            "a remote optimizer must not use the warm process"
+        ),
     )
 
-    assert await _schedule(server, "remote-halo") == _SCHEDULE
+    assert await schedule(server, "remote-halo") == _SCHEDULE
 
 
 @pytest.mark.asyncio
@@ -81,7 +65,7 @@ async def test_cancelling_the_request_stops_the_remote_call(
     runtime_manager = RecordingRuntimeManager()
     server.runtime_manager = runtime_manager
 
-    call = asyncio.create_task(_schedule(server, "remote-halo"))
+    call = asyncio.create_task(schedule(server, "remote-halo"))
     await started.wait()
     await runtime_manager.cancel_request("req-1")
 
