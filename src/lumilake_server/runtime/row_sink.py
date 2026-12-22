@@ -8,6 +8,7 @@ after every submitted step has settled.
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 
 from lumilake_server.runtime.row_python import PythonStepSink
@@ -27,6 +28,13 @@ class StepSide(StrEnum):
     PYTHON = "python"
 
 
+@dataclass(frozen=True)
+class _ReaderFault:
+    """A side reader died; delivered after results already received."""
+
+    error: BaseException
+
+
 class RowStepSink:
     """The ``StepSink`` that routes chat steps and Python steps to their sinks."""
 
@@ -39,7 +47,8 @@ class RowStepSink:
         self._create_python = python_sink
         self._python: PythonStepSink | None = None
         self._side_by_key: dict[StepKey, StepSide] = {}
-        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+        self._results: asyncio.Queue[StepResult | _ReaderFault] = asyncio.Queue()
+        self._fault: BaseException | None = None
         self._pumps: dict[StepSide, asyncio.Task[None]] = {}
         self._submitted = 0
         self._settled = 0
@@ -66,14 +75,15 @@ class RowStepSink:
         if isinstance(step, ChatStep):
             if self._chat is None:
                 raise RuntimeError("row step sink has no chat side")
-            self._chat.submit(step)
-            self._side_by_key[step.key] = StepSide.CHAT
             self._ensure_pump(StepSide.CHAT)
+            self._chat.submit(step)
+            side = StepSide.CHAT
         else:
             sink = self._python_sink()
-            sink.submit(step)
-            self._side_by_key[step.key] = StepSide.PYTHON
             self._ensure_pump(StepSide.PYTHON)
+            sink.submit(step)
+            side = StepSide.PYTHON
+        self._side_by_key[step.key] = side
         self._submitted += 1
 
     def _python_sink(self) -> PythonStepSink:
@@ -84,27 +94,41 @@ class RowStepSink:
     def _ensure_pump(self, side: StepSide) -> None:
         if side in self._pumps:
             return
-        self._pumps[side] = asyncio.create_task(self._pump(side))
+        self._pumps[side] = asyncio.get_running_loop().create_task(self._pump(side))
 
     async def _pump(self, side: StepSide) -> None:
-        while True:
-            if side is StepSide.CHAT:
-                chat = self._chat
-                if chat is None:
-                    return
-                result = await chat.next_result()
-            else:
-                sink = self._python
-                if sink is None:
-                    return
-                result = await sink.next_result()
-            self._results.put_nowait(result)
+        try:
+            while True:
+                if side is StepSide.CHAT:
+                    chat = self._chat
+                    if chat is None:
+                        return
+                    result = await chat.next_result()
+                else:
+                    sink = self._python
+                    if sink is None:
+                        return
+                    result = await sink.next_result()
+                self._results.put_nowait(result)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            error = RuntimeError(
+                f"row {side.value} reader failed: {type(exc).__name__}: {exc}"
+            )
+            error.__cause__ = exc
+            self._results.put_nowait(_ReaderFault(error=error))
 
     async def next_result(self) -> StepResult:
-        result = await self._results.get()
-        if self._side_by_key.pop(result.key, None) is not None:
+        if self._fault is not None:
+            raise self._fault
+        item = await self._results.get()
+        if isinstance(item, _ReaderFault):
+            self._fault = item.error
+            raise item.error
+        if self._side_by_key.pop(item.key, None) is not None:
             self._settled += 1
-        return result
+        return item
 
     def cancel(self, key: StepKey) -> None:
         side = self._side_by_key.get(key)

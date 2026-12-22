@@ -154,6 +154,8 @@ class _FakePythonSink:
         self.cancelled: list[StepKey] = []
         self.closed = False
         self.release: asyncio.Queue[StepResult] = asyncio.Queue()
+        self.read_error: BaseException | None = None
+        self.reads = 0
 
     def submit(self, step: PythonStep) -> None:
         if self.closed:
@@ -161,6 +163,9 @@ class _FakePythonSink:
         self.submitted.append(step)
 
     async def next_result(self) -> StepResult:
+        self.reads += 1
+        if self.read_error is not None and self.reads > 1:
+            raise self.read_error
         return await self.release.get()
 
     def cancel(self, key: StepKey) -> None:
@@ -300,3 +305,94 @@ async def test_duplicate_submit_and_close_unsettled_refused(
     with pytest.raises(RuntimeError, match="closed"):
         sink.submit(_python("py2"))
     assert not sink.pumps
+
+
+@pytest.mark.asyncio
+async def test_python_reader_failure_raises_after_earlier_results(
+    stand_in: _StandInServer,
+) -> None:
+    python_sink = _FakePythonSink()
+    sink = _sink(stand_in, python_sink)
+    python_sink.read_error = OSError("python reader died")
+    sink.submit(_python("py1"))
+    sink.submit(_python("py2"))
+    python_sink.release.put_nowait(
+        StepResult(
+            key=_key("py1"),
+            outcome=StepOutcome.SUCCEEDED,
+            value=[1],
+            usage=None,
+            error=None,
+        )
+    )
+    first = await asyncio.wait_for(sink.next_result(), 5.0)
+    assert first.key == _key("py1")
+    assert first.outcome is StepOutcome.SUCCEEDED
+    with pytest.raises(RuntimeError, match="python reader failed"):
+        await asyncio.wait_for(sink.next_result(), 5.0)
+    with pytest.raises(RuntimeError, match="python reader failed"):
+        await asyncio.wait_for(sink.next_result(), 5.0)
+    assert python_sink.submitted == [_python("py1"), _python("py2")]
+
+
+@pytest.mark.asyncio
+async def test_chat_reader_failure_raises_after_earlier_results(
+    stand_in: _StandInServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    python_sink = _FakePythonSink()
+    sink = _sink(stand_in, python_sink)
+    chat = sink._chat
+    assert chat is not None
+    reads = 0
+
+    async def raising() -> StepResult:
+        nonlocal reads
+        reads += 1
+        if reads > 1:
+            raise OSError("chat reader died")
+        return StepResult(
+            key=_key("chat", 1),
+            outcome=StepOutcome.SUCCEEDED,
+            value=["ok"],
+            usage=None,
+            error=None,
+        )
+
+    monkeypatch.setattr(chat, "next_result", raising)
+    sink.submit(_chat(1))
+    sink.submit(_chat(2))
+    first = await asyncio.wait_for(sink.next_result(), 5.0)
+    assert first.key == _key("chat", 1)
+    with pytest.raises(RuntimeError, match="chat reader failed"):
+        await asyncio.wait_for(sink.next_result(), 5.0)
+    assert sink.submitted == 2
+    with pytest.raises(RuntimeError):
+        await sink.close()
+    assert not sink.pumps
+
+
+@pytest.mark.asyncio
+async def test_failed_submit_leaves_no_open_key_or_count(
+    stand_in: _StandInServer,
+) -> None:
+    class _RejectingPythonSink(_FakePythonSink):
+        def __init__(self) -> None:
+            super().__init__()
+            self.refuse = True
+
+        def submit(self, step: PythonStep) -> None:
+            if self.refuse:
+                raise RuntimeError("python refused")
+            super().submit(step)
+
+    python_sink = _RejectingPythonSink()
+    sink = _sink(stand_in, python_sink)
+    with pytest.raises(RuntimeError, match="python refused"):
+        sink.submit(_python("py1"))
+    assert sink.submitted == 0
+    python_sink.refuse = False
+    sink.submit(_python("py1"))
+    assert python_sink.submitted == [_python("py1")]
+    assert sink.submitted == 1
+    with pytest.raises(ValueError, match="already open"):
+        sink.submit(_python("py1"))
