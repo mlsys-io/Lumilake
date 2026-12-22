@@ -48,6 +48,9 @@ class RequestInfo:
     python_chain_map: dict[str, str] = field(default_factory=dict)
     """Interior python node id -> its chain's tail node id for this dispatch."""
 
+    python_chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """Tail python node id -> its chain's node ids, head first, for this dispatch."""
+
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)
     data_profile_graph: RuntimeGraph = field(init=False)

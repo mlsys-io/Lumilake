@@ -489,9 +489,9 @@ class FlowmeshRuntimeManager:
         self._task_node_map: dict[tuple[str, str], dict[str, str]] = (
             {}
         )  # (request_id, batch_id) -> task_id -> node_id
-        self._chain_map: dict[tuple[str, str], dict[str, str]] = (
+        self._chain_map: dict[tuple[str, str], dict[str, tuple[str, ...]]] = (
             {}
-        )  # (request_id, batch_id) -> interior python node id -> tail node id
+        )  # (request_id, batch_id) -> tail python node id -> chain node ids
 
         # Batch-level tracking
         self._batch_status: dict[tuple[str, str], BatchStatus] = (
@@ -1065,19 +1065,16 @@ class FlowmeshRuntimeManager:
 
     def _batch_chain_statuses(self, batch_key: tuple[str, str]) -> list[ChainStatus]:
         """Each fused python chain of a batch as one grouped status observation."""
-        chain_map = self._chain_map.get(batch_key)
-        if not chain_map:
+        chains = self._chain_map.get(batch_key)
+        if not chains:
             return []
         task_by_node = {
             node_id: task_id
             for task_id, node_id in self._task_node_map.get(batch_key, {}).items()
         }
         status_by_task = self._execution_task_status.get(batch_key, {})
-        members_by_tail: dict[str, list[str]] = {}
-        for interior, tail in chain_map.items():
-            members_by_tail.setdefault(tail, []).append(interior)
         statuses: list[ChainStatus] = []
-        for tail, interiors in members_by_tail.items():
+        for tail, run in chains.items():
             task_id = task_by_node.get(tail)
             status = (
                 status_by_task.get(task_id, TaskStatus.PENDING)
@@ -1088,10 +1085,10 @@ class FlowmeshRuntimeManager:
             if status == TaskStatus.DONE:
                 reached = tail
             elif status == TaskStatus.FAILED and task_id:
-                reached = self._chain_failed_member(task_id, [*interiors, tail])
+                reached = self._chain_failed_member(task_id, list(run))
             statuses.append(
                 ChainStatus(
-                    members=[*interiors, tail],
+                    members=list(run),
                     status=status,
                     member_reached=reached,
                 )
@@ -1858,13 +1855,11 @@ class FlowmeshRuntimeManager:
                         )
                     raw_task_node_map[task_id] = flowmesh_to_raw[node_name]
                 self._task_node_map[batch_key] = raw_task_node_map
-                chain_map = request_info.python_chain_map
-                self._chain_map[batch_key] = chain_map
+                chains = request_info.python_chains
+                self._chain_map[batch_key] = chains
                 # A fused chain's task belongs to the union of its members' owners.
                 owner_members = request_info.task_owner_members
-                owners: dict[str, set[str]] = {}
-                for interior, tail in chain_map.items():
-                    owners.setdefault(tail, set()).add(interior)
+                owners = {tail: set(run[:-1]) for tail, run in chains.items()}
                 member_task_ids: dict[str, list[str]] = {
                     member_id: [] for member_id in request_info.member_request_ids
                 }
@@ -2200,6 +2195,7 @@ class FlowmeshRuntimeManager:
                 cpu_worker_ids=active_worker_assignment.keys()
                 - request_info.gpu_worker_ids,
             )
+        request_info.python_chains = chains
         chain_map = {
             interior: tail for tail, run in chains.items() for interior in run[:-1]
         }

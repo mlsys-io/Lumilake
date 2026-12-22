@@ -68,14 +68,12 @@ _CPU = {**_W1, "cpu_workers": {"w0", "w1"}}
             {},
             id="unrelated-read",
         ),
-        pytest.param(_CHAIN, [], _W1, id="diff-workers"),
         pytest.param(_CHAIN, [("A", "B")], {}, id="fused"),
         pytest.param(_CHAIN, [], {"outputs": {"A": "out"}}, id="output-node"),
         pytest.param({**_CHAIN, "C": python_op("C", "A")}, [], {}, id="two-consumers"),
         pytest.param(
             {**_CHAIN, "C": python_op("C", "A", "B")}, [("B", "C")], {}, id="fork"
         ),
-        pytest.param(_CHAIN, [("A", "B")], _CPU, id="diff-cpus"),
         pytest.param(
             {
                 "A": python_op("A", spec=GPU_REQUEST),

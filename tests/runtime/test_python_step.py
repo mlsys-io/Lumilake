@@ -453,6 +453,14 @@ def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
 # ------------------------------------------------------------------ #
 
 
+def _exec_main(runtime_path: Path, source: str) -> Any:
+    """Execute generated step source against the runtime blob and return ``main``."""
+    namespace: dict[str, Any] = {}
+    mounted = source.replace(python_step.TASK_RUNTIME_MOUNT, str(runtime_path))
+    exec(mounted, namespace)
+    return namespace["main"]
+
+
 def _run_wrapper(
     task_runtime_path: Path,
     code: str,
@@ -465,9 +473,8 @@ def _run_wrapper(
 ):
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
     declared = fn_name or lambda_runtime.validate_source(code, seeded=seeded)
-    namespace: dict[str, Any] = {}
-    runtime_mount = str(task_runtime_path)
-    exec(
+    return _exec_main(
+        task_runtime_path,
         python_step.wrapper_source(
             "op-1",
             declared,
@@ -477,10 +484,8 @@ def _run_wrapper(
             ExpandOnEmpty.DROP,
             mode,
             by,
-        ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),
-        namespace,
-    )
-    return namespace["main"](inputs)
+        ),
+    )(inputs)
 
 
 def _run_reshape(
@@ -491,18 +496,11 @@ def _run_reshape(
     template: str = "{symbol}: {title}",
 ):
     """Run a generated flatten/regroup step, which never calls user code."""
-    namespace: dict[str, Any] = {}
-    runtime_mount = str(task_runtime_path)
     if mode is PythonMode.FLATTEN:
-        code = python_step.flatten_source("reshape", _entries(plan), template).replace(
-            python_step.TASK_RUNTIME_MOUNT, runtime_mount
-        )
+        source = python_step.flatten_source("reshape", _entries(plan), template)
     else:
-        code = python_step.regroup_source("reshape", _entries(plan)).replace(
-            python_step.TASK_RUNTIME_MOUNT, runtime_mount
-        )
-    exec(code, namespace)
-    return namespace["main"](inputs)
+        source = python_step.regroup_source("reshape", _entries(plan))
+    return _exec_main(task_runtime_path, source)(inputs)
 
 
 def test_runtime_blob_imports_where_lumilake_server_is_absent(tmp_path: Path) -> None:
@@ -1124,11 +1122,9 @@ def test_python_step_carries_the_declared_fn_name(task_runtime_path: Path) -> No
 
     assert node.data_spec.model_dump(exclude_none=True)["fn_name"] == "shout"
     code = _spec(node)["code"]
-    namespace: dict[str, Any] = {}
-    runtime_mount = str(task_runtime_path)
-    code = code.replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount)
-    exec(code, namespace)
-    assert namespace["main"]({}) == {"items": [{"output": "NVDA", "value": "NVDA"}]}
+    assert _exec_main(task_runtime_path, code)({}) == {
+        "items": [{"output": "NVDA", "value": "NVDA"}]
+    }
 
 
 def test_python_step_timeout_and_memory_reach_the_task() -> None:
@@ -1816,10 +1812,7 @@ class _ChainRunner:
         self.work_dir = work_dir
 
     def _main(self, source: str) -> Any:
-        namespace: dict[str, Any] = {}
-        mounted = source.replace(python_step.TASK_RUNTIME_MOUNT, str(self.runtime_path))
-        exec(mounted, namespace)
-        return namespace["main"]
+        return _exec_main(self.runtime_path, source)
 
     def run_step(self, member: _ChainMember, inputs: dict[str, str]) -> Any:
         source = python_step.step_code(member.node_id, member.spec, member.spec.plan)
