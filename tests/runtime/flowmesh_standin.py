@@ -8,6 +8,7 @@ the proxy, and a row Python child runs its generated source over the host's
 staged Unix socket.
 """
 
+import hashlib
 import json
 import threading
 from collections.abc import Callable
@@ -15,7 +16,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Self
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
 from flowmesh.models.common import TaskType
@@ -29,8 +30,6 @@ from flowmesh.models.workers import (
     WorkerHardware,
     WorkerInfo,
 )
-
-from lumilake_server.runtime import python_step
 
 GPU_WORKER = "wkr-gpu-1"
 CPU_WORKER = "wkr-cpu-1"
@@ -444,29 +443,35 @@ class FlowMeshStandIn:
         code = spec["code"]
         for blob in spec.get("blobs", []) or []:
             mount = str(blob.get("mountPath", ""))
-            local = self._local_blob(mount, blob)
-            if local is not None:
-                code = code.replace(mount, str(local))
+            local = self._materialize_blob(mount, blob)
+            code = code.replace(mount, str(local))
         return code
 
-    def _local_blob(
-        self, mount: str, blob: dict[str, Any] | None = None
-    ) -> Path | None:
-        if mount == python_step.TASK_RUNTIME_MOUNT:
-            local = self._blob_root / "lumilake-runtime.py"
-            if not local.exists():
-                local.write_bytes(python_step.runtime_blob().body)
-            return local
-        if mount and mount.startswith(python_step.LITERAL_MOUNT_ROOT):
-            name = Path(mount).name
-            local = self._blob_root / name
-            if not local.exists():
-                body = self._blob_source(name)
-                if body is None or not isinstance(body, bytes):
-                    return None
-                local.write_bytes(body)
-            return local
-        return None
+    def _materialize_blob(self, mount: str, blob: dict[str, Any]) -> Path:
+        """Fetch the blob by its published URL, as the worker does.
+
+        The stand-in resolves the URL's object name against the blobs that
+        were actually written, and verifies the published SHA-256.
+        """
+        url = str(blob.get("url", ""))
+        marker = "/blobs/"
+        if marker not in url:
+            raise RuntimeError(f"blob for mount {mount!r} has no blob URL: {url!r}")
+        object_name = unquote(url.split(marker, 1)[1])
+        body = self._blob_source(object_name)
+        if not isinstance(body, bytes):
+            raise RuntimeError(f"blob {object_name!r} was not published")
+        digest = hashlib.sha256(body).hexdigest()
+        if digest != blob.get("sha256"):
+            raise RuntimeError(
+                f"blob {object_name!r} digest {digest} does not match"
+                f" {blob.get('sha256')}"
+            )
+        local = self._blob_root / "fetched" / f"{digest}-{Path(mount).name}"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        if not local.exists():
+            local.write_bytes(body)
+        return local
 
     def _execute_python_node(self, task: _Task) -> list[Any]:
         code = self._prepare_code(task.spec)

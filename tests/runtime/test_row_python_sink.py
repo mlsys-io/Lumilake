@@ -1,10 +1,12 @@
 """Row Python sink: one child over the framed wire, credits, ledger, close."""
 
 import asyncio
+import hashlib
 import os
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 
@@ -24,12 +26,32 @@ from lumilake_server.runtime.row_steps import (
     StepKey,
     StepOutcome,
 )
+from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.lumid_envs import set_lumid_env
 
 
+class _NamespacedStorage(InMemoryJobStorage):
+    """An in-memory store whose object names carry a nonempty namespace."""
+
+    def __init__(self, namespace: str) -> None:
+        super().__init__()
+        self.namespace = namespace.strip("/")
+
+    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        object_name = f"{self.namespace}/{key}"
+        self._blobs[object_name] = (data, content_type)
+        return object_name
+
+
 @pytest.fixture(autouse=True)
-def _lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _job_storage(monkeypatch: pytest.MonkeyPatch) -> _NamespacedStorage:
     set_lumid_env(monkeypatch)
+    storage = _NamespacedStorage("tenant-one")
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: storage,
+    )
+    return storage
 
 
 _FUNCTIONS = {
@@ -122,21 +144,32 @@ class _State:
 class _ChildLifecycle:
     """Runs the generated child program in a thread when the task starts."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, storage: InMemoryJobStorage) -> None:
         self._tmp_path = tmp_path
+        self._storage = storage
         self._thread: threading.Thread | None = None
         self._status = "PENDING"
         self.stopped = False
         self.workflow: dict[str, Any] | None = None
+        self.blob_entry: dict[str, Any] | None = None
         self.errors: list[str] = []
 
     async def start(self, workflow: dict[str, Any]) -> _Handle:
         self.workflow = workflow
         spec = workflow["spec"]["stages"][0]["spec"]
         source = spec["code"]
+        entry = spec["blobs"][0]
+        self.blob_entry = entry
+        url = str(entry["url"])
+        object_name = unquote(url.split("/blobs/", 1)[1])
+        body, content_type = await self._storage.aget_blob(object_name)
+        if content_type != "text/x-python":
+            raise RuntimeError(f"unexpected runtime blob type {content_type!r}")
+        if hashlib.sha256(body).hexdigest() != entry["sha256"]:
+            raise RuntimeError(f"runtime blob {object_name!r} digest mismatch")
         blob = self._tmp_path / "lumilake-runtime.py"
         if not blob.exists():
-            blob.write_bytes(python_step.runtime_blob().body)
+            blob.write_bytes(body)
         source = source.replace(python_step.TASK_RUNTIME_MOUNT, str(blob))
 
         def run() -> None:
@@ -201,12 +234,13 @@ def _gate(placement: RowPythonPlacement) -> LocalHostGate:
 
 def test_one_chain_program_returns_exit_outputs_and_closes_cleanly(
     tmp_path: Path,
+    _job_storage: _NamespacedStorage,
 ) -> None:
     root = tmp_path / "r" / "c"
     root.parent.mkdir(parents=True)
     plan = _plan()
     placement = _placement(root)
-    lifecycle = _ChildLifecycle(tmp_path)
+    lifecycle = _ChildLifecycle(tmp_path, _job_storage)
     sink = RowPythonSink(
         plan,
         placement,
@@ -243,6 +277,19 @@ def test_one_chain_program_returns_exit_outputs_and_closes_cleanly(
     ] == {"selected": {"row-python-llm_updated": "wkr-row"}}
     assert not (root / "bridge.sock").exists()
     assert root.is_dir()
+    runtime = python_step.runtime_blob()
+    object_name = f"tenant-one/{runtime.key}"
+    assert spec["blobs"] == [
+        {
+            "url": f"http://lumid-data/blobs/{object_name}",
+            "sha256": runtime.sha256,
+            "headers": {"Authorization": "Bearer test-token"},
+            "mountPath": python_step.TASK_RUNTIME_MOUNT,
+        }
+    ]
+    assert lifecycle.blob_entry == spec["blobs"][0]
+    assert sorted(_job_storage._blobs) == [object_name]
+    assert runtime.object_name == runtime.key
 
 
 def _entry_id(plan: RowRepeatPlan) -> str:
@@ -298,7 +345,9 @@ class _ScriptedGate:
                     pass
 
 
-def test_the_65th_outstanding_submit_is_refused(tmp_path: Path) -> None:
+def test_the_65th_outstanding_submit_is_refused(
+    tmp_path: Path, _job_storage: _NamespacedStorage
+) -> None:
     plan = _plan()
     placement = RowPythonPlacement(
         worker_id="wkr-row",
@@ -306,7 +355,7 @@ def test_the_65th_outstanding_submit_is_refused(tmp_path: Path) -> None:
         ipc_container_root="/mnt/ll-row",
     )
     gate = _ScriptedGate(lambda server: None)
-    lifecycle = _ChildLifecycle(tmp_path)
+    lifecycle = _ChildLifecycle(tmp_path, _job_storage)
     sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
     entry = _entry_id(plan)
 
@@ -323,6 +372,7 @@ def test_the_65th_outstanding_submit_is_refused(tmp_path: Path) -> None:
 
 def test_a_queued_step_cancelled_before_dispatch_fails_without_running(
     tmp_path: Path,
+    _job_storage: _NamespacedStorage,
 ) -> None:
     plan = _plan()
     placement = RowPythonPlacement(
@@ -331,7 +381,7 @@ def test_a_queued_step_cancelled_before_dispatch_fails_without_running(
         ipc_container_root="/mnt/ll-row",
     )
     gate = _ScriptedGate(lambda server: None)
-    lifecycle = _ChildLifecycle(tmp_path)
+    lifecycle = _ChildLifecycle(tmp_path, _job_storage)
     sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
     entry = _entry_id(plan)
     key = _key(0, entry)
@@ -347,7 +397,9 @@ def test_a_queued_step_cancelled_before_dispatch_fails_without_running(
     assert sink.ledger.get(key) == result
 
 
-def test_a_step_with_the_wrong_slot_count_is_refused(tmp_path: Path) -> None:
+def test_a_step_with_the_wrong_slot_count_is_refused(
+    tmp_path: Path, _job_storage: _NamespacedStorage
+) -> None:
     plan = _plan()
     placement = RowPythonPlacement(
         worker_id="wkr-row",
@@ -355,7 +407,7 @@ def test_a_step_with_the_wrong_slot_count_is_refused(tmp_path: Path) -> None:
         ipc_container_root="/mnt/ll-row",
     )
     gate = _ScriptedGate(lambda server: None)
-    lifecycle = _ChildLifecycle(tmp_path)
+    lifecycle = _ChildLifecycle(tmp_path, _job_storage)
     sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
     entry = _entry_id(plan)
 
@@ -366,7 +418,9 @@ def test_a_step_with_the_wrong_slot_count_is_refused(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_a_missing_invariant_is_refused_before_start(tmp_path: Path) -> None:
+def test_a_missing_invariant_is_refused_before_start(
+    tmp_path: Path, _job_storage: _NamespacedStorage
+) -> None:
     plan = _plan()
     placement = RowPythonPlacement(
         worker_id="wkr-row",
@@ -374,7 +428,7 @@ def test_a_missing_invariant_is_refused_before_start(tmp_path: Path) -> None:
         ipc_container_root="/mnt/ll-row",
     )
     gate = _ScriptedGate(lambda server: None)
-    lifecycle = _ChildLifecycle(tmp_path)
+    lifecycle = _ChildLifecycle(tmp_path, _job_storage)
     with pytest.raises(Exception, match="has no staged values"):
         RowPythonSink(plan, placement, {}, lifecycle, gate)
 
@@ -639,3 +693,90 @@ def test_the_watchdog_is_armed_on_send_for_member_one(tmp_path: Path) -> None:
     assert result.outcome is StepOutcome.UNKNOWN
     assert "watchdog expired" in (result.error or "")
     assert elapsed < 3.0
+
+
+class _FailingPublication(InMemoryJobStorage):
+    """A store whose blob write fails."""
+
+    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        raise OSError("archive unavailable")
+
+
+def test_a_failed_runtime_blob_upload_submits_no_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_lumid_env(monkeypatch)
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: _FailingPublication(),
+    )
+    root = tmp_path / "r" / "c"
+    root.parent.mkdir(parents=True)
+    plan = _plan()
+    entry = _entry_id(plan)
+    placement = _placement(root)
+    lifecycle = _ScriptedLifecycle()
+    gate = _ScriptedGate(lambda server: None)
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+
+    async def scenario() -> Any:
+        sink.submit(
+            PythonStep(key=_key(0, entry), inputs=([{"node_id": "n0"}], ["t1"]))
+        )
+        result = await sink.next_result()
+        with pytest.raises(RuntimeError, match="row python child failed"):
+            await sink.close()
+        return result
+
+    result = asyncio.run(scenario())
+    assert result.outcome is StepOutcome.FAILED
+    assert "archive unavailable" in (result.error or "")
+    assert lifecycle.workflow is None
+    assert not gate.staged
+
+
+def test_two_prefixes_publish_the_same_digest_in_their_own_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_lumid_env(monkeypatch)
+    runtime = python_step.runtime_blob()
+    plan = _plan()
+    entry = _entry_id(plan)
+    stores = {
+        "tenant-one": _NamespacedStorage("tenant-one"),
+        "prefix-b/archive": _NamespacedStorage("prefix-b/archive"),
+    }
+    for index, (label, storage) in enumerate(stores.items()):
+        monkeypatch.setattr(
+            "lumilake_server.runtime.python_step.get_job_storage",
+            lambda storage=storage: storage,
+        )
+        root = tmp_path / f"r{index}" / "c"
+        root.parent.mkdir(parents=True)
+        work = tmp_path / f"b{index}"
+        work.mkdir()
+        placement = _placement(root)
+        lifecycle = _ChildLifecycle(work, storage)
+        sink = RowPythonSink(
+            plan, placement, {"TopicStrings": ["t1"]}, lifecycle, _gate(placement)
+        )
+
+        async def scenario() -> Any:
+            sink.submit(
+                PythonStep(key=_key(0, entry), inputs=([{"node_id": "n0"}], ["t1"]))
+            )
+            result = await sink.next_result()
+            await sink.close()
+            return result
+
+        result = asyncio.run(scenario())
+        assert result.outcome is StepOutcome.SUCCEEDED, result.error
+        assert lifecycle.errors == []
+        workflow = lifecycle.workflow
+        assert workflow is not None
+        spec = workflow["spec"]["stages"][0]["spec"]
+        expected = f"http://lumid-data/blobs/{label}/{runtime.key}"
+        assert spec["blobs"][0]["url"] == expected
+        assert sorted(storage._blobs) == [f"{label}/{runtime.key}"]
+    assert stores["tenant-one"]._blobs != stores["prefix-b/archive"]._blobs
+    assert runtime.object_name == runtime.key

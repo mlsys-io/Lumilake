@@ -1206,4 +1206,5 @@ async def test_second_connect_to_the_staged_socket_is_refused(gate: _Gate) -> No
     assert probe.checked
     assert probe.error is not None
     assert not probe.socket_path.exists()
-    assert not probe.directory.exists()
+    assert probe.directory.is_dir()
+    assert (probe.directory / ".keep").is_file()

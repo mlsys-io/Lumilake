@@ -516,6 +516,7 @@ class RowPythonSink:
 
     async def _start_child(self) -> None:
         self._started = True
+        runtime = await python_step.publish_blob(python_step.runtime_blob())
         challenge = new_challenge()
         container_socket = await asyncio.to_thread(self._gate.stage)
         source = child_source(self._table, container_socket, challenge)
@@ -524,6 +525,7 @@ class RowPythonSink:
             self._table,
             self._placement,
             source,
+            runtime,
             outer_ttl_s=self._outer_ttl_s,
         )
         self._handle = await self._lifecycle.start(workflow)
@@ -762,11 +764,11 @@ def child_workflow(
     table: RowPythonTable,
     placement: RowPythonPlacement,
     source: str,
+    runtime: python_step.PublishedBlob,
     *,
     outer_ttl_s: float = DEFAULT_OUTER_TTL_S,
 ) -> dict[str, Any]:
     """The FlowMesh workflow for the one pinned row Python child task."""
-    runtime = python_step.runtime_blob()
     spec: dict[str, Any] = {
         "taskType": PYTHON_TASK_TYPE,
         "code": source,

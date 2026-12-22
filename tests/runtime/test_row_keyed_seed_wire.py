@@ -33,6 +33,7 @@ from lumilake_server.runtime.row_steps import (
     StepOutcome,
     StepResult,
 )
+from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.lumid_envs import set_lumid_env
 
 _MODEL = "K/Qwen"
@@ -218,6 +219,10 @@ class _State:
 @pytest.fixture(autouse=True)
 def _lumid_env(monkeypatch: pytest.MonkeyPatch) -> None:
     set_lumid_env(monkeypatch)
+    monkeypatch.setattr(
+        "lumilake_server.runtime.python_step.get_job_storage",
+        lambda: InMemoryJobStorage(),
+    )
 
 
 @pytest.fixture
