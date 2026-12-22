@@ -253,3 +253,66 @@ async def test_journal_segment_rotation_with_small_segment_limit() -> None:
         body, _ = storage._blobs[segment]
         total += len(parse_segment(body))
     assert total == 3
+
+
+class _FailingAfterFirstStorage(InMemoryJobStorage):
+    """Blocks the first blob save, then fails every later save."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+        self.saves = 0
+
+    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        self.saves += 1
+        if self.saves == 1:
+            self.entered.set()
+            self.gate.wait(timeout=10)
+            return super().save_blob(key, data, content_type)
+        raise OSError("blob store down")
+
+
+@pytest.mark.asyncio
+async def test_journal_writer_failure_wakes_blocked_append_and_barrier() -> None:
+    storage = _FailingAfterFirstStorage()
+    journal = RowJournal(storage, "job-1", "exec-blocked", max_pending=1)
+    journal.start()
+    journal.append_nowait(
+        ServiceIssueRecord(
+            service=JournalService.PYTHON,
+            plan_id="p1",
+            submit_id="sub-1",
+            worker_id="cpu-1",
+            recorded_at=0.1,
+        )
+    )
+    await asyncio.to_thread(storage.entered.wait, 5)
+    journal.append_nowait(
+        ServiceIssueRecord(
+            service=JournalService.PYTHON,
+            plan_id="p1",
+            submit_id="sub-2",
+            worker_id="cpu-1",
+            recorded_at=0.2,
+        )
+    )
+    append_task = asyncio.create_task(
+        journal.append(
+            ServiceIssueRecord(
+                service=JournalService.PYTHON,
+                plan_id="p1",
+                submit_id="sub-3",
+                worker_id="cpu-1",
+                recorded_at=0.3,
+            )
+        )
+    )
+    barrier_task = asyncio.create_task(journal.wait_committed(journal.barrier()))
+    await asyncio.sleep(0)
+    assert not append_task.done()
+    storage.gate.set()
+    with pytest.raises(RowJournalError):
+        await asyncio.wait_for(append_task, timeout=2.0)
+    with pytest.raises(RowJournalError):
+        await asyncio.wait_for(barrier_task, timeout=2.0)

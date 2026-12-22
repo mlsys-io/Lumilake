@@ -255,7 +255,7 @@ class RowJournal:
         self._max_pending = max_pending
         self._segment_max_bytes = segment_max_bytes
         self._now = now
-        self._pending: deque[JournalRecord] = deque()
+        self._pending: deque[tuple[JournalRecord, bytes]] = deque()
         self._pending_bytes = 0
         self._enqueued_seq = 0
         self._committed_seq = 0
@@ -301,15 +301,18 @@ class RowJournal:
 
     async def append(self, record: JournalRecord) -> None:
         """Queue one record, waiting while the pending backlog is full."""
-        while len(self._pending) >= self._max_pending:
+        while True:
             self._check_error()
+            if len(self._pending) < self._max_pending:
+                break
             self._space.clear()
             await self._space.wait()
         self.append_nowait(record)
 
     def _queue(self, record: JournalRecord) -> None:
-        self._pending.append(record)
-        self._pending_bytes += len(self._encode(record))
+        encoded = self._encode(record)
+        self._pending.append((record, encoded))
+        self._pending_bytes += len(encoded)
         self._enqueued_seq += 1
         if isinstance(record, ServiceIssueRecord):
             self._services[record.submit_id] = ManifestService(
@@ -398,6 +401,7 @@ class RowJournal:
             raise
         except Exception as exc:
             self._error = exc
+            self._space.set()
             self._idle.set()
 
     async def _commit_group(self) -> None:
@@ -405,8 +409,7 @@ class RowJournal:
         records: list[JournalRecord] = []
         size = 0
         while self._pending:
-            record = self._pending[0]
-            encoded = self._encode(record)
+            record, encoded = self._pending[0]
             if records and (
                 size + len(encoded) > self._segment_max_bytes
                 or len(records) >= self._max_pending
