@@ -27,6 +27,7 @@ services:
     volumes:
       - ${LUMILAKE_PLUGIN_DIR:-./plugins}:/app/plugins:ro
       - ./data/plugin-data:/app/plugin-data:rw
+      - /run/ll-row:/run/ll-row:rw
     healthcheck:
       test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://localhost:{os.environ.get(\"LUMILAKE_SERVER_PORT\", \"9000\")}/healthz')"]
       interval: 10s

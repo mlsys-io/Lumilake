@@ -241,7 +241,8 @@ def test_one_chain_program_returns_exit_outputs_and_closes_cleanly(
     assert lifecycle.workflow["metadata"]["annotations"]["schedule_hint"][
         "selected_worker"
     ] == {"selected": {"row-python-llm_updated": "wkr-row"}}
-    assert not root.exists()
+    assert not (root / "bridge.sock").exists()
+    assert root.is_dir()
 
 
 def _entry_id(plan: RowRepeatPlan) -> str:

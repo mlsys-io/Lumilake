@@ -25,7 +25,7 @@ from flowmesh_stack.workers import create_workers as sdk_create_workers
 
 from lumilake.log import init_child_logger
 
-from .env import ENV_FILE_NAME, read_env_value
+from .env import ENV_FILE_NAME, patch_env_value, read_env_value
 
 logger = init_child_logger("deploy.flowmesh")
 
@@ -166,6 +166,16 @@ def stack_pull(env_file: str | Path) -> None:
 def stack_up(env_file: str | Path) -> None:
     """Start the FlowMesh Docker Compose stack."""
     env_path = Path(env_file).resolve()
+    if env_path.is_file():
+        patch_env_value(
+            env_path,
+            "WORKER_SHARED_RO_MOUNTS",
+            "/run/ll-row/current:/mnt/ll-row",
+            quote=False,
+        )
+        patch_env_value(
+            env_path, "WORKER_SHARED_RO_MOUNTS_GPU_ONLY", "false", quote=False
+        )
     workdir = _make_workdir(_workdir_for(env_path))
     _load_env(env_path)
     ensure_deploy_paths(workdir)
