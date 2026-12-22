@@ -12,13 +12,12 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final, Protocol
 
 from pydantic import JsonValue
 
 from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.row_journal import (
-    RowJournal,
     row_commit_record,
     step_issue_record,
     step_result_record,
@@ -36,6 +35,18 @@ from lumilake_server.runtime.row_steps import (
 )
 
 _POLL_S: Final = 0.05
+
+
+class RowGatherJournal(Protocol):
+    """The journal calls a gather driver makes."""
+
+    async def append(self, record: Any) -> None: ...
+
+    def barrier(self) -> int: ...
+
+    async def wait_committed(self, target: int) -> None: ...
+
+    async def flush(self) -> None: ...
 
 
 class MonotonicClock:
@@ -81,7 +92,7 @@ class GatherDriver:
     def __init__(
         self,
         sink: StepSink,
-        journal: RowJournal,
+        journal: RowGatherJournal,
         job_deadline: float | None = None,
         is_cancelled: Callable[[], Awaitable[bool]] | None = None,
         clock: Clock | None = None,

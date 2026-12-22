@@ -29,11 +29,14 @@ from lumilake_server.runtime.flowmesh_client import (
 )
 from lumilake_server.runtime.protocol import RequestCancelledError
 from lumilake_server.runtime.request import RequestInfo
-from lumilake_server.runtime.row_gather import GatherDriver, GatherOutcome
+from lumilake_server.runtime.row_gather import (
+    GatherDriver,
+    GatherOutcome,
+    RowGatherJournal,
+)
 from lumilake_server.runtime.row_journal import (
     JournalService,
     ManifestService,
-    RowJournal,
     ServiceIssueRecord,
     ServiceStartedRecord,
 )
@@ -97,14 +100,8 @@ class RowOwnerError(RuntimeError):
     """The owner could not build or run the gathers of one job."""
 
 
-class RowServiceJournal(Protocol):
+class RowServiceJournal(RowGatherJournal, Protocol):
     """The journal calls a service lifecycle makes before and after a start."""
-
-    async def append(self, record: Any) -> None: ...
-
-    def barrier(self) -> int: ...
-
-    async def wait_committed(self, target: int) -> None: ...
 
     def note_service_started(self, record: ServiceStartedRecord) -> None: ...
 
@@ -507,7 +504,7 @@ class RowServiceOwner:
         self,
         plans: Mapping[str, RowRepeatPlan],
         placements: Mapping[str, RowPlacement],
-        journal: RowJournal,
+        journal: RowServiceJournal,
         flowmesh: RowOwnerFlowMesh,
         *,
         job_deadline: float | None = None,
@@ -530,7 +527,7 @@ class RowServiceOwner:
         self._is_cancelled = is_cancelled
         self._clock = clock
         self._serve: ServeChatSink | None = None
-        self._python: RowPythonSink | None = None
+        self._python: PythonStepSink | None = None
         self._python_worker_id: str | None = None
         self._current_plan_id: str | None = None
         self._sink: RowStepSink | None = None
@@ -542,7 +539,7 @@ class RowServiceOwner:
         cls,
         plans: Mapping[str, RowRepeatPlan],
         placements: Mapping[str, RowPlacement],
-        journal: RowJournal,
+        journal: RowServiceJournal,
         *,
         job_deadline: float | None = None,
         ttl_seconds: float | None = None,
@@ -572,7 +569,7 @@ class RowServiceOwner:
         cls,
         plans: Mapping[str, RowRepeatPlan],
         placements: Mapping[str, RowPlacement],
-        journal: RowJournal,
+        journal: RowServiceJournal,
         *,
         job_deadline: float | None = None,
         ttl_seconds: float | None = None,

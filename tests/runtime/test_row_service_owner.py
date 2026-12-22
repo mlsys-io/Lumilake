@@ -109,6 +109,9 @@ class _UnusedJournal:
     async def wait_committed(self, target: int) -> None:
         raise AssertionError("journal must not be used in this test")
 
+    async def flush(self) -> None:
+        raise AssertionError("journal must not be used in this test")
+
     def note_service_started(self, record: Any) -> None:
         raise AssertionError("journal must not be used in this test")
 
