@@ -113,6 +113,26 @@ async def test_token_is_reset_between_calls(server_factory, warm_plugin: None) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("optimizer_type", ["warm-pid", "warm-handle"])
+async def test_provider_only_type_can_be_the_default_optimizer(
+    server_factory,
+    warm_plugin: None,
+    monkeypatch: pytest.MonkeyPatch,
+    optimizer_type: str,
+) -> None:
+    monkeypatch.setattr(envs, "LUMILAKE_DEFAULT_OPTIMIZER", optimizer_type)
+    server = server_factory()
+
+    result = await server.optimizer.generate_schedule_async(
+        graph(), ["w1"], {"w1": WorkerProfile()}
+    )
+
+    worker_pid = result.worker_assignment["w1"][0]
+    assert "pid-" in worker_pid
+    assert not worker_pid.endswith(f"pid-{os.getpid()}")
+
+
+@pytest.mark.asyncio
 async def test_duck_typed_provider_handle_schedules_in_the_warm_process(
     server_factory, warm_plugin: None
 ) -> None:
