@@ -173,6 +173,7 @@ class GatherDriver:
         in_hand: dict[StepKey, StepResult] = {}
         storage_failed = False
         fault: BaseException | None = None
+        chat_keys: set[StepKey] = set()
 
         async def flush_submits() -> None:
             nonlocal issued
@@ -181,11 +182,13 @@ class GatherDriver:
                 batch.append(buffer.pending.popleft())
             for step in batch:
                 await self._journal.append(step_issue_record(step, now=time.time()))
-            if batch:
+            if any(isinstance(step, ChatStep) for step in batch):
                 await self._journal.wait_committed(self._journal.barrier())
             while buffer.cancelled:
                 self._sink.cancel(buffer.cancelled.popleft())
             for step in batch:
+                if isinstance(step, ChatStep):
+                    chat_keys.add(step.key)
                 started[step.key] = self._clock.now()
                 try:
                     self._sink.submit(step)
@@ -213,7 +216,9 @@ class GatherDriver:
                             now=time.time(),
                         )
                     )
-                if fresh:
+                    if result.key not in chat_keys:
+                        journaled.add(result.key)
+                if any(r.key in chat_keys for r in fresh):
                     await self._journal.wait_committed(self._journal.barrier())
             except Exception as exc:
                 storage_failed = True

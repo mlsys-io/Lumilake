@@ -202,15 +202,14 @@ class _BlockingStorage(InMemoryJobStorage):
 
 
 @pytest.mark.asyncio
-async def test_gather_driver_commits_issue_before_sending() -> None:
-    plan = _plan()
-    rows: list[JsonValue] = [{"node_id": "a", "accepted": True}]
-    sink = _FakeSink({0: [{"node_id": "a", "accepted": True}]})
+async def test_gather_driver_commits_a_chat_issue_before_sending() -> None:
+    plan = _chat_plan()
+    sink = _EchoSink()
     storage = _BlockingStorage()
     journal = RowJournal(storage, "job-1", "exec-gate")
     journal.start()
     task = asyncio.create_task(
-        GatherDriver(sink, journal).run(plan, rows, {"Topics": ["t1"]})
+        GatherDriver(sink, journal).run(plan, [{"node_id": "a", "text": "hi"}], {})
     )
     await asyncio.to_thread(storage.entered.wait, 5)
     await asyncio.sleep(0.05)
@@ -218,8 +217,10 @@ async def test_gather_driver_commits_issue_before_sending() -> None:
     storage.gate.set()
     outcome = await task
     await journal.close()
-    assert sink.submitted != []
-    assert outcome.rows == [{"node_id": "a", "accepted": True}]
+    assert len(sink.submitted) >= 2
+    assert outcome.rows == [
+        {"node_id": "a", "text": "hi", "reply": "ok", "accepted": True}
+    ]
 
 
 class _ExpiringSink:
@@ -478,7 +479,7 @@ async def test_gather_driver_journal_failure_fails_closed() -> None:
         await GatherDriver(sink, journal).run(
             plan, [{"node_id": "a"}], {"Topics": ["t1"]}
         )
-    assert sink.submitted == []
+    assert journal.committed_records == 0
 
 
 class _FailingResultStorage(InMemoryJobStorage):
@@ -719,3 +720,183 @@ async def test_gather_driver_rejected_submit_faults_without_hanging() -> None:
         )
     await journal.close()
     assert len(sink.submitted) == 1
+
+
+def _chat_plan() -> RowRepeatPlan:
+    document = {
+        "name": "rows",
+        "inputs": {"Rows": []},
+        "ops": [
+            {
+                "id": "Create",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "node_id",
+                "until": "accepted",
+                "max_iter": 4,
+                "attempt_seconds": [40, 80],
+                "output": "Finish",
+                "body": [
+                    {
+                        "id": "Say",
+                        "op": "LLMChatOp",
+                        "inputs": ["$in"],
+                        "messages": [{"role": "user", "content": "{p}"}],
+                        "rowwise_template": "P:{p}",
+                        "rowwise_columns": [
+                            {"label": "p", "node": "$in", "path": "items.output.text"}
+                        ],
+                        "config": {"model": "m"},
+                    },
+                    {
+                        "id": "Finish",
+                        "op": "LambdaOp",
+                        "inputs": ["$in", "Say"],
+                        "mode": "list",
+                        "fn_name": "finish",
+                        "code": (
+                            "def finish(items):\n"
+                            "    row = dict(items[0][0])\n"
+                            "    row['reply'] = items[1][0]\n"
+                            "    row['accepted'] = True\n"
+                            "    return [row]\n"
+                        ),
+                    },
+                ],
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Create"}],
+    }
+    workflow = read_workflow(document)
+    repeat = next(op for op in workflow.ops if isinstance(op, RowRepeatOp))
+    return plan_from_repeat(
+        repeat,
+        plan_id="p-chat",
+        input_id="input_node",
+        gather_id="gather_node",
+        invariant_nodes={},
+    )
+
+
+class _SlowStore(InMemoryJobStorage):
+    """Blocks the first segment write until the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+
+    def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        if key.endswith(".jsonl") and not self.gate.is_set():
+            self.entered.set()
+            self.gate.wait(timeout=10)
+        return super().save_blob(key, data, content_type)
+
+
+class _EchoSink:
+    """Answers Python and chat steps immediately."""
+
+    def __init__(self) -> None:
+        self.submitted: list[ChatStep | PythonStep] = []
+        self._results: asyncio.Queue[StepResult] = asyncio.Queue()
+
+    def submit(self, step: ChatStep | PythonStep) -> None:
+        self.submitted.append(step)
+        if isinstance(step, ChatStep):
+            value: list[Any] = ["ok"]
+        elif step.key.repeat_id == "p-chat":
+            value = [{"node_id": "a", "text": "hi", "reply": "ok", "accepted": True}]
+        else:
+            value = [{"node_id": "a", "accepted": True}]
+        self._results.put_nowait(
+            StepResult(
+                key=step.key,
+                outcome=StepOutcome.SUCCEEDED,
+                value=value,
+                usage=StepUsage(prompt_tokens=1, completion_tokens=2),
+                error=None,
+            )
+        )
+
+    async def next_result(self) -> StepResult:
+        return await self._results.get()
+
+    def cancel(self, key: StepKey) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_python_step_runs_without_waiting_for_its_journal_group() -> None:
+    plan = _plan()
+    sink = _EchoSink()
+    storage = _SlowStore()
+    journal = RowJournal(storage, "job-1", "exec-fast-python")
+    journal.start()
+    task = asyncio.create_task(
+        GatherDriver(sink, journal).run(
+            plan, [{"node_id": "a", "accepted": True}], {"Topics": ["t1"]}
+        )
+    )
+    await asyncio.to_thread(storage.entered.wait, 5)
+    for _ in range(100):
+        if sink.submitted:
+            break
+        await asyncio.sleep(0.01)
+    assert sink.submitted != [], "the python step waited for its journal group"
+    assert not task.done()
+    storage.gate.set()
+    outcome = await asyncio.wait_for(task, timeout=5.0)
+    await journal.close()
+    assert outcome.rows == [{"node_id": "a", "accepted": True}]
+    results = [r for r in _records(storage, journal) if isinstance(r, StepResultRecord)]
+    assert len(results) == 1
+
+
+@pytest.mark.asyncio
+async def test_chat_step_is_not_sent_before_its_issue_is_stored() -> None:
+    plan = _chat_plan()
+    sink = _EchoSink()
+    storage = _SlowStore()
+    journal = RowJournal(storage, "job-1", "exec-slow-chat")
+    journal.start()
+    task = asyncio.create_task(
+        GatherDriver(sink, journal).run(plan, [{"node_id": "a", "text": "hi"}], {})
+    )
+    await asyncio.to_thread(storage.entered.wait, 5)
+    await asyncio.sleep(0.05)
+    chats = [step for step in sink.submitted if isinstance(step, ChatStep)]
+    assert chats == [], "the chat step was sent before its issue was stored"
+    storage.gate.set()
+    outcome = await asyncio.wait_for(task, timeout=5.0)
+    await journal.close()
+    assert len(sink.submitted) >= 2
+    assert isinstance(sink.submitted[0], ChatStep)
+    assert outcome.rows == [
+        {"node_id": "a", "text": "hi", "reply": "ok", "accepted": True}
+    ]
+    issues = [r for r in _records(storage, journal) if isinstance(r, StepIssueRecord)]
+    results = [r for r in _records(storage, journal) if isinstance(r, StepResultRecord)]
+    assert len(issues) == 2 and len(results) == 2
+
+
+@pytest.mark.asyncio
+async def test_python_step_journal_failure_still_fails_the_job() -> None:
+    plan = _plan()
+
+    class _DeadStore(InMemoryJobStorage):
+        def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+            raise OSError("blob store down")
+
+    sink = _EchoSink()
+    journal = RowJournal(_DeadStore(), "job-1", "exec-dead-python")
+    journal.start()
+    with pytest.raises(RowJournalError):
+        await asyncio.wait_for(
+            GatherDriver(sink, journal).run(
+                plan, [{"node_id": "a", "accepted": True}], {"Topics": ["t1"]}
+            ),
+            timeout=5.0,
+        )
