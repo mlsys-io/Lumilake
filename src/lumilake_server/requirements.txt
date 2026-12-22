@@ -41,7 +41,7 @@ pyyaml==6.0.3
 requests==2.34.2
 shortuuid==1.0.13
 six==1.17.0
-sqlparse==0.6.0
+sqlparse==0.6.1
 starlette==1.7.0
 tqdm==4.70.1
 truststore==0.10.5 ; sys_platform != 'emscripten'
