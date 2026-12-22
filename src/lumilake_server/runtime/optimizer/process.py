@@ -9,8 +9,10 @@ call starts a fresh process.
 import asyncio
 import math
 import multiprocessing as mp
+import threading
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
@@ -23,6 +25,7 @@ from lumilake_server.hooks.security import runtime_token_var
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 _WAIT_STEP_SECONDS = 0.2
+_LOCK_POLL_SECONDS = 0.01
 
 
 def optimizer_call_timeout_s() -> float:
@@ -105,15 +108,29 @@ class OptimizerProcessUnavailable(RuntimeError):
 
 
 class OptimizerProcess:
-    """Owns one warm optimizer process; calls are serialised by an asyncio lock."""
+    """Owns one warm optimizer process; one schedule call runs at a time.
+
+    Callers await from more than one event loop, so the call lock is a thread
+    lock rather than an asyncio one.
+    """
 
     def __init__(self, logger: Logger) -> None:
         self._logger = logger
-        self._lock = asyncio.Lock()
+        self._call_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._process: BaseProcess | None = None
         self._conn: Connection | None = None
         self._next_tag = 0
         self._generation = 0
+
+    @asynccontextmanager
+    async def _exclusive_call(self) -> AsyncIterator[None]:
+        while not self._call_lock.acquire(blocking=False):
+            await asyncio.sleep(_LOCK_POLL_SECONDS)
+        try:
+            yield
+        finally:
+            self._call_lock.release()
 
     def _ensure_started(self) -> tuple[BaseProcess, Connection]:
         if self._process is not None and self._conn is not None:
@@ -127,8 +144,16 @@ class OptimizerProcess:
         process = ctx.Process(target=_child_main, args=(child_conn,), daemon=True)
         process.start()
         child_conn.close()
-        self._process = process
-        self._conn = parent_conn
+        with self._state_lock:
+            stopped = generation != self._generation
+            if not stopped:
+                self._process = process
+                self._conn = parent_conn
+        if stopped:
+            self._kill(process, parent_conn)
+            raise OptimizerProcessUnavailable(
+                "optimizer process was stopped while starting"
+            )
         try:
             ready: Any = parent_conn.recv()
         except (EOFError, OSError) as exc:
@@ -170,10 +195,11 @@ class OptimizerProcess:
 
     def stop(self) -> None:
         """Kill the warm process. Safe to call more than once."""
-        self._generation += 1
-        process, conn = self._process, self._conn
-        self._process = None
-        self._conn = None
+        with self._state_lock:
+            self._generation += 1
+            process, conn = self._process, self._conn
+            self._process = None
+            self._conn = None
         if process is None or conn is None:
             return
         pid = process.pid
@@ -193,7 +219,7 @@ class OptimizerProcess:
         bearer_token: str | None = None,
         timeout_s: float | None = None,
     ) -> Schedule:
-        async with self._lock:
+        async with self._exclusive_call():
             if timeout_s is None:
                 timeout_s = optimizer_call_timeout_s()
             reply_read = False

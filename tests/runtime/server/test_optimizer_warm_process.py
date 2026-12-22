@@ -2,14 +2,24 @@
 
 import asyncio
 import os
+import threading
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
+from multiprocessing.connection import Connection
+from multiprocessing.context import SpawnProcess
+from typing import Any
 
 import pytest
 
 from lumilake import envs
+from lumilake_hook import Schedule, WorkerProfile
 from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS
+from lumilake_server.runtime.optimizer.process import (
+    OptimizerProcessUnavailable,
+    get_optimizer_process,
+)
 from lumilake_server.runtime.protocol import RequestCancelledError
-from tests.runtime.server.conftest import schedule
+from tests.runtime.server.conftest import graph, schedule
 from tests.support import optimizer_bulk_schedule_plugin
 from tests.support.runtime_server import RecordingRuntimeManager
 
@@ -130,3 +140,64 @@ async def test_dead_child_fails_the_call_and_next_call_starts_a_new_process(
         await schedule(server, "warm-dead", request_id="req-dead")
     after = await schedule(server, "warm-pid", request_id="req-2")
     assert after.worker_assignment["w1"][0] != before.worker_assignment["w1"][0]
+
+
+def test_calls_from_two_event_loops_share_the_process(warm_plugin: None) -> None:
+    process = get_optimizer_process()
+
+    async def calls() -> list[Schedule]:
+        return await asyncio.gather(
+            *(
+                process.generate_schedule(
+                    optimizer_type="warm-pid",
+                    runtime_graph=graph(),
+                    worker_names=["w1"],
+                    worker_profiles={"w1": WorkerProfile()},
+                    timeout_s=20,
+                )
+                for _ in range(4)
+            )
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(asyncio.run, calls()) for _ in range(2)]
+        schedules = [item for future in futures for item in future.result(timeout=40)]
+
+    assert len({item.worker_assignment["w1"][0] for item in schedules}) == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_during_a_start_leaves_no_child(
+    warm_plugin: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = get_optimizer_process()
+    spawned: list[SpawnProcess] = []
+    stopped = threading.Event()
+    start = SpawnProcess.start
+
+    def start_then_wait(child: SpawnProcess) -> None:
+        start(child)
+        spawned.append(child)
+        stopped.wait(timeout=10)
+
+    monkeypatch.setattr(SpawnProcess, "start", start_then_wait)
+    call = asyncio.create_task(
+        process.generate_schedule(
+            optimizer_type="warm-pid",
+            runtime_graph=graph(),
+            worker_names=["w1"],
+            worker_profiles={"w1": WorkerProfile()},
+        )
+    )
+    while not spawned:
+        await asyncio.sleep(0.01)
+    process.stop()
+    monkeypatch.setattr(Connection, "recv", _never_ready)
+    stopped.set()
+    with pytest.raises(OptimizerProcessUnavailable, match="stopped while starting"):
+        await call
+    assert not spawned[0].is_alive()
+
+
+def _never_ready(_conn: Connection) -> Any:
+    raise AssertionError("a stopped start must not wait for the child")
