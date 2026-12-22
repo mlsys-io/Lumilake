@@ -6,9 +6,10 @@ pinned to the placed CPU worker, waits for the child's one authenticated
 connection on the host helper's socket, then drives the framed wire against
 that single serial child.
 
-At most 64 submitted steps are outstanding, queued or in flight. The child
-runs each invoke to completion and answers with one ``member_start`` frame per
-member and one reply; the worker-side watchdog is armed when the invoke is
+Outstanding submitted steps, queued or in flight, are bounded by the plan's
+shared outstanding-step budget. The child runs each invoke to completion and
+answers with one ``member_start`` frame per member and one reply; the
+worker-side watchdog is armed when the invoke is
 sent against member one's budget, advances only on the next member's valid
 frame, and its expiry fails the child closed. Each terminal result is recorded
 in the result ledger before it is released to the caller; the controller owns
