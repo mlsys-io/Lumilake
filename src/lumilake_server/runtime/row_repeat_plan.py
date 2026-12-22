@@ -52,6 +52,7 @@ from lumilake_server.parser.constructs import (
 )
 from lumilake_server.parser.ids import make_id
 from lumilake_server.runtime.join_step import SINGLETON_JOIN_FN, join_singleton_code
+from lumilake_server.runtime.row_steps import OUTSTANDING_CAP
 
 CARRY_PORT = "carry"
 """The port name of the private carry row the body reads through ``$in``."""
@@ -259,7 +260,7 @@ class RowRepeatPlan(BaseModel):
     ``None`` is admitted only when no body step declares a keyed seed.
     """
     active_attempts: int = 64
-    outstanding_cap: int = 128
+    outstanding_cap: int = OUTSTANDING_CAP
 
     @model_validator(mode="after")
     def _check(self) -> Self:

@@ -6,6 +6,9 @@ from typing import Protocol
 
 from pydantic import JsonValue
 
+OUTSTANDING_CAP = 128
+"""The shared outstanding-step budget for Python and chat calls in one job."""
+
 
 @dataclass(frozen=True)
 class StepKey:

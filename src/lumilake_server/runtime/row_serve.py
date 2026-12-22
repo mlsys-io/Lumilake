@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.runtime.row_steps import (
+    OUTSTANDING_CAP,
     ChatStep,
     PythonStep,
     StepKey,
@@ -30,7 +31,7 @@ from lumilake_server.runtime.row_steps import (
     StepUsage,
 )
 
-MAX_OPEN_CHAT_CALLS = 128
+MAX_OPEN_CHAT_CALLS = OUTSTANDING_CAP
 _DEFAULT_TTL_SECONDS = 3600.0
 _DEFAULT_READINESS_TIMEOUT_SECONDS = 600.0
 _PROXY_PREFIX = "/api/v1/serve/tasks"

@@ -20,7 +20,9 @@ from lumilake_server.runtime.row_python_sink import (
     RowPythonSink,
 )
 from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan, plan_from_repeat
+from lumilake_server.runtime.row_serve import MAX_OPEN_CHAT_CALLS
 from lumilake_server.runtime.row_steps import (
+    OUTSTANDING_CAP,
     PythonStep,
     StepKey,
     StepOutcome,
@@ -389,6 +391,37 @@ def test_81_outstanding_python_steps_are_accepted(
                 PythonStep(key=_key(i, entry), inputs=([{"node_id": f"n{i}"}], ["t1"]))
             )
         assert sink.outstanding == 81
+
+    asyncio.run(scenario())
+
+
+def test_shared_budget_accepts_sixty_six_outstanding_python_steps(
+    tmp_path: Path, _job_storage: _NamespacedStorage
+) -> None:
+    plan = _plan()
+    assert plan.outstanding_cap == OUTSTANDING_CAP == MAX_OPEN_CHAT_CALLS
+    placement = RowPythonPlacement(
+        worker_id="wkr-row",
+        ipc_host_root=str(tmp_path / "r" / "c"),
+        ipc_container_root="/mnt/ll-row",
+    )
+    gate = _ScriptedGate(lambda server: None)
+    lifecycle = _ChildLifecycle(tmp_path, _job_storage)
+    sink = RowPythonSink(plan, placement, {"TopicStrings": ["t1"]}, lifecycle, gate)
+    entry = _entry_id(plan)
+
+    async def scenario() -> None:
+        for i in range(66):
+            sink.submit(
+                PythonStep(key=_key(i, entry), inputs=([{"node_id": f"n{i}"}], ["t1"]))
+            )
+        assert sink.outstanding == 66
+        for i in range(66, OUTSTANDING_CAP):
+            sink.submit(
+                PythonStep(key=_key(i, entry), inputs=([{"node_id": f"n{i}"}], ["t1"]))
+            )
+        with pytest.raises(RowPythonRefusal, match="cap reached"):
+            sink.submit(PythonStep(key=_key(999, entry), inputs=([], ["t1"])))
 
     asyncio.run(scenario())
 
