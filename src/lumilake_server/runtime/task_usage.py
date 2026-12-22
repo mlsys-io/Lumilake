@@ -140,7 +140,7 @@ def task_usage_record(result: AnyExecutorResult) -> TaskUsageRecord:
 
 def selected_usage(
     selected: Sequence[tuple[str, TaskUsageRecord]],
-) -> WorkflowUsage | None | UnknownTaskUsage:
+) -> WorkflowUsage | UnknownTaskUsage:
     """Sum the selected task records; an embedded member in the selection has
     its own wall time zeroed, keeping its tokens and calls. ``UNKNOWN_USAGE``
     when any selected record is unknown."""

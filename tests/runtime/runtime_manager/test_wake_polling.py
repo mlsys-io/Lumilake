@@ -63,7 +63,8 @@ async def test_poll_wakes_on_change_and_backs_off_when_idle(
     await FlowmeshRuntimeManager().process_request(
         request_info, Schedule(worker_assignment={"w": [row_id]}), worker_ids=["w"]
     )
-    assert delays == expected and reads == ["t0"]
+    assert delays == expected
+    assert reads == ["t0"]
 
 
 @pytest.mark.asyncio
@@ -89,7 +90,9 @@ async def test_retrieve_result_retries_transient_then_returns(
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda _s: fake))
     delays = record_sleep(monkeypatch)
     got = await FlowmeshRuntimeManager()._retrieve_result("t1")
-    assert got is result and calls == ["t1", "t1"] and len(delays) == 1
+    assert got is result
+    assert calls == ["t1", "t1"]
+    assert len(delays) == 1
 
 
 @pytest.mark.asyncio

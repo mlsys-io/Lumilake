@@ -2295,7 +2295,8 @@ async def test_terminal_usage_reads_collected_entries_without_fetch(
         usage = await job_routes_module._fetch_workflow_usage(
             fake_fm, workflow, {"tsk-9", "tsk-10"}, logging.getLogger("test")
         )
-        assert usage is not None and usage.prompt_tokens == 7
+        assert usage is not None
+        assert usage.prompt_tokens == 7
         assert (usage.completion_tokens, usage.calls) == (3, 2)
     finally:
         registry.forget("wf-9")
