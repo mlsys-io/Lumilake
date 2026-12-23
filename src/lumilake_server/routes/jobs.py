@@ -4281,20 +4281,12 @@ _NO_USAGE_RESULT_TYPES: tuple[type[Any], ...] = (
 )
 
 
-class _UnknownUsage:
-    pass
-
-
-_UNKNOWN_USAGE = _UnknownUsage()
-
-
-def _task_usage_from_result(
-    result: AnyExecutorResult,
-) -> WorkflowUsage | None | _UnknownUsage:
-    """Map one task result to its usage, ``None`` when it made no model call."""
+def _task_usage_from_result(result: AnyExecutorResult) -> WorkflowUsage | None:
+    """Map one task result to its usage: zero when it made no model call,
+    ``None`` when its usage is unknown."""
     if isinstance(result, APIResult):
         if result.usage_summary is None:
-            return _UNKNOWN_USAGE
+            return None
         return WorkflowUsage(
             prompt_tokens=result.usage_summary.prompt_tokens,
             completion_tokens=result.usage_summary.completion_tokens,
@@ -4305,26 +4297,20 @@ def _task_usage_from_result(
             wall_sec=result.usage_summary.wall_sec,
         )
     if isinstance(result, InferenceResult):
-        if not isinstance(result.usage, GenerationUsage):
-            return _UNKNOWN_USAGE
         return _inference_usage(result)
     if isinstance(result, ClassificationResult):
         return _classification_usage(result)
-    if isinstance(result, _NO_USAGE_RESULT_TYPES):
-        return None
-    if is_skipped_task(result):
-        return None
-    return _UNKNOWN_USAGE
+    if isinstance(result, _NO_USAGE_RESULT_TYPES) or is_skipped_task(result):
+        return _sum_usage([])
+    return None
 
 
-def _classification_usage(
-    result: ClassificationResult,
-) -> WorkflowUsage | _UnknownUsage:
+def _classification_usage(result: ClassificationResult) -> WorkflowUsage | None:
     """Map a classification result's pooling usage; the pass generates no
     completion tokens."""
     usage = result.usage
     if usage is None:
-        return _UNKNOWN_USAGE
+        return None
     return WorkflowUsage(
         prompt_tokens=usage.prompt_tokens,
         completion_tokens=0,
@@ -4336,10 +4322,12 @@ def _classification_usage(
     )
 
 
-def _inference_usage(result: InferenceResult) -> WorkflowUsage:
+def _inference_usage(result: InferenceResult) -> WorkflowUsage | None:
     """Map an inference result; a merged parent's usage is the batch total, so
     subtract the children's shares, which are fetched on their own."""
     usage = result.usage
+    if usage is None:
+        return None
     prompt = usage.prompt_tokens
     completion = usage.completion_tokens
     calls = usage.num_requests
@@ -4388,14 +4376,13 @@ async def _fetch_workflow_usage(
     contributions: list[WorkflowUsage] = []
     for task_id, result in results:
         contribution = _task_usage_from_result(result)
-        if isinstance(contribution, _UnknownUsage):
+        if contribution is None:
             logger.warning(
                 "Task %s usage unavailable at job total time; storing null",
                 task_id,
             )
             return None
-        if contribution is not None:
-            contributions.append(contribution)
+        contributions.append(contribution)
     return _sum_usage(contributions)
 
 

@@ -24,7 +24,7 @@ class _FakeWorkersResource:
         for worker in self._workers:
             if worker.id == worker_id:
                 return worker
-        raise NotFoundError("not found")
+        raise NotFoundError("not found", 404, "GET", f"/workers/{worker_id}")
 
 
 class _RecordingFlowMesh:
