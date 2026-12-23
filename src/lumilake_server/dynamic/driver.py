@@ -525,8 +525,47 @@ def forward_refs(
                 bind_input(input_id, walked)
         return input_id, ""
 
+    def bind_condition(op: OpEntry) -> OpEntry:
+        """Point a condition on an earlier-round op at a materializer that holds
+        the value its ``field`` read, one row per condition."""
+        condition = op.condition
+        if condition is None or condition.node not in results:
+            return op
+        items = results[condition.node]
+        if len(items) != 1:
+            raise DriverProtocolError(
+                f"op {op.id!r} has a condition on earlier op {condition.node!r},"
+                f" whose result has {len(items)} items; a condition tests one value,"
+                " so the gated op must read a single-row earlier op"
+            )
+        parts = tuple(
+            int(part) if isinstance(part, str) and part.isdigit() else part
+            for part in paths.DotPath(condition.field).parts
+        )
+        try:
+            walked = _walk_output_path(
+                {paths.ITEMS.name: items},
+                parts,
+                condition.node,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise DriverProtocolError(
+                f"op {op.id!r} condition reads {condition.field!r} from earlier op"
+                f" {condition.node!r}: {exc}"
+            ) from None
+        materializer = add_materializer(condition.node, condition.field, [walked])
+        return op.model_copy(
+            update={
+                "condition": condition.model_copy(
+                    update={"node": materializer, "field": "items.0.output"}
+                )
+            }
+        )
+
     for op in subgraph:
         rewritten = forward_document_op(op, bind_implicit, bind_explicit, results)
+        if isinstance(rewritten, OpEntry):
+            rewritten = bind_condition(rewritten)
         ops.append(rewritten)
     ops.extend(materializers)
     return ops, inputs
@@ -568,9 +607,21 @@ def _validate_declared_inputs(
 
     for ref in declared:
         add_probe(ref)
+    # The condition names a gate the op waits for, not a declared input; it is
+    # checked against the known nodes, and the probe carries the gate itself.
+    probed = op.model_copy(update={"condition": None})
+    if op.condition is not None:
+        gate_ref = op.condition.node
+        if gate_ref not in available_ops:
+            raise DriverProtocolError(
+                f"subgraph op {op_id!r} condition references unknown node id"
+                f" {gate_ref!r}"
+            )
+        if gate_ref not in declared:
+            add_probe(gate_ref)
     try:
         parsed = lower_workflow(
-            [op, *probe_ops], {INPUT_NODE_ID: []}, [], "depcheck", round_number=0
+            [probed, *probe_ops], {INPUT_NODE_ID: []}, [], "depcheck", round_number=0
         )
     except ValueError as exc:
         raise DriverProtocolError(
@@ -702,6 +753,25 @@ def validate_emitted_subgraph(
                 raise DriverProtocolError(
                     f"subgraph op {op_id!r} references {ref!r} which is not "
                     "emitted before it; subgraph must be acyclic"
+                )
+        if op.condition is not None:
+            gate_ref = op.condition.node
+            if gate_ref in node_registry:
+                if available_results is not None and gate_ref not in available_results:
+                    raise DriverProtocolError(
+                        f"subgraph op {op_id!r} has a condition on earlier op"
+                        f" {gate_ref!r}, whose result is not available (it was"
+                        " neither a leaf nor exported); no recompute is allowed"
+                    )
+            elif gate_ref not in ids:
+                raise DriverProtocolError(
+                    f"subgraph op {op_id!r} condition references unknown node id"
+                    f" {gate_ref!r}"
+                )
+            elif gate_ref not in seen:
+                raise DriverProtocolError(
+                    f"subgraph op {op_id!r} condition references {gate_ref!r} which"
+                    " is not emitted before it; subgraph must be acyclic"
                 )
         seen.add(op_id)
 

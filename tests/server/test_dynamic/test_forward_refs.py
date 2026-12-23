@@ -27,7 +27,7 @@ from lumilake_server.dynamic.driver import (
     walk_archived_items,
 )
 from lumilake_server.graphs import Graph
-from lumilake_server.ops.entries import op_id_prefix
+from lumilake_server.ops.entries import OpEntry, op_id_prefix
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
@@ -1175,3 +1175,115 @@ def test_forward_aligned_materializers_are_row_cardinality():
     assert [c["label"] for c in df_columns] == ["title", "summary"]
     for column in df_columns:
         assert column["path"] == "value.items.output"
+
+
+def _gate_lambda(op_id: str = "Gate") -> dict[str, Any]:
+    return {
+        "id": op_id,
+        "op": "LambdaOp",
+        "inputs": ["Symbols"],
+        "mode": "list",
+        "fn_name": "gate",
+        "code": "def gate(rows):\n    return rows[0]\n",
+    }
+
+
+def _gated_chat(gate_id: str) -> dict[str, Any]:
+    return {
+        "id": "Step",
+        "op": "LLMChatOp",
+        "inputs": [],
+        "config": {"model": "m"},
+        "messages": [{"role": "user", "content": "hi"}],
+        "condition": {"node": gate_id, "field": "items.0.output", "equals": "on"},
+    }
+
+
+def _entries(ops: list[dict[str, Any]]) -> list[OpEntry]:
+    entries: list[OpEntry] = []
+    for op in plan_ops(ops):
+        assert isinstance(op, OpEntry)
+        entries.append(op)
+    return entries
+
+
+def test_validate_accepts_a_same_round_condition_without_declared_input() -> None:
+    subgraph = _entries([_gate_lambda(), _gated_chat("Gate")])
+    admitted = validate_emitted_subgraph(subgraph, {}, max_nodes=4, results={})
+    assert [op.id for op in admitted] == ["Gate", "Step"]
+    round_build = build_round(
+        admitted,
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        results={},
+        include_proposer=False,
+    )
+    compiled = Graph.from_entries(round_build.graph).compile(Symbols=["s"])
+    runtime = RuntimeGraphBuilder().build(compiled)
+    (node,) = [n for n in runtime.nodes.values() if n.condition is not None]
+    assert node.condition is not None
+    assert node.condition.node in runtime.nodes
+    assert "Gate" in node.condition.node
+
+
+def test_validate_refuses_a_condition_on_an_unknown_node() -> None:
+    subgraph = _entries([_gate_lambda(), _gated_chat("Nowhere")])
+    with pytest.raises(DriverProtocolError, match="unknown node id 'Nowhere'"):
+        validate_emitted_subgraph(subgraph, {}, max_nodes=4, results={})
+
+
+def test_an_earlier_round_condition_points_at_a_materializer() -> None:
+    (g0,) = _entries([_gate_lambda("g0")])
+    results = {"g0": [{"output": "on"}]}
+    admitted = validate_emitted_subgraph(
+        _entries([_gated_chat("g0")]),
+        {"g0": g0},
+        max_nodes=4,
+        results=results,
+    )
+    round_build = build_round(
+        admitted,
+        node_registry={"g0": g0},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=["g0"],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        results=results,
+        include_proposer=False,
+    )
+    graph = round_build.graph.ops
+    step = graph[make_id("round_1", op_id_prefix("LLMChatOp"), "Step")]
+    if step.condition is None:
+        raise AssertionError("Step carries no condition")
+    materializer = graph[step.condition.node]
+    assert "g0_items_0_output_rows" in materializer.id
+    assert step.condition.field == "items.0.output"
+    assert round_build.forwarded_inputs["g0 | items.0.output"] == ["on"]
+    compiled = Graph.from_entries(round_build.graph).compile(
+        Symbols=["s"], **round_build.forwarded_inputs
+    )
+    runtime = RuntimeGraphBuilder().build(compiled)
+    (node,) = [n for n in runtime.nodes.values() if n.condition is not None]
+    assert node.condition is not None
+    assert node.condition.node in runtime.nodes
+    assert "g0_items_0_output_rows" in node.condition.node
+
+
+def test_an_earlier_round_condition_with_two_rows_is_refused() -> None:
+    (g0,) = _entries([_gate_lambda("g0")])
+    subgraph = _entries([_gated_chat("g0")])
+    results = {"g0": [{"output": "on"}, {"output": "off"}]}
+    validate_emitted_subgraph(subgraph, {"g0": g0}, max_nodes=4, results=results)
+    with pytest.raises(DriverProtocolError, match="2 items"):
+        forward_refs(subgraph, results, {"g0": g0})
