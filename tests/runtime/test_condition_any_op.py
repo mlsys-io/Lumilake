@@ -85,6 +85,37 @@ def _doc(op: str) -> tuple[dict[str, Any], str]:
     }, op
 
 
+@pytest.mark.parametrize("op", ["DataOp", "MessageOp"])
+def test_condition_on_an_op_with_no_runtime_task_is_refused(op: str) -> None:
+    entry = (
+        {"id": "Op", "op": "DataOp", "data": ["a"]}
+        if op == "DataOp"
+        else {
+            "id": "Op",
+            "op": "MessageOp",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+    )
+    entry["condition"] = {"node": "Gate", "expr": "Gate == 'x'"}
+    doc = {
+        "name": "cond",
+        "inputs": {"Start": ["a"]},
+        "ops": [
+            entry,
+            {
+                "id": "Gate",
+                "op": "LLMChatOp",
+                "inputs": [],
+                "config": {"model": "m"},
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        ],
+        "outputs": [{"name": "out", "ref": "Gate"}],
+    }
+    with pytest.raises(ValueError, match=f"{op} 'Op' lowers to no runtime task"):
+        parse_yaml_payload(doc)
+
+
 @pytest.mark.parametrize(
     "op",
     [
