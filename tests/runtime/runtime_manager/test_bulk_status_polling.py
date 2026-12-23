@@ -1,5 +1,5 @@
 import pytest
-from flowmesh.models.tasks import TaskStatusPage
+from flowmesh.models.tasks import TaskStatusPage, TaskStatusRow
 
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from tests.runtime.runtime_manager.conftest import serve
@@ -66,7 +66,7 @@ async def test_a_poll_drains_every_page_and_relists_an_expired_cursor(
 ) -> None:
     """A poll reads on while ``has_more``; an expired cursor relists once."""
     pages = [
-        TaskStatusPage(rows=[{"task_id": "task-1", "status": s}], next_cursor=c)
+        TaskStatusPage(rows=[TaskStatusRow(task_id="task-1", status=s)], next_cursor=c)
         for s, c in (("DISPATCHED", "5"), ("DONE", "6"))
     ]
     pages[0].has_more = True

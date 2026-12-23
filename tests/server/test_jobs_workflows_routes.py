@@ -11,8 +11,11 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from flowmesh import AsyncFlowMesh
 from flowmesh.exceptions import APIError, FlowMeshConnectionError, NotFoundError
 from flowmesh.models.result import ResultEnvelope
+from flowmesh.resources.results import AsyncResults
+from flowmesh.resources.workflows import AsyncWorkflows
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake import LogEvent
@@ -78,7 +81,7 @@ class _FakeLogQueryResponse:
         self.prev_cursor = None
 
 
-class _FakeWorkflows:
+class _FakeWorkflows(AsyncWorkflows):
     def __init__(
         self,
         workflows: dict[str, _FakeWorkflow],
@@ -94,7 +97,7 @@ class _FakeWorkflows:
         self.log_calls: list[tuple[str, int, str | None, str | None]] = []
         self.stream_calls: list[tuple[str, str | None]] = []
 
-    async def retrieve(self, workflow_id: str) -> _FakeWorkflow:
+    async def retrieve(self, workflow_id: str) -> Any:
         self.retrieve_calls.append(workflow_id)
         if workflow_id in self._workflows:
             return self._workflows[workflow_id]
@@ -111,13 +114,13 @@ class _FakeWorkflows:
         limit: int = 200,
         before: str | None = None,
         after: str | None = None,
-    ) -> _FakeLogQueryResponse:
+    ) -> Any:
         self.log_calls.append((workflow_id, limit, before, after))
         return self._logs_result
 
     async def stream_logs(
         self, workflow_id: str, cursor: str | None = None
-    ) -> AsyncIterator[_FakeLogEntry]:
+    ) -> AsyncIterator[Any]:
         self.stream_calls.append((workflow_id, cursor))
         for entry in self._stream_entries:
             yield entry
@@ -125,16 +128,7 @@ class _FakeWorkflows:
             raise self._stream_error
 
 
-class _FakeHttpxResponse:
-    def __init__(self, content: bytes, status_code: int = 200) -> None:
-        self.content = content
-        self.status_code = status_code
-
-    def json(self) -> Any:
-        return json.loads(self.content)
-
-
-class _FakeResults:
+class _FakeResults(AsyncResults):
     def __init__(
         self,
         results: dict[str, Any],
@@ -160,7 +154,10 @@ class _FakeResults:
         )
 
 
-class _FakeFlowMesh:
+class _FakeFlowMesh(AsyncFlowMesh):
+    workflows: _FakeWorkflows
+    results: _FakeResults
+
     def __init__(
         self,
         workflows: _FakeWorkflows,
@@ -177,7 +174,13 @@ class _FakeFlowMesh:
         self.results = _FakeResults(task_results or {}, task_result_errors)
         self.raw_calls: list[tuple[str, str]] = []
 
-    async def _request_raw(self, method: str, path: str) -> _FakeHttpxResponse:
+    async def _request_raw(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | list[tuple[str, str]] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
         self.raw_calls.append((method, path))
         if path.startswith("/workflows/"):
             workflow_id = path.split("/workflows/", 1)[-1]
@@ -199,12 +202,12 @@ class _FakeFlowMesh:
                 "completed_tasks": wf.completed_tasks,
                 "failed_tasks": wf.failed_tasks,
             }
-            return _FakeHttpxResponse(json.dumps(payload).encode())
+            return httpx.Response(200, json=payload)
         task_id = path.split("/results/", 1)[-1].split("/logs")[0]
         if task_id in self._task_log_errors:
             raise self._task_log_errors[task_id]
         if task_id in self._task_log_bytes:
-            return _FakeHttpxResponse(self._task_log_bytes[task_id])
+            return httpx.Response(200, content=self._task_log_bytes[task_id])
         raise NotFoundError(
             f"task {task_id} not found",
             status_code=404,
