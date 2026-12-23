@@ -150,11 +150,8 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
 def iter_runtime_refs(node: RuntimeOp) -> Iterator[str]:
     """Yield every node a RuntimeOp references through its data_spec or condition."""
     yield from _iter_data_spec_refs(node.data_spec)
-    condition = node.condition
-    if condition is not None:
-        cond_node = condition.get("node")
-        if isinstance(cond_node, str):
-            yield cond_node
+    if node.condition is not None:
+        yield node.condition["node"]
 
 
 class _RuntimeGraphBuilderBase:

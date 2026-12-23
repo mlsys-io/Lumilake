@@ -2370,7 +2370,6 @@ class FlowmeshRuntimeManager:
 
     def _fuse_python_chains(
         self,
-        *,
         nodes: list[dict[str, Any]],
         runtime_graph: RuntimeGraph,
         worker_candidates: Mapping[str, Sequence[str]],

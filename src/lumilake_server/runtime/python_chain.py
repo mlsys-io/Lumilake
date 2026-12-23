@@ -69,9 +69,7 @@ def detect_python_chains(
         for ref in reads[consumer]:
             consumers[ref].add(consumer)
     protected = set(graph.output_node_map) | {
-        op.condition["node"]
-        for op in graph.nodes.values()
-        if op.condition is not None and isinstance(op.condition.get("node"), str)
+        op.condition["node"] for op in graph.nodes.values() if op.condition is not None
     }
 
     def eligible(parent: str, child: str) -> bool:

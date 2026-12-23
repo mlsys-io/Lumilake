@@ -21,6 +21,6 @@ def main(inputs: dict[str, str]) -> dict[str, Any]:
             )
             result = namespace["main"](inputs)
             stored[node] = _RUNTIME.canonical_result_text(result)
-        except BaseException as exc:
+        except Exception as exc:
             raise RuntimeError(f"chain member {node} failed: {exc}") from exc
     return result
