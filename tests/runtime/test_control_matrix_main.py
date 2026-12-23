@@ -286,7 +286,7 @@ _EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
     ("condition_on_repeat", "FormatOp"): "runs no task of its own",
     # A consumers message chain cannot read a list-mode Lambda, a join, or a
     # FormatOp's output, so FormatOp fails through its Out chat in these forms;
-    # the router/join arms still read the list-mode source the op replaced.
+    # the router and join arms read the list-mode source.
     ("router", "FormatOp"): "consumes the list-mode LambdaOp",
     ("router_over_router", "FormatOp"): "consumes the list-mode LambdaOp",
     ("router_error_branch", "FormatOp"): "consumes the list-mode LambdaOp",
