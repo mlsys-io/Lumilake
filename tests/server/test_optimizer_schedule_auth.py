@@ -7,6 +7,7 @@ Covers:
 """
 
 import logging
+import os
 from typing import Any
 
 import pytest
@@ -18,8 +19,11 @@ from lumilake import envs
 from lumilake_hook import WorkerProfile
 from lumilake_server import hooks
 from lumilake_server.routes import optimizer as optimizer_routes
+from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS
 from lumilake_server.runtime.optimizer.base import Schedule
+from lumilake_server.runtime.optimizer.process import stop_optimizer_process
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
+from tests.support import optimizer_bulk_schedule_plugin
 from tests.support.data_specs import runtime_op
 
 pytestmark = pytest.mark.usefixtures("clear_hook_state")
@@ -154,8 +158,11 @@ def mock_optimizer(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace create_optimizer so schedule generation always succeeds."""
 
     class _AlwaysSuccessOptimizer:
-        def generate_schedule(self, *args: Any, **kwargs: Any) -> Schedule:
+        async def generate_schedule_async(self, *args: Any, **kwargs: Any) -> Schedule:
             return Schedule(worker_assignment={"w1": ["n1"]})
+
+        def generate_schedule(self, *args: Any, **kwargs: Any) -> Schedule:
+            raise AssertionError("schedule route must await generate_schedule_async")
 
     monkeypatch.setattr(
         optimizer_routes,
@@ -195,6 +202,43 @@ def test_authenticated_with_job_write_succeeds(
     )
     assert resp.status_code == 200
     assert "worker_assignment" in resp.json()
+
+
+def test_schedule_route_runs_in_the_warm_optimizer_process(
+    app: FastAPI,
+    clean_providers: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The schedule route awaits generate_schedule_async, which runs a local
+    or plugin optimizer in the warm process, not in the server process."""
+    plugin = "tests.support.optimizer_bulk_schedule_plugin"
+    monkeypatch.setenv("LUMILAKE_PLUGINS", plugin)
+    monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", [plugin])
+    OPTIMIZER_PROVIDERS.extend(
+        optimizer_bulk_schedule_plugin.install().optimizer_providers
+    )
+    body = _schedule_body()
+    body["optimizer_type"] = optimizer_bulk_schedule_plugin.PID_OPTIMIZER_TYPE
+    client = TestClient(app, raise_server_exceptions=True)
+    try:
+        first = client.post(
+            "/optimizer/schedule",
+            json=body,
+            headers={"Authorization": "Bearer token-alice"},
+        )
+        second = client.post(
+            "/optimizer/schedule",
+            json=body,
+            headers={"Authorization": "Bearer token-alice"},
+        )
+    finally:
+        stop_optimizer_process()
+    assert first.status_code == 200
+    assert second.status_code == 200
+    first_pid = first.json()["worker_assignment"]["w1"][0]
+    second_pid = second.json()["worker_assignment"]["w1"][0]
+    assert first_pid == second_pid
+    assert first_pid != f"pid-{os.getpid()}"
 
 
 def test_list_endpoint_not_gated_by_schedule_auth(app: FastAPI) -> None:
