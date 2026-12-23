@@ -59,8 +59,6 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         node_order = self._lower_ops(ctx, output_node_map, output_paths)
         if task_type_override != "data_profile":
             self._apply_conditions(ctx)
-
-        if task_type_override != "data_profile":
             unvisited_node_ids = set(graph_dict) - visited
             if unvisited_node_ids:
                 raise ValueError(

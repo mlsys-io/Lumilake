@@ -134,13 +134,9 @@ class _Repeat(NamedTuple):
     def at(self, index: int, body_id: str) -> str:
         return f"{self.id}.{index}.{body_id}"
 
-    def names(self, index: int, source: str) -> dict[str, str]:
-        """The names iteration ``index`` writes, ``$in`` included."""
-        read = source if index == 1 else self.at(index - 1, self.entry.output)
-        return {
-            INPUT_REF: read,
-            **{name: self.at(index, name) for name in self.written_ids},
-        }
+    def names(self, index: int) -> dict[str, str]:
+        """The names iteration ``index`` writes."""
+        return {name: self.at(index, name) for name in self.written_ids}
 
 
 class Unrolled(NamedTuple):
@@ -217,7 +213,7 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
         made: list[DocumentOp] = []
         last = source
         for index in range(1, entry.times + 1):
-            iteration = {**spec.names(index, source), INPUT_REF: last}
+            iteration = {**spec.names(index), INPUT_REF: last}
             here = f"{spec.id}.{index}."
             frame = {**outside, **outer, **iteration}
             for child in _children(entry):

@@ -215,3 +215,21 @@ def test_a_conversation_column_takes_a_condition() -> None:
     condition = graph.nodes[_node_named(graph, "_Step_")].condition
     assert condition is not None
     assert condition.node == _node_named(graph, "_Src_")
+
+
+def test_the_serialized_op_carries_its_condition() -> None:
+    entry = {
+        "id": "Step",
+        "op": "LLMChatOp",
+        "inputs": ["Src"],
+        **CHAT,
+        "condition": _when("Src"),
+    }
+    graph = _build([_source(), entry], "Step")
+    step = graph.nodes[_node_named(graph, "_Step_")]
+    assert step.condition is not None
+    assert step.serialize()["condition"] == {
+        "node": _node_named(graph, "_Src_"),
+        "field": FIELD,
+        "equals": "on",
+    }

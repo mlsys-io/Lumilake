@@ -118,6 +118,8 @@ class Op(ABC):
         serialized["_op"] = self.__class__.__name__
         serialized["_max_iter"] = self._max_iter
         serialized["_inputs"] = [op.id for op in self.inputs]
+        if self.condition is not None:
+            serialized["condition"] = self.condition.model_dump()
         return serialized
 
     def __hash__(self) -> int:
