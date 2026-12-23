@@ -1,6 +1,7 @@
 """Worker-side helpers for generated standalone Lambda and reshape tasks."""
 
 import json
+import math
 import os
 import re
 from collections.abc import Callable, Iterable
@@ -336,8 +337,43 @@ def _keep(value: Any) -> Any:
     return value
 
 
+def _finite_json(value: Any) -> Any:
+    """A value held to json's own encoder plus the worker's non-finite rule."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_json(item) for item in value]
+    return value
+
+
+def canonical_result_text(value: Any) -> str:
+    """A python step's return as the worker writes it into ``results.json``.
+
+    The envelope mirrors FlowMesh's ``ResultEnvelope`` around a ``PythonResult``
+    as the worker's ``write_executor_result`` dumps it.
+    """
+    roundtripped = json.loads(json.dumps(value, allow_nan=True))
+    envelope = {
+        "result": {
+            "ok": True,
+            "task_type": "python",
+            "exit_code": 0,
+            "value": _finite_json(roundtripped),
+            "metrics": {},
+        }
+    }
+    text = json.dumps(envelope, ensure_ascii=False, allow_nan=False)
+    text.encode("utf-8")  # rejects lone surrogates before a member stores the text
+    return text
+
+
 def _column(
-    entry: dict[str, Any], inputs: dict[str, str], read: Callable[[Any], Any]
+    entry: dict[str, Any],
+    inputs: dict[str, str],
+    read: Callable[[Any], Any],
+    stored: dict[str, str] | None = None,
 ) -> list[Any]:
     if entry.get("whole"):
         # A whole-cell column keeps each upstream value as it stands, so the function
@@ -350,8 +386,11 @@ def _column(
         else:
             values = entry["values"]
         return [read(v) for v in values]
-    with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
-        envelope = json.load(fh)
+    if stored is not None and entry["node"] in stored:
+        envelope = json.loads(stored[entry["node"]])
+    else:
+        with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
+            envelope = json.load(fh)
     result = envelope.get("result", envelope)
     items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):

@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -90,6 +91,7 @@ class DynamicSpec(BaseModel):
     type: DynamicType = DynamicType.DYNAMIC
     name: StrictStr | None = None
     seed: StrictInt = 0
+    fuse_python_steps: StrictBool = False
     goal: StrictStr
     driver: DriverSettings
     library: dict[StrictStr, dict[StrictStr, Any]] | None = None

@@ -1,6 +1,7 @@
 """Tests for RemoteOptimizer: bearer forwarding, URL-unset error, response mapping."""
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -47,7 +48,12 @@ def _python_graph() -> RuntimeGraph:
         task_type="python",
         backend="python",
         model="",
-        data_spec={"code": "print(1)", "mode": "row"},
+        data_spec={
+            "code": "print(1)",
+            "mode": "row",
+            "timeout_omitted": True,
+            "plan": [{"kind": "literal", "values": [{"branch": "patient"}]}],
+        },
         model_spec={},
         inference_spec={},
     )
@@ -124,9 +130,58 @@ def test_remote_optimizer_posts_each_node_spec(
 
     posted = captured_body["graph"]["nodes"]["n1"]
     assert posted["data_spec"] == graph.nodes["n1"].data_spec.model_dump(
-        mode="json", exclude_none=True
+        mode="json", exclude_none=True, exclude={"timeout_omitted"}
     )
+    internal = graph.serialize()["nodes"]["n1"]["data_spec"]
+    assert internal["timeout_omitted"] is True
+    assert posted["data_spec"]["timeout_s"] == 600
+    assert posted["data_spec"]["plan"] == [
+        {"kind": "literal", "values": [{"branch": "patient"}]}
+    ]
     assert "node_id" not in posted
+
+
+@respx.mock
+def test_remote_optimizer_strips_partition_markers_from_dumped_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        envs_mod, "LUMILAKE_REMOTE_OPTIMIZER_URL", "http://127.0.0.1:9000"
+    )
+    captured_body: dict = {}
+
+    def _capture(request: httpx.Request) -> httpx.Response:
+        captured_body.update(json.loads(request.content))
+        return httpx.Response(200, json={"worker_assignment": {"w1": ["n1"]}})
+
+    respx.post("http://127.0.0.1:9000/api/v1/optimizer/schedule").mock(
+        side_effect=_capture
+    )
+
+    base = _python_graph()
+
+    class _MarkedGraph(RuntimeGraph):
+        def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            payload: dict[str, Any] = super().model_dump(*args, **kwargs)
+            spec = payload["nodes"]["n1"]["data_spec"]
+            spec["partition"] = True
+            spec["plan"][0]["branch"] = "patient"
+            return payload
+
+    graph = _MarkedGraph(
+        nodes=base.nodes, node_order=base.node_order, output_node_map={}
+    )
+    dumped = graph.model_dump(mode="json")["nodes"]["n1"]["data_spec"]
+    assert dumped["partition"] is True
+    assert dumped["plan"][0]["branch"] == "patient"
+
+    RemoteOptimizer(optimizer_type="halo-greedy").generate_schedule(
+        graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
+    )
+
+    posted = captured_body["graph"]["nodes"]["n1"]["data_spec"]
+    assert "partition" not in posted
+    assert posted["plan"] == [{"kind": "literal", "values": [{"branch": "patient"}]}]
 
 
 @respx.mock

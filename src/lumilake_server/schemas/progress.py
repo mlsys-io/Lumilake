@@ -60,9 +60,25 @@ class BatchProgressEntry(BaseModel):
     )
 
 
+class ChainStatus(BaseModel):
+    """One fused python chain as a grouped observation of its physical task."""
+
+    members: list[str] = Field(description="Chain member node ids, head first.")
+    status: str = Field(description="FlowMesh status of the chain's task.")
+    member_reached: str | None = Field(
+        default=None, description="Chain member the task reached, when known."
+    )
+
+
 class OverallProgress(BaseModel):
     total_nodes: int = Field(default=0, description="Total nodes observed.")
     completed_nodes: int = Field(default=0, description="Completed node count.")
+    physical_total_nodes: int = Field(
+        default=0, description="Physical FlowMesh task count."
+    )
+    physical_completed_nodes: int = Field(
+        default=0, description="Completed physical task count."
+    )
     percentage: float = Field(default=0.0, description="Overall completion percent.")
     total_inputs: int = Field(default=0, description="Total input item count.")
     completed_inputs: int = Field(default=0, description="Completed input item count.")
@@ -87,6 +103,8 @@ class OverallProgress(BaseModel):
 
     @field_validator(
         "total_nodes_runtime",
+        "physical_total_nodes",
+        "physical_completed_nodes",
         "total_inputs",
         "completed_inputs",
         "raw_nodes",
@@ -114,6 +132,9 @@ class BatchProgress(BaseModel):
     )
     overall_progress: OverallProgress = Field(
         default_factory=OverallProgress, description="Overall progress aggregation."
+    )
+    chains: list[ChainStatus] = Field(
+        default_factory=list, description="Fused python chains observed in batches."
     )
     eta_seconds: float | None = Field(
         default=None, description="Estimated time remaining in seconds."

@@ -85,6 +85,8 @@ def serve(
     statuses: dict[str, str],
     nodes: dict[str, str] | None = None,
     errors: dict[str, str | None] | None = None,
+    on_poll: Any = None,
+    last_errors: dict[str, str | None] | None = None,
     by_workflow: dict[str, dict[str, str]] | None = None,
     cursors: list[str | None] | None = None,
     expired: set[str] | None = None,
@@ -101,6 +103,8 @@ def serve(
         cursor: str | None = None,
     ) -> TaskStatusPage:
         polled.append(workflow_id)
+        if on_poll is not None and fields is None:
+            await on_poll(self, workflow_id)
         if cursors is not None:
             cursors.append(cursor)
         if expired is not None and cursor in expired:
@@ -115,6 +119,7 @@ def serve(
                 status=value,
                 graph_node_name=(nodes or {}).get(task_id),
                 error=(errors or {}).get(task_id),
+                last_error=(last_errors or {}).get(task_id),
             )
             for task_id, value in listed.items()
         ]

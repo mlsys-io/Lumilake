@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,6 +25,7 @@ import httpx
 import yaml
 from flowmesh.exceptions import APIError, CursorExpiredError, FlowMeshConnectionError
 from flowmesh.models import WorkerStatus
+from flowmesh.models.common import TaskStatus
 from flowmesh.models.result import (
     AgentResult,
     AnyExecutorResult,
@@ -58,7 +59,7 @@ from lumilake_server.data_specs import (
     PythonData,
     RetrievalData,
 )
-from lumilake_server.runtime import python_step
+from lumilake_server.runtime import python_chain, python_step
 from lumilake_server.runtime.flowmesh_client import (
     flowmesh_for_context,
     flowmesh_for_server,
@@ -83,6 +84,7 @@ from lumilake_server.schemas.progress import (
     BatchProgress,
     BatchProgressEntry,
     BatchStatus,
+    ChainStatus,
     OverallProgress,
     ProgressDetails,
     ProgressStep,
@@ -91,7 +93,7 @@ from lumilake_server.schemas.progress import (
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
-TERMINAL_STATUSES = {"DONE", "FAILED"}
+TERMINAL_STATUSES = {TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
 
 
@@ -421,6 +423,15 @@ class ShardRewriteResult:
     flowmesh_to_raw: dict[str, str]
 
 
+@dataclass(slots=True)
+class _PythonNode:
+    node: dict[str, Any]
+    view_spec: dict[str, Any]
+    node_name: str
+    data_spec: PythonData
+    members: list[tuple[str, PythonData]]
+
+
 def retrieval_key_problem(items: list[DataRetrievalItem], column: str) -> str | None:
     """Why one task's retrieval rows break their key ``column``, or ``None``.
 
@@ -478,6 +489,9 @@ class FlowmeshRuntimeManager:
         self._task_node_map: dict[tuple[str, str], dict[str, str]] = (
             {}
         )  # (request_id, batch_id) -> task_id -> node_id
+        self._chain_map: dict[tuple[str, str], dict[str, tuple[str, ...]]] = (
+            {}
+        )  # (request_id, batch_id) -> tail python node id -> chain node ids
 
         # Batch-level tracking
         self._batch_status: dict[tuple[str, str], BatchStatus] = (
@@ -494,6 +508,8 @@ class FlowmeshRuntimeManager:
         # (member request id, workflow id) -> owned task ids, for per-job usage.
         self._request_task_ids: dict[tuple[str, str], list[str]] = {}
         self._cancelled_requests: set[str] = set()
+        # Workflows with a current FlowMesh cancel marker; cleared with the loop.
+        self._workflow_cancel_marked: set[str] = set()
 
         # Cross-thread (FastAPI loop set/clear, _AsyncRunner loop get),
         # so threading lock, not asyncio.
@@ -853,14 +869,22 @@ class FlowmeshRuntimeManager:
         )
         try:
             reached = await self._drain_task_status(
-                task_status, workflow_id, pending_task_ids, cursor
+                task_status,
+                workflow_id,
+                pending_task_ids,
+                cursor,
+                record_cancel_marker=advance_cursor,
             )
         except CursorExpiredError:
             if cursor is None:
                 raise
             self._workflow_status_cursors.pop(workflow_id, None)
             reached = await self._drain_task_status(
-                task_status, workflow_id, pending_task_ids, None
+                task_status,
+                workflow_id,
+                pending_task_ids,
+                None,
+                record_cancel_marker=advance_cursor,
             )
         if not advance_cursor:
             return all(
@@ -882,8 +906,9 @@ class FlowmeshRuntimeManager:
         workflow_id: str,
         pending_task_ids: set[str],
         cursor: str | None,
+        record_cancel_marker: bool = False,
     ) -> str:
-        """Apply the feed's pages for these pending tasks and return the last cursor."""
+        """Apply the feed's pages and return the last cursor."""
         while True:
             page = await self.fetch_workflow_task_statuses(workflow_id, cursor=cursor)
             for row in page.rows:
@@ -892,6 +917,13 @@ class FlowmeshRuntimeManager:
                 task_status[row.task_id] = row.status
                 if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
+                elif (
+                    row.status in {TaskStatus.CANCELLED, TaskStatus.CANCELLING}
+                    and record_cancel_marker
+                    and row.error
+                    and row.error.strip()
+                ):
+                    self._workflow_cancel_marked.add(workflow_id)
             cursor = page.next_cursor
             if not page.has_more:
                 return cursor
@@ -912,11 +944,20 @@ class FlowmeshRuntimeManager:
         self,
         task_status: dict[str, str],
     ) -> ProgressDetails:
+        statuses = task_status.values()
+        not_terminal = [
+            status for status in statuses if status not in TERMINAL_STATUSES
+        ]
+        failed = {TaskStatus.FAILED, TaskStatus.CANCELLED}
         return ProgressDetails(
-            succeeded=len([t for t in task_status.values() if t == "DONE"]),
-            failed=len([t for t in task_status.values() if t == "FAILED"]),
-            pending=len([t for t in task_status.values() if t == "PENDING"]),
-            dispatched=len([t for t in task_status.values() if t == "DISPATCHED"]),
+            succeeded=len([status for status in statuses if status == TaskStatus.DONE]),
+            failed=len([status for status in statuses if status in failed]),
+            pending=len(
+                [status for status in not_terminal if status == TaskStatus.PENDING]
+            ),
+            dispatched=len(
+                [status for status in not_terminal if status != TaskStatus.PENDING]
+            ),
         )
 
     def _output_task_status_aggregated(
@@ -1022,6 +1063,50 @@ class FlowmeshRuntimeManager:
             if member_id == request_id
         }
 
+    def _batch_chain_statuses(self, batch_key: tuple[str, str]) -> list[ChainStatus]:
+        """Each fused python chain of a batch as one grouped status observation."""
+        chains = self._chain_map.get(batch_key)
+        if not chains:
+            return []
+        task_by_node = {
+            node_id: task_id
+            for task_id, node_id in self._task_node_map.get(batch_key, {}).items()
+        }
+        status_by_task = self._execution_task_status.get(batch_key, {})
+        statuses: list[ChainStatus] = []
+        for tail, run in chains.items():
+            task_id = task_by_node.get(tail)
+            status = (
+                status_by_task.get(task_id, TaskStatus.PENDING)
+                if task_id
+                else TaskStatus.PENDING
+            )
+            reached: str | None = None
+            if status == TaskStatus.DONE:
+                reached = tail
+            elif status == TaskStatus.FAILED and task_id:
+                reached = self._chain_failed_member(task_id, list(run))
+            statuses.append(
+                ChainStatus(
+                    members=list(run),
+                    status=status,
+                    member_reached=reached,
+                )
+            )
+        return statuses
+
+    def _chain_failed_member(self, task_id: str, members: Sequence[str]) -> str | None:
+        error = self._execution_task_errors.get(task_id)
+        if not error:
+            return None
+        match = re.match(
+            r"^python task failed: (?:[A-Za-z_][\w.]*: )?chain member (\S+) failed: ",
+            error,
+        )
+        if match is not None and match.group(1) in members:
+            return match.group(1)
+        return None
+
     def _build_batch_progress(self, batch_keys: list[tuple[str, str]]) -> BatchProgress:
         """Build detailed batch progress information with ETA."""
 
@@ -1040,6 +1125,7 @@ class FlowmeshRuntimeManager:
         completed_nodes_overall = 0
         raw_nodes_overall = 0
         flowmesh_nodes_overall = 0
+        chains_overall: list[ChainStatus] = []
         completed_batches_elapsed = 0.0
 
         for batch_key in batch_keys:
@@ -1088,12 +1174,7 @@ class FlowmeshRuntimeManager:
                     failed=node_details.failed,
                     pending=node_details.pending,
                     dispatched=node_details.dispatched,
-                    total=(
-                        node_details.succeeded
-                        + node_details.failed
-                        + node_details.pending
-                        + node_details.dispatched
-                    ),
+                    total=len(task_status),
                 )
 
                 # Track overall progress using displayed total
@@ -1103,6 +1184,7 @@ class FlowmeshRuntimeManager:
                 nodes = BatchNodeStats(total=flowmesh_nodes)
                 total_nodes_overall += flowmesh_nodes
 
+            chains_overall.extend(self._batch_chain_statuses(batch_key))
             batches.append(
                 BatchProgressEntry(
                     batch_id=batch_key[1],
@@ -1134,9 +1216,12 @@ class FlowmeshRuntimeManager:
                     if total_nodes_overall > 0
                     else 0
                 ),
+                physical_total_nodes=total_nodes_overall,
+                physical_completed_nodes=completed_nodes_overall,
                 raw_nodes=raw_nodes_overall,
                 flowmesh_nodes=flowmesh_nodes_overall,
             ),
+            chains=chains_overall,
             eta_seconds=eta,
         )
 
@@ -1770,14 +1855,20 @@ class FlowmeshRuntimeManager:
                         )
                     raw_task_node_map[task_id] = flowmesh_to_raw[node_name]
                 self._task_node_map[batch_key] = raw_task_node_map
-                # Attribute each task to the member requests whose pre-dedup
-                # graphs contributed its canonical node.
+                chains = request_info.python_chains
+                self._chain_map[batch_key] = chains
+                # A fused chain's task belongs to the union of its members' owners.
                 owner_members = request_info.task_owner_members
+                owners = {tail: set(run[:-1]) for tail, run in chains.items()}
                 member_task_ids: dict[str, list[str]] = {
                     member_id: [] for member_id in request_info.member_request_ids
                 }
                 for task_id, canonical_node in raw_task_node_map.items():
-                    for member_id in owner_members.get(canonical_node, set()):
+                    for member_id in {
+                        owner
+                        for node in [canonical_node, *owners.get(canonical_node, ())]
+                        for owner in owner_members.get(node, ())
+                    }:
                         if member_id in member_task_ids:
                             member_task_ids[member_id].append(task_id)
                 for member_id, owned_task_ids in member_task_ids.items():
@@ -1807,6 +1898,12 @@ class FlowmeshRuntimeManager:
                 len(raw_task_node_map),
                 mapping_uri,
             )
+            if request_info.python_chain_map:
+                await self._save_json_artifact(
+                    request_info,
+                    "python-chain-map.json",
+                    request_info.python_chain_map,
+                )
 
             # Poll for completion
             poll_timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
@@ -1827,6 +1924,32 @@ class FlowmeshRuntimeManager:
                     self._execution_task_status[batch_key],
                     self._execution_workflow_id[batch_key],
                 )
+                if await self.is_request_cancelled(request_info.request_id):
+                    self.logger.info(
+                        "Stopping request %s (cancelled during execution)",
+                        request_info.request_id,
+                    )
+                    raise RequestCancelledError(request_info.request_id)
+                cancelled_tasks = sorted(
+                    tid
+                    for tid, status in self._execution_task_status[batch_key].items()
+                    if status == TaskStatus.CANCELLED
+                )
+                if cancelled_tasks:
+                    if (
+                        request_info.request_id in self._cancelled_requests
+                        or workflow_id in self._workflow_cancel_marked
+                    ):
+                        raise RequestCancelledError(request_info.request_id)
+                    reasons = "; ".join(
+                        f"Task {tid} was cancelled"
+                        f"{self._task_failure_reason(tid, task_node_map)}"
+                        for tid in cancelled_tasks
+                    )
+                    raise RuntimeError(
+                        f"{reasons}; aborting workflow"
+                        f" ({len(cancelled_tasks)} task(s) cancelled in total)"
+                    )
 
                 # Download responses for newly completed tasks
                 for tid in task_ids:
@@ -1909,6 +2032,7 @@ class FlowmeshRuntimeManager:
         finally:
             self._active_execution_loops.discard(batch_key)
             self._workflow_status_cursors.pop(workflow_id, None)
+            self._workflow_cancel_marked.discard(workflow_id)
 
         # Check timeout
         if not output_terminal:
@@ -2057,6 +2181,24 @@ class FlowmeshRuntimeManager:
             if schedule is not None
             else {}
         )
+        chains: dict[str, tuple[str, ...]] = {}
+        if request_info.fuse_python_steps and schedule is not None:
+            worker_candidates, _ = self._collect_node_worker_candidates(
+                worker_assignment=active_worker_assignment,
+                node_names=runtime_graph.node_order,
+            )
+            chains, nodes, active_worker_assignment = self._fuse_python_chains(
+                nodes=nodes,
+                runtime_graph=runtime_graph,
+                worker_candidates=worker_candidates,
+                worker_assignment=active_worker_assignment,
+                cpu_worker_ids=active_worker_assignment.keys()
+                - request_info.gpu_worker_ids,
+            )
+        request_info.python_chains = chains
+        chain_map = {
+            interior: tail for tail, run in chains.items() for interior in run[:-1]
+        }
         if schedule is not None:
             rewrite = self._rewrite_nodes_for_shard_intent(
                 nodes=nodes,
@@ -2067,7 +2209,7 @@ class FlowmeshRuntimeManager:
             active_worker_assignment = rewrite.worker_assignment
             flowmesh_to_raw = rewrite.flowmesh_to_raw
 
-        python_nodes: list[tuple[dict[str, Any], dict[str, Any], str, PythonData]] = []
+        python_nodes: list[_PythonNode] = []
         final_plans: list[python_step.ColumnPlan] = []
         for node in nodes:
             node_name = node["name"]
@@ -2075,20 +2217,29 @@ class FlowmeshRuntimeManager:
             if view_spec["taskType"] != PYTHON_TASK_TYPE:
                 continue
             data_spec = PythonData.model_validate(view_spec["data"])
-            python_nodes.append((node, view_spec, node_name, data_spec))
+            members: list[tuple[str, PythonData]] = []
+            for member_id in chains.get(node_name, ())[:-1]:
+                step = runtime_graph.nodes[member_id].data_spec
+                if isinstance(step, PythonData):
+                    members.append((member_id, step))
+            python_nodes.append(
+                _PythonNode(node, view_spec, node_name, data_spec, members)
+            )
             final_plans.append(data_spec.plan)
+            final_plans.extend(step.plan for _, step in members)
 
         published_blobs = await self._publish_python_task_blobs(final_plans)
 
-        for node, view_spec, node_name, data_spec in python_nodes:
+        for python_node in python_nodes:
             generated = python_step.flowmesh_spec(
-                node_name,
-                data_spec,
+                python_node.node_name,
+                python_node.data_spec,
                 published_blobs,
+                python_node.members,
             )
-            node["spec"] = {
+            python_node.node["spec"] = {
                 key: value
-                for key, value in view_spec.items()
+                for key, value in python_node.view_spec.items()
                 if key not in {"data", "code", "blobs"}
             } | generated
 
@@ -2161,6 +2312,7 @@ class FlowmeshRuntimeManager:
                 }
             spec["metadata"]["annotations"]["schedule_hint"] = schedule_hint_annotation
 
+        request_info.python_chain_map = chain_map
         return spec, output_node_indices, flowmesh_to_raw
 
     def _resolve_api_credentials(
@@ -2215,6 +2367,98 @@ class FlowmeshRuntimeManager:
         credential = next((c for c in credentials if c is not None), None)
         if credential is not None:
             _rewrite_data_credentials(task_spec, credential)
+
+    def _fuse_python_chains(
+        self,
+        nodes: list[dict[str, Any]],
+        runtime_graph: RuntimeGraph,
+        worker_candidates: Mapping[str, Sequence[str]],
+        worker_assignment: dict[str, list[str]],
+        cpu_worker_ids: Set[str],
+    ) -> tuple[dict[str, tuple[str, ...]], list[dict[str, Any]], dict[str, list[str]]]:
+        """Fold eligible python chains into one physical node per chain tail."""
+        chains = {
+            run[-1]: run
+            for run in (
+                fitted
+                for run in python_chain.detect_python_chains(
+                    runtime_graph, worker_candidates, cpu_worker_ids
+                )
+                for fitted in self._fit_chain(run, runtime_graph)
+            )
+        }
+        if not chains:
+            return {}, nodes, worker_assignment
+        interior = {member for run in chains.values() for member in run[:-1]}
+        node_by_name = {node["name"]: node for node in nodes}
+        for tail_id, run in chains.items():
+            tail = node_by_name[tail_id]
+            deps = list(
+                dict.fromkeys(
+                    dep
+                    for member_id in run
+                    for dep in runtime_graph.nodes[member_id].dependencies
+                    if dep not in run and dep in runtime_graph.nodes
+                )
+            )
+            if deps:
+                tail["dependsOn"] = deps
+            else:
+                tail.pop("dependsOn", None)
+        new_nodes = [node for node in nodes if node["name"] not in interior]
+        return (
+            chains,
+            new_nodes,
+            {
+                worker: [node_id for node_id in assigned if node_id not in interior]
+                for worker, assigned in worker_assignment.items()
+            },
+        )
+
+    def _fit_chain(
+        self,
+        run: tuple[str, ...],
+        runtime_graph: RuntimeGraph,
+    ) -> list[tuple[str, ...]]:
+        """Split a detected chain into runs that fit FlowMesh's limits."""
+        fitted: list[tuple[str, ...]] = []
+        current: tuple[str, ...] = ()
+        for member in run:
+            candidate = (*current, member)
+            if current and not self._chain_fits(candidate, runtime_graph):
+                fitted.append(current)
+                current = (member,)
+            else:
+                current = candidate
+        if current:
+            fitted.append(current)
+        return [run for run in fitted if len(run) >= 2]
+
+    def _chain_fits(
+        self,
+        run: tuple[str, ...],
+        runtime_graph: RuntimeGraph,
+    ) -> bool:
+        """Whether one chain's rendered task stays inside FlowMesh's limits."""
+        steps: list[PythonData] = []
+        for member_id in run:
+            data_spec = runtime_graph.nodes[member_id].data_spec
+            if isinstance(data_spec, PythonData):
+                steps.append(data_spec)
+        if (
+            sum(step.timeout_s for step in steps)
+            > python_step.MAX_CHAIN_TIMEOUT_SECONDS
+        ):
+            return False
+        published = {python_step.runtime_blob().key: python_step.runtime_blob()}
+        for step in steps:
+            published.update(python_step.literal_blobs(step.plan))
+        spec = python_step.flowmesh_spec(
+            run[-1], steps[-1], published, list(zip(run[:-1], steps))
+        )
+        if len(spec["code"].encode("utf-8")) > python_step.MAX_CHAIN_CODE_BYTES:
+            return False
+        return len(spec.get("blobs", [])) <= python_step.MAX_BLOBS_PER_TASK
 
     def _apply_per_node_resource_hints(
         self,

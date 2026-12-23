@@ -4,10 +4,10 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
-from flowmesh.models.result import PythonResult
+from flowmesh.models.result import PythonResult, ResultEnvelope
 
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
@@ -37,6 +37,7 @@ from lumilake_server.paths import DotPath
 from lumilake_server.runtime import python_step
 from lumilake_server.runtime.lambda_task_helpers import ExpandOnEmpty, ReduceOnFail
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
+from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -452,6 +453,14 @@ def test_python_step_omits_row_count_when_an_input_count_is_unknown() -> None:
 # ------------------------------------------------------------------ #
 
 
+def _exec_main(runtime_path: Path, source: str) -> Any:
+    """Execute generated step source against the runtime blob and return ``main``."""
+    namespace: dict[str, Any] = {}
+    mounted = source.replace(python_step.TASK_RUNTIME_MOUNT, str(runtime_path))
+    exec(mounted, namespace)
+    return namespace["main"]
+
+
 def _run_wrapper(
     task_runtime_path: Path,
     code: str,
@@ -464,9 +473,8 @@ def _run_wrapper(
 ):
     """Run the generated wrapper; ``fn_name`` defaults to the name the code defines."""
     declared = fn_name or lambda_runtime.validate_source(code, seeded=seeded)
-    namespace: dict[str, Any] = {}
-    runtime_mount = str(task_runtime_path)
-    exec(
+    return _exec_main(
+        task_runtime_path,
         python_step.wrapper_source(
             "op-1",
             declared,
@@ -476,10 +484,8 @@ def _run_wrapper(
             ExpandOnEmpty.DROP,
             mode,
             by,
-        ).replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount),
-        namespace,
-    )
-    return namespace["main"](inputs)
+        ),
+    )(inputs)
 
 
 def _run_reshape(
@@ -490,18 +496,11 @@ def _run_reshape(
     template: str = "{symbol}: {title}",
 ):
     """Run a generated flatten/regroup step, which never calls user code."""
-    namespace: dict[str, Any] = {}
-    runtime_mount = str(task_runtime_path)
     if mode is PythonMode.FLATTEN:
-        code = python_step.flatten_source("reshape", _entries(plan), template).replace(
-            python_step.TASK_RUNTIME_MOUNT, runtime_mount
-        )
+        source = python_step.flatten_source("reshape", _entries(plan), template)
     else:
-        code = python_step.regroup_source("reshape", _entries(plan)).replace(
-            python_step.TASK_RUNTIME_MOUNT, runtime_mount
-        )
-    exec(code, namespace)
-    return namespace["main"](inputs)
+        source = python_step.regroup_source("reshape", _entries(plan))
+    return _exec_main(task_runtime_path, source)(inputs)
 
 
 def test_runtime_blob_imports_where_lumilake_server_is_absent(tmp_path: Path) -> None:
@@ -1123,11 +1122,9 @@ def test_python_step_carries_the_declared_fn_name(task_runtime_path: Path) -> No
 
     assert node.data_spec.model_dump(exclude_none=True)["fn_name"] == "shout"
     code = _spec(node)["code"]
-    namespace: dict[str, Any] = {}
-    runtime_mount = str(task_runtime_path)
-    code = code.replace(python_step.TASK_RUNTIME_MOUNT, runtime_mount)
-    exec(code, namespace)
-    assert namespace["main"]({}) == {"items": [{"output": "NVDA", "value": "NVDA"}]}
+    assert _exec_main(task_runtime_path, code)({}) == {
+        "items": [{"output": "NVDA", "value": "NVDA"}]
+    }
 
 
 def test_python_step_timeout_and_memory_reach_the_task() -> None:
@@ -1295,9 +1292,7 @@ async def test_python_steps_mount_one_shared_runtime_and_literal_blob(
     )
 
     spec, _, _ = await FlowmeshRuntimeManager()._build_task_spec(
-        request_info=type(
-            "Request", (), {"request_id": "req", "hardware_requirements": None}
-        )(),
+        request_info=RequestInfo("req", {}, {}),
         runtime_graph=graph,
     )
 
@@ -1766,3 +1761,174 @@ def test_row_wrapper_field_path_resolves_without_json_decode(
         {},
     )
     assert _flowmesh_walk(out, "value.items.value.question") == ["what?"]
+
+
+class _ChainMember(NamedTuple):
+    node_id: str
+    spec: PythonData
+
+
+def _chain_member(
+    node_id: str,
+    code: str,
+    plan: list[dict[str, Any]],
+    mode: PythonMode | None = None,
+) -> _ChainMember:
+    spec = PythonData(
+        code=code,
+        fn_name="f",
+        mode=mode,
+        timeout_omitted=True,
+        plan=_entries(plan),
+    )
+    return _ChainMember(node_id, spec)
+
+
+def _chain_code(members: list[_ChainMember]) -> str:
+    return python_step.chain_source(
+        [
+            (
+                member.node_id,
+                python_step.step_code(member.node_id, member.spec, member.spec.plan),
+            )
+            for member in members
+        ]
+    )
+
+
+def _sdk_stage(tmp_path: Path, name: str, value: Any) -> str:
+    stage = tmp_path / name
+    stage.mkdir()
+    envelope = ResultEnvelope(
+        task_id="t", result=PythonResult(exit_code=0, value=value)
+    )
+    (stage / "results.json").write_text(envelope.model_dump_json())
+    return str(stage)
+
+
+class _ChainRunner:
+    def __init__(self, runtime_path: Path, work_dir: Path) -> None:
+        self.runtime_path = runtime_path
+        self.work_dir = work_dir
+
+    def _main(self, source: str) -> Any:
+        return _exec_main(self.runtime_path, source)
+
+    def run_step(self, member: _ChainMember, inputs: dict[str, str]) -> Any:
+        source = python_step.step_code(member.node_id, member.spec, member.spec.plan)
+        return self._main(source)(inputs)
+
+    def run_chain(self, members: list[_ChainMember], inputs: dict[str, str]) -> Any:
+        return self._main(_chain_code(members))(inputs)
+
+    def run_separately(
+        self, first: _ChainMember, second: _ChainMember, inputs: dict[str, str]
+    ) -> Any:
+        first_result = self.run_step(first, inputs)
+        staged = {first.node_id: _sdk_stage(self.work_dir, first.node_id, first_result)}
+        return self.run_step(second, staged)
+
+
+@pytest.fixture
+def chain_runner(task_runtime_path: Path, tmp_path: Path) -> _ChainRunner:
+    return _ChainRunner(task_runtime_path, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "mode,first_body,second_body,path",
+    [
+        pytest.param(None, "str(x[0])", "str(x[0]).upper()", None, id="row-mode"),
+        pytest.param(
+            PythonMode.LIST, "[x[0]]*2", "json.dumps(x)", "output.k", id="list-mode"
+        ),
+        pytest.param(
+            PythonMode.LIST,
+            "[[x[0]]]",
+            "json.dumps(x)",
+            "output.k",
+            id="list-mode-with-nested-lists",
+        ),
+        pytest.param(
+            PythonMode.LIST,
+            '[{"x": float("nan")}]',
+            "json.dumps(x)",
+            None,
+            id="non-finite-float",
+        ),
+    ],
+)
+def test_a_fused_chain_equals_its_members_run_separately(
+    chain_runner: _ChainRunner,
+    tmp_path: Path,
+    mode: PythonMode | None,
+    first_body: str,
+    second_body: str,
+    path: str | None,
+) -> None:
+    source_stage = _stage(tmp_path, "src", {"items": [{"output": {"k": "v"}}]})
+    inputs = {"src": source_stage}
+    source_read = {"kind": "stage", "node": "src"}
+    if path:
+        source_read["path"] = path
+    first = _chain_member(
+        "first", f"def f(x): return {first_body}", [source_read], mode
+    )
+    second = _chain_member(
+        "second",
+        f"def f(x): return {second_body}",
+        [{"kind": "stage", "node": "first"}],
+        mode,
+    )
+    separate = chain_runner.run_separately(first, second, inputs)
+    assert chain_runner.run_chain([first, second], inputs) == separate
+
+
+def test_a_lone_surrogate_fails_in_the_chain_and_separately(
+    chain_runner: _ChainRunner,
+) -> None:
+    inputs: dict[str, str] = {}
+    first = _chain_member(
+        "first",
+        'def f(x): return [{"x": "a\\ud800b"}]',
+        [{"kind": "literal", "values": ["v"]}],
+        PythonMode.LIST,
+    )
+    second = _chain_member(
+        "second",
+        "def f(x): return json.dumps(x)",
+        [{"kind": "stage", "node": "first"}],
+        PythonMode.LIST,
+    )
+    with pytest.raises((RuntimeError, ValueError)):
+        chain_runner.run_separately(first, second, inputs)
+    with pytest.raises((RuntimeError, ValueError)):
+        chain_runner.run_chain([first, second], inputs)
+
+
+def test_a_whole_result_reader_gets_its_own_copy(chain_runner) -> None:
+    first = _chain_member("first", "def f(x): return [{'x': 1}]", [], PythonMode.LIST)
+    whole_read = {"kind": "stage", "node": "first", "whole": True}
+    second = _chain_member(
+        "second",
+        "def f(c):\n a, b = c\n a[0]['x'] = 2\n return [str(b[0]['x'])]",
+        [whole_read, whole_read],
+        PythonMode.LIST,
+    )
+    separate = chain_runner.run_separately(first, second, {})
+    assert separate == {"items": [{"output": "1"}]}
+    assert chain_runner.run_chain([first, second], {}) == separate
+
+
+def test_a_failing_member_stops_the_chain(chain_runner, tmp_path) -> None:
+    marker = tmp_path / "ran"
+    tail_code = (
+        "import pathlib\ndef f(x):\n"
+        f" pathlib.Path({str(marker)!r}).write_text('x')\n return []"
+    )
+    tail = _chain_member("tail", tail_code, [], PythonMode.LIST)
+    failing = _chain_member("bad", "def f(x): return [{1, 2}]", [], PythonMode.LIST)
+    with pytest.raises(RuntimeError, match="chain member bad failed"):
+        chain_runner.run_chain([failing, tail], {})
+    assert not marker.exists()
+    assert chain_runner.run_step(tail, {}) == {"items": []}
+    assert marker.exists()

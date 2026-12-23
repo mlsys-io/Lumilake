@@ -1608,6 +1608,7 @@ _TEMPLATE_DYNAMIC_YAML = """
 name: dynamic
 type: dynamic
 goal: advance the cases
+fuse_python_steps: true
 driver:
   model: Qwen/Qwen3-8B
   max_rounds: 6
@@ -1675,6 +1676,9 @@ async def test_template_rounds_forward_the_export_then_stop_on_an_empty_one(
     # Round 2 binds round 1's export from its stored archive, one input row.
     (graph,) = fake_server.executed_graphs[1].values()
     assert len(graph.inputs["Live_r0"]) == 1
+    (first,) = fake_server.executed_graphs[0].values()
+    assert all(c.fuse_python_steps for c in fake_server.configs)
+    assert [op.spec.path for op in first.iter_ops(OutputOp)] == ["items"]
     assert [plan["source"] for plan in record.result.outputs["round"]["plan"]] == [
         "template",
         "template",

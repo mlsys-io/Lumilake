@@ -480,6 +480,7 @@ def _dispatch_workflow_to_graph_specs(
             ops=workflow_payload.ops,
             inputs=batch_inputs,
             seed=workflow_payload.seed,
+            fuse_python_steps=workflow_payload.fuse_python_steps,
         )
         return
     for op_id, op in _native_payload_ops(workflow_format, workflow_payload):
@@ -1680,6 +1681,7 @@ async def _submit_dynamic_child(
     job_timeout: float = 600.0,
     one_slice: bool = False,
     job_seed: int = 0,
+    fuse_python_steps: bool = False,
 ) -> str | None:
     """Create and dispatch one dynamic round as a child job, returning its id.
 
@@ -1723,7 +1725,10 @@ async def _submit_dynamic_child(
             whole_set=one_slice,
         )
         graph_specs[slice_name] = ParsedGraph(
-            ops=graph.ops, inputs=batch_inputs, seed=job_seed
+            ops=graph.ops,
+            inputs=batch_inputs,
+            seed=job_seed,
+            fuse_python_steps=fuse_python_steps,
         )
         slice_start += slice_length
     # An api-driven run checks hardware.gpu == 0 per real round.
@@ -2147,6 +2152,7 @@ async def _run_dynamic_job(
                     hardware_requirements=hardware_requirements,
                     job_timeout=spec.driver.job_timeout,
                     job_seed=spec.seed,
+                    fuse_python_steps=spec.fuse_python_steps,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2470,6 +2476,7 @@ async def _run_template_job(
                     job_timeout=spec.driver.job_timeout,
                     one_slice=True,
                     job_seed=spec.seed,
+                    fuse_python_steps=spec.fuse_python_steps,
                 )
             except TimeoutError as exc:
                 async with jobs_lock:
@@ -2739,6 +2746,9 @@ async def _run_job(
                 hardware_requirements=hardware_requirements,
                 chain_id=chain_id,
                 chain_round=chain_round,
+                fuse_python_steps=all(
+                    parsed.fuse_python_steps for parsed in graph_specs.values()
+                ),
             ),
             workflow_slices=workflow_slices,
         )

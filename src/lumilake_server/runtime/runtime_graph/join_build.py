@@ -154,6 +154,7 @@ def build_join_step(
                 on_missing=op.spec.on_missing,
             ),
             timeout_s=python_step.DEFAULT_TIMEOUT_SECONDS,
+            timeout_omitted=True,
         ),
         model_spec={},
         inference_spec={},
