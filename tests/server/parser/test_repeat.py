@@ -201,6 +201,155 @@ def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
     ]
 
 
+def _inner(
+    source: str = "Start",
+    output: str = "Op",
+    body: str | None = None,
+    times: str = "2",
+) -> str:
+    if body is None:
+        body = _op("Op", "[$in]", "      ")
+    lines = _repeat(times, source, output, body, "Inner").splitlines()
+    return "".join(f"    {line}\n" for line in lines)
+
+
+def _nested(inner: str | None = None, times: str = "2") -> str:
+    return _repeat(times, "Start", "Inner", inner or _inner())
+
+
+def _lambdas(graph: ParsedGraph) -> list[OpEntry]:
+    return sorted(
+        (op for op in graph.ops.values() if op.op == "LambdaOp"),
+        key=lambda op: op.id[: op.id.rfind("_")],
+    )
+
+
+def test_a_nested_repeat_unrolls_inside_out() -> None:
+    graph = _graph(_nested(), _OUTPUT)
+    leaves = _lambdas(graph)
+    assert len(leaves) == 4
+    source = next(op.id for op in graph.ops.values() if op.op == "InputOp")
+    assert leaves[0].inputs == [source]
+    assert leaves[1].inputs == [leaves[0].id]
+    assert leaves[2].inputs == [source]
+    assert leaves[3].inputs == [leaves[2].id]
+    output = next(op for op in graph.ops.values() if op.op == "OutputOp")
+    assert output.inputs == [leaves[-1].id]
+    compiled = Graph.from_entries(graph).compile(Start=["seed"])
+    assert len(list(compiled.iter_ops(LambdaOp))) == 4
+
+
+def test_a_nested_repeat_runs_its_inner_repeat_each_outer_iteration() -> None:
+    inner = _inner(
+        "Start",
+        "C",
+        _op("A", "[$in]", "      ")
+        + _op("B", "[A]", "      ")
+        + _op("C", "[B]", "      "),
+    )
+    graph = _graph(_nested(inner), _OUTPUT)
+    leaves = _lambdas(graph)
+    assert len(leaves) == 12
+    assert "lambda_repeat_R_1_Inner_1_A_" in leaves[0].id
+    assert "lambda_repeat_R_2_Inner_2_C_" in leaves[-1].id
+
+
+def test_a_nested_repeat_reads_its_outer_body_entry() -> None:
+    inner = _inner("A")
+    body = _op("A", "[$in]", "      ") + inner + _op("Tail", "[Inner]", "      ")
+    graph = _graph(_repeat("2", "Start", "Tail", body), _OUTPUT)
+    leaves = _lambdas(graph)
+    named = {
+        op.id[: op.id.rfind("_")].removeprefix("lambda_repeat_"): op for op in leaves
+    }
+    assert named["R_1_Inner_1_Op"].inputs == [named["R_1_A"].id]
+    assert named["R_2_Inner_2_Op"].inputs == [named["R_2_Inner_1_Op"].id]
+    assert named["R_1_Tail"].inputs == [named["R_1_Inner_2_Op"].id]
+    assert named["R_2_A"].inputs == [named["R_1_Tail"].id]
+
+
+def test_a_nested_repeat_outer_next_iteration_reads_the_previous_outer_output() -> None:
+    inner = _inner("Start", "Op")
+    body = inner + _op("Tail", "[$in]", "      ")
+    graph = _graph(_repeat("2", "Start", "Tail", body), _OUTPUT)
+    named = {
+        op.id[: op.id.rfind("_")].removeprefix("lambda_repeat_"): op
+        for op in _lambdas(graph)
+    }
+    assert named["R_2_Tail"].inputs == [named["R_1_Tail"].id]
+    assert named["R_2_Inner_1_Op"].inputs == [
+        next(op.id for op in graph.ops.values() if op.op == "InputOp")
+    ]
+
+
+def test_a_nested_repeat_seed_draws_apart_per_nested_iteration() -> None:
+    chat = _chat("Ask", "$in", "      ").replace("model: m}", "model: m, seed: 7}")
+    graph = _graph(_nested(_inner("Start", "Ask", chat + "\n")))
+    seeds = [
+        op.spec.config.seed for op in Graph.from_entries(graph).iter_ops(LLMChatOp)
+    ]
+    assert len(seeds) == 4
+    assert len(set(seeds)) == 4
+    assert all(seed is not None and seed < SEED_MODULUS for seed in seeds)
+
+
+def test_a_nested_repeat_body_router_expands_per_nested_copy() -> None:
+    inner = _inner(
+        "Start",
+        "Join",
+        _router("$in", "      ")
+        + _chat("Answer", "Status.fail", "      ")
+        + "      - {id: Join, op: JoinOp, inputs: [$in, Status.fail, Answer],"
+        " by: u}\n",
+    )
+    graph = _graph(_nested(inner), _OUTPUT)
+    typed = Graph.from_entries(graph)
+    assert len(list(typed.iter_ops(LLMChatOp))) == 4
+    fails = [
+        op.id
+        for op in typed.iter_ops(LambdaOp)
+        if op.spec.fn_name == "route_fail" and "Inner" in op.id
+    ]
+    assert len(fails) == 4
+
+
+def test_a_nested_repeat_over_the_limit_is_refused() -> None:
+    inner = _inner("Start", "Op", times="100")
+    with pytest.raises(ValueError, match="over the limit of 1000"):
+        _graph(_repeat("20", "Start", "Inner", inner))
+
+
+@pytest.mark.parametrize(
+    ("inner", "message"),
+    [
+        pytest.param(_inner("Nowhere"), "input 'Nowhere' is unknown"),
+        pytest.param(_inner("Inner"), "input 'Inner'"),
+        pytest.param(_inner("Op"), "input 'Op' is unknown"),
+        pytest.param(_inner("Start", "Missing"), "is not one of its body ids"),
+        pytest.param(
+            _inner("Start", "Status", _router("$in", "      ")),
+            "is a body router",
+        ),
+        pytest.param(
+            _inner(body=_op("Op", "[$in]", "      ") + _op("Op", "[Op]", "      ")),
+            "collides with an id",
+        ),
+    ],
+)
+def test_a_nested_repeat_that_cannot_be_unrolled_is_refused(
+    inner: str, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _graph(_nested(inner))
+
+
+def test_a_nested_repeat_colliding_with_an_outer_body_id_is_refused() -> None:
+    inner = _inner("$in")
+    body = _op("Op", "[$in]", "      ") + inner
+    with pytest.raises(ValueError, match="collides"):
+        _graph(_repeat("2", "Start", "Op", body))
+
+
 @pytest.mark.parametrize(
     ("ops", "message"),
     [
@@ -215,10 +364,6 @@ def test_a_body_keyed_seed_draws_apart_per_iteration() -> None:
             _repeat().replace("  - id: R\n", "  - op: RepeatOp\n"), "missing 'id'"
         ),
         pytest.param(_repeat(body=""), "must be a non-empty list"),
-        pytest.param(
-            _repeat(body="      - {id: Inner, op: RepeatOp}\n"),
-            "may not hold a 'RepeatOp'",
-        ),
         pytest.param(
             _repeat(body=_router("$in").replace("match: contains", "match: nope")),
             "rules\\[0\\].match: Input should be 'contains', 'equals' or 'empty'",
