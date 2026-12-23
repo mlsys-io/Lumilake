@@ -11,6 +11,7 @@ from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from tests.support.shard_rewrite import rewrite_shard_intent
 from tests.support.workflows import compile_spec
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
@@ -266,3 +267,36 @@ async def test_the_submitted_gate_reads_where_flowmesh_holds_the_result(
         "field": field,
         "equals": "on",
     }
+
+
+@pytest.mark.parametrize("split_gate", [False, True])
+def test_a_schedule_never_splits_a_gated_op(split_gate: bool) -> None:
+    whole: dict[str, Any] = {"op": "LambdaOp", **GATED_OPS["LambdaOp"], "mode": "list"}
+    chat = {
+        "op": "LLMChatOp",
+        **CHAT,
+        "rowwise_template": "{row}",
+        "rowwise_columns": [{"label": "row", "node": "Start"}],
+    }
+    gate, step = (chat, whole) if split_gate else (whole, chat)
+    ops = [
+        {"id": "Gate", "inputs": ["Start"], **gate},
+        {"id": "Step", "inputs": ["Start"], **step, "condition": _when("Gate")},
+    ]
+    graph = _build(ops, "Step", rows=4)
+    gate_id, step_id = _node_named(graph, "_Gate_"), _node_named(graph, "_Step_")
+
+    result = rewrite_shard_intent(
+        FlowmeshRuntimeManager(),
+        graph,
+        {
+            "w1": [gate_id, step_id],
+            "w2": [gate_id, step_id] if split_gate else [step_id],
+        },
+    )
+
+    tasks = {node["name"]: node for node in result.nodes}
+    assert (f"{gate_id}__shard_0" in tasks) is split_gate
+    assert tasks[step_id]["spec"]["condition"]["node"] in tasks
+    assert step_id in result.worker_assignment["w1"]
+    assert step_id not in result.worker_assignment["w2"]
