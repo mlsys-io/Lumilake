@@ -48,11 +48,11 @@ def project_branch_condition(
     condition: dict[str, str] | None, projections: dict[str, BranchRead]
 ) -> dict[str, str] | None:
     """Rewrite a node's condition to read a projected branch where it names one."""
-    if condition is None or condition.get("node") not in projections:
+    if condition is None or condition["node"] not in projections:
         return condition
     read = projections[condition["node"]]
     rewritten = dict(condition, node=read.node)
-    if condition.get("path") is not None:
+    if "path" in condition:
         rewritten["path"] = branch_path(condition["path"], read.branch)
     return rewritten
 

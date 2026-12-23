@@ -35,7 +35,7 @@ class ScheduleRequest(BaseModel):
             data_spec.pop("memo", None)
             data_spec.pop("timeout_omitted", None)
             data_spec.pop("partition", None)
-            for entry in data_spec.get("plan", []):
+            for entry in data_spec["plan"]:
                 entry.pop("branch", None)
         return redact_sensitive(payload)
 
