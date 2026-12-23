@@ -7,12 +7,22 @@ FlowMesh on demand.
 
 import asyncio
 import datetime as dt
+import json
 from collections import defaultdict
+from collections.abc import AsyncIterator
 from enum import StrEnum
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
+from flowmesh.exceptions import (
+    APIError,
+    AuthenticationError,
+    FlowMeshConnectionError,
+    NotFoundError,
+)
 from flowmesh.models.traces import ProfileSummary
+from flowmesh.resources.traces import TraceType
 from lumid_hooks import PrincipalContext
 from pydantic import BaseModel, Field
 
@@ -316,3 +326,129 @@ async def get_execution_trace(
             error=err,
         ),
     )
+
+
+def _job_spans_rows(job_id: str) -> bytes | None:
+    return get_job_storage().get_spans(job_id)
+
+
+async def _fetch_flowmesh_spans(
+    request: Request, job_id: str, workflow_ids: list[str]
+) -> list[str]:
+    """FlowMesh span rows of each workflow; an unreadable workflow is an error."""
+    fm = flowmesh_for(request)
+    rows: list[str] = []
+    for workflow_id in workflow_ids:
+        try:
+            async for row in fm.traces.fetch(workflow_id, TraceType.SPANS):
+                rows.append(json.dumps(row, ensure_ascii=False))
+        except NotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=(
+                    f"FlowMesh workflow '{workflow_id}' spans not found for job"
+                    f" '{job_id}'"
+                ),
+            ) from exc
+        except AuthenticationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="upstream authentication failed",
+            ) from exc
+        except (APIError, FlowMeshConnectionError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    f"FlowMesh spans of workflow {workflow_id} for job {job_id}"
+                    f" could not be read: {exc}"
+                ),
+            ) from exc
+    return rows
+
+
+@router.get(
+    "/jobs/{job_id}/spans",
+    summary="Fetch a job's spans (Lumilake and FlowMesh together)",
+    description=(
+        "Stream NDJSON rows: the job's own spans, its dynamic children's spans, "
+        "then each FlowMesh workflow's rows. A FlowMesh workflow whose spans "
+        "cannot be read fails the request naming that workflow."
+    ),
+    status_code=status.HTTP_200_OK,
+    openapi_extra={
+        "responses": {
+            "404": {"description": "Job not found"},
+            "502": {"description": "FlowMesh workflow spans could not be read"},
+        },
+    },
+)
+async def fetch_job_spans(
+    job_id: str,
+    request: Request,
+    principal: PrincipalContext = Depends(authenticate_request),
+) -> StreamingResponse:
+    hook_logger = request.app.state.logger
+    await require_permission(
+        principal,
+        ResourceKind.JOB,
+        job_id,
+        ResourceAction.READ,
+        hook_logger,
+    )
+    storage = get_job_storage()
+    record = await asyncio.to_thread(storage.load, job_id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="job not found"
+        )
+    record_obj = record_from_payload(record)
+    child_job_ids = list(record_obj.child_job_ids)
+    workflow_ids = [
+        workflow_id
+        for job in [record_obj, *await _load_child_records(storage, child_job_ids)]
+        for workflow_id in _trace_ids_from_record(job)
+    ]
+    workflow_ids = list(dict.fromkeys(workflow_ids))
+    for workflow_id in workflow_ids:
+        await require_permission(
+            principal,
+            ResourceKind.TRACE,
+            workflow_id,
+            ResourceAction.READ,
+            hook_logger,
+        )
+
+    job_parts: list[bytes] = []
+    for spans_job_id in [job_id, *child_job_ids]:
+        rows = await asyncio.to_thread(_job_spans_rows, spans_job_id)
+        if rows:
+            job_parts.append(rows)
+
+    flowmesh_rows = await _fetch_flowmesh_spans(request, job_id, workflow_ids)
+
+    async def _stream() -> AsyncIterator[bytes]:
+        for part in job_parts:
+            yield part
+        for row in flowmesh_rows:
+            yield (row + "\n").encode("utf-8")
+
+    return StreamingResponse(
+        _stream(),
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="{job_id}-spans.jsonl"'},
+    )
+
+
+async def _load_child_records(
+    storage: JobStorage, child_job_ids: list[str]
+) -> list[JobRecord]:
+    out: list[JobRecord] = []
+    for child_id in child_job_ids:
+        loaded = await asyncio.to_thread(storage.load, child_id)
+        if loaded is None:
+            continue
+        try:
+            out.append(record_from_payload(loaded))
+        except ValueError:
+            logger.warning("Skipping unreadable child job record %s", child_id)
+    return out

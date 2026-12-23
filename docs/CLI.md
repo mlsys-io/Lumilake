@@ -116,6 +116,7 @@ Run `uv run lumilake job submit --help` for format, input, and output flags.
 | `lumilake worker get <worker_id>` | Show one worker. |
 | `lumilake trace list` | List execution traces. |
 | `lumilake trace get <exec_id>` | Show a trace summary, JSON payload, or Mermaid graph. |
+| `lumilake trace fetch <job_id> [-o spans.jsonl]` | Fetch a job's Lumilake and FlowMesh spans together as NDJSON rows. |
 
 ## `--json` flag
 
