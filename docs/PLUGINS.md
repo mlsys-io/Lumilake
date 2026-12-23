@@ -34,7 +34,7 @@ Lumilake holds two distinct FlowMesh credentials and never crosses them:
 
 ## Lumilake-Owned Plugin Surface
 
-Optimizer registration is Lumilake-specific. A plugin may register an optimizer implementation; jobs select it through the request config's `optimizer_type` field. The server's `LUMILAKE_DEFAULT_OPTIMIZER` env var picks the fallback when a request omits it — the resolved type must be a built-in optimizer or one a plugin registers, so types advertised only via an `OptimizerProvider` are per-job only.
+Optimizer registration is Lumilake-specific. A plugin may register an optimizer implementation; jobs select it through the request config's `optimizer_type` field. The server's `LUMILAKE_DEFAULT_OPTIMIZER` env var picks the fallback when a request omits it; it may name a built-in type, a registered one, or one an `OptimizerProvider` advertises.
 
 The example plugin registers:
 
@@ -55,6 +55,8 @@ LUMILAKE_PLUGINS=simple_plugin
 ```
 
 Multiple plugins are comma-separated. Plugins should expose an `install()` function that wires their bindings or registrations.
+
+In the warm optimizer process that runs local and plugin optimizers, `install()` runs once per process, not once per schedule, and with no job bearer token set.
 
 `install()` may return `HookBindings` directly, return an awaitable that resolves to `HookBindings`, or be an async context manager that yields `HookBindings`. Context managers are entered during server startup and unwound during server shutdown.
 
