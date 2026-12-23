@@ -31,20 +31,12 @@ _NO_USAGE_RESULT_TYPES: tuple[type[AnyExecutorResult], ...] = (
 )
 
 
-class UnknownTaskUsage:
-    pass
-
-
-UNKNOWN_USAGE = UnknownTaskUsage()
-
-
-def task_usage_from_result(
-    result: AnyExecutorResult,
-) -> WorkflowUsage | None | UnknownTaskUsage:
-    """Map one task result to its usage, ``None`` when it made no model call."""
+def task_usage_from_result(result: AnyExecutorResult) -> WorkflowUsage | None:
+    """Map one task result to its usage: zero when it made no model call,
+    ``None`` when its usage is unknown."""
     if isinstance(result, APIResult):
         if result.usage_summary is None:
-            return UNKNOWN_USAGE
+            return None
         return WorkflowUsage(
             prompt_tokens=result.usage_summary.prompt_tokens,
             completion_tokens=result.usage_summary.completion_tokens,
@@ -55,26 +47,22 @@ def task_usage_from_result(
             wall_sec=result.usage_summary.wall_sec,
         )
     if isinstance(result, InferenceResult):
-        if not isinstance(result.usage, GenerationUsage):
-            return UNKNOWN_USAGE
         return _inference_usage(result)
     if isinstance(result, ClassificationResult):
         return _classification_usage(result)
-    if isinstance(result, _NO_USAGE_RESULT_TYPES):
-        return None
-    if _is_skipped_task(result):
-        return None
-    return UNKNOWN_USAGE
+    if isinstance(result, _NO_USAGE_RESULT_TYPES) or _is_skipped_task(result):
+        return sum_usage([])
+    return None
 
 
 def _classification_usage(
     result: ClassificationResult,
-) -> WorkflowUsage | UnknownTaskUsage:
+) -> WorkflowUsage | None:
     """Map a classification result's pooling usage; the pass generates no
     completion tokens."""
     usage = result.usage
     if usage is None:
-        return UNKNOWN_USAGE
+        return None
     return WorkflowUsage(
         prompt_tokens=usage.prompt_tokens,
         completion_tokens=0,
@@ -92,11 +80,13 @@ def _is_skipped_task(result: AnyExecutorResult) -> bool:
     return type(result) is BaseExecutorResult and not (result.__pydantic_extra__ or {})
 
 
-def _inference_usage(result: InferenceResult) -> WorkflowUsage:
+def _inference_usage(result: InferenceResult) -> WorkflowUsage | None:
     """Map an inference result; a merged parent's usage is the batch total, so
     subtract each valid embedded child's tokens and calls. The batch dispatch
     runs over one shared interval, so its latency stays on the parent alone."""
     usage = result.usage
+    if usage is None:
+        return None
     prompt = usage.prompt_tokens
     completion = usage.completion_tokens
     calls = usage.num_requests
@@ -124,7 +114,7 @@ def _inference_usage(result: InferenceResult) -> WorkflowUsage:
 class TaskUsageRecord:
     """One task's mapped usage and its embedded inference child task ids."""
 
-    usage: WorkflowUsage | None | UnknownTaskUsage
+    usage: WorkflowUsage | None
     embedded_ids: frozenset[str] = frozenset()
 
 
@@ -140,17 +130,15 @@ def task_usage_record(result: AnyExecutorResult) -> TaskUsageRecord:
 
 def selected_usage(
     selected: Sequence[tuple[str, TaskUsageRecord]],
-) -> WorkflowUsage | UnknownTaskUsage:
+) -> WorkflowUsage | None:
     """Sum the selected task records; an embedded member in the selection has
-    its own wall time zeroed, keeping its tokens and calls. ``UNKNOWN_USAGE``
+    its own wall time zeroed, keeping its tokens and calls. ``None``
     when any selected record is unknown."""
     embedded = {child_id for _, record in selected for child_id in record.embedded_ids}
     contributions: list[WorkflowUsage] = []
     for task_id, record in selected:
-        if isinstance(record.usage, UnknownTaskUsage):
-            return UNKNOWN_USAGE
         if record.usage is None:
-            continue
+            return None
         contribution = record.usage
         if task_id in embedded:
             contribution = contribution.model_copy(update={"wall_sec": 0.0})
@@ -206,10 +194,7 @@ class TaskUsageRegistry:
             if record is None:
                 return None
             selected.append((task_id, record))
-        total = selected_usage(selected)
-        if isinstance(total, UnknownTaskUsage):
-            return None
-        return total
+        return selected_usage(selected)
 
     def forget(self, workflow_id: str) -> None:
         """Drop a released workflow's records and observed attempts."""

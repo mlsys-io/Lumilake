@@ -1,7 +1,7 @@
 """The SQL row-order rule at submit and the `rows` bounds at run time."""
 
 import pytest
-from flowmesh.models.result import DataRetrievalResult
+from flowmesh.models.result import DataRetrievalItem, DataRetrievalResult
 
 from lumilake_server.data_specs import RetrievalData
 from lumilake_server.dynamic.driver import DriverProtocolError, validate_library
@@ -188,10 +188,12 @@ def test_rows_one_checks_its_bound() -> None:
         nid for nid, n in runtime.nodes.items() if n.task_type == "data_retrieval"
     ]
     manager = FlowmeshRuntimeManager()
-    items = [{"index": 0, "rows": 1}, {"index": 3, "rows": 2}]
+    items = [DataRetrievalItem(index=0, rows=1), DataRetrievalItem(index=3, rows=2)]
     with pytest.raises(RuntimeError, match=r"_Retrieve_.*\[3\] of this batch"):
         manager._assert_rows_one(runtime, node_id, DataRetrievalResult(items=items))
-    manager._assert_rows_one(runtime, node_id, DataRetrievalResult(items=[{}]))
+    manager._assert_rows_one(
+        runtime, node_id, DataRetrievalResult(items=[DataRetrievalItem()])
+    )
 
 
 _SYMBOLS = (

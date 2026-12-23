@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 from flowmesh.exceptions import APIError
-from flowmesh.models.tasks import TaskStatusPage
+from flowmesh.models.tasks import TaskStatusPage, TaskStatusRow
 
 from lumilake_server.runtime.optimizer.base import Schedule
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
@@ -51,11 +51,12 @@ async def test_poll_wakes_on_change_and_backs_off_when_idle(
     monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda _s: fake))
     pages = [
         TaskStatusPage(
-            rows=[{"task_id": "t0", "graph_node_name": row_id}], next_cursor="n"
+            rows=[TaskStatusRow(task_id="t0", graph_node_name=row_id)],
+            next_cursor="n",
         )
     ]
     pages += [
-        TaskStatusPage(rows=[{"task_id": "t0", "status": s}], next_cursor=s)
+        TaskStatusPage(rows=[TaskStatusRow(task_id="t0", status=s)], next_cursor=s)
         for s in statuses
     ]
     serve(monkeypatch, {}, {"t0": row_id}, pages=pages)

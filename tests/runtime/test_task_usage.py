@@ -3,7 +3,6 @@ from flowmesh.models.result import ResultEnvelope
 
 from lumilake_server.runtime.task_usage import (
     TaskUsageRegistry,
-    UnknownTaskUsage,
     WorkflowUsage,
     selected_usage,
     task_usage_record,
@@ -65,7 +64,7 @@ def test_selected_usage_sums_and_zeroes_embedded_wall(
     }
     total = selected_usage(cases[case])
     if expected is None:
-        assert isinstance(total, UnknownTaskUsage)
+        assert total is None
         return
     assert isinstance(total, WorkflowUsage)
     assert (

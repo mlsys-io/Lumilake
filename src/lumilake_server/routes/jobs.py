@@ -140,7 +140,6 @@ from lumilake_server.runtime.runtime_graph.outputs import output_row_count
 from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.runtime.task_usage import (
-    UnknownTaskUsage,
     selected_usage,
     sum_usage,
     task_usage_record,
@@ -4291,18 +4290,12 @@ async def _fetch_workflow_usage(
     results = await _fetch_task_results(fm, completed, logger)
     selected = [(task_id, task_usage_record(result)) for task_id, result in results]
     total = selected_usage(selected)
-    if isinstance(total, UnknownTaskUsage):
-        missing = [
-            task_id
-            for task_id, record in selected
-            if isinstance(record.usage, UnknownTaskUsage)
-        ]
-        for task_id in missing:
+    if total is None:
+        for task_id in [tid for tid, record in selected if record.usage is None]:
             logger.warning(
                 "Task %s usage unavailable at job total time; storing null",
                 task_id,
             )
-        return None
     return total
 
 

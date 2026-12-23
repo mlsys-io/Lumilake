@@ -14,9 +14,9 @@ dependencies = [
     "docker>=7.1.0",
     "pydantic>=2.0.0",
     "pyyaml>=6.0",
-    "flowmesh-sdk-stack==0.1.15rc1",
-    "flowmesh-cli==0.1.15rc1",
-    "flowmesh-cli-stack==0.1.15rc1",
+    "flowmesh-sdk-stack==0.1.15",
+    "flowmesh-cli==0.1.15",
+    "flowmesh-cli-stack==0.1.15",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
