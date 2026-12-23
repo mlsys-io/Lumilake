@@ -18,7 +18,7 @@ from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
-from lumilake_server.utils.spans import JobSpans
+from lumilake_server.utils.spans import JobSpans, job_span_context, span
 
 pytestmark = [
     pytest.mark.usefixtures("reset_hooks"),
@@ -250,3 +250,42 @@ def _otlp_rows(job_id: str) -> list[dict[str, Any]]:
 
 def _rows_jsonl(rows: list[dict[str, Any]]) -> bytes:
     return "".join(json.dumps(row) + "\n" for row in rows).encode("utf-8")
+
+
+class _SpanOnSaveStorage(InMemoryJobStorage):
+    """``save_spans`` records a ``blob_write`` span, as the archive backend does."""
+
+    def save_spans(self, job_id: str, data: bytes) -> str:
+        with span(
+            "blob_write",
+            logger=self.logger,
+            key=f"{job_id}/spans.jsonl",
+            bytes=len(data),
+        ):
+            return super().save_spans(job_id, data)
+
+
+@pytest.mark.anyio
+async def test_child_spans_write_is_not_in_the_parent_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _SpanOnSaveStorage()
+    monkeypatch.setattr(job_storage_module, "_job_storage", store)
+    monkeypatch.setattr(job_routes_module, "_job_storage", store)
+    monkeypatch.setattr(
+        job_routes_module, "build_request_data_profile_tasks", lambda **_: []
+    )
+    monkeypatch.setattr(job_routes_module, "emit_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        job_routes_module, "register_resource", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        job_routes_module, "flowmesh_for_token", lambda _token: _FakeFm()
+    )
+    parent = JobSpans("req-parent")
+    with job_span_context(parent):
+        await _run_fake_job(monkeypatch, store, "req-child", _FakeServer())
+    parent.close()
+    parent_names = [row["name"] for row in _rows(parent.rows_jsonl())]
+    assert "blob_write" not in parent_names
+    assert store.get_spans("req-child") is not None

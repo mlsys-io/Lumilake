@@ -180,6 +180,7 @@ from lumilake_server.utils.parsing import split_bucket_prefix
 from lumilake_server.utils.spans import (
     JobSpans,
     job_span_context,
+    no_job_spans,
     span,
     span_since,
 )
@@ -2755,7 +2756,8 @@ async def _run_job(
 async def _write_job_spans(job_id: str, spans: JobSpans) -> None:
     """Persist the job's rows once; a failed write is logged, never raised."""
     try:
-        await asyncio.to_thread(_job_storage.save_spans, job_id, spans.rows_jsonl())
+        with no_job_spans():
+            await asyncio.to_thread(_job_storage.save_spans, job_id, spans.rows_jsonl())
     except Exception:
         logger.exception("Failed to write spans for job %s", job_id)
 
