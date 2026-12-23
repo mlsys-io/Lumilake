@@ -6,7 +6,11 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from flowmesh.exceptions import FlowMeshConnectionError, NotFoundError
+from flowmesh.exceptions import (
+    AuthenticationError,
+    FlowMeshConnectionError,
+    NotFoundError,
+)
 
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server.records import JobStatus
@@ -30,21 +34,16 @@ class _FakeTraces:
     def __init__(
         self,
         rows_by_workflow: dict[str, list[dict[str, Any]]],
-        missing: set[str] | None = None,
+        errors: dict[str, Exception] | None = None,
     ) -> None:
         self._rows = rows_by_workflow
-        self._missing = missing or set()
+        self._errors = errors or {}
         self.calls: list[tuple[str, str]] = []
 
     async def fetch(self, workflow_id: str, trace_type: Any) -> Any:
         self.calls.append((workflow_id, str(trace_type)))
-        if workflow_id in self._missing:
-            raise NotFoundError(
-                f"workflow {workflow_id} not found",
-                status_code=404,
-                method="GET",
-                url=f"/traces/workflows/{workflow_id}/{trace_type}",
-            )
+        if workflow_id in self._errors:
+            raise self._errors[workflow_id]
         for row in self._rows.get(workflow_id, []):
             yield row
 
@@ -53,9 +52,9 @@ class _FakeTraceFlowMesh:
     def __init__(
         self,
         rows_by_workflow: dict[str, list[dict[str, Any]]],
-        missing: set[str] | None = None,
+        errors: dict[str, Exception] | None = None,
     ) -> None:
-        self.traces = _FakeTraces(rows_by_workflow, missing)
+        self.traces = _FakeTraces(rows_by_workflow, errors)
 
 
 def _spans_app() -> FastAPI:
@@ -100,6 +99,7 @@ async def test_fetch_returns_both_sides_and_flowmesh_parses_every_row(
 ) -> None:
     parser = _flowmesh_span_parser()
     _seed_spans_job(storage, "req-1", trace_ids=["wf-1"], child_job_ids=["req-2"])
+    _seed_spans_job(storage, "req-2", trace_ids=[])
     storage.save_spans("req-2", _rows_jsonl(_otlp_rows("req-2")))
     flowmesh_rows = _otlp_rows("wf-1")
     fake_fm = _FakeTraceFlowMesh({"wf-1": flowmesh_rows})
@@ -117,40 +117,52 @@ async def test_fetch_returns_both_sides_and_flowmesh_parses_every_row(
 
 
 @pytest.mark.anyio
-async def test_missing_flowmesh_workflow_names_the_workflow(
-    storage: InMemoryJobStorage, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("error", "status_code"),
+    [
+        (
+            NotFoundError(
+                "gone", status_code=404, method="GET", url="/traces/wf/x/spans"
+            ),
+            404,
+        ),
+        (
+            AuthenticationError(
+                "denied", status_code=401, method="GET", url="/traces/wf/x/spans"
+            ),
+            502,
+        ),
+        (FlowMeshConnectionError("connection lost"), 502),
+    ],
+    ids=["missing", "auth", "connection"],
+)
+async def test_unreadable_flowmesh_workflow_is_an_error(
+    storage: InMemoryJobStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    status_code: int,
 ) -> None:
-    _seed_spans_job(storage, "req-missing", trace_ids=["wf-gone"])
-    fake_fm = _FakeTraceFlowMesh({}, missing={"wf-gone"})
+    _seed_spans_job(storage, "req-err", trace_ids=["wf-1"])
+    fake_fm = _FakeTraceFlowMesh({"wf-1": []}, errors={"wf-1": error})
     monkeypatch.setattr(trace_routes_module, "flowmesh_for", lambda _request: fake_fm)
     app = _spans_app()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/trace/jobs/req-missing/spans", headers=_AUTH)
-    assert response.status_code == 404
-    assert "wf-gone" in response.text
+        response = await client.get("/trace/jobs/req-err/spans", headers=_AUTH)
+    assert response.status_code == status_code
+    assert "wf-1" in response.text
 
 
 @pytest.mark.anyio
-async def test_unreadable_flowmesh_workflow_is_an_error(
+async def test_missing_child_record_is_an_error_naming_the_child(
     storage: InMemoryJobStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _seed_spans_job(storage, "req-err", trace_ids=["wf-1"])
-
-    class _BrokenTraces:
-        async def fetch(self, workflow_id: str, trace_type: Any) -> Any:
-            raise FlowMeshConnectionError("connection lost")
-            yield {}
-
-    class _BrokenFlowMesh:
-        traces = _BrokenTraces()
-
-    monkeypatch.setattr(
-        trace_routes_module, "flowmesh_for", lambda _request: _BrokenFlowMesh()
-    )
+    _seed_spans_job(storage, "req-parent", trace_ids=[], child_job_ids=["req-lost"])
+    fake_fm = _FakeTraceFlowMesh({})
+    monkeypatch.setattr(trace_routes_module, "flowmesh_for", lambda _request: fake_fm)
     app = _spans_app()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/trace/jobs/req-err/spans", headers=_AUTH)
+        response = await client.get("/trace/jobs/req-parent/spans", headers=_AUTH)
     assert response.status_code == 502
-    assert "wf-1" in response.text
+    assert "req-lost" in response.text

@@ -350,12 +350,7 @@ async def _fetch_flowmesh_spans(
                     f" '{job_id}'"
                 ),
             ) from exc
-        except AuthenticationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="upstream authentication failed",
-            ) from exc
-        except (APIError, FlowMeshConnectionError) as exc:
+        except (AuthenticationError, APIError, FlowMeshConnectionError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=(
@@ -445,10 +440,17 @@ async def _load_child_records(
     out: list[JobRecord] = []
     for child_id in child_job_ids:
         loaded = await asyncio.to_thread(storage.load, child_id)
-        if loaded is None:
-            continue
         try:
-            out.append(record_from_payload(loaded))
+            child = record_from_payload(loaded) if loaded is not None else None
         except ValueError:
-            logger.warning("Skipping unreadable child job record %s", child_id)
+            child = None
+        if child is None:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=(
+                    f"child job '{child_id}' record could not be read; its spans"
+                    " and workflows are unavailable"
+                ),
+            )
+        out.append(child)
     return out
