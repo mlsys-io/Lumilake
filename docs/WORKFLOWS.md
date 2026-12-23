@@ -97,7 +97,7 @@ Any op that runs a task takes a `condition`, which skips the op unless an upstre
     config: {...}
 ```
 
-`node` is an op id, or `$in` inside a repeat; `field` is the path in that op's result; `equals` is compared with the value as text. The op waits for `node`, which needs no entry in `inputs:`. One condition decides for the whole op, so submit refuses it when both ops have several rows; use a `RouterOp` to choose row by row. `DataOp`, `MessageOp` and `FormatOp` run no task of their own and cannot carry one.
+`node` is an op id, or `$in` inside a repeat; `field` is the path in that op's result; `equals` is compared with the value as text. The op waits for `node`, which needs no entry in `inputs:`. One condition decides for the whole op, so submit refuses it when both ops are known to have several rows; use a `RouterOp` to choose row by row. `DataOp`, `MessageOp` and `FormatOp` run no task of their own and cannot carry one.
 
 `LLMChatOp` supports output validation and local beam search; see [`docs/OPS.md`](OPS.md#llmchatop-output-enforcement-and-beam-search).
 
