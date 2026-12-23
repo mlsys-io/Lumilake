@@ -377,3 +377,58 @@ def test_dedupe_keys_on_output_enforcement() -> None:
         {"wf": RuntimeGraph(nodes=nodes, node_order=[*nodes], output_node_map={})}
     )
     assert merged[0].nodes["F"].output_enforcement == {"text_regex": "F"}
+
+
+def test_a_condition_on_a_merged_gate_merges_its_consumers() -> None:
+    """G1 and G2 merge, so C1 gated on G1 and C2 gated on G2 become identical
+    and merge too; D reads both."""
+    gate = runtime_op(
+        "G1",
+        "inference",
+        "vllm",
+        "model-a",
+        {},
+        {},
+        {"temperature": 0.0},
+    )
+    g2 = gate.model_copy(update={"node_id": "G2"})
+
+    def _consumer(node_id: str, gate_id: str) -> RuntimeOp:
+        return runtime_op(
+            node_id=node_id,
+            task_type="inference",
+            backend="vllm",
+            model="model-a",
+            data_spec={},
+            model_spec={},
+            inference_spec={"temperature": 0.0},
+            dependencies=(gate_id,),
+            condition=Condition(node=gate_id, field="items.0.output", equals="on"),
+        )
+
+    c1 = _consumer("C1", "G1")
+    c2 = _consumer("C2", "G2")
+    d = runtime_op(
+        node_id="D",
+        task_type="inference",
+        backend="vllm",
+        model="model-a",
+        data_spec={},
+        model_spec={},
+        inference_spec={"temperature": 0.0},
+        dependencies=("C1", "C2"),
+    )
+    graph = RuntimeGraph(
+        nodes={"G1": gate, "G2": g2, "C1": c1, "C2": c2, "D": d},
+        node_order=["G1", "G2", "C1", "C2", "D"],
+        output_node_map={"D": "result"},
+        dsl_to_runtime={},
+    )
+
+    optimized, _, _ = HaloOptimizer().optimize_graphs({"wf": graph})
+
+    assert optimized.node_count == 3
+    (consumer,) = [n for nid, n in optimized.nodes.items() if nid.startswith("C")]
+    assert consumer.condition == Condition(
+        node="G1", field="items.0.output", equals="on"
+    )
