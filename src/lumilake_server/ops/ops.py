@@ -38,6 +38,7 @@ class Op(ABC):
         """Whether the op's output is a random draw."""
         return False
 
+    condition: dict[str, str] | None = None
     result_path: str | None = None
     """The result-envelope path an output archives this op's payload at, or
     ``None`` when the op's own item shape is the payload."""

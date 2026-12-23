@@ -206,6 +206,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             prompt=refs[entry.prompt],
             config=entry.config,
             cacheable=entry.cacheable,
+            condition=entry.condition,
         )
     if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
@@ -216,6 +217,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
+            condition=entry.condition,
         )
     if isinstance(entry, EmbeddingDoc):
         if entry.input not in refs:
@@ -230,6 +232,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
+            condition=entry.condition,
         )
     if isinstance(entry, ClassificationDoc):
         if entry.query not in refs:
@@ -259,6 +262,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             query=query,
             candidates=candidates,
             config=entry.config,
+            condition=entry.condition,
         )
     if isinstance(entry, HttpFetchDoc):
         if entry.query not in refs:
@@ -277,6 +281,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             params=entry.params,
             body=entry.body,
             config=entry.config,
+            condition=entry.condition,
         )
     if isinstance(entry, FormatDoc):
         return FormatOpEntry(
@@ -289,6 +294,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             format_kwargs={
                 key: refs[value] for key, value in entry.format_kwargs.items()
             },
+            condition=entry.condition,
         )
     if isinstance(entry, LambdaDoc):
         seed_read: NodeRead | None = None
@@ -643,6 +649,7 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
         system_messages=_system_messages(entry, entry.messages or []),
         image_source=refs[entry.image_source],
         image_path=entry.image_path,
+        condition=entry.condition,
     )
 
 

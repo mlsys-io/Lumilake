@@ -40,6 +40,7 @@ from lumilake_server.runtime.lambda_task_helpers import (
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
+    output_row_count,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
@@ -183,6 +184,15 @@ class _RuntimeGraphBuilderBase:
         source_op: Op | None = None,
     ) -> RuntimeOp:
         data_spec = self._attach_lumid_cfg(data_spec)
+        if condition is None and source_op is not None:
+            condition = source_op.condition
+        if condition is not None and source_op is not None:
+            condition = self._row_condition(
+                condition,
+                output_row_count(source_op, self._inputs_dict, self._graph_dict) or 1,
+                self._graph_dict,
+                self._inputs_dict,
+            )
         return RuntimeOp(
             node_id=name,
             task_type=task_type,
@@ -199,6 +209,37 @@ class _RuntimeGraphBuilderBase:
             skip_when_all_inputs_empty=skip_when_all_inputs_empty,
             samples=source_op.samples if source_op is not None else False,
         )
+
+    def _row_condition(
+        self,
+        condition: dict[str, str] | None,
+        consumer_row_count: int,
+        graph_dict: dict[str, Op],
+        inputs_dict: dict[str, list[str]],
+    ) -> dict[str, str] | None:
+        """Validate a condition gates a whole task: fail closed when both the
+        condition source and the consumer produce multiple rows, since a single
+        gate cannot select which row's value to test."""
+        if condition is None:
+            return None
+        node = condition.get("node")
+        if node is None:
+            return condition
+        source = graph_dict.get(node)
+        if source is None:
+            return condition
+        source_row_count = output_row_count(source, inputs_dict, graph_dict)
+        if (
+            source_row_count is not None
+            and source_row_count > 1
+            and consumer_row_count > 1
+        ):
+            raise ValueError(
+                f"Condition node '{node}' produces {source_row_count} rows and"
+                f" the consumer produces {consumer_row_count} rows; a condition"
+                " can only gate a whole task, so this shape is not supported."
+            )
+        return condition
 
     def _build_model_spec(
         self,

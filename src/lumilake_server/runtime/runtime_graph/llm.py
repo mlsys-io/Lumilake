@@ -68,7 +68,6 @@ from lumilake_server.runtime.runtime_graph.outputs import (
     column_row_count,
     emits_one_item_per_row,
     is_api_task,
-    output_row_count,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
@@ -118,38 +117,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         if isinstance(upstream, JoinOp) and upstream.spec.how is not JoinHow.LEFT:
             return None
         return column_row_count(column, inputs_dict, graph_dict)
-
-    def _row_condition(
-        self,
-        condition: dict[str, str] | None,
-        consumer_row_count: int,
-        graph_dict: dict[str, Op],
-        inputs_dict: dict[str, list[str]],
-        dsl_to_runtime: dict[str, list[str]] | None,
-    ) -> dict[str, str] | None:
-        """Validate a condition gates a whole task: fail closed when both the
-        condition source and the consumer produce multiple rows, since a single
-        gate cannot select which row's value to test."""
-        if condition is None:
-            return None
-        node = condition.get("node")
-        if node is None:
-            return condition
-        source = graph_dict.get(node)
-        if source is None:
-            return condition
-        source_row_count = output_row_count(source, inputs_dict, graph_dict)
-        if (
-            source_row_count is not None
-            and source_row_count > 1
-            and consumer_row_count > 1
-        ):
-            raise ValueError(
-                f"Condition node '{node}' produces {source_row_count} rows and"
-                f" the consumer produces {consumer_row_count} rows; a condition"
-                " can only gate a whole task, so this shape is not supported."
-            )
-        return condition
 
     def _api_prior_prompt(
         self,
@@ -361,13 +328,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
-                condition=self._row_condition(
-                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
-                    output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                    graph_dict,
-                    inputs_dict,
-                    dsl_to_runtime,
-                ),
+                condition=None,
                 skip_when_all_inputs_empty=True,
                 source_op=llm_op,
             )
@@ -393,13 +354,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=aggregate_dependencies if aggregate_dependencies else None,
                 output_spec=output_spec,
-                condition=self._row_condition(
-                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
-                    output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                    graph_dict,
-                    inputs_dict,
-                    dsl_to_runtime,
-                ),
+                condition=None,
                 source_op=llm_op,
             )
 
@@ -429,13 +384,7 @@ class _LLMBuilder(_EmbeddingBuilder):
             model=llm_op.spec.config.model,
             dependencies=default_dependencies,
             output_spec=output_spec,
-            condition=self._row_condition(
-                llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
-                output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                graph_dict,
-                inputs_dict,
-                dsl_to_runtime,
-            ),
+            condition=None,
             source_op=llm_op,
         )
 
@@ -605,13 +554,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=model,
                 dependencies=dependencies,
                 output_spec=output_spec,
-                condition=self._row_condition(
-                    condition,
-                    output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                    graph_dict,
-                    inputs_dict,
-                    dsl_to_runtime,
-                ),
+                condition=None,
                 skip_when_all_inputs_empty=skip_when_all_inputs_empty,
                 source_op=llm_op,
             )
@@ -988,7 +931,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 template_spec=template_spec,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=None,
-                condition=op.spec.condition if isinstance(op, LLMChatOp) else None,
+                condition=op.condition,
                 graph_dict=ctx.graph_dict,
                 inputs_dict=ctx.inputs_dict,
                 dsl_to_runtime=ctx.dsl_to_runtime,

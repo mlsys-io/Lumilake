@@ -85,7 +85,6 @@ class LLMChatSpec(RowwiseChatSpec):
     aggregate_table: ColumnTable | None = None
     rowwise_messages: RowwiseMessages | None = None
     rowwise_seed: SeedForm | None = None
-    condition: dict[str, str] | None = None
 
     @field_validator("rowwise_seed", mode="before")
     @classmethod
@@ -171,6 +170,7 @@ def _refuse_fields_beside_rowwise_messages(
     op_kind: str,
     producer: Op,
     spec: LLMChatSpec,
+    condition: dict[str, str] | None = None,
 ) -> None:
     """Refuse a field the column would make moot: the column supplies each
     row's whole conversation."""
@@ -179,7 +179,7 @@ def _refuse_fields_beside_rowwise_messages(
         ("rowwise_template", spec.rowwise_template),
         ("rowwise_columns", spec.rowwise_columns),
         ("system_messages", spec.system_messages),
-        ("condition", spec.condition),
+        ("condition", condition),
         ("return_history", spec.return_history or None),
     ]
     for field, value in beside:
@@ -262,6 +262,7 @@ class LLMChatOp(RowwiseChatOp):
         spec: LLMChatSpec,
         rowwise_messages_op: Op | None = None,
         rowwise_seed_op: Op | None = None,
+        condition: dict[str, str] | None = None,
     ) -> None:
         messages = messages if isinstance(messages, Op) else message_data(messages)
         inputs: list[Op] = [messages]
@@ -271,7 +272,7 @@ class LLMChatOp(RowwiseChatOp):
                     f"{type(self).__name__} rowwise_messages requires the producing op"
                 )
             _refuse_fields_beside_rowwise_messages(
-                type(self).__name__, rowwise_messages_op, spec
+                type(self).__name__, rowwise_messages_op, spec, condition
             )
             if not isinstance(messages, MessageOp) or messages.spec.messages:
                 raise ValueError(
@@ -303,6 +304,7 @@ class LLMChatOp(RowwiseChatOp):
                 # graph the same way the messages column does.
                 inputs.append(rowwise_seed_op)
         super().__init__(inputs, spec)
+        self.condition = condition
 
     def _serialize(self) -> dict[str, Any]:
         spec = self.spec
@@ -332,8 +334,6 @@ class LLMChatOp(RowwiseChatOp):
             payload["rowwise_seed"] = spec.rowwise_seed.model_dump()
         if spec.system_messages is not None:
             payload["system_messages"] = spec.system_messages
-        if spec.condition is not None:
-            payload["condition"] = spec.condition
         return payload
 
 
@@ -365,9 +365,8 @@ def llm_chat(
         rowwise_messages=rowwise_messages,
         rowwise_seed=rowwise_seed,
         system_messages=system_messages,
-        condition=condition,
     )
-    return LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op)
+    return LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op, condition)
 
 
 class LLMCompletionOp(LLMOp):

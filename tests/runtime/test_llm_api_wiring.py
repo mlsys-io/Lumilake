@@ -2067,7 +2067,7 @@ def test_condition_source_max_cardinality_across_messages_fails_closed() -> None
             api=ApiConfig(),
         ),
     )
-    consumer.spec.condition = {"node": gate.id, "expr": "gate == on"}
+    consumer.condition = {"node": gate.id, "expr": "gate == on"}
     compiled = Graph.from_ops(
         [as_output("gate_out", gate), as_output("result", consumer)]
     ).compile(Stock=["NVDA"], Topic=["x", "y"])

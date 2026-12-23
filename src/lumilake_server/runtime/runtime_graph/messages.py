@@ -108,7 +108,7 @@ class _MessagesBuilder(_DerivedBuilder):
                 data_spec=data_spec,
                 dependencies=dependencies or None,
                 output_spec=None,
-                condition=None,
+                condition=llm_op.condition,
                 graph_dict=ctx.graph_dict,
                 inputs_dict=ctx.inputs_dict,
                 dsl_to_runtime=ctx.dsl_to_runtime,

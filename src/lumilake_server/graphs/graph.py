@@ -104,6 +104,7 @@ class Graph:
             op = build_op(entry, graph)
             op.id = entry.id
             op.set_looping(entry.max_iter is not None, entry.max_iter)
+            op.condition = entry.condition
             graph[op.id] = op
         return cls(graph)
 

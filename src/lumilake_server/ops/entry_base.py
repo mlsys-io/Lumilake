@@ -16,6 +16,7 @@ class OpEntry(BaseModel):
     op: StrictStr
     inputs: list[StrictStr] = Field(default_factory=list)
     max_iter: StrictInt | None = None
+    condition: dict[str, str] | None = None
 
     @field_validator("id", "op")
     @classmethod

@@ -120,7 +120,7 @@ def _chat(entry: ChatOpEntry, other_ops: dict[str, Op]) -> LLMChatOp:
     seed_op: Op | None = None
     if isinstance(entry.rowwise_seed, NodeRead):
         seed_op = _built_before(other_ops, entry.rowwise_seed.node, "rowwise_seed")
-    op = LLMChatOp(message, entry, rowwise_messages_op, seed_op)
+    op = LLMChatOp(message, entry, rowwise_messages_op, seed_op, entry.condition)
     op.add_column_producers(other_ops)
     return op
 
