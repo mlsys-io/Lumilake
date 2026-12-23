@@ -110,6 +110,7 @@ from lumilake_server.schemas.progress import (
 )
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.lumid_data_client import data_token_var
+from lumilake_server.utils.spans import job_spans_scope, span
 from lumilake_server.utils.utils import (
     async_runner,
     parse_memory_to_bytes,
@@ -2757,6 +2758,27 @@ class LumilakeServer:
         execution_request_id: str,
         member_request_ids: set[str],
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run ``_process_batch_body`` with each member job's spans active."""
+        with job_spans_scope(sorted(member_request_ids)):
+            return await self._process_batch_body(
+                batch,
+                batch_id,
+                selected_workers,
+                worker_profiles,
+                execution_request_id=execution_request_id,
+                member_request_ids=member_request_ids,
+            )
+
+    async def _process_batch_body(
+        self,
+        batch: BatchSelection,
+        batch_id: str,
+        selected_workers: list[str],
+        worker_profiles: dict[str, WorkerProfile],
+        *,
+        execution_request_id: str,
+        member_request_ids: set[str],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         Process a single batch of graphs on a selected worker.
 
@@ -3062,13 +3084,14 @@ class LumilakeServer:
                 )
                 normalized_data_profile_results = {}
             else:
-                normalized_data_profile_results = await collect_data_profile(
-                    request_id=execution_request_id,
-                    data_profile_graphs=batch_request_info.data_profile_graphs,
-                    data_profile_sources=batch_request_info.data_profile_sources,
-                    cancellation_callback=_is_data_profile_cancelled,
-                    logger=self.logger,
-                )
+                with span("data_profile", logger=self.logger, batch_id=batch_id):
+                    normalized_data_profile_results = await collect_data_profile(
+                        request_id=execution_request_id,
+                        data_profile_graphs=batch_request_info.data_profile_graphs,
+                        data_profile_sources=batch_request_info.data_profile_sources,
+                        cancellation_callback=_is_data_profile_cancelled,
+                        logger=self.logger,
+                    )
             profile_uri = await asyncio.to_thread(
                 self._save_runtime_artifact,
                 batch_request_info,
@@ -3095,16 +3118,17 @@ class LumilakeServer:
             )
 
             schedule_start_time = time.perf_counter()
-            schedule = await self._generate_schedule(
-                request_id=execution_request_id,
-                batch_id=batch_id,
-                optimizer_type=batch.config.optimizer_type or self._optimizer_type,
-                runtime_graph=batch_request_info.runtime_graph,
-                selected_workers=selected_workers,
-                worker_profiles=worker_profiles,
-                data_profile_results=normalized_data_profile_results,
-                member_request_ids=member_request_ids,
-            )
+            with span("optimize", logger=self.logger, batch_id=batch_id):
+                schedule = await self._generate_schedule(
+                    request_id=execution_request_id,
+                    batch_id=batch_id,
+                    optimizer_type=batch.config.optimizer_type or self._optimizer_type,
+                    runtime_graph=batch_request_info.runtime_graph,
+                    selected_workers=selected_workers,
+                    worker_profiles=worker_profiles,
+                    data_profile_results=normalized_data_profile_results,
+                    member_request_ids=member_request_ids,
+                )
             self.logger.debug("Schedule for batch %s: %s", batch_id, schedule)
             schedule_elapsed = time.perf_counter() - schedule_start_time
             self._record_optimizer_time(

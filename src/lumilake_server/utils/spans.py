@@ -13,7 +13,6 @@ from contextvars import ContextVar, Token
 from threading import Lock
 from typing import Any
 
-from opentelemetry import context as otel_context
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -65,10 +64,11 @@ class JobSpans:
     def context(self) -> Context:
         return set_span_in_context(self._root)
 
-    def span(self, name: str, **labels: Any) -> Span:
-        """Start a child span of the job's root."""
+    def start_span(self, name: str, parent: Span | None = None, **labels: Any) -> Span:
+        """Start a span under ``parent``, or under the job's root."""
+        parent_ctx = self.context() if parent is None else set_span_in_context(parent)
         return self._tracer.start_span(
-            name, context=self.context(), attributes=dict(labels)
+            name, context=parent_ctx, attributes=dict(labels)
         )
 
     def close(self) -> None:
@@ -79,9 +79,14 @@ class JobSpans:
         return "".join(row + "\n" for row in self.rows).encode("utf-8")
 
 
-_CURRENT: ContextVar[JobSpans | None] = ContextVar("lumilake_job_spans", default=None)
-# Jobs running on this server process, by job id. A batch task belongs to no
-# single job context; it names its member jobs and records into each one.
+_CURRENT: ContextVar[tuple[JobSpans, ...]] = ContextVar(
+    "lumilake_job_spans", default=()
+)
+_ACTIVE: ContextVar[tuple[Span, ...]] = ContextVar(
+    "lumilake_job_span_stack", default=()
+)
+# Jobs running on this server process, by job id. A server batch task belongs
+# to no single job context; it names its member jobs and records into each.
 _RUNNING: dict[str, JobSpans] = {}
 _RUNNING_LOCK = Lock()
 
@@ -102,29 +107,34 @@ def job_spans_for(job_ids: Iterable[str]) -> list[JobSpans]:
 
 
 def current_job_spans() -> JobSpans | None:
-    return _CURRENT.get()
+    jobs = _CURRENT.get()
+    return jobs[0] if jobs else None
 
 
 @contextmanager
 def job_spans_scope(job_ids: Iterable[str]) -> Iterator[list[JobSpans]]:
     """Record spans into each named job: set inside a server batch task."""
     jobs = job_spans_for(job_ids)
-    token: Token[JobSpans | None] = _CURRENT.set(jobs[0] if jobs else None)
+    token: Token[tuple[JobSpans, ...]] = _CURRENT.set(tuple(jobs))
+    active_token: Token[tuple[Span, ...]] = _ACTIVE.set(())
     try:
         yield jobs
     finally:
+        _ACTIVE.reset(active_token)
         _CURRENT.reset(token)
 
 
 @contextmanager
 def job_span_context(job: JobSpans) -> Iterator[JobSpans]:
     """Bind ``job`` as current inside this task; carries into child tasks."""
-    token: Token[JobSpans | None] = _CURRENT.set(job)
-    otel_token = otel_context.attach(job.context())
+    token: Token[tuple[JobSpans, ...]] = _CURRENT.set((job,))
+    active_token: Token[tuple[Span, ...]] = _ACTIVE.set(())
+    register_job_spans(job)
     try:
         yield job
     finally:
-        otel_context.detach(otel_token)
+        unregister_job_spans(job.job_id)
+        _ACTIVE.reset(active_token)
         _CURRENT.reset(token)
 
 
@@ -145,11 +155,24 @@ def span_since(
 def span(name: str, logger: Logger, **labels: str | int) -> Iterator[None]:
     """Time a labelled block, log its duration, and record it on the current job."""
     started_at = time.monotonic()
-    job = _CURRENT.get()
-    children = [job.span(name, **labels)] if job is not None else []
+    jobs = _CURRENT.get()
+    active = _ACTIVE.get()
+    children: list[Span] = []
+    active_token: Token[tuple[Span, ...]] | None = None
+    if jobs:
+        parents: tuple[Span | None, ...] = (
+            active if len(active) == len(jobs) else (None,) * len(jobs)
+        )
+        children = [
+            job.start_span(name, parent=parent, **labels)
+            for job, parent in zip(jobs, parents)
+        ]
+        active_token = _ACTIVE.set(tuple(children))
     try:
         yield
     finally:
+        if active_token is not None:
+            _ACTIVE.reset(active_token)
         for child in children:
             child.end()
         span_since(name, started_at, logger=logger, **labels)

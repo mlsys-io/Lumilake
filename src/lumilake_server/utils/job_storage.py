@@ -78,6 +78,13 @@ class JobStorage:
     def save_blob(self, key: str, data: bytes, content_type: str) -> str:
         raise NotImplementedError
 
+    def save_spans(self, job_id: str, data: bytes) -> str:
+        raise NotImplementedError
+
+    def get_spans(self, job_id: str) -> bytes | None:
+        """The job's ``spans.jsonl`` rows, or ``None`` when none were written."""
+        raise NotImplementedError
+
     def list_summaries(
         self,
         *,
@@ -164,6 +171,7 @@ class InMemoryJobStorage(JobStorage):
         self._output_index: dict[str, str] = {}
         self._artifacts: dict[str, dict[str, tuple[bytes, str]]] = {}
         self._blobs: dict[str, tuple[bytes, str]] = {}
+        self._spans: dict[str, bytes] = {}
         self._summaries: dict[str, JobSummary] = {}
 
     def _save_locked(self, record: JobRecord) -> None:
@@ -219,6 +227,13 @@ class InMemoryJobStorage(JobStorage):
     def save_blob(self, key: str, data: bytes, content_type: str) -> str:
         self._blobs[key] = (data, content_type)
         return key
+
+    def save_spans(self, job_id: str, data: bytes) -> str:
+        self._spans[job_id] = data
+        return f"memory://{job_id}/spans.jsonl"
+
+    def get_spans(self, job_id: str) -> bytes | None:
+        return self._spans.get(job_id)
 
     def list_summaries(
         self,
@@ -392,6 +407,18 @@ class PersistentJobStorage(JobStorage):
         object_name = f"{self.key_prefix}/{key}" if self.key_prefix else key
         self._put_blob(object_name, data, content_type)
         return object_name
+
+    def save_spans(self, job_id: str, data: bytes) -> str:
+        object_name = self._job_object_name(job_id, "spans.jsonl")
+        self._put_blob(object_name, data, "application/x-ndjson")
+        return object_name
+
+    def get_spans(self, job_id: str) -> bytes | None:
+        try:
+            body, _ = self._get_blob(self._job_object_name(job_id, "spans.jsonl"))
+        except ArchiveNotFound:
+            return None
+        return body
 
     def _put_json(self, object_name: str, body: bytes) -> None:
         self._put_blob(object_name, body, "application/json")
