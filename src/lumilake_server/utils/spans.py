@@ -125,6 +125,16 @@ def job_spans_scope(job_ids: Iterable[str]) -> Iterator[list[JobSpans]]:
 
 
 @contextmanager
+def no_job_spans() -> Iterator[None]:
+    """Keep work outside a job (shared index writes) out of any job's rows."""
+    token: Token[tuple[JobSpans, ...]] = _CURRENT.set(())
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
+
+
+@contextmanager
 def job_span_context(job: JobSpans) -> Iterator[JobSpans]:
     """Bind ``job`` as current inside this task; carries into child tasks."""
     token: Token[tuple[JobSpans, ...]] = _CURRENT.set((job,))

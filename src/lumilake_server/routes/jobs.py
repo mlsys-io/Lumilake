@@ -2806,27 +2806,29 @@ async def _run_job_body(
         api_credential = _collect_api_credential(graph_specs)
         server.runtime_manager.set_api_credential(job_id, api_credential)
         record.progress.query_parsing.completed = True
-        if envs.LUMILAKE_DISABLE_DATA_PROFILE:
-            logger.info(
-                "Skipping inline data profile build/run for job %s "
-                "(LUMILAKE_DISABLE_DATA_PROFILE)",
-                job_id,
-            )
-        else:
-            data_profile_tasks = build_request_data_profile_tasks(
-                request_id=job_id,
-                graphs=graphs,
-                workflow_slices=workflow_slices,
-            )
-            for task in data_profile_tasks:
-                result = await asyncio.to_thread(run_data_profile_task, task)
-                data_profile_registry[task.task_key] = result
-            if data_profile_tasks:
+        with span("inline_data_profile", logger=logger, job=job_id):
+            if envs.LUMILAKE_DISABLE_DATA_PROFILE:
                 logger.info(
-                    "Ran %d data profile task(s) inline for job %s",
-                    len(data_profile_tasks),
+                    "Skipping inline data profile build/run for job %s "
+                    "(LUMILAKE_DISABLE_DATA_PROFILE)",
                     job_id,
                 )
+            else:
+                data_profile_tasks = build_request_data_profile_tasks(
+                    request_id=job_id,
+                    graphs=graphs,
+                    workflow_slices=workflow_slices,
+                )
+                for task in data_profile_tasks:
+                    result = await asyncio.to_thread(run_data_profile_task, task)
+                    data_profile_registry[task.task_key] = result
+                if data_profile_tasks:
+                    logger.info(
+                        "Ran %d data profile task(s) inline for job %s",
+                        len(data_profile_tasks),
+                        job_id,
+                    )
+
         with span("execute", logger=logger, job=job_id):
             response = await server.execute(
                 graphs,
