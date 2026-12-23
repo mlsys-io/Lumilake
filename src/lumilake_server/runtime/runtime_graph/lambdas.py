@@ -222,7 +222,6 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             backend=python_step.BACKEND,
             model="",
             dependencies=dependencies if dependencies else None,
-            source_op=op,
         )
 
     @register(LambdaOp, Phase.LIST_LAMBDA)
@@ -323,7 +322,6 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             backend=python_step.BACKEND,
             model="",
             dependencies=dependencies if dependencies else None,
-            source_op=op,
         )
         ctx.visited.update(input_op.id for input_op in op.inputs)
         return LoweringResult(nodes=[node])
@@ -334,7 +332,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
     ) -> LoweringResult | None:
         """Lower a row LambdaOp to its own step when an LLM did not inline it:
         one that is an output, that nothing reached, that asks for an image or
-        GPUs, or that a runtime node references. The last one lowers checks that
+        GPUs, that carries a condition, or that a runtime node or a condition
+        references. The last one lowers checks that
         no runtime node reads an inlined Lambda."""
         if op.takes_whole_columns:
             return None
@@ -345,6 +344,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             and op.id not in ctx.outputs_by_source
             and op.spec.image is None
             and op.spec.gpu is None
+            and op.condition is None
             and op.id not in referenced
         ):
             return None
@@ -357,7 +357,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         )
 
     def _referenced_row_lambdas(self, ctx: LoweringContext) -> set[str]:
-        """Row-mode LambdaOps referenced by any built runtime node, or by a join."""
+        """Row-mode LambdaOps referenced by any built runtime node, a join or a
+        condition."""
         refs: set[str] = set()
         for node in ctx.nodes.values():
             for ref in _RuntimeGraphBuilderBase._iter_runtime_refs(node):
@@ -371,6 +372,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         for op in ctx.graph_dict.values():
             if isinstance(op, JoinOp):
                 refs.update(inp.id for inp in op.inputs)
+            if op.condition is not None:
+                refs.add(op.condition.node)
         return refs
 
     @register(ParseOp, Phase.ROW_LAMBDA)
@@ -399,7 +402,6 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             backend=python_step.BACKEND,
             model="",
             dependencies=dependencies if dependencies else None,
-            source_op=op,
         )
         ctx.visited.add(op.inputs[0].id)
         return LoweringResult(nodes=[node])

@@ -204,7 +204,10 @@ def _ops(form: str, op: str) -> list[dict[str, Any]]:
             _tail(op, "Op"),
         ]
     if form == "condition":
-        entry = {**make("Src"), "condition": {"node": "Src", "expr": "Src == 'x'"}}
+        entry = {
+            **make("Src"),
+            "condition": {"node": "Src", "field": "items.0.output", "equals": "x"},
+        }
         return [_src(), entry, _tail(op, "Op")]
     if form == "repeat_of_router":
         return [
@@ -243,7 +246,10 @@ def _ops(form: str, op: str) -> list[dict[str, Any]]:
             _tail(op, "Op"),
         ]
     if form == "condition_on_repeat":
-        entry = {**make("$in"), "condition": {"node": "Src", "expr": "Src == 'x'"}}
+        entry = {
+            **make("$in"),
+            "condition": {"node": "Src", "field": "items.0.output", "equals": "x"},
+        }
         return [_src(), _rep("R", "Src", "Op", [entry]), _tail(op, "R")]
     raise AssertionError(form)
 
@@ -264,8 +270,6 @@ def test_control_form_by_op(form: str, op: str) -> None:
         runtime = RuntimeGraphBuilder().build(compiled)
     except Exception as exc:
         pytest.xfail(f"{type(exc).__name__}: {exc}")
-    if form.startswith("condition") and not any(
-        node.condition is not None for node in runtime.nodes.values()
-    ):
-        pytest.xfail("condition silently dropped: no runtime node carries it")
+    if form.startswith("condition"):
+        assert any(node.condition is not None for node in runtime.nodes.values())
     assert runtime.nodes

@@ -82,9 +82,22 @@ ops:
       - {id: Gated, op: JoinOp, inputs: [$in, Status.fail, Answer], by: row_id}
 ```
 
-A body may route its rows with a `RouterOp`, and a later body op reads a branch as `<bodyId>.<branch>`. In the example, `Answer` rewrites only the rows `Status` sends to `fail`, and `Gated` joins them back so every row reaches the next iteration.
+A body may route its rows with a `RouterOp`, and a later body op reads a branch as `<bodyId>.<branch>`. In the example, `Answer` rewrites only the rows `Status` sends to `fail`, and `Gated` joins them back so every row reaches the next iteration. A body may also hold another `RepeatOp`, whose `$in` is its own previous iteration.
 
-`$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a nested `RepeatOp`, a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
+`$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
+
+Any op that runs a task takes a `condition`, which skips the op unless an upstream result holds a given value:
+
+```yaml
+  - id: Rewrite
+    op: LLMChatOp
+    condition: {node: Check, field: items.0.output, equals: fail}
+    inputs: [Draft]
+    messages: [...]
+    config: {...}
+```
+
+`node` is an op id, or `$in` inside a repeat; `field` is the path in that op's result; `equals` is compared with the value as text. The op waits for `node`, which needs no entry in `inputs:`. One condition decides for the whole op, so submit refuses it when both ops have several rows; use a `RouterOp` to choose row by row. `DataOp`, `MessageOp` and `FormatOp` run no task of their own and cannot carry one.
 
 `LLMChatOp` supports output validation and local beam search; see [`docs/OPS.md`](OPS.md#llmchatop-output-enforcement-and-beam-search).
 

@@ -321,7 +321,7 @@ class RuntimeGraph(BaseModel):
                     else None
                 ),
                 condition=(
-                    remap_node_dict(op.condition, rewritable)
+                    remap_model(op.condition, rewritable)
                     if op.condition is not None
                     else None
                 ),

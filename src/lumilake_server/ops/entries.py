@@ -54,15 +54,6 @@ class DataOpEntry(DataSpec, OpEntry):
 
     op: Literal[OpType.DATA]
 
-    @model_validator(mode="after")
-    def _no_condition(self) -> Self:
-        if self.condition is not None:
-            raise ValueError(
-                f"DataOp '{self.id}' lowers to no runtime task, so it cannot carry a"
-                " condition; remove 'condition' or gate another op"
-            )
-        return self
-
 
 class InputOpEntry(InputSpec, OpEntry):
     """A workflow input placeholder by name."""
@@ -95,15 +86,6 @@ class MessageOpEntry(MessagePayloadList, OpEntry):
     model_config = CLOSED
 
     op: Literal[OpType.MESSAGE]
-
-    @model_validator(mode="after")
-    def _no_condition(self) -> Self:
-        if self.condition is not None:
-            raise ValueError(
-                f"MessageOp '{self.id}' lowers to no runtime task, so it cannot carry"
-                " a condition; remove 'condition' or gate another op"
-            )
-        return self
 
 
 class ChatOpEntry(LLMChatSpec, OpEntry):

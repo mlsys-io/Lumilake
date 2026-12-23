@@ -144,6 +144,16 @@ def lower_workflow(
             if [ref for ref in entry.inputs if refs.target(ref) in pending]:
                 continue
             lowered = _lower(entry, refs, lowering)
+            if isinstance(entry, OpEntry) and entry.condition is not None:
+                if entry.condition.node not in refs:
+                    raise ValueError(
+                        f"op '{user_id}' condition references unknown id"
+                        f" '{entry.condition.node}'"
+                    )
+                condition = entry.condition.model_copy(
+                    update={"node": refs[entry.condition.node]}
+                )
+                lowered = lowered.model_copy(update={"condition": condition})
             lowering.queue(lowered)
             pending.pop(user_id)
             progress = True
@@ -208,7 +218,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             prompt=refs[entry.prompt],
             config=entry.config,
             cacheable=entry.cacheable,
-            condition=entry.condition,
             structural_outputs=entry.structural_outputs,
             rowwise_seed=seed,
         )
@@ -221,7 +230,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
-            condition=entry.condition,
         )
     if isinstance(entry, EmbeddingDoc):
         if entry.input not in refs:
@@ -236,7 +244,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             content=content,
             config=entry.config,
             cacheable=entry.cacheable,
-            condition=entry.condition,
         )
     if isinstance(entry, ClassificationDoc):
         if entry.query not in refs:
@@ -266,7 +273,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             query=query,
             candidates=candidates,
             config=entry.config,
-            condition=entry.condition,
         )
     if isinstance(entry, HttpFetchDoc):
         if entry.query not in refs:
@@ -285,7 +291,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             params=entry.params,
             body=entry.body,
             config=entry.config,
-            condition=entry.condition,
         )
     if isinstance(entry, FormatDoc):
         return FormatOpEntry(
@@ -298,7 +303,6 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             format_kwargs={
                 key: refs[value] for key, value in entry.format_kwargs.items()
             },
-            condition=entry.condition,
         )
     if isinstance(entry, LambdaDoc):
         seed_read: NodeRead | None = None
@@ -552,7 +556,6 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         rowwise_columns=columns,
         rowwise_messages=rowwise_messages,
         rowwise_seed=seed,
-        condition=entry.condition,
         system_messages=_system_messages(entry, entry.messages or []),
     )
     return chat
@@ -655,7 +658,6 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
         system_messages=_system_messages(entry, entry.messages or []),
         image_source=refs[entry.image_source],
         image_path=entry.image_path,
-        condition=entry.condition,
     )
 
 

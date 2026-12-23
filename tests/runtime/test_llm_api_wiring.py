@@ -8,6 +8,7 @@ import pytest
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
 from lumilake_server.data_specs import (
+    Condition,
     DataSpecModel,
     DataType,
     FormatConfig,
@@ -715,17 +716,17 @@ def test_api_aggregate_op_emits_condition() -> None:
             [{"label": "summary", "node": upstream.id, "path": "items.output"}],
             "aggregate_table",
         ),
-        condition={"node": "gate", "expr": "gate == 'on'"},
+        condition=Condition(node=upstream.id, field="items.0.output", equals="on"),
     )
+    llm.inputs.append(upstream)
     output = as_output("result", llm)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
 
     (row_id,) = runtime_graph.dsl_to_runtime[llm.id]
-    assert runtime_graph.nodes[row_id].condition == {
-        "node": "gate",
-        "expr": "gate == 'on'",
-    }
+    assert runtime_graph.nodes[row_id].condition == Condition(
+        node=upstream.id, field="items.0.output", equals="on"
+    )
 
 
 def test_api_ancestor_with_return_history_feeds_local_downstream() -> None:
@@ -1606,7 +1607,7 @@ def test_fanned_consumer_condition_fails_closed() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
-        condition={"node": gate.id, "expr": "gate == on"},
+        condition=Condition(node=gate.id, field="items.0.output", equals="on"),
     )
     output = as_output("result", consumer)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
@@ -1993,7 +1994,7 @@ def test_fanned_condition_cardinality_mismatch_fails_closed() -> None:
                 ],
                 "rowwise_columns",
             ),
-            condition={"node": gate.id, "expr": "gate == on"},
+            condition=Condition(node=gate.id, field="items.0.output", equals="on"),
         )
         gate_out = as_output("gate_out", gate)
         consumer_out = as_output("result", consumer)
@@ -2029,7 +2030,7 @@ def test_one_row_consumer_of_fanned_source_builds() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
-        condition={"node": gate.id, "expr": "gate == on"},
+        condition=Condition(node=gate.id, field="items.0.output", equals="on"),
     )
     compiled = Graph.from_ops(
         [as_output("gate_out", gate), as_output("result", consumer)]
@@ -2038,10 +2039,9 @@ def test_one_row_consumer_of_fanned_source_builds() -> None:
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     (gate_row,) = runtime_graph.dsl_to_runtime[gate.id]
     (consumer_row,) = runtime_graph.dsl_to_runtime[consumer.id]
-    assert runtime_graph.nodes[consumer_row].condition == {
-        "node": gate_row,
-        "expr": "gate == on",
-    }
+    assert runtime_graph.nodes[consumer_row].condition == Condition(
+        node=gate_row, field="items.0.output", equals="on"
+    )
 
 
 def test_condition_source_max_cardinality_across_messages_fails_closed() -> None:
@@ -2055,7 +2055,7 @@ def test_condition_source_max_cardinality_across_messages_fails_closed() -> None
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
-        condition={"node": "gate", "expr": "gate == on"},
+        condition=Condition(node="gate", field="items.0.output", equals="on"),
     )
     gate = llm_chat(
         [
@@ -2067,7 +2067,7 @@ def test_condition_source_max_cardinality_across_messages_fails_closed() -> None
             api=ApiConfig(),
         ),
     )
-    consumer.condition = {"node": gate.id, "expr": "gate == on"}
+    consumer.condition = Condition(node=gate.id, field="items.0.output", equals="on")
     compiled = Graph.from_ops(
         [as_output("gate_out", gate), as_output("result", consumer)]
     ).compile(Stock=["NVDA"], Topic=["x", "y"])
@@ -2106,7 +2106,7 @@ def test_condition_on_local_rowwise_source_fails_closed() -> None:
             ],
             "rowwise_columns",
         ),
-        condition={"node": local_rw.id, "expr": "gate == on"},
+        condition=Condition(node=local_rw.id, field="items.0.output", equals="on"),
     )
     compiled = Graph.from_ops(
         [as_output("gate_out", local_rw), as_output("result", consumer)]
@@ -2138,7 +2138,7 @@ def test_condition_source_rowwise_node_ref_fails_closed() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
-        condition={"node": gate.id, "expr": "gate == on"},
+        condition=Condition(node=gate.id, field="items.0.output", equals="on"),
     )
     compiled = Graph.from_ops(
         [as_output("gate_out", gate), as_output("result", consumer)]
@@ -2148,8 +2148,8 @@ def test_condition_source_rowwise_node_ref_fails_closed() -> None:
         RuntimeGraphBuilder().build(compiled)
 
 
-def test_condition_source_rowwise_node_ref_consumer_first_builds() -> None:
-    """A single-row consumer built before its rowwise API condition source must
+def test_condition_source_rowwise_node_ref_builds() -> None:
+    """A single-row consumer of a rowwise API condition source must
     build: a single-row consumer is not multi-row, so the fail-closed condition
     does not fire and the gate references the source's single node."""
     stock = input_placeholder("Stock")
@@ -2170,22 +2170,18 @@ def test_condition_source_rowwise_node_ref_consumer_first_builds() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
-        condition={"node": gate.id, "expr": "gate == on"},
+        condition=Condition(node=gate.id, field="items.0.output", equals="on"),
     )
     compiled = Graph.from_ops(
         [as_output("gate_out", gate), as_output("result", consumer)]
     ).compile(Stock=["NVDA", "AAPL"])
 
-    graph_order = list(compiled.graph.as_dict().keys())
-    assert graph_order.index(consumer.id) < graph_order.index(gate.id)
-
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     (gate_row,) = runtime_graph.dsl_to_runtime[gate.id]
     (consumer_row,) = runtime_graph.dsl_to_runtime[consumer.id]
-    assert runtime_graph.nodes[consumer_row].condition == {
-        "node": gate_row,
-        "expr": "gate == on",
-    }
+    assert runtime_graph.nodes[consumer_row].condition == Condition(
+        node=gate_row, field="items.0.output", equals="on"
+    )
 
 
 def test_local_consumer_of_fanned_source_builds() -> None:
@@ -2208,7 +2204,7 @@ def test_local_consumer_of_fanned_source_builds() -> None:
     local = llm_chat(
         [OpMessage(role="user", content="hi")],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
-        condition={"node": gate.id, "expr": "gate == on"},
+        condition=Condition(node=gate.id, field="items.0.output", equals="on"),
     )
     compiled = Graph.from_ops(
         [as_output("gate_out", gate), as_output("result", local)]
@@ -2217,10 +2213,9 @@ def test_local_consumer_of_fanned_source_builds() -> None:
     runtime_graph = RuntimeGraphBuilder().build(compiled)
     (gate_row,) = runtime_graph.dsl_to_runtime[gate.id]
     (local_row,) = runtime_graph.dsl_to_runtime[local.id]
-    assert runtime_graph.nodes[local_row].condition == {
-        "node": gate_row,
-        "expr": "gate == on",
-    }
+    assert runtime_graph.nodes[local_row].condition == Condition(
+        node=gate_row, field="items.0.output", equals="on"
+    )
 
 
 def test_condition_on_unfanned_vlm_source_builds() -> None:
@@ -2241,7 +2236,7 @@ def test_condition_on_unfanned_vlm_source_builds() -> None:
             model="meta-llama/Llama-3.1-8B-Instruct",
             api=ApiConfig(),
         ),
-        condition={"node": vlm.id, "expr": "vlm == on"},
+        condition=Condition(node=vlm.id, field="items.0.output", equals="on"),
     )
     compiled = Graph.from_ops(
         [as_output("vlm_out", vlm), as_output("result", consumer)]
@@ -2249,10 +2244,9 @@ def test_condition_on_unfanned_vlm_source_builds() -> None:
     runtime_graph = RuntimeGraphBuilder().build(compiled)
 
     (consumer_row,) = runtime_graph.dsl_to_runtime[consumer.id]
-    assert runtime_graph.nodes[consumer_row].condition == {
-        "node": vlm.id,
-        "expr": "vlm == on",
-    }
+    assert runtime_graph.nodes[consumer_row].condition == Condition(
+        node=vlm.id, field="items.0.output", equals="on"
+    )
 
 
 def test_vlm_through_format_op_feeds_api_llm() -> None:

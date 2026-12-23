@@ -197,7 +197,7 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 parts.append(f"op entry at index {index}: id: Field required")
             continue
         parts.append(f"{where}: {field}: {message}" if field else f"{where}: {message}")
-    for (_, _), (where, op_type, names) in unknown_config.items():
+    for where, op_type, names in unknown_config.values():
         hint = (
             ". Use 'extra_sampling_params' for keys not on GenerationConfig."
             if op_type in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}

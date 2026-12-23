@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
+from lumilake_server.data_specs import Condition
+
 CLOSED = ConfigDict(extra="forbid", populate_by_name=True)
 
 
@@ -16,7 +18,7 @@ class OpEntry(BaseModel):
     op: StrictStr
     inputs: list[StrictStr] = Field(default_factory=list)
     max_iter: StrictInt | None = None
-    condition: dict[str, str] | None = None
+    condition: Condition | None = None
 
     @field_validator("id", "op")
     @classmethod

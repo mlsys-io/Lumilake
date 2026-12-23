@@ -2,6 +2,7 @@ from typing import Any
 
 import pytest
 
+from lumilake_server.data_specs import Condition
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, make_chunk_group_key
 from lumilake_server.runtime.runtime_ops import RuntimeOp
@@ -249,7 +250,7 @@ def test_dedupe_keys_on_condition_and_preserves_it() -> None:
     """Two ops identical except for ``condition`` must not be merged, and a
     surviving op must keep its ``condition`` through the rebuild."""
 
-    def _op(node_id: str, expr: str) -> RuntimeOp:
+    def _op(node_id: str, equals: str) -> RuntimeOp:
         return runtime_op(
             node_id=node_id,
             task_type="inference",
@@ -259,13 +260,13 @@ def test_dedupe_keys_on_condition_and_preserves_it() -> None:
             model_spec={},
             inference_spec={"temperature": 0.0},
             dependencies=(),
-            condition={"node": "gate", "expr": expr},
+            condition=Condition(node="gate", field="items.0.output", equals=equals),
         )
 
     graph = RuntimeGraph(
         nodes={
-            "A": _op("A", "gate == 'on'"),
-            "B": _op("B", "gate == 'off'"),
+            "A": _op("A", "on"),
+            "B": _op("B", "off"),
         },
         node_order=["A", "B"],
         output_node_map={},
@@ -275,8 +276,12 @@ def test_dedupe_keys_on_condition_and_preserves_it() -> None:
     optimized, _, _ = HaloOptimizer().optimize_graphs({"wf": graph})
 
     assert optimized.node_count == 2
-    assert optimized.nodes["A"].condition == {"node": "gate", "expr": "gate == 'on'"}
-    assert optimized.nodes["B"].condition == {"node": "gate", "expr": "gate == 'off'"}
+    assert optimized.nodes["A"].condition == Condition(
+        node="gate", field="items.0.output", equals="on"
+    )
+    assert optimized.nodes["B"].condition == Condition(
+        node="gate", field="items.0.output", equals="off"
+    )
 
 
 def test_dedupe_merges_ops_with_identical_condition() -> None:
@@ -293,7 +298,7 @@ def test_dedupe_merges_ops_with_identical_condition() -> None:
             model_spec={},
             inference_spec={"temperature": 0.0},
             dependencies=(),
-            condition={"node": "gate", "expr": "gate == 'on'"},
+            condition=Condition(node="gate", field="items.0.output", equals="on"),
             skip_when_all_inputs_empty=True,
         )
 
@@ -308,7 +313,9 @@ def test_dedupe_merges_ops_with_identical_condition() -> None:
 
     assert optimized.node_count == 1
     (survivor,) = optimized.nodes.values()
-    assert survivor.condition == {"node": "gate", "expr": "gate == 'on'"}
+    assert survivor.condition == Condition(
+        node="gate", field="items.0.output", equals="on"
+    )
     assert survivor.skip_when_all_inputs_empty is True
 
 
@@ -340,7 +347,7 @@ def test_dedupe_remaps_condition_node_reference() -> None:
         model_spec={},
         inference_spec={"temperature": 0.0},
         dependencies=("B",),
-        condition={"node": "B", "expr": "B == 'ok'"},
+        condition=Condition(node="B", field="items.0.output", equals="ok"),
     )
     graph = RuntimeGraph(
         nodes={"A": a, "B": b, "C": c},
@@ -353,7 +360,9 @@ def test_dedupe_remaps_condition_node_reference() -> None:
 
     assert optimized.node_count == 2
     assert optimized.nodes["C"].dependencies == ("A",)
-    assert optimized.nodes["C"].condition == {"node": "A", "expr": "B == 'ok'"}
+    assert optimized.nodes["C"].condition == Condition(
+        node="A", field="items.0.output", equals="ok"
+    )
 
 
 def test_dedupe_keys_on_output_enforcement() -> None:

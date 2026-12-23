@@ -121,19 +121,18 @@ class Graph:
         return type(self).from_ops(output_ops)
 
     def dependencies(self) -> dict[Op, set[Op]]:
-        """Returns a dependency mapping from op to a set of dependent ops"""
+        """Returns a dependency mapping from op to a set of dependent ops, the
+        ops a condition on it gates included."""
         dependencies: defaultdict[Op, set[Op]] = defaultdict(set)
         for op in self._graph.values():
             for dep in op.inputs:
                 dependencies[dep].add(op)
+            if op.condition is not None and op.condition.node in self._graph:
+                dependencies[self._graph[op.condition.node]].add(op)
         return dict(dependencies)
 
     def topological_sort(self) -> None:
-        dependencies: defaultdict[Op, set[Op]] = defaultdict(set)
-        for op in self._graph.values():
-            for dep in op.inputs:
-                dependencies[dep].add(op)
-        sorted_ops = topological_sort(dict(dependencies))
+        sorted_ops = topological_sort(self.dependencies())
         self._graph = {op.id: op for op in sorted_ops}
 
 

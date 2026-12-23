@@ -6,7 +6,12 @@ import pytest
 
 from lumilake import envs
 from lumilake_server.common import GenerationConfig
-from lumilake_server.data_specs import PythonData, PythonMode, build_column_table
+from lumilake_server.data_specs import (
+    Condition,
+    PythonData,
+    PythonMode,
+    build_column_table,
+)
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     DataOp,
@@ -507,6 +512,10 @@ def test_local_rowwise_op_emits_condition() -> None:
     matching the API rowwise builder; a condition must not become effective
     only when the backend is switched to API."""
     stock = input_placeholder("Stock")
+    gate = llm_chat(
+        [OpMessage(role="user", content="go")],
+        config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
+    )
     llm = llm_chat(
         [OpMessage(role="user", content=stock)],
         config=GenerationConfig(model="meta-llama/Llama-3.1-8B-Instruct"),
@@ -515,17 +524,17 @@ def test_local_rowwise_op_emits_condition() -> None:
             [{"label": "Stock", "data": {"type": "list", "items": ["NVDA", "AAPL"]}}],
             "rowwise_columns",
         ),
-        condition={"node": "gate", "expr": "gate == 'on'"},
+        condition=Condition(node=gate.id, field="items.0.output", equals="on"),
     )
+    llm.inputs.append(gate)
     output = as_output("result", llm)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA", "AAPL"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
 
     (row_id,) = runtime_graph.dsl_to_runtime[llm.id]
-    assert runtime_graph.nodes[row_id].condition == {
-        "node": "gate",
-        "expr": "gate == 'on'",
-    }
+    assert runtime_graph.nodes[row_id].condition == Condition(
+        node=gate.id, field="items.0.output", equals="on"
+    )
 
 
 def test_local_rowwise_inputop_ref_without_path_is_bound() -> None:
@@ -570,17 +579,17 @@ def test_local_aggregate_op_emits_condition() -> None:
             [{"label": "summary", "node": upstream.id, "path": "items.output"}],
             "aggregate_table",
         ),
-        condition={"node": "gate", "expr": "gate == 'on'"},
+        condition=Condition(node=upstream.id, field="items.0.output", equals="on"),
     )
+    llm.inputs.append(upstream)
     output = as_output("result", llm)
     compiled = Graph.from_ops([output]).compile(Stock=["NVDA"])
     runtime_graph = RuntimeGraphBuilder().build(compiled)
 
     (row_id,) = runtime_graph.dsl_to_runtime[llm.id]
-    assert runtime_graph.nodes[row_id].condition == {
-        "node": "gate",
-        "expr": "gate == 'on'",
-    }
+    assert runtime_graph.nodes[row_id].condition == Condition(
+        node=upstream.id, field="items.0.output", equals="on"
+    )
 
 
 def test_row_lambda_message_step_keeps_multi_message_arguments() -> None:
@@ -2139,7 +2148,7 @@ def test_inlined_row_lambda_referenced_by_condition_materializes() -> None:
             [{"label": "r", "node": shout.id, "path": "items.output"}],
             "rowwise_columns",
         ),
-        condition={"node": shout.id, "expr": "gate == 'on'"},
+        condition=Condition(node=shout.id, field="items.0.output", equals="on"),
     )
     llm.inputs.append(shout)
     output = as_output("result", llm)
@@ -2838,8 +2847,8 @@ def test_messages_column_refuses_a_row_mode_lambda_producer() -> None:
 
 def test_runtime_refs_come_from_typed_reads_not_literal_payload_keys() -> None:
     """The ref scan reads a spec's own fields: a ``node`` key nested in a
-    python literal payload is data, while a plan stage, a retrieval
-    parameter's ``node`` + ``path`` item and a condition node are reads."""
+    python literal payload is data, while a plan stage and a retrieval
+    parameter's ``node`` + ``path`` item are reads."""
     node = runtime_op(
         node_id="n",
         task_type="python",
@@ -2853,7 +2862,6 @@ def test_runtime_refs_come_from_typed_reads_not_literal_payload_keys() -> None:
         },
         model_spec={},
         inference_spec={},
-        condition={"node": "guarded", "when": "always"},
     )
     retrieval = runtime_op(
         node_id="r",
@@ -2878,8 +2886,5 @@ def test_runtime_refs_come_from_typed_reads_not_literal_payload_keys() -> None:
         inference_spec={},
     )
 
-    assert list(RuntimeGraphBuilder._iter_runtime_refs(node)) == [
-        "upstream",
-        "guarded",
-    ]
+    assert list(RuntimeGraphBuilder._iter_runtime_refs(node)) == ["upstream"]
     assert list(RuntimeGraphBuilder._iter_runtime_refs(retrieval)) == ["sampled"]

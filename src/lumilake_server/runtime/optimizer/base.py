@@ -109,7 +109,7 @@ def _runtime_signature(op: RuntimeOp, mapping: dict[str, str]) -> tuple[object, 
             else None
         ),
         normalized_dependencies,
-        _stable_json(op.condition) if op.condition is not None else None,
+        _stable_json(op.condition.model_dump()) if op.condition is not None else None,
         (
             _stable_json(op.output_enforcement)
             if op.output_enforcement is not None
@@ -218,7 +218,7 @@ def _dedupe_runtime_graph(
                     else None
                 ),
                 condition=(
-                    remap_node_dict(op.condition, mapping)
+                    remap_model(op.condition, mapping)
                     if op.condition is not None
                     else None
                 ),

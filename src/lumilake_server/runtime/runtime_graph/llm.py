@@ -300,7 +300,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
-                condition=None,
                 skip_when_all_inputs_empty=bool(row_dependencies),
                 source_op=llm_op,
             )
@@ -335,7 +334,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
-                condition=None,
                 skip_when_all_inputs_empty=True,
                 source_op=llm_op,
             )
@@ -361,7 +359,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=aggregate_dependencies if aggregate_dependencies else None,
                 output_spec=output_spec,
-                condition=None,
                 source_op=llm_op,
             )
 
@@ -391,7 +388,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             model=llm_op.spec.config.model,
             dependencies=default_dependencies,
             output_spec=output_spec,
-            condition=None,
             source_op=llm_op,
         )
 
@@ -426,7 +422,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         template_spec: GraphTemplate,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
@@ -440,7 +435,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 api_config=api_config,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=output_spec,
-                condition=condition,
                 graph_dict=graph_dict,
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
@@ -454,7 +448,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 template_spec=template_spec,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=output_spec,
-                condition=condition,
                 graph_dict=graph_dict,
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
@@ -478,10 +471,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             ),
             dependencies=merged_dependencies or None,
             output_spec=output_spec,
-            condition=condition,
-            graph_dict=graph_dict,
-            inputs_dict=inputs_dict,
-            dsl_to_runtime=dsl_to_runtime,
         )
 
     def _build_api_task(
@@ -493,10 +482,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         data_spec: DataSpecModel,
         dependencies: list[str] | None,
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
-        graph_dict: dict[str, Op],
-        inputs_dict: dict[str, list[str]],
-        dsl_to_runtime: dict[str, list[str]] | None,
         skip_when_all_inputs_empty: bool = False,
     ) -> list[RuntimeOp]:
         """Build the single FlowMesh ``api`` task for an externally-hosted LLM:
@@ -561,7 +546,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=model,
                 dependencies=dependencies,
                 output_spec=output_spec,
-                condition=None,
                 skip_when_all_inputs_empty=skip_when_all_inputs_empty,
                 source_op=llm_op,
             )
@@ -829,7 +813,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         api_config: ApiConfig,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
@@ -863,10 +846,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             data_spec=data_spec,
             dependencies=dependencies or None,
             output_spec=output_spec,
-            condition=condition,
-            graph_dict=graph_dict,
-            inputs_dict=inputs_dict,
-            dsl_to_runtime=dsl_to_runtime,
             skip_when_all_inputs_empty=True,
         )
 
@@ -879,7 +858,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         template_spec: GraphTemplate,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
@@ -903,10 +881,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             data_spec=data_spec,
             dependencies=aggregate_dependencies or None,
             output_spec=output_spec,
-            condition=condition,
-            graph_dict=graph_dict,
-            inputs_dict=inputs_dict,
-            dsl_to_runtime=dsl_to_runtime,
         )
 
     @register(LLMOp, Phase.LLM)
@@ -938,7 +912,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 template_spec=template_spec,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=None,
-                condition=op.condition,
                 graph_dict=ctx.graph_dict,
                 inputs_dict=ctx.inputs_dict,
                 dsl_to_runtime=ctx.dsl_to_runtime,
@@ -1182,6 +1155,13 @@ class _LLMBuilder(_EmbeddingBuilder):
                 ancestor_buffer[op.id] = [(Roles.USER, label)]
 
             elif isinstance(op, LambdaOp):
+                if op.condition is not None:
+                    raise ValueError(
+                        f"LLMOp '{llm_op_id}' consumes LambdaOp '{op.id}', which"
+                        " carries a condition, through its message chain; read it"
+                        " through a node column (rowwise_columns / aggregate_table)"
+                        " instead."
+                    )
                 if op.spec.image is not None or op.spec.gpu is not None:
                     raise ValueError(
                         f"LLMOp '{llm_op_id}' consumes LambdaOp '{op.id}' that asks for"

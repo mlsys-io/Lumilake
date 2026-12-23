@@ -108,10 +108,6 @@ class _MessagesBuilder(_DerivedBuilder):
                 data_spec=data_spec,
                 dependencies=dependencies or None,
                 output_spec=None,
-                condition=llm_op.condition,
-                graph_dict=ctx.graph_dict,
-                inputs_dict=ctx.inputs_dict,
-                dsl_to_runtime=ctx.dsl_to_runtime,
                 skip_when_all_inputs_empty=bool(dependencies),
             )[0]
         inference_spec = llm_op.spec.config.inference_spec()

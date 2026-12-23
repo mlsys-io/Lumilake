@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Any, Self
 
-from lumilake_server.data_specs import Message
+from lumilake_server.data_specs import Condition, Message
 from lumilake_server.utils.utils import unique_id
 
 SingleDtype = str | list[Message]
@@ -38,7 +38,7 @@ class Op(ABC):
         """Whether the op's output is a random draw."""
         return False
 
-    condition: dict[str, str] | None = None
+    condition: Condition | None = None
     result_path: str | None = None
     """The result-envelope path an output archives this op's payload at, or
     ``None`` when the op's own item shape is the payload."""

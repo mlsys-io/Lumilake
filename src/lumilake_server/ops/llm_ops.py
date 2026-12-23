@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnTable,
+    Condition,
     KeySeed,
     NodeColumn,
     NodeRead,
@@ -65,12 +66,16 @@ class LLMSpec(BaseModel):
 
 
 class TextGenSpec(LLMSpec):
+    """The settings of an op that generates text: chat, vision and completion."""
+
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
     rowwise_seed: SeedForm | None = None
 
     @field_validator("rowwise_seed", mode="before")
     @classmethod
     def _seed_reads_the_whole_output(cls, value: Any) -> Any:
+        """A key form stays as written for the lowering; a column read keeps its
+        node, with a null or absent path reading the whole output."""
         if not isinstance(value, dict) or "key" in value:
             return value
         seed = {
@@ -177,7 +182,6 @@ def _refuse_fields_beside_rowwise_messages(
     op_kind: str,
     producer: Op,
     spec: LLMChatSpec,
-    condition: dict[str, str] | None = None,
 ) -> None:
     """Refuse a field the column would make moot: the column supplies each
     row's whole conversation."""
@@ -186,7 +190,6 @@ def _refuse_fields_beside_rowwise_messages(
         ("rowwise_template", spec.rowwise_template),
         ("rowwise_columns", spec.rowwise_columns),
         ("system_messages", spec.system_messages),
-        ("condition", condition),
         ("return_history", spec.return_history or None),
     ]
     for field, value in beside:
@@ -269,7 +272,6 @@ class LLMChatOp(RowwiseChatOp):
         spec: LLMChatSpec,
         rowwise_messages_op: Op | None = None,
         rowwise_seed_op: Op | None = None,
-        condition: dict[str, str] | None = None,
     ) -> None:
         messages = messages if isinstance(messages, Op) else message_data(messages)
         inputs: list[Op] = [messages]
@@ -279,7 +281,7 @@ class LLMChatOp(RowwiseChatOp):
                     f"{type(self).__name__} rowwise_messages requires the producing op"
                 )
             _refuse_fields_beside_rowwise_messages(
-                type(self).__name__, rowwise_messages_op, spec, condition
+                type(self).__name__, rowwise_messages_op, spec
             )
             if not isinstance(messages, MessageOp) or messages.spec.messages:
                 raise ValueError(
@@ -311,7 +313,6 @@ class LLMChatOp(RowwiseChatOp):
                 # graph the same way the messages column does.
                 inputs.append(rowwise_seed_op)
         super().__init__(inputs, spec)
-        self.condition = condition
 
     def _serialize(self) -> dict[str, Any]:
         spec = self.spec
@@ -356,7 +357,7 @@ def llm_chat(
     rowwise_messages: RowwiseMessages | None = None,
     rowwise_messages_op: Op | None = None,
     system_messages: list[str] | None = None,
-    condition: dict[str, str] | None = None,
+    condition: Condition | None = None,
     rowwise_seed: NodeRead | None = None,
     rowwise_seed_op: Op | None = None,
 ) -> LLMChatOp:
@@ -373,7 +374,9 @@ def llm_chat(
         rowwise_seed=rowwise_seed,
         system_messages=system_messages,
     )
-    return LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op, condition)
+    op = LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op)
+    op.condition = condition
+    return op
 
 
 class LLMCompletionOp(LLMOp):

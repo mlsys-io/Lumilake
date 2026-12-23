@@ -363,7 +363,6 @@ class _VisionBuilder(_RetrievalBuilder):
             backend=python_step.BACKEND,
             model="",
             dependencies=regroup_deps,
-            condition=llm_op.condition,
         )
 
         return [flatten, embedding_node, infer, regroup]
