@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from flowmesh.exceptions import CursorExpiredError
 from flowmesh.models.result import AnyExecutorResult
-from flowmesh.models.tasks import TaskInfo, TaskStatusPage
+from flowmesh.models.tasks import TaskInfo, TaskStatusPage, TaskStatusRow
 from pydantic import TypeAdapter
 
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
@@ -114,13 +114,13 @@ def serve(
             return remaining.pop(0)
         listed = statuses if by_workflow is None else by_workflow.get(workflow_id, {})
         rows = [
-            {
-                "task_id": task_id,
-                "status": value,
-                "graph_node_name": (nodes or {}).get(task_id),
-                "error": (errors or {}).get(task_id),
-                "last_error": (last_errors or {}).get(task_id),
-            }
+            TaskStatusRow(
+                task_id=task_id,
+                status=value,
+                graph_node_name=(nodes or {}).get(task_id),
+                error=(errors or {}).get(task_id),
+                last_error=(last_errors or {}).get(task_id),
+            )
             for task_id, value in listed.items()
         ]
         return TaskStatusPage(rows=rows, next_cursor=":".join(listed) or "0")
