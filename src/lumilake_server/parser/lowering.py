@@ -433,9 +433,8 @@ def _bind_rowwise_seed(
 ) -> NodeRead | None:
     """A text op's per-row seed: a key form's generated node, or a column read."""
     seed = entry.rowwise_seed
+    op_kind = OpType.COMPLETION if isinstance(entry, CompletionDoc) else OpType.CHAT
     if isinstance(seed, KeySeed):
-        if isinstance(entry, CompletionDoc):
-            raise ValueError(f"LLMCompletionOp '{entry.id}' rowwise_seed takes no key")
         key_node = _seed_key_node(
             entry.id,
             seed,
@@ -443,25 +442,25 @@ def _bind_rowwise_seed(
             PythonMode.ROW,
             refs,
             lowering,
-            OpType.CHAT,
+            op_kind,
         )
-        return _queue_seed_entry(OpType.CHAT.value, entry.id, seed, key_node, lowering)
+        return _queue_seed_entry(op_kind.value, entry.id, seed, key_node, lowering)
     if seed is None:
         return None
     node_ref = seed.node
     if node_ref not in refs:
         raise ValueError(
-            f"LLMChatOp '{entry.id}' rowwise_seed reads '{node_ref}', which is not"
-            " listed in the op's inputs; add it there so that its producer is built"
-            " before this chat op"
+            f"{op_kind.value} '{entry.id}' rowwise_seed reads '{node_ref}', which is"
+            " not listed in the op's inputs; add it there so that its producer is"
+            " built before this op"
         )
     if node_ref not in entry.inputs and not isinstance(
         lowering.built(refs[node_ref]), InputOpEntry
     ):
         raise ValueError(
-            f"LLMChatOp '{entry.id}' rowwise_seed reads '{node_ref}', which is not"
-            " listed in the op's inputs; add it there so that its producer is built"
-            " before this chat op"
+            f"{op_kind.value} '{entry.id}' rowwise_seed reads '{node_ref}', which is"
+            " not listed in the op's inputs; add it there so that its producer is"
+            " built before this op"
         )
     return seed.model_copy(update={"node": refs[node_ref]})
 

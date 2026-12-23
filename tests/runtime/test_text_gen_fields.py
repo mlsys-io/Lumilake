@@ -65,3 +65,29 @@ outputs: [{name: o, ref: Op}]
 """)
     (node,) = [n for n in runtime.nodes.values() if n.task_type == "inference"]
     assert node.inference_spec["templates"] == [{"name": "answer", "type": "string"}]
+
+
+def test_keyed_seed_on_completion_reads_the_generated_seed_node() -> None:
+    runtime = build_runtime_graph_from_yaml("""
+name: keyed_completion
+seed: 7
+inputs: {Cases: ['{"case_id": "c1"}', '{"case_id": "c2"}']}
+ops:
+- id: Op
+  op: LLMCompletionOp
+  inputs: [Cases]
+  prompt: Cases
+  config: {model: m}
+  rowwise_seed: {key: {node: Cases, path: items.output.case_id}, pairing: shared}
+outputs: [{name: o, ref: Op}]
+""")
+    (node,) = [n for n in runtime.nodes.values() if n.task_type == "inference"]
+    ((seed_id, seed),) = [
+        (nid, n) for nid, n in runtime.nodes.items() if n.task_type == "python"
+    ]
+    assert seed.data_spec.fn_name == "seed_for_row"
+    assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
+        "node": seed_id,
+        "path": "value.items.value",
+    }
+    assert seed_id in node.dependencies
