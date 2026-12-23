@@ -13,6 +13,7 @@ from functools import cache
 from typing import Any
 
 from lumilake import envs
+from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
     SEED_ROLE,
@@ -272,6 +273,14 @@ def _required[T](value: T | None, field: str, mode: PythonMode) -> T:
     if value is None:
         raise ValueError(f"a {mode.value}-mode python step requires {field!r}")
     return value
+
+
+def result_field(field: str) -> str:
+    """Where FlowMesh holds a python step's ``items`` path: under its value."""
+    path = paths.DotPath(field)
+    if not path.is_relative_to(paths.ITEMS):
+        return field
+    return ".".join(str(part) for part in (*paths.VALUE_FIELD.parts, *path.parts))
 
 
 def flowmesh_spec(

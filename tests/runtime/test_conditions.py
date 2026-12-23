@@ -6,7 +6,11 @@ import pytest
 
 from lumilake_server.data_specs import Condition
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.runtime import runtime_manager
+from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
+from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.support.workflows import compile_spec
 
 pytestmark = pytest.mark.usefixtures("lumid_envs")
@@ -231,5 +235,34 @@ def test_the_serialized_op_carries_its_condition() -> None:
     assert step.serialize()["condition"] == {
         "node": _node_named(graph, "_Src_"),
         "field": FIELD,
+        "equals": "on",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gate", "field"),
+    [
+        (_source("Gate"), "value.items.0.output"),
+        ({"id": "Gate", "op": "LLMChatOp", "inputs": ["Start"], **CHAT}, FIELD),
+    ],
+)
+async def test_the_submitted_gate_reads_where_flowmesh_holds_the_result(
+    gate: dict[str, Any], field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = InMemoryJobStorage()
+    monkeypatch.setattr(runtime_manager, "get_job_storage", lambda: storage)
+    step = _source("Step", "Start") | {"condition": _when("Gate")}
+    graph = _build([gate, step], "Step")
+    request = RequestInfo(request_id="r", runtime_graphs={}, data_profile_graphs={})
+    spec, _, _ = await FlowmeshRuntimeManager()._build_task_spec(request, graph)
+    (condition,) = [
+        node["spec"]["condition"]
+        for node in spec["spec"]["graph"]["nodes"]
+        if "condition" in node["spec"]
+    ]
+    assert condition == {
+        "node": _node_named(graph, "Gate"),
+        "field": field,
         "equals": "on",
     }

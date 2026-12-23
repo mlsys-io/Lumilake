@@ -36,7 +36,6 @@ from flowmesh.exceptions import (
 from flowmesh.models.result import (
     AnyExecutorResult,
     APIResult,
-    BaseExecutorResult,
     ClassificationResult,
     DataProfilingResult,
     DataRetrievalResult,
@@ -150,7 +149,7 @@ from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
 )
 from lumilake_server.runtime.runtime_graph.outputs import output_row_count
-from lumilake_server.runtime.runtime_manager import DataCredential
+from lumilake_server.runtime.runtime_manager import DataCredential, is_skipped_task
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import DBLocation, IOLocation, LocationType, S3Location
@@ -957,6 +956,8 @@ def _validate_row_count_slice_span(
                     "by or below an inner, full or many_to_many join, whose own keys"
                     " set its rows"
                 )
+            elif graph.nodes[node_id].condition is not None:
+                produced = "by an op with a condition, which has no rows when skipped"
             elif node_id in own_row_count:
                 produced = (
                     f"below {WHOLE_RESULT_LAMBDA_WORDS} whose fan-out sets its row"
@@ -4311,7 +4312,7 @@ def _task_usage_from_result(
         return _classification_usage(result)
     if isinstance(result, _NO_USAGE_RESULT_TYPES):
         return None
-    if _is_skipped_task(result):
+    if is_skipped_task(result):
         return None
     return _UNKNOWN_USAGE
 
@@ -4333,12 +4334,6 @@ def _classification_usage(
         truncated_calls=0,
         wall_sec=usage.latency_sec,
     )
-
-
-def _is_skipped_task(result: AnyExecutorResult) -> bool:
-    """Whether a result is a condition-skipped task's bare executor result,
-    the only skip signal ``GET /results/{id}`` exposes."""
-    return type(result) is BaseExecutorResult and not (result.__pydantic_extra__ or {})
 
 
 def _inference_usage(result: InferenceResult) -> WorkflowUsage:

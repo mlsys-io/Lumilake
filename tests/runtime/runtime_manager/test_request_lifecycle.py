@@ -18,7 +18,7 @@ from flowmesh.models.result import (
 
 from lumilake import envs
 from lumilake_server.common import ApiConfig, GenerationConfig
-from lumilake_server.data_specs import build_column_table
+from lumilake_server.data_specs import Condition, build_column_table
 from lumilake_server.graphs import Graph
 from lumilake_server.ops import (
     OpMessage,
@@ -946,3 +946,45 @@ async def test_rowwise_lambda_output_emits_no_history_when_grouped(
     assert result_["flat_outputs"][llm_row_id] == ["reply-0", "reply-1", "reply-2"]
     # One grouped item for three outputs: no recoverable per-row history.
     assert result_["chat_histories"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "outputs"), [("list", ["[]"]), ("row", [])])
+async def test_a_skipped_output_op_returns_an_empty_output(
+    monkeypatch: pytest.MonkeyPatch, mode: str, outputs: list[str]
+) -> None:
+    set_runtime_token(monkeypatch)
+    if mode == "list":
+        request_info, output_id = _build_list_lambda_output_request("list")
+    else:
+        request_info, _, output_id = _build_rowwise_lambda_output_request()
+    graph = request_info.runtime_graph
+    gate = Condition(node="gate", field="items.0.output", equals="on")
+    graph.nodes[output_id] = graph.nodes[output_id].model_copy(
+        update={"condition": gate}
+    )
+    tasks = {f"task-{index}": name for index, name in enumerate(graph.node_order)}
+
+    async def submit(task_yaml: str) -> Any:
+        return SimpleNamespace(
+            tasks=[SimpleNamespace(task_id=task_id) for task_id in tasks],
+            workflow_id="wf-1",
+        )
+
+    async def retrieve(task_id: str) -> Any:
+        return BaseExecutorResult()
+
+    fm = SimpleNamespace(
+        workflows=SimpleNamespace(submit=submit),
+        results=SimpleNamespace(retrieve=retrieve),
+    )
+    monkeypatch.setattr(FlowmeshRuntimeManager, "fm", property(lambda self: fm))
+    serve(monkeypatch, dict.fromkeys(tasks, "DONE"), tasks)
+
+    result = await FlowmeshRuntimeManager().process_request(
+        request_info,
+        Schedule(worker_assignment={"worker-1": list(graph.node_order)}),
+        worker_ids=["worker-1"],
+    )
+
+    assert result["flat_outputs"][output_id] == outputs

@@ -29,6 +29,7 @@ from flowmesh.models.result import (
     AgentResult,
     AnyExecutorResult,
     APIResult,
+    BaseExecutorResult,
     ClassificationResult,
     DataRetrievalItem,
     DataRetrievalResult,
@@ -270,6 +271,12 @@ def _result_items(result: AnyExecutorResult) -> list[dict[str, Any]] | None:
     if not isinstance(result, _ITEM_RESULTS):
         return None
     return [item.model_dump(mode="json") for item in result.items]
+
+
+def is_skipped_task(result: AnyExecutorResult) -> bool:
+    """Whether a result is a condition-skipped task's bare executor result,
+    the only skip signal ``GET /results/{id}`` exposes."""
+    return type(result) is BaseExecutorResult and not (result.__pydantic_extra__ or {})
 
 
 class ArtifactRef(BaseModel):
@@ -1948,6 +1955,17 @@ class FlowmeshRuntimeManager:
             except APIError as e:
                 raise _sanitize_flowmesh_api_error(e) from None
             output_node = request_info.runtime_graph.nodes.get(output_op_id)
+            if (
+                output_node is not None
+                and output_node.condition is not None
+                and is_skipped_task(output_result)
+            ):
+                flat_outputs[output_op_id] = (
+                    [_coerce_output_value([])]
+                    if output_op_id in list_lambda_cardinality_nodes
+                    else []
+                )
+                continue
             items = self._resolve_output_items(output_result, output_op_id)
 
             output_path = request_info.runtime_graph.output_paths.get(output_op_id)
@@ -2079,6 +2097,12 @@ class FlowmeshRuntimeManager:
             final_plans.append(data_spec.plan)
 
         published_blobs = await self._publish_python_task_blobs(final_plans)
+
+        python_names = {node_name for _, _, node_name, _ in python_nodes}
+        for node in nodes:
+            condition = node["spec"].get("condition")
+            if condition is not None and condition["node"] in python_names:
+                condition["field"] = python_step.result_field(condition["field"])
 
         for node, view_spec, node_name, data_spec in python_nodes:
             generated = python_step.flowmesh_spec(
