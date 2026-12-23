@@ -163,7 +163,7 @@ def is_api_task(op: Op) -> bool:
 def emits_one_item_per_row(op: Op) -> bool:
     """Whether a multi-row op's result holds one scalar-per-row item per input
     row, so a ``node``/``path`` reference resolves to one value per row."""
-    if isinstance(op, LLMCompletionOp):
+    if isinstance(op, (JoinOp, LLMCompletionOp)):
         return True
     return (
         isinstance(op, RowwiseChatOp)

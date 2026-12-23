@@ -421,7 +421,11 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
             for node in nodes:
                 ctx.nodes.setdefault(node.node_id, node)
             ctx.dsl_to_runtime.setdefault(source.id, [node.node_id for node in nodes])
-        runtime_ids = ctx.dsl_to_runtime.get(source.id, [])
+        if isinstance(source, JoinOp):
+            runtime_ids = [source.id]
+            ctx.visited.add(source.id)
+        else:
+            runtime_ids = ctx.dsl_to_runtime.get(source.id, [])
         if len(runtime_ids) != 1:
             raise ValueError(
                 f"ParseOp '{op.id}' reads '{source.id}', which compiled to"
