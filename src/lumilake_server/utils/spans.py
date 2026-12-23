@@ -8,7 +8,7 @@ from lumilake.log import Logger
 
 
 def span_since(
-    name: str, started_at: float, *, logger: Logger, **labels: str | int
+    name: str, started_at: float, logger: Logger, **labels: str | int
 ) -> None:
     """Log a span that opened at ``started_at`` (a ``time.monotonic()`` value)."""
     detail = " ".join(f"{key}={value}" for key, value in labels.items())
@@ -21,7 +21,7 @@ def span_since(
 
 
 @contextmanager
-def span(name: str, *, logger: Logger, **labels: str | int) -> Iterator[None]:
+def span(name: str, logger: Logger, **labels: str | int) -> Iterator[None]:
     """Time a labelled block and log its duration when it exits."""
     started_at = time.monotonic()
     try:
