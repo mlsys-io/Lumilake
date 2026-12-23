@@ -14,6 +14,7 @@ import pytest
 import lumilake_server.runtime.runtime_manager as runtime_manager
 import lumilake_server.utils.job_storage as job_storage
 from lumilake_server.records import JobStatus
+from lumilake_server.routes import jobs as routes
 from lumilake_server.runtime import memo, memo_types
 from lumilake_server.runtime.request import RequestInfo
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
@@ -35,8 +36,6 @@ def flip(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 @pytest.fixture
 def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(job_storage, "_job_storage", job_storage.InMemoryJobStorage())
-    import lumilake_server.routes.jobs as routes  # reads the storage on import
-
     blobs = MemBlobStore()
     monkeypatch.setattr(job_storage.envs, "S3_ARCHIVE_PREFIX", "arc")
     for name in ("put_blob", "get_blob"):
