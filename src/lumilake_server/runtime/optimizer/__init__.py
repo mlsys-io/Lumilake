@@ -65,7 +65,6 @@ class _ProviderHandleAdapter(BaseOptimizer):
 
 def create_optimizer(
     optimizer_type: str | None = None,
-    *,
     logger: Logger | None = None,
     log_level: LogLevel | None = None,
     **kwargs: Any,

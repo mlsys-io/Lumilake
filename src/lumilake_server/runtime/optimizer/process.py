@@ -22,6 +22,8 @@ from lumilake import envs
 from lumilake.log import Logger, init_child_logger
 from lumilake_hook import DataProfileResultRow, Schedule, WorkerProfile
 from lumilake_server.hooks.security import runtime_token_var
+from lumilake_server.runtime import optimizer as optimizers
+from lumilake_server.runtime.optimizer.plugins import install_plugins_sync
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 
 _WAIT_STEP_SECONDS = 0.2
@@ -59,10 +61,7 @@ class WarmReply:
 
 
 def _child_main(conn: Connection) -> None:
-    from lumilake_server.runtime.optimizer import create_optimizer
-    from lumilake_server.runtime.server import _install_plugins_sync
-
-    _install_plugins_sync()
+    install_plugins_sync()
     conn.send(None)
     while True:
         try:
@@ -73,7 +72,9 @@ def _child_main(conn: Connection) -> None:
             return
         handle = runtime_token_var.set(request.bearer_token)
         try:
-            optimizer = create_optimizer(optimizer_type=request.optimizer_type)
+            optimizer = optimizers.create_optimizer(
+                optimizer_type=request.optimizer_type
+            )
             schedule = optimizer.generate_schedule(
                 request.runtime_graph,
                 request.worker_names,
@@ -208,7 +209,6 @@ class OptimizerProcess:
 
     async def generate_schedule(
         self,
-        *,
         optimizer_type: str,
         runtime_graph: RuntimeGraph,
         worker_names: list[str],

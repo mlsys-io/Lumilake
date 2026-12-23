@@ -1,24 +1,20 @@
 import asyncio
 import copy
 import hashlib
-import importlib
-import inspect
 import json
 import math
 import time
 from collections import defaultdict
 from collections.abc import Callable, Generator, Sequence
-from contextlib import AbstractAsyncContextManager, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, ClassVar, Self
 
-import lumid_hooks
 import yaml
 from flowmesh.exceptions import APIError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-import lumilake_server.hooks as server_hooks
 from lumilake import envs
 from lumilake.log import (
     Logger,
@@ -203,62 +199,6 @@ class ExecutionBatchContext:
     batch_id: str
     request_ids: tuple[str, ...]
     workflow_ids: tuple[str, ...]
-
-
-_subprocess_logger = init_child_logger("OptimizerSubprocess")
-
-
-async def _resolve_subprocess_install(install: Any) -> Any:
-    installed = install()
-    if isinstance(installed, AbstractAsyncContextManager):
-        return await installed.__aenter__()
-    if inspect.isawaitable(installed):
-        return await installed
-    return installed
-
-
-def _install_plugins_sync() -> None:
-    """Run each plugin's ``install()`` once in the warm optimizer process.
-
-    Supports sync, awaitable, and async-context-manager install shapes.
-    ``__aexit__`` is not invoked so registrations persist for the process
-    lifetime. Returned bindings are registered via ``hooks.register()``,
-    including OptimizerProviders; a ``None`` return or a value that does not
-    satisfy ``HookBindings`` is skipped.
-    """
-    for plugin_name in envs.LUMILAKE_PLUGINS:
-        try:
-            module = importlib.import_module(plugin_name)
-        except Exception as exc:
-            _subprocess_logger.error("plugin %r import failed: %s", plugin_name, exc)
-            continue
-        install = module.__dict__.get("install")
-        if not callable(install):
-            _subprocess_logger.warning(
-                "plugin %r has no install(); skipping", plugin_name
-            )
-            continue
-        try:
-            bindings = asyncio.run(_resolve_subprocess_install(install))
-        except Exception as exc:
-            _subprocess_logger.error("plugin %r install() failed: %s", plugin_name, exc)
-            continue
-        if bindings is not None and isinstance(bindings, lumid_hooks.HookBindings):
-            try:
-                server_hooks.register(bindings)
-            except Exception as exc:
-                _subprocess_logger.warning(
-                    "plugin %r bindings registration failed: %s", plugin_name, exc
-                )
-                continue
-        elif bindings is not None:
-            _subprocess_logger.warning(
-                "plugin %r install() returned %r which does not satisfy HookBindings;"
-                " skipping registration",
-                plugin_name,
-                type(bindings).__name__,
-            )
-        _subprocess_logger.info("plugin %r installed", plugin_name)
 
 
 class LumilakeServerError(Exception):
@@ -3509,7 +3449,6 @@ class LumilakeServer:
 
     async def _generate_schedule(
         self,
-        *,
         request_id: str,
         batch_id: str,
         optimizer_type: str,
