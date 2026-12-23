@@ -1,12 +1,13 @@
 """Control-flow matrix on main: every control form by every YAML op of the registry.
 
 A cell builds one document with the op under test and one control form, then
-runs the real parser, graph compile and runtime graph builder. A cell either
-resolves the control form and the op together or records the exact refusal
-(pytest.xfail), never skipped.
+runs the real parser, graph compile and runtime graph builder. A refused cell
+must raise the message the expected-refusal table names; every other cell must
+build.
 """
 
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -98,6 +99,17 @@ def _src(src_id: str = "Src", fn: str = "gate") -> dict[str, Any]:
     }
 
 
+def _row_src(src_id: str = "Src") -> dict[str, Any]:
+    return {
+        "id": src_id,
+        "op": "LambdaOp",
+        "inputs": ["Start"],
+        "mode": "row",
+        "fn_name": "row",
+        "code": "def row(r):\n    return json.loads(r[0])\n",
+    }
+
+
 def _tail(op: str, ref: str) -> dict[str, Any]:
     """A consumer of every registry op's output, picked per op."""
     if op in ("ClassificationOp", "FormatOp", "MessageOp", "LLMVisionOp"):
@@ -167,6 +179,16 @@ _FORMS = [
 
 def _ops(form: str, op: str) -> list[dict[str, Any]]:
     """The ops of one control form around the registry op under test."""
+    ops = _form_ops(form, op)
+    if op == "FormatOp":
+        for entry in ops:
+            if entry.get("id") == "Src":
+                entry.clear()
+                entry.update(_row_src())
+    return ops
+
+
+def _form_ops(form: str, op: str) -> list[dict[str, Any]]:
 
     def make(source: str, entry_id: str = "Op") -> dict[str, Any]:
         return _entry(op, source, entry_id)
@@ -254,6 +276,37 @@ def _ops(form: str, op: str) -> list[dict[str, Any]]:
     raise AssertionError(form)
 
 
+_EXPECTED_REFUSALS: dict[tuple[str, str], str] = {
+    # Atoms with no task of their own cannot carry a condition.
+    ("condition", "DataOp"): "runs no task of its own",
+    ("condition", "MessageOp"): "runs no task of its own",
+    ("condition", "FormatOp"): "runs no task of its own",
+    ("condition_on_repeat", "DataOp"): "runs no task of its own",
+    ("condition_on_repeat", "MessageOp"): "runs no task of its own",
+    ("condition_on_repeat", "FormatOp"): "runs no task of its own",
+    # A consumers message chain cannot read a list-mode Lambda, a join, or a
+    # FormatOp's output, so FormatOp fails through its Out chat in these forms;
+    # the router/join arms still read the list-mode source the op replaced.
+    ("router", "FormatOp"): "consumes the list-mode LambdaOp",
+    ("router_over_router", "FormatOp"): "consumes the list-mode LambdaOp",
+    ("router_error_branch", "FormatOp"): "consumes the list-mode LambdaOp",
+    ("join", "FormatOp"): "consumes the join",
+    ("join_of_repeat", "FormatOp"): "consumes the join",
+    ("join_of_router", "FormatOp"): "consumes the join",
+    ("repeat_of_join", "FormatOp"): "compiled to no runtime node before the join",
+    ("repeat_of_join", "MessageOp"): "compiled to no runtime node before the join",
+    ("join_of_repeat", "MessageOp"): "compiled to no runtime node before the join",
+    # A list-mode Lambda in the router arms refused a FormatOp or MessageOp input.
+    ("repeat_of_router", "FormatOp"): "list-mode input must be an op the graph lowers",
+    ("repeat_of_router", "MessageOp"): "list-mode input must be an op the graph lowers",
+    ("router_of_repeat", "FormatOp"): "list-mode input must be an op the graph lowers",
+    ("router_of_repeat", "MessageOp"): "list-mode input must be an op the graph lowers",
+    # A FormatOp inside a repeat never lowers, so the builder leaves it unvisited.
+    ("times_repeat", "FormatOp"): "were not visited during traversal",
+    ("nested_times_repeat", "FormatOp"): "were not visited during traversal",
+}
+
+
 @pytest.mark.parametrize("op", sorted(SUPPORTED_OPS))
 @pytest.mark.parametrize("form", _FORMS)
 def test_control_form_by_op(form: str, op: str) -> None:
@@ -264,12 +317,15 @@ def test_control_form_by_op(form: str, op: str) -> None:
         "ops": ops,
         "outputs": [{"name": "out", "ref": "Out"}],
     }
-    try:
-        parsed = parse_yaml_payload(doc)["m"]
-        compiled = compile_spec(parsed)
-        runtime = RuntimeGraphBuilder().build(compiled)
-    except Exception as exc:
-        pytest.xfail(f"{type(exc).__name__}: {exc}")
+    expected = _EXPECTED_REFUSALS.get((form, op))
+    if expected is not None:
+        with pytest.raises(ValueError, match=re.escape(expected)):
+            parsed = parse_yaml_payload(doc)["m"]
+            RuntimeGraphBuilder().build(compile_spec(parsed))
+        return
+    parsed = parse_yaml_payload(doc)["m"]
+    compiled = compile_spec(parsed)
+    runtime = RuntimeGraphBuilder().build(compiled)
     if form.startswith("condition"):
         assert any(node.condition is not None for node in runtime.nodes.values())
     assert runtime.nodes
