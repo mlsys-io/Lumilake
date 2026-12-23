@@ -64,7 +64,31 @@ class LLMSpec(BaseModel):
         return False
 
 
-class RowwiseChatSpec(LLMSpec):
+class TextGenSpec(LLMSpec):
+    structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
+    rowwise_seed: SeedForm | None = None
+
+    @field_validator("rowwise_seed", mode="before")
+    @classmethod
+    def _seed_reads_the_whole_output(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or "key" in value:
+            return value
+        seed = {
+            key: value[key] for key in ("node", "path") if value.get(key) is not None
+        }
+        seed.setdefault("path", "")
+        return seed
+
+    @field_validator("rowwise_seed")
+    @classmethod
+    def _seed_names_a_node(cls, value: KeySeed | NodeRead | None) -> Any:
+        if isinstance(value, NodeRead) and not isinstance(value, KeySeed):
+            if not value.node.strip():
+                raise ValueError("node must be a non-empty string")
+        return value
+
+
+class RowwiseChatSpec(TextGenSpec):
     """The chat settings a text and vision op share."""
 
     return_history: bool = False
@@ -81,31 +105,8 @@ class RowwiseChatSpec(LLMSpec):
 class LLMChatSpec(RowwiseChatSpec):
     """A text chat's declared settings."""
 
-    structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
     aggregate_table: ColumnTable | None = None
     rowwise_messages: RowwiseMessages | None = None
-    rowwise_seed: SeedForm | None = None
-
-    @field_validator("rowwise_seed", mode="before")
-    @classmethod
-    def _seed_reads_the_whole_output(cls, value: Any) -> Any:
-        """A key form stays as written for the lowering; a column read keeps its
-        node, with a null or absent path reading the whole output."""
-        if not isinstance(value, dict) or "key" in value:
-            return value
-        seed = {
-            key: value[key] for key in ("node", "path") if value.get(key) is not None
-        }
-        seed.setdefault("path", "")
-        return seed
-
-    @field_validator("rowwise_seed")
-    @classmethod
-    def _seed_names_a_node(cls, value: KeySeed | NodeRead | None) -> Any:
-        if isinstance(value, NodeRead) and not isinstance(value, KeySeed):
-            if not value.node.strip():
-                raise ValueError("node must be a non-empty string")
-        return value
 
     @model_validator(mode="after")
     def _seed_fits_a_rowwise_chat(self) -> Self:
@@ -136,7 +137,7 @@ class LLMChatSpec(RowwiseChatSpec):
         return self.rowwise_messages is not None
 
 
-class LLMCompletionSpec(LLMSpec):
+class LLMCompletionSpec(TextGenSpec):
     """A completion op's declared settings."""
 
     @model_validator(mode="after")
@@ -164,6 +165,12 @@ class LLMVisionSpec(RowwiseChatSpec):
         if not value:
             raise ValueError("LLMVisionOp requires image_source")
         return value
+
+    @model_validator(mode="after")
+    def _no_seed(self) -> Self:
+        if self.rowwise_seed is not None:
+            raise ValueError("LLMVisionOp does not take rowwise_seed")
+        return self
 
 
 def _refuse_fields_beside_rowwise_messages(
@@ -391,11 +398,16 @@ class LLMCompletionOp(LLMOp):
         return self.inputs[0]
 
     def _serialize(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "prompt": self.prompt.id,
             "config": self.spec.config.model_dump(),
             "cacheable": self.spec.cacheable,
         }
+        if self.spec.structural_outputs is not None:
+            payload["structural_outputs"] = self.spec.structural_outputs
+        if self.spec.rowwise_seed is not None:
+            payload["rowwise_seed"] = self.spec.rowwise_seed.model_dump()
+        return payload
 
 
 def _as_prompt_list(prompt: str | list[str]) -> list[str]:
@@ -409,10 +421,15 @@ def llm_completion(
     prompt: str | list[str] | Op,
     config: GenerationConfig | None = None,
     cacheable: bool = False,
+    structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None,
+    rowwise_seed: NodeRead | None = None,
 ) -> LLMCompletionOp:
     """Run rendered string prompts through raw local generation."""
     spec = LLMCompletionSpec(
-        config=config or GenerationConfig.from_env(), cacheable=cacheable
+        config=config or GenerationConfig.from_env(),
+        cacheable=cacheable,
+        structural_outputs=structural_outputs,
+        rowwise_seed=rowwise_seed,
     )
     return LLMCompletionOp(prompt, spec)
 

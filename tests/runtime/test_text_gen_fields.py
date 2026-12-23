@@ -1,0 +1,67 @@
+"""Every text-generating op shares structural_outputs and rowwise_seed."""
+
+from typing import Any
+
+from tests.support.workflows import build_runtime_graph_from_yaml
+
+_COMPLETION = """
+name: text_gen
+inputs: {Q: ["a", "b"], S: ["7", ""]}
+ops:
+- id: Seeds
+  op: LambdaOp
+  inputs: [Q]
+  fn_name: seeds
+  mode: row
+  code: "def seeds(c):\\n    return 11"
+- id: Op
+  op: LLMCompletionOp
+  inputs: [Q, Seeds]
+  prompt: Q
+  config: {model: m}
+  structural_outputs: [{name: answer, type: integer}]
+  rowwise_seed: {node: Seeds, path: items.output}
+outputs: [{name: o, ref: Op}]
+"""
+
+
+def _completion_node() -> Any:
+    runtime = build_runtime_graph_from_yaml(_COMPLETION)
+    (node,) = [n for n in runtime.nodes.values() if n.task_type == "inference"]
+    return node
+
+
+def test_completion_carries_structural_outputs_and_rowwise_seed() -> None:
+    node = _completion_node()
+    assert node.inference_spec["templates"] == [{"name": "answer", "type": "integer"}]
+    assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
+        "node": next(dep for dep in node.dependencies if "Seeds" in dep),
+        "path": "value.items.value",
+    }
+
+
+def test_completion_rowwise_seed_from_a_literal_input_is_inlined() -> None:
+    workflow = _COMPLETION.replace("[Q, Seeds]", "[Q, S]").replace(
+        "{node: Seeds, path: items.output}", "{node: S}"
+    )
+    runtime = build_runtime_graph_from_yaml(workflow)
+    (node,) = [n for n in runtime.nodes.values() if n.task_type == "inference"]
+    assert node.data_spec.model_dump(exclude_none=True)["seeds"] == [7, None]
+
+
+def test_vision_carries_structural_outputs() -> None:
+    runtime = build_runtime_graph_from_yaml("""
+name: vision_fields
+inputs: {Q: ["a", "b"]}
+ops:
+- id: Op
+  op: LLMVisionOp
+  inputs: [Q]
+  image_source: Q
+  messages: [{role: user, content: "hi"}]
+  config: {model: m}
+  structural_outputs: [{name: answer, type: string}]
+outputs: [{name: o, ref: Op}]
+""")
+    (node,) = [n for n in runtime.nodes.values() if n.task_type == "inference"]
+    assert node.inference_spec["templates"] == [{"name": "answer", "type": "string"}]

@@ -21,11 +21,10 @@ from lumilake_server.ops import (
     DataRetrievalOp,
     InputOp,
     LambdaOp,
-    LLMChatOp,
     LLMOp,
     Op,
-    RowwiseChatOp,
 )
+from lumilake_server.ops.llm_ops import TextGenSpec
 from lumilake_server.runtime.runtime_graph.llm import _LLMBuilder
 from lumilake_server.runtime.runtime_graph.lowering import (
     LoweringContext,
@@ -342,19 +341,14 @@ class _RetrievalBuilder(_LLMBuilder):
             return RetrievalParam(
                 label=label, data=ListData(type=DataType.LIST, items=list(values))
             )
-        if isinstance(upstream, RowwiseChatOp):
-            structural_outputs = (
-                upstream.spec.structural_outputs
-                if isinstance(upstream, LLMChatOp)
-                else None
-            )
+        if isinstance(upstream, LLMOp) and isinstance(upstream.spec, TextGenSpec):
             sample = self._sample_value_from_structural_outputs(
                 owner_node_id=owner_node_id,
                 label=label,
                 path=param.path,
                 upstream_id=node_id,
                 upstream_op_kind=type(upstream).__name__,
-                structural_outputs=structural_outputs,
+                structural_outputs=upstream.spec.structural_outputs,
             )
             return RetrievalParam(
                 label=label, data=ListData(type=DataType.LIST, items=[sample])
@@ -879,7 +873,7 @@ class _RetrievalBuilder(_LLMBuilder):
                 field_name = dotted.relative_to(paths.WHOLE_OUTPUT).as_dotted()
 
             op = graph_dict.get(node_id)
-            if not isinstance(op, LLMChatOp):
+            if not isinstance(op, LLMOp) or not isinstance(op.spec, TextGenSpec):
                 continue
             structural_outputs = op.spec.structural_outputs
             if not isinstance(structural_outputs, list):

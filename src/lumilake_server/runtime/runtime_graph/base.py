@@ -125,6 +125,8 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
         if spec.node is not None:
             yield spec.node
         yield from _iter_literal_item_refs(spec.items)
+        if isinstance(spec.seeds, NodeRead):
+            yield spec.seeds.node
     elif isinstance(spec, DataFrame):
         yield from _iter_columns(spec.columns)
         if isinstance(spec.seeds, NodeRead):

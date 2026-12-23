@@ -167,6 +167,8 @@ class _VisionBuilder(_RetrievalBuilder):
         )
 
         inference_spec = llm_op.spec.config.inference_spec()
+        if llm_op.spec.structural_outputs:
+            inference_spec["templates"] = llm_op.spec.structural_outputs
         backend_config = self._build_default_vllm_backend_config(enable_mm_embeds=True)
 
         if llm_op_id not in self._flattened_vlm_ids:

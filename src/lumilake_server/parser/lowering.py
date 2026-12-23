@@ -199,14 +199,18 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     if isinstance(entry, VisionDoc):
         return _vision(entry, refs, lowering)
     if isinstance(entry, CompletionDoc):
+        seed = _bind_rowwise_seed(entry, refs, lowering)
         return CompletionOpEntry(
             id=internal,
             op=OpType.COMPLETION,
-            inputs=[refs[entry.prompt]],
+            inputs=[refs[entry.prompt]]
+            + ([seed.node] if seed and seed.node != refs[entry.prompt] else []),
             prompt=refs[entry.prompt],
             config=entry.config,
             cacheable=entry.cacheable,
             condition=entry.condition,
+            structural_outputs=entry.structural_outputs,
+            rowwise_seed=seed,
         )
     if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
@@ -425,11 +429,13 @@ def _seed_identity(entry_id: str, lowering: _Lowering) -> tuple[str, int | None]
 
 
 def _bind_rowwise_seed(
-    entry: ChatDoc, refs: Scoped, lowering: _Lowering
+    entry: ChatDoc | CompletionDoc, refs: Scoped, lowering: _Lowering
 ) -> NodeRead | None:
-    """A chat's per-row seed: a key form's generated node, or a column read bound."""
+    """A text op's per-row seed: a key form's generated node, or a column read."""
     seed = entry.rowwise_seed
     if isinstance(seed, KeySeed):
+        if isinstance(entry, CompletionDoc):
+            raise ValueError(f"LLMCompletionOp '{entry.id}' rowwise_seed takes no key")
         key_node = _seed_key_node(
             entry.id,
             seed,
@@ -646,6 +652,7 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
         return_history=entry.return_history,
         rowwise_template=entry.rowwise_template,
         rowwise_columns=rowwise,
+        structural_outputs=entry.structural_outputs,
         system_messages=_system_messages(entry, entry.messages or []),
         image_source=refs[entry.image_source],
         image_path=entry.image_path,

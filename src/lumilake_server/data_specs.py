@@ -303,6 +303,7 @@ class ListData(DataSpecModel):
     path: str | None = None
     grouped: bool | None = None
     lumid_cfg: dict[str, str] | None = None
+    seeds: list[int | None] | NodeRead | None = None
 
 
 class Message(DataSpecModel):

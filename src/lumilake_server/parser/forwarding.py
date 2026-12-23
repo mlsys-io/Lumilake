@@ -13,6 +13,7 @@ from lumilake_server.data_specs import (
 from lumilake_server.ops.entries import FormatOpEntry, RetrievalOpEntry
 from lumilake_server.parser.constructs import (
     ChatDoc,
+    CompletionDoc,
     DocumentOp,
     LambdaDoc,
     PromptSpec,
@@ -46,6 +47,10 @@ def forward_document_op(
             update["rowwise_seed"] = _bind_read(
                 op.rowwise_seed, consumer, bind_explicit, results
             )
+    elif isinstance(op, CompletionDoc) and isinstance(op.rowwise_seed, NodeRead):
+        update["rowwise_seed"] = _bind_read(
+            op.rowwise_seed, consumer, bind_explicit, results
+        )
     elif isinstance(op, LambdaDoc) and isinstance(op.seed, KeySeed):
         update["seed"] = _bind_key(op.seed, consumer, bind_implicit)
     elif isinstance(op, VisionDoc):

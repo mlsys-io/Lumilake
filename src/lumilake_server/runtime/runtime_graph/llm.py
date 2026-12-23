@@ -41,6 +41,7 @@ from lumilake_server.ops.llm_ops import (
     LLMChatOp,
     LLMCompletionOp,
     RowwiseChatOp,
+    TextGenSpec,
 )
 from lumilake_server.ops.util_ops import RowLambdaFn, SubmittedFunction
 from lumilake_server.runtime import lambda_task_helpers
@@ -76,15 +77,12 @@ from lumilake_server.utils import lambda_runtime
 def _emits_one_seed_per_row(op: Op) -> bool:
     """Whether the op is a supported seed producer, whose output holds one
     integer per row so a seed read from it pairs with the rowwise prompts.
-    Only a ``LambdaOp`` and a local non-rowwise ``LLMChatOp`` that carries
-    ``structural_outputs`` qualify: a retrieval, an API task, and a grouped
-    op hold a list per group instead, a completion op and a chat op without
-    structural outputs emit text, and any other op lowers to no runtime node
-    that could supply a seed."""
+    Only a ``LambdaOp`` and a local per-row text op with ``structural_outputs``."""
     if isinstance(op, LambdaOp):
         return True
     return (
-        isinstance(op, LLMChatOp)
+        isinstance(op, LLMOp)
+        and isinstance(op.spec, TextGenSpec)
         and op.spec.structural_outputs is not None
         and emits_one_item_per_row(op)
     )
@@ -250,7 +248,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         inference_spec = llm_op.spec.config.inference_spec()
         output_spec = None
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs:
+        if isinstance(llm_op.spec, TextGenSpec) and llm_op.spec.structural_outputs:
             inference_spec["templates"] = llm_op.spec.structural_outputs
         output_enforcement = llm_op.spec.config.output_enforcement_spec()
 
@@ -282,6 +280,15 @@ class _LLMBuilder(_EmbeddingBuilder):
                 prompt_path = self._op_output(prompt_op).path
                 data_spec = ListData(node=prompt_op.id, path=prompt_path)
                 row_dependencies = [prompt_op.id]
+            self._attach_rowwise_seed(
+                data_spec,
+                llm_op_id=llm_op_id,
+                llm_op=llm_op,
+                dependencies=row_dependencies,
+                graph_dict=graph_dict,
+                inputs_dict=inputs_dict,
+                visited_node_ids=visited_node_ids,
+            )
             return self._create_runtime_op(
                 name=llm_op_id,
                 task_type=task_type,
@@ -505,7 +512,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         headers = self._api_request_headers(llm_op_id, api_config, url)
         body: dict[str, Any] = {"model": model, "messages": "{{prompt}}"}
         body.update(llm_op.spec.config.inference_spec())
-        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs is not None:
+        if isinstance(llm_op.spec, TextGenSpec) and llm_op.spec.structural_outputs:
             if isinstance(llm_op.spec.structural_outputs, dict):
                 body["response_format"] = {
                     "type": "json_schema",
@@ -633,10 +640,10 @@ class _LLMBuilder(_EmbeddingBuilder):
 
     def _attach_rowwise_seed(
         self,
-        data_spec: DataFrame,
+        data_spec: DataFrame | ListData,
         *,
         llm_op_id: str,
-        llm_op: LLMChatOp,
+        llm_op: LLMChatOp | LLMCompletionOp,
         dependencies: list[str],
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
@@ -698,7 +705,7 @@ class _LLMBuilder(_EmbeddingBuilder):
 
     @staticmethod
     def _inline_seed_values(
-        data_spec: DataFrame,
+        data_spec: DataFrame | ListData,
         *,
         llm_op_id: str,
         values: list[str] | None,

@@ -49,7 +49,12 @@ def build_op(entry: OpEntry, other_ops: dict[str, Op]) -> Op:
     if isinstance(entry, ChatOpEntry):
         return _chat(entry, other_ops)
     if isinstance(entry, CompletionOpEntry):
-        return LLMCompletionOp(other_ops[entry.prompt], entry)
+        completion = LLMCompletionOp(other_ops[entry.prompt], entry)
+        if isinstance(entry.rowwise_seed, NodeRead):
+            completion.inputs.append(
+                _built_before(other_ops, entry.rowwise_seed.node, "rowwise_seed")
+            )
+        return completion
     if isinstance(entry, VisionOpEntry):
         op = LLMVisionOp(
             other_ops[entry.messages], entry, other_ops.get(entry.image_source)
