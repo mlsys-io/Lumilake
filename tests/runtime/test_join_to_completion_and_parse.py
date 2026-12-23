@@ -59,4 +59,4 @@ def test_parse_reads_a_join_column() -> None:
         n.node_id for n in runtime.nodes.values() if n.node_id.startswith("join_")
     )
     assert parse.dependencies == (join_id,)
-    assert parse.data_spec.plan[0].path == "output"
+    assert getattr(parse.data_spec, "plan", [])[0].path == "output"

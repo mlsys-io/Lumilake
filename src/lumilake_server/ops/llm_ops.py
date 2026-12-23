@@ -92,6 +92,19 @@ class TextGenSpec(LLMSpec):
                 raise ValueError("node must be a non-empty string")
         return value
 
+    @model_validator(mode="after")
+    def _seed_fits_num_beams(self) -> Self:
+        """A per-row seed column ref fits only an op that takes one seed."""
+        if self.rowwise_seed is None:
+            return self
+        num_beams = self.config.num_beams
+        if num_beams is not None and num_beams > 1:
+            raise ValueError(
+                "rowwise_seed is not supported with num_beams > 1: the beam path takes"
+                " no per-row seed"
+            )
+        return self
+
 
 class RowwiseChatSpec(TextGenSpec):
     """The chat settings a text and vision op share."""
@@ -123,12 +136,6 @@ class LLMChatSpec(RowwiseChatSpec):
             raise ValueError(
                 "rowwise_seed needs a rowwise_template; only a rowwise LLMChatOp seeds"
                 " each row separately"
-            )
-        num_beams = self.config.num_beams
-        if num_beams is not None and num_beams > 1:
-            raise ValueError(
-                "rowwise_seed is not supported with num_beams > 1: the beam path takes"
-                " no per-row seed"
             )
         return self
 

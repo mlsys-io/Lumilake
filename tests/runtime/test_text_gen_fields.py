@@ -2,6 +2,9 @@
 
 from typing import Any
 
+import pytest
+
+from lumilake_server.data_specs import PythonData
 from tests.support.workflows import build_runtime_graph_from_yaml
 
 _COMPLETION = """
@@ -85,9 +88,18 @@ outputs: [{name: o, ref: Op}]
     ((seed_id, seed),) = [
         (nid, n) for nid, n in runtime.nodes.items() if n.task_type == "python"
     ]
+    assert isinstance(seed.data_spec, PythonData)
     assert seed.data_spec.fn_name == "seed_for_row"
     assert node.data_spec.model_dump(exclude_none=True)["seeds"] == {
         "node": seed_id,
         "path": "value.items.value",
     }
     assert seed_id in node.dependencies
+
+
+def test_completion_refuses_a_rowwise_seed_with_beams() -> None:
+    workflow = _COMPLETION.replace(
+        "config: {model: m}", "config: {model: m, num_beams: 2}"
+    )
+    with pytest.raises(ValueError, match="num_beams"):
+        build_runtime_graph_from_yaml(workflow)
