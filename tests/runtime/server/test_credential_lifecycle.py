@@ -224,7 +224,7 @@ async def test_process_batch_fills_member_request_ids_from_originating_jobs(
         return {"flat_outputs": {}, "chat_histories": {}, "task_node_map": {}}
 
     monkeypatch.setattr(envs, "LUMILAKE_DISABLE_DATA_PROFILE", True)
-    monkeypatch.setattr(server, "_generate_schedule_in_subprocess", _fake_schedule)
+    monkeypatch.setattr(server, "_generate_schedule", _fake_schedule)
     monkeypatch.setattr(runtime_manager, "process_request", _fake_process_request)
 
     await server._process_batch(

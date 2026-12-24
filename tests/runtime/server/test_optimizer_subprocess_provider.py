@@ -1,13 +1,10 @@
-"""Integration test: _install_plugins_sync registers OptimizerProvider bindings.
+"""Integration test: install_plugins_sync registers OptimizerProvider bindings.
 
-Pre-fix: _resolve_subprocess_install discarded the returned bindings, so
-OPTIMIZER_PROVIDERS in the subprocess stayed empty and create_optimizer raised
-"Unknown optimizer type".  Post-fix: the returned HookBindings are passed to
-hooks.register(), making provider-advertised types visible.
+The HookBindings a plugin returns are passed to hooks.register(), so
+create_optimizer finds provider-advertised types in the optimizer process.
 """
 
 import logging
-import queue
 import sys
 import types
 from collections.abc import Generator, Mapping, Sequence
@@ -21,12 +18,8 @@ from lumilake_hook import BaseBindings, DataProfileResultRow, WorkerProfile
 from lumilake_server.hooks import IDENTITY_PROVIDERS
 from lumilake_server.runtime.optimizer import OPTIMIZER_PROVIDERS, OPTIMIZER_TYPES
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
+from lumilake_server.runtime.optimizer.plugins import install_plugins_sync
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
-from lumilake_server.runtime.server import (
-    _install_plugins_sync,
-    _optimizer_subprocess_entry,
-)
-from tests.support.data_specs import runtime_op
 
 pytestmark = pytest.mark.usefixtures("clean_providers")
 
@@ -90,7 +83,7 @@ def fake_plugin(
     mod = _make_fake_plugin_module(monkeypatch)
     sys.modules[_FAKE_MODULE_NAME] = mod
     monkeypatch.setenv("LUMILAKE_PLUGINS", _FAKE_MODULE_NAME)
-    # Also patch the envs list that _install_plugins_sync reads
+    # Also patch the envs list that install_plugins_sync reads
     monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", [_FAKE_MODULE_NAME])
     yield mod
     sys.modules.pop(_FAKE_MODULE_NAME, None)
@@ -104,11 +97,11 @@ def fake_plugin(
 def test_install_plugins_sync_registers_provider(
     fake_plugin: types.ModuleType,
 ) -> None:
-    """_install_plugins_sync must call hooks.register() with the returned bindings."""
+    """install_plugins_sync must call hooks.register() with the returned bindings."""
     assert "fake-remote-x" not in OPTIMIZER_TYPES
     assert not any("fake-remote-x" in p.list_optimizers() for p in OPTIMIZER_PROVIDERS)
 
-    _install_plugins_sync()
+    install_plugins_sync()
 
     assert any(
         "fake-remote-x" in p.list_optimizers() for p in OPTIMIZER_PROVIDERS
@@ -128,7 +121,7 @@ def test_install_plugins_sync_none_return_is_safe(
     sys.modules["tests_fake_plugin_none_return"] = mod
     monkeypatch.setattr(envs, "LUMILAKE_PLUGINS", ["tests_fake_plugin_none_return"])
     try:
-        _install_plugins_sync()  # must not raise
+        install_plugins_sync()  # must not raise
     finally:
         sys.modules.pop("tests_fake_plugin_none_return", None)
 
@@ -136,62 +129,14 @@ def test_install_plugins_sync_none_return_is_safe(
     assert OPTIMIZER_PROVIDERS == []
 
 
-def test_optimizer_subprocess_entry_uses_registered_provider(
-    fake_plugin: types.ModuleType,
-) -> None:
-    """_optimizer_subprocess_entry must succeed with a provider-advertised type.
-
-    This test calls the entry function in-process (bypassing mp.Process) so
-    that monkeypatching of envs and hooks is effective.  It verifies the full
-    install → register → create_optimizer path rather than the subprocess
-    transport layer.
-    """
-    op = runtime_op(
-        node_id="n1",
-        task_type="inference",
-        backend="vllm",
-        model="gpt2",
-        data_spec={},
-        model_spec={},
-        inference_spec={},
-        dependencies=(),
-    )
-    graph = RuntimeGraph(
-        nodes={"n1": op},
-        node_order=["n1"],
-        output_node_map={"n1": "out"},
-        dsl_to_runtime={},
-    )
-
-    result_q: queue.Queue[Any] = queue.Queue(maxsize=1)
-    _optimizer_subprocess_entry(
-        optimizer_type="fake-remote-x",
-        runtime_graph=graph,
-        selected_workers=["w1"],
-        worker_profiles={"w1": WorkerProfile()},
-        data_profile_results={},
-        result_queue=result_q,
-    )
-
-    payload = result_q.get_nowait()
-    assert payload.get("ok") is True, (
-        f"_optimizer_subprocess_entry failed: {payload.get('error')}\n"
-        f"{payload.get('traceback', '')}"
-    )
-    schedule = payload["schedule"]
-    assert "w1" in schedule.worker_assignment
-
-
 def test_install_plugins_sync_registers_shared_only_identity_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A plugin returning bare lumid_hooks.BaseBindings (no optimizer_providers)
-    must have its identity_providers registered via _install_plugins_sync.
+    must have its identity_providers registered via install_plugins_sync.
 
-    Pre-fix the subprocess isinstance check used lumilake_hook.HookBindings, so
-    shared-only bindings triggered the "does not satisfy HookBindings" warning and
-    were skipped.  Post-fix the check uses lumid_hooks.HookBindings and delegates
-    the optimizer_providers split to hooks.register() internally.
+    The check uses lumid_hooks.HookBindings, and hooks.register() handles the
+    optional optimizer_providers.
     """
 
     class _FakeIdp:
@@ -217,7 +162,7 @@ def test_install_plugins_sync_registers_shared_only_identity_provider(
     snapshot_idp = list(IDENTITY_PROVIDERS)
     IDENTITY_PROVIDERS.clear()
     try:
-        _install_plugins_sync()
+        install_plugins_sync()
         assert (
             fake_idp in IDENTITY_PROVIDERS
         ), "shared-only lumid_hooks.BaseBindings identity_provider was not registered"
