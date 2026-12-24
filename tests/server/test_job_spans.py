@@ -3,9 +3,7 @@
 import asyncio
 import datetime as dt
 import json
-import sys
 import time
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -15,7 +13,11 @@ from lumid_hooks import PrincipalContext
 import lumilake_server.utils.job_storage as job_storage_module
 from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
-from lumilake_server.runtime.protocol import LumilakeResponse, Priority
+from lumilake_server.runtime.protocol import (
+    LumilakeResponse,
+    Priority,
+    RequestCancelledError,
+)
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from lumilake_server.utils.spans import JobSpans, job_span_context, span
@@ -25,21 +27,16 @@ pytestmark = [
     pytest.mark.usefixtures("anyio_backend"),
 ]
 
+# Fields FlowMesh's server-side ``Span.parse_otel_json`` requires in a row.
+_OTEL_ROW_KEYS = {"name", "context", "parent_id", "start_time", "end_time", "status"}
 
-def _flowmesh_span_parser() -> Any:
-    """FlowMesh's server-side ``Span.parse_otel_json``."""
-    repo = Path(__file__).resolve().parents[2]
-    for candidate in (
-        repo.parent / "FlowMesh-v0115" / "src",
-        repo.parent / "FlowMesh" / "src",
-    ):
-        if (candidate / "server" / "governance" / "spans.py").exists():
-            if str(candidate) not in sys.path:
-                sys.path.insert(0, str(candidate))
-            from server.governance.spans import Span
 
-            return Span
-    pytest.skip("FlowMesh server source not available for its span parser")
+def _assert_flowmesh_shape(rows: list[dict[str, Any]]) -> None:
+    for row in rows:
+        assert _OTEL_ROW_KEYS <= set(row)
+        assert row["context"]["trace_id"].startswith("0x")
+        assert row["context"]["span_id"].startswith("0x")
+        assert row["start_time"].endswith("Z") and row["end_time"].endswith("Z")
 
 
 def _record(job_id: str, **changes: Any) -> JobRecord:
@@ -117,9 +114,11 @@ class _FakeServer:
         return None
 
 
-@pytest.fixture
-def storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
-    store = InMemoryJobStorage()
+def _wire_fake_job(
+    monkeypatch: pytest.MonkeyPatch,
+    store: InMemoryJobStorage,
+    fake_server: _FakeServer,
+) -> None:
     job_storage_module._job_storage = store
     job_routes_module._job_storage = store
     job_routes_module.jobs.clear()
@@ -135,6 +134,29 @@ def storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
     monkeypatch.setattr(
         job_routes_module, "flowmesh_for_token", lambda _token: _FakeFm()
     )
+    monkeypatch.setattr(
+        job_routes_module.LumilakeServer,
+        "get_started_instance",
+        classmethod(lambda cls: fake_server),
+    )
+
+    def _store_artifacts(job_id: str, payload: Any) -> Any:
+        time.sleep(0.1)
+        return payload
+
+    async def _dump_output_locations(**kwargs: Any) -> None:
+        await asyncio.sleep(0.1)
+
+    monkeypatch.setattr(job_routes_module, "_store_artifacts", _store_artifacts)
+    monkeypatch.setattr(
+        job_routes_module, "_dump_output_locations", _dump_output_locations
+    )
+
+
+@pytest.fixture
+def storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
+    store = InMemoryJobStorage()
+    _wire_fake_job(monkeypatch, store, _FakeServer())
     return store
 
 
@@ -153,29 +175,10 @@ async def _run_fake_job(
     storage: InMemoryJobStorage,
     job_id: str,
     fake_server: _FakeServer,
-    spans: JobSpans | None = None,
-) -> JobSpans:
-    if spans is None:
-        spans = JobSpans(job_id)
-    monkeypatch.setattr(
-        job_routes_module.LumilakeServer,
-        "get_started_instance",
-        classmethod(lambda cls: fake_server),
-    )
-
-    def _store_artifacts(job_id: str, payload: Any) -> Any:
-        time.sleep(0.1)
-        return payload
-
-    async def _dump_output_locations(**kwargs: Any) -> None:
-        await asyncio.sleep(0.1)
-
-    monkeypatch.setattr(job_routes_module, "_store_artifacts", _store_artifacts)
-    monkeypatch.setattr(
-        job_routes_module, "_dump_output_locations", _dump_output_locations
-    )
+) -> bytes:
+    _wire_fake_job(monkeypatch, storage, fake_server)
     await job_routes_module._run_with_spans(
-        spans,
+        JobSpans(job_id),
         job_routes_module._run_job(
             job_id=job_id,
             graph_specs={},
@@ -208,7 +211,26 @@ async def test_failed_job_still_has_its_spans_file(
     assert record is not None
     assert record["status"] == "failed"
     assert any(row["name"] == "job" for row in parsed)
-    assert any(row["name"] == "execute" for row in parsed)
+    execute = next(row for row in parsed if row["name"] == "execute")
+    assert execute["status"]["status_code"] == "ERROR"
+
+
+@pytest.mark.anyio
+async def test_cancelled_job_still_has_its_spans_file(
+    monkeypatch: pytest.MonkeyPatch, storage: InMemoryJobStorage
+) -> None:
+    class _CancelledServer(_FakeServer):
+        async def execute(self, *args: Any, **kwargs: Any) -> LumilakeResponse:
+            raise RequestCancelledError("req-cancelled")
+
+    rows = await _run_fake_job(
+        monkeypatch, storage, "req-cancelled", _CancelledServer()
+    )
+    parsed = _rows(rows)
+    record = storage.load("req-cancelled")
+    assert record is not None
+    assert record["status"] == "cancelled"
+    assert any(row["name"] == "job" for row in parsed)
 
 
 @pytest.mark.anyio
@@ -222,6 +244,7 @@ async def test_phases_cover_most_of_the_root_span(
         _FakeServer(trace_ids=["wf-1"]),
     )
     parsed = _rows(rows)
+    _assert_flowmesh_shape(parsed)
     root = next(row for row in parsed if row["name"] == "job")
     assert root["parent_id"] is None
     root_id = root["context"]["span_id"]
@@ -276,18 +299,7 @@ async def test_child_spans_write_is_not_in_the_parent_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = _SpanOnSaveStorage()
-    monkeypatch.setattr(job_storage_module, "_job_storage", store)
-    monkeypatch.setattr(job_routes_module, "_job_storage", store)
-    monkeypatch.setattr(
-        job_routes_module, "build_request_data_profile_tasks", lambda **_: []
-    )
-    monkeypatch.setattr(job_routes_module, "emit_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        job_routes_module, "register_resource", AsyncMock(return_value=None)
-    )
-    monkeypatch.setattr(
-        job_routes_module, "flowmesh_for_token", lambda _token: _FakeFm()
-    )
+    _wire_fake_job(monkeypatch, store, _FakeServer())
     parent = JobSpans("req-parent")
     with job_span_context(parent):
         await _run_fake_job(monkeypatch, store, "req-child", _FakeServer())

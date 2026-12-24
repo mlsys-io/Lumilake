@@ -1,5 +1,6 @@
 """Fetching a job's spans together with its FlowMesh workflows' spans."""
 
+import json
 import logging
 from typing import Any
 
@@ -18,7 +19,7 @@ from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.routes import trace as trace_routes_module
 from lumilake_server.utils.job_storage import InMemoryJobStorage
 from tests.server.test_job_spans import (
-    _flowmesh_span_parser,
+    _assert_flowmesh_shape,
     _otlp_rows,
     _record,
     _rows_jsonl,
@@ -93,26 +94,27 @@ def storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
     return store
 
 
+async def _get_spans(
+    monkeypatch: pytest.MonkeyPatch, job_id: str, fake_fm: _FakeTraceFlowMesh
+) -> httpx.Response:
+    monkeypatch.setattr(trace_routes_module, "flowmesh_for", lambda _request: fake_fm)
+    transport = httpx.ASGITransport(app=_spans_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        return await client.get(f"/trace/jobs/{job_id}/spans", headers=_AUTH)
+
+
 @pytest.mark.anyio
 async def test_fetch_returns_both_sides_and_flowmesh_parses_every_row(
     storage: InMemoryJobStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    parser = _flowmesh_span_parser()
     _seed_spans_job(storage, "req-1", trace_ids=["wf-1"], child_job_ids=["req-2"])
     _seed_spans_job(storage, "req-2", trace_ids=[])
-    storage.save_spans("req-2", _rows_jsonl(_otlp_rows("req-2")))
-    flowmesh_rows = _otlp_rows("wf-1")
-    fake_fm = _FakeTraceFlowMesh({"wf-1": flowmesh_rows})
-    monkeypatch.setattr(trace_routes_module, "flowmesh_for", lambda _request: fake_fm)
-    app = _spans_app()
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/trace/jobs/req-1/spans", headers=_AUTH)
+    fake_fm = _FakeTraceFlowMesh({"wf-1": _otlp_rows("wf-1")})
+    response = await _get_spans(monkeypatch, "req-1", fake_fm)
     assert response.status_code == 200
-    lines = [line for line in response.text.splitlines() if line.strip()]
-    assert len(lines) == 6
-    for line in lines:
-        parser.parse_otel_json(line)
+    rows = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+    assert len(rows) == 6
+    _assert_flowmesh_shape(rows)
     assert fake_fm.traces.calls == [("wf-1", "spans")]
 
 
@@ -144,11 +146,7 @@ async def test_unreadable_flowmesh_workflow_is_an_error(
 ) -> None:
     _seed_spans_job(storage, "req-err", trace_ids=["wf-1"])
     fake_fm = _FakeTraceFlowMesh({"wf-1": []}, errors={"wf-1": error})
-    monkeypatch.setattr(trace_routes_module, "flowmesh_for", lambda _request: fake_fm)
-    app = _spans_app()
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/trace/jobs/req-err/spans", headers=_AUTH)
+    response = await _get_spans(monkeypatch, "req-err", fake_fm)
     assert response.status_code == status_code
     assert "wf-1" in response.text
 
@@ -158,11 +156,6 @@ async def test_missing_child_record_is_an_error_naming_the_child(
     storage: InMemoryJobStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _seed_spans_job(storage, "req-parent", trace_ids=[], child_job_ids=["req-lost"])
-    fake_fm = _FakeTraceFlowMesh({})
-    monkeypatch.setattr(trace_routes_module, "flowmesh_for", lambda _request: fake_fm)
-    app = _spans_app()
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/trace/jobs/req-parent/spans", headers=_AUTH)
+    response = await _get_spans(monkeypatch, "req-parent", _FakeTraceFlowMesh({}))
     assert response.status_code == 502
     assert "req-lost" in response.text
