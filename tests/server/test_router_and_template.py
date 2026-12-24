@@ -29,7 +29,6 @@ from lumilake_server.dynamic.template import (
     stop_export,
     validate_template,
 )
-from lumilake_server.ops.router_ops import partition_lambda_code
 from lumilake_server.parser import parse_yaml_payload
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.constructs import (
@@ -39,7 +38,7 @@ from lumilake_server.parser.constructs import (
     RouterOp,
 )
 from lumilake_server.parser.routers import expand_routers
-from lumilake_server.runtime import python_step
+from lumilake_server.runtime import python_step, router_step
 from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
 from lumilake_server.runtime.runtime_graph.graph import make_node_prefix
 from lumilake_server.runtime.runtime_graph.outputs import OpOutput, OutputKind
@@ -462,8 +461,8 @@ def test_template_accepts_a_join_as_the_round_export_and_stop_leaf() -> None:
 def test_partition_lambda_splits_rows_into_every_branch() -> None:
     router = _document(_router(error_branch=True))
     namespace: dict[str, Any] = {}
-    code = compile(partition_lambda_code(router), "<partition>", "exec")
-    exec(code, {"json": json}, namespace)
+    code = compile(router_step.partition_source(router), "<partition>", "exec")
+    exec(code, namespace)
     branches = namespace["route_partition"]([[*_ROWS, {"_fail": {}}]])["branches"]
     case_ids = {
         branch: [row.get("case_id") for row in rows]
