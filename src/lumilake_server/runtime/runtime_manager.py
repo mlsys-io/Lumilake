@@ -90,7 +90,7 @@ from lumilake_server.schemas.progress import (
 )
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
-from lumilake_server.utils.spans import job_spans_scope, span
+from lumilake_server.utils.spans import span
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
@@ -1647,15 +1647,14 @@ class FlowmeshRuntimeManager:
             - prompts: dict[op_id, prompt_metadata] for history tracking
         """
         submitted: list[str] = []
-        with job_spans_scope(sorted(request_info.member_request_ids)):
-            try:
-                return await self._process_request(
-                    request_info, schedule, worker_ids, submitted
-                )
-            except Exception:
-                for workflow_id in submitted:
-                    await self._abort_workflow(workflow_id)
-                raise
+        try:
+            return await self._process_request(
+                request_info, schedule, worker_ids, submitted
+            )
+        except Exception:
+            for workflow_id in submitted:
+                await self._abort_workflow(workflow_id)
+            raise
 
     async def _process_request(
         self,
