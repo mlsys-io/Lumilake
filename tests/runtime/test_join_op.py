@@ -102,10 +102,10 @@ def _run(
             branches[entry.branch] = items[0]["output"]
             result = {"value": {"branches": branches}}
         result_path.write_text(json.dumps({"task_id": "t", "result": result}))
-        stages[node_id] = str(stage)
+        stages[node_id] = stage.as_posix()
     code = join_step.join_source(
         node.node_id, node.data_spec.join, plan, python_step.TASK_RUNTIME_MOUNT
-    ).replace(python_step.TASK_RUNTIME_MOUNT, str(task_runtime_path))
+    ).replace(python_step.TASK_RUNTIME_MOUNT, task_runtime_path.as_posix())
     namespace: dict[str, Any] = {}
     exec(code, namespace)
     return namespace["main"](stages)
