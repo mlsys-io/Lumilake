@@ -770,7 +770,9 @@ async def test_progress_merged_inference_parent_not_double_counted(
     _seed_job(job_routes, "j-1", ["wf-1"])
     job_routes.jobs["j-1"].status = JobStatus.RUNNING
     wf1 = _FakeWorkflow(
-        "wf-1", "COMPLETED", completed_tasks=["tsk-parent", "tsk-child"]
+        "wf-1",
+        "COMPLETED",
+        completed_tasks=["tsk-parent", "tsk-child", "tsk-child2", "tsk-empty"],
     )
     fake_workflows = _FakeWorkflows(
         workflows={"wf-1": wf1},
@@ -785,14 +787,24 @@ async def test_progress_merged_inference_parent_not_double_counted(
                 children={
                     "tsk-child": {
                         "task_type": "inference",
-                        "usage": _gen_usage(30, 50, num_requests=1, latency=2.0),
-                    }
+                        "usage": _gen_usage(30, 50, num_requests=1, latency=8.0),
+                    },
+                    "tsk-child2": {
+                        "task_type": "inference",
+                        "usage": _gen_usage(10, 20, num_requests=1, latency=8.0),
+                    },
                 },
             ),
             "tsk-child": _inference_result(
                 "tsk-child",
-                _gen_usage(30, 50, num_requests=1, latency=2.0),
+                _gen_usage(30, 50, num_requests=1, latency=8.0),
             ),
+            "tsk-child2": _inference_result(
+                "tsk-child2",
+                _gen_usage(10, 20, num_requests=1, latency=8.0),
+            ),
+            # an empty member is skipped, makes no call and contributes nothing
+            "tsk-empty": {},
         },
     )
     monkeypatch.setattr(
@@ -813,7 +825,7 @@ async def test_progress_merged_inference_parent_not_double_counted(
         )
     assert resp.status_code == 200
     usage = resp.json()["data"]["progress"]["usage"]
-    # parent own share (100-30, 200-50, 4-1, 10.0-2.0) + child (30, 50, 1, 2.0)
+    # the batch wall is charged once to the lead; embedded children add none
     assert usage == {
         "prompt_tokens": 100,
         "completion_tokens": 200,

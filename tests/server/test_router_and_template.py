@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +11,10 @@ from pydantic import TypeAdapter, ValidationError
 
 from lumilake_server.data_specs import (
     ColumnPlanEntry,
+    DataFrame,
     ExpandOnEmpty,
     PlanKind,
+    PythonData,
     PythonMode,
     ReduceOnFail,
 )
@@ -27,6 +30,7 @@ from lumilake_server.dynamic.template import (
     validate_template,
 )
 from lumilake_server.parser import parse_yaml_payload
+from lumilake_server.parser.common import make_id
 from lumilake_server.parser.constructs import (
     DocumentOp,
     DocumentOpKindField,
@@ -34,7 +38,12 @@ from lumilake_server.parser.constructs import (
     RouterOp,
 )
 from lumilake_server.parser.routers import expand_routers
-from lumilake_server.runtime import python_step
+from lumilake_server.runtime import python_step, router_step
+from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_graph.graph import make_node_prefix
+from lumilake_server.runtime.runtime_graph.outputs import OpOutput, OutputKind
+from lumilake_server.runtime.runtime_ops import RuntimeOp
+from tests.support.workflows import compile_yaml
 
 _ROWS = [
     {"case_id": "a", "text": "hello"},
@@ -447,3 +456,204 @@ def test_template_accepts_a_join_as_the_round_export_and_stop_leaf() -> None:
     template.next.export = ["Merged_r{{round}}"]
     template.stop_when_empty = "Merged_r{{prev}}"
     validate_template(template, None, max_nodes_per_round=8)
+
+
+def test_partition_lambda_splits_rows_into_every_branch() -> None:
+    router = _document(_router(error_branch=True))
+    namespace: dict[str, Any] = {}
+    code = compile(router_step.partition_source(router), "<partition>", "exec")
+    exec(code, namespace)
+    branches = namespace["route_partition"]([[*_ROWS, {"_fail": {}}]])["branches"]
+    case_ids = {
+        branch: [row.get("case_id") for row in rows]
+        for branch, rows in branches.items()
+    }
+    assert case_ids == {
+        "patient": ["a"],
+        "diagnose": ["b"],
+        "test": ["c", "d"],
+        "error": [None],
+    }
+
+
+def test_branch_projection_reads_the_partition_result() -> None:
+    base_output = OpOutput(
+        node="route",
+        path="value.items.output",
+        row_count=None,
+        default_output_path="items.output",
+        kind=OutputKind.LIST_LAMBDA,
+        one_item_per_row=False,
+        needs_flatten=False,
+    )
+    consumer = "Column 'text' of consumer 'role'"
+    branch_output = replace(base_output, branch="patient")
+    with pytest.raises(ValueError, match="only 'items.output'"):
+        branch_output.read("items.other", consumer)
+
+
+def _role_op(op_id: str, branch: str, label: str) -> str:
+    """One rowwise LLM op reading a single router branch's text column."""
+    return f"""  - id: {op_id}
+    op: LLMChatOp
+    inputs: [Route.{branch}]
+    messages: [{{role: user, content: "{label}"}}]
+    config: {{model: test/model}}
+    rowwise_template: "{{{{text}}}}"
+    rowwise_columns:
+      - {{label: text, node: Route.{branch}, path: items.output.text}}
+"""
+
+
+def _role_graph(outputs: str = "") -> RuntimeGraph:
+    norm = "def norm(c):\\n    return [json.loads(v) for v in c[0]]"
+    rows = ['{"case_id":"a","text":"hello"}', '{"case_id":"b","text":"REQUEST TEST"}']
+    role_ops = _role_op("Patient", "patient", "p") + _role_op("Test", "test", "t")
+    workflow_yaml = f"""\
+name: r
+inputs:
+  Rows: {rows!r}
+ops:
+  - id: Norm
+    op: LambdaOp
+    mode: list
+    inputs: [Rows]
+    fn_name: norm
+    code: "{norm}"
+  - id: Route
+    op: RouterOp
+    inputs: [Norm]
+    path: text
+    default_branch: patient
+    rules:
+      - {{branch: test, match: contains, value: "REQUEST TEST"}}
+{role_ops}  - id: Merge
+    op: JoinOp
+    inputs: [Norm, Route.patient, Patient, Route.test, Test]
+    by: case_id
+    attach: {{p: Patient, t: Test}}
+outputs: {outputs or '[{name: out, ref: Merge}]'}
+"""
+    return RuntimeGraphBuilder().build(compile_yaml(workflow_yaml))
+
+
+def _node_of(graph: RuntimeGraph, op_id: str) -> RuntimeOp:
+    """The first runtime node lowered from one workflow op."""
+    return next(node for node in graph.nodes.values() if f"_{op_id}_" in node.node_id)
+
+
+def test_sibling_roles_bind_one_partition_with_branch_projections() -> None:
+    graph = _role_graph()
+    (partition_id,) = [node_id for node_id in graph.nodes if "_Route_" in node_id]
+    partition = graph.nodes[partition_id]
+    patient = _node_of(graph, "Patient")
+    test = _node_of(graph, "Test")
+    assert isinstance(partition.data_spec, PythonData)
+    assert partition.data_spec.mode is PythonMode.LIST
+    assert partition.data_spec.fn_name == "route_partition"
+    assert partition.data_spec.partition
+    assert patient.dependencies == test.dependencies == (partition_id,)
+    assert isinstance(patient.data_spec, DataFrame)
+    assert [column.path for column in patient.data_spec.columns] == [
+        "value.branches.patient.text"
+    ]
+    assert isinstance(test.data_spec, DataFrame)
+    assert [column.path for column in test.data_spec.columns] == [
+        "value.branches.test.text"
+    ]
+    merge = _node_of(graph, "Merge")
+    assert isinstance(merge.data_spec, PythonData)
+    assert [entry.branch for entry in merge.data_spec.plan if entry.branch] == [
+        "patient",
+        "test",
+        "patient",
+        "test",
+    ]
+    mapped = {
+        op_id: runtime_ids
+        for op_id, runtime_ids in graph.dsl_to_runtime.items()
+        if "_Route_" in op_id
+    }
+    assert len(mapped) == 2
+    assert all(runtime_ids == [partition_id] for runtime_ids in mapped.values())
+    assert partition_id not in graph.dsl_to_runtime
+    flowmesh_node = next(
+        node for node in graph.to_flowmesh_nodes() if node["name"] == patient.node_id
+    )
+    assert flowmesh_node["spec"]["skipWhenAllInputsEmpty"] is True
+
+
+def test_an_exported_router_branch_falls_back_to_per_branch_nodes() -> None:
+    graph = _role_graph("[{name: out, ref: Merge}, {name: t, ref: Route.test}]")
+    route_nodes = [node_id for node_id in graph.nodes if "_Route_" in node_id]
+    assert len(route_nodes) == 2
+    test_node = next(node_id for node_id in route_nodes if "test" in node_id)
+    assert graph.output_node_map[test_node] == "t"
+
+
+def _placeholder_graph(raw_branch_id: str) -> RuntimeGraph:
+    patient = _role_op("Patient", "patient", "p")
+    plain = """  - id: Plain
+    op: LLMChatOp
+    inputs: [Other.keep]
+    messages: [{role: user, content: "k"}]
+    config: {model: test/model}
+    rowwise_template: "{{text}}"
+    rowwise_columns:
+      - {label: text, node: Other.keep, path: items.output.text}
+"""
+    workflow_yaml = f"""\
+name: w
+inputs:
+  Rows: ['{{"text": "hello"}}']
+ops:
+  - id: Route
+    op: RouterOp
+    inputs: [Rows]
+    path: text
+    default_branch: patient
+    rules:
+      - {{branch: test, match: contains, value: "REQUEST TEST"}}
+  - id: Other
+    op: RouterOp
+    inputs: [Rows]
+    path: text
+    default_branch: keep
+    rules:
+      - {{branch: drop, match: equals, value: "never"}}
+{patient}  - id: Raw
+    op: LLMChatOp
+    inputs: [Route.patient]
+    messages: [{{role: user, content: "hi"}}]
+    config: {{model: test/model}}
+    rowwise_template: '{{{{v}}}} ${{{raw_branch_id}.value.items.0.output}}'
+    rowwise_columns:
+      - {{label: v, node: Route.patient, path: items.output}}
+{plain}outputs: [{{name: out, ref: Raw}}, {{name: plain, ref: Plain}}]
+"""
+    return RuntimeGraphBuilder().build(compile_yaml(workflow_yaml), node_prefix="req")
+
+
+def test_a_raw_branch_placeholder_keeps_per_branch_nodes_and_is_prefixed() -> None:
+    branch_id = make_id("w", "lambda", "Route.patient")
+    graph = _placeholder_graph(branch_id)
+    prefixed = f"{make_node_prefix('req')}__{branch_id}"
+    assert prefixed in graph.nodes
+    assert (
+        f"{make_node_prefix('req')}__{make_id('w', 'lambda', 'Route.test')}"
+        in graph.nodes
+    )
+    raw = _node_of(graph, "Raw")
+    assert raw.dependencies == (prefixed,)
+    assert isinstance(raw.data_spec, DataFrame)
+    assert raw.data_spec.messages is not None
+    assert raw.data_spec.messages[0].content == (
+        f"{{{{v}}}} ${{{prefixed}.value.items.0.output}}"
+    )
+    assert raw.data_spec.columns[0].node == prefixed
+    plain = _node_of(graph, "Plain")
+    (partition_id,) = [node_id for node_id in graph.nodes if "_Other_" in node_id]
+    assert plain.dependencies == (partition_id,)
+    assert isinstance(plain.data_spec, DataFrame)
+    assert plain.data_spec.columns[0].node == partition_id
+    assert plain.data_spec.columns[0].path == "value.branches.keep.text"

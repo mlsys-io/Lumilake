@@ -37,6 +37,10 @@ from lumilake_server.runtime.lambda_task_helpers import (
     ParseOnFail,
     failure_of,
 )
+from lumilake_server.runtime.runtime_graph.branches import (
+    BranchRead,
+    branch_projection,
+)
 from lumilake_server.runtime.runtime_graph.outputs import (
     OpOutput,
     op_output,
@@ -164,6 +168,8 @@ class _RuntimeGraphBuilderBase:
         self._graph_dict: dict[str, Op] = {}
         # Marker answers for one build, so a shared ancestor is walked once.
         self._marker_cache: dict[str, bool] = {}
+        # Each projected router branch, mapped to its partition node and branch.
+        self._branch_projections: dict[str, BranchRead] = {}
 
     def _create_runtime_op(
         self,
@@ -452,6 +458,7 @@ class _RuntimeGraphBuilderBase:
 
     def _op_output(self, op: Op) -> OpOutput:
         """How a consumer reads the op's values."""
-        return op_output(
+        output = op_output(
             op, self._flattened_vlm_ids, self._inputs_dict, self._graph_dict
         )
+        return branch_projection(output, self._branch_projections, op.id)

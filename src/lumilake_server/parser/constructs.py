@@ -39,7 +39,7 @@ from lumilake_server.ops.llm_ops import (
     LLMVisionSpec,
 )
 from lumilake_server.ops.router_ops import RouterSpec
-from lumilake_server.ops.util_ops import LambdaEntry
+from lumilake_server.ops.util_ops import LambdaEntry, RouterPartition
 
 INPUT_REF = "$in"
 MAX_UNROLLED = 1000
@@ -109,6 +109,8 @@ class LambdaDoc(LambdaEntry, OpEntry):
     uses: list[StrictStr] = Field(default_factory=list)
     sample_value: Any = None
     clears_markers: StrictBool = Field(default=False, exclude=True)
+    partition: RouterPartition | None = Field(default=None, exclude=True)
+    """The router partition this document projects a branch of."""
 
     @model_validator(mode="after")
     def _uses_without_lambda(self) -> Self:

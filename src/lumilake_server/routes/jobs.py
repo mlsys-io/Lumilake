@@ -4329,7 +4329,9 @@ def _is_skipped_task(result: AnyExecutorResult) -> bool:
 
 def _inference_usage(result: InferenceResult) -> WorkflowUsage | None:
     """Map an inference result; a merged parent's usage is the batch total, so
-    subtract the children's shares, which are fetched on their own."""
+    subtract the children's token and call shares, which are fetched on their
+    own. The batch dispatch runs over one shared interval, so its latency is
+    charged to the parent alone and embedded members add none."""
     usage = result.usage
     if usage is None:
         return None
@@ -4346,7 +4348,6 @@ def _inference_usage(result: InferenceResult) -> WorkflowUsage | None:
         prompt -= child_usage.prompt_tokens
         completion -= child_usage.completion_tokens
         calls -= child_usage.num_requests
-        wall_sec -= child_usage.latency_sec
     return WorkflowUsage(
         prompt_tokens=prompt,
         completion_tokens=completion,
@@ -4378,9 +4379,17 @@ async def _fetch_workflow_usage(
             task_id for task_id in workflow.completed_tasks if task_id in owned_task_ids
         ]
     results = await _fetch_task_results(fm, completed, logger)
+    embedded = {
+        child_id
+        for _, result in results
+        if isinstance(result, InferenceResult)
+        for child_id in result.children
+    }
     contributions: list[WorkflowUsage] = []
     for task_id, result in results:
         contribution = _task_usage_from_result(result)
+        if task_id in embedded and contribution is not None:
+            contribution = contribution.model_copy(update={"wall_sec": 0.0})
         if contribution is None:
             logger.warning(
                 "Task %s usage unavailable at job total time; storing null",

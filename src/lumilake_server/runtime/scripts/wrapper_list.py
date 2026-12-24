@@ -15,12 +15,15 @@ _USER_CODE = "__CODE__"
 _FN_NAME = "__FN_NAME__"
 _NODE = "__OP_ID__"
 _PLAN = json.loads("__PLAN__")
+_PARTITION = "__PARTITION__"
 
 
-def main(inputs: dict[str, str]) -> dict[str, list[Any]]:
+def main(inputs: dict[str, str]) -> dict[str, Any]:
     fn = materialize(_USER_CODE, _FN_NAME)
     columns = [_column(entry, inputs, decode) for entry in _PLAN]
     values = fn(tuple(columns))
+    if _PARTITION:
+        return values
     # A received marker may come back decoded, so it counts as received too.
     received = tuple(value for column in columns for value in column)
     originals = received + tuple(

@@ -353,6 +353,10 @@ def _column(
     with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
         envelope = json.load(fh)
     result = envelope.get("result", envelope)
+    branch = entry.get("branch")
+    if branch is not None:
+        rows = result["value"]["branches"][branch]
+        return [read(row) if failure_of(row) is None else row for row in rows]
     items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):
         items = result["value"].get("items")

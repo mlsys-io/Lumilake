@@ -1,7 +1,7 @@
 """Typed ``data_spec`` for every runtime task type."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import Enum, StrEnum
 from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
@@ -439,6 +439,8 @@ class ColumnPlanEntry(DataSpecModel):
     path: str | None = None
     role: SeedRole | None = None
     """Set only on the entry a seeded step reads its per-row seed from."""
+    branch: str | None = None
+    """Set only on a stage entry reading one branch of a router partition."""
     flatten: bool | None = None
     """Set only when the entry's grouped column is expanded; never ``False``."""
 
@@ -576,6 +578,7 @@ class PythonData(DataSpecModel):
     expected_runtime_s: float | None = None
     row_count: int | None = None
     cache: bool | None = None
+    partition: bool = Field(default=False, exclude_if=lambda flag: not flag)
 
     @property
     def gpu_request(self) -> GpuRequest | None:
@@ -678,22 +681,64 @@ def parse_data_spec(task_type: str, value: dict[str, Any]) -> DataSpecModel:
 _PLACEHOLDER_RE = re.compile(r"\$\{([^}.]+)\.([^}]+)\}")
 
 
-def _remap_entry(key: str, item: Any, mapping: Mapping[str, str]) -> Any:
+def placeholder_references(value: Any) -> set[str]:
+    """The node ids named by ``${node.path}`` placeholders in ``value``.
+
+    ``value`` is a string or a model, dict or sequence nested inside one.
+    Typed ``node`` fields are not placeholders and are not reported.
+    """
+    found: set[str] = set()
+    seen: set[int] = set()
+    pending: list[Any] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            found.update(match.group(1) for match in _PLACEHOLDER_RE.finditer(item))
+        elif isinstance(item, Enum):
+            continue
+        elif isinstance(item, BaseModel):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stored = {**item.__dict__, **(item.model_extra or {})}
+            pending.extend(stored.values())
+        elif isinstance(item, (dict, list, tuple, set, frozenset)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            pending.extend(item.values() if isinstance(item, dict) else item)
+    return found
+
+
+NodeUpdate = Callable[[BaseModel, str], dict[str, Any] | None]
+"""Field updates a mapped model's ``node`` rewrite returns, or ``None``."""
+
+
+def _remap_entry(
+    key: str,
+    item: Any,
+    mapping: Mapping[str, str],
+    node_update: NodeUpdate | None = None,
+) -> Any:
     """A dict or model field with its value renamed when it is a mapped node."""
     if key == "node" and isinstance(item, str) and item in mapping:
         return mapping[item]
-    return _remap_value(item, mapping)
+    return _remap_value(item, mapping, node_update)
 
 
-def _remap_value(value: Any, mapping: Mapping[str, str]) -> Any:
+def _remap_value(
+    value: Any,
+    mapping: Mapping[str, str],
+    node_update: NodeUpdate | None = None,
+) -> Any:
     if isinstance(value, Enum):
         return value
     if isinstance(value, BaseModel):
-        return remap_model(value, mapping)
+        return remap_model(value, mapping, node_update)
     if isinstance(value, dict):
-        return remap_node_dict(value, mapping)
+        return remap_node_dict(value, mapping, node_update)
     if isinstance(value, (list, tuple)):
-        items = [_remap_value(item, mapping) for item in value]
+        items = [_remap_value(item, mapping, node_update) for item in value]
         return tuple(items) if isinstance(value, tuple) else items
     if isinstance(value, str):
         return _PLACEHOLDER_RE.sub(
@@ -707,21 +752,42 @@ def _remap_value(value: Any, mapping: Mapping[str, str]) -> Any:
     return value
 
 
-def remap_model[M: BaseModel](model: M, mapping: Mapping[str, str]) -> M:
+def remap_model[M: BaseModel](
+    model: M,
+    mapping: Mapping[str, str],
+    node_update: NodeUpdate | None = None,
+) -> M:
     """Copy ``model`` with the ``node`` keys and ``${node.path}`` placeholders
-    of mapped nodes renamed, including inside its extra keys."""
+    of mapped nodes renamed, including inside its extra keys.
+
+    ``node_update``, when given, is called for each model with a string
+    ``node``; returned field updates replace the walker's rewrite of that model.
+    """
     stored = {**model.__dict__, **(model.model_extra or {})}
+    if node_update is not None:
+        node = stored.get("node")
+        if isinstance(node, str):
+            updates = node_update(model, node)
+            if updates is not None:
+                return model.model_copy(update=updates)
     return model.model_copy(
         update={
-            name: _remap_entry(name, item, mapping) for name, item in stored.items()
+            name: _remap_entry(name, item, mapping, node_update)
+            for name, item in stored.items()
         }
     )
 
 
-def remap_node_dict(spec: dict[str, Any], mapping: Mapping[str, str]) -> dict[str, Any]:
+def remap_node_dict(
+    spec: dict[str, Any],
+    mapping: Mapping[str, str],
+    node_update: NodeUpdate | None = None,
+) -> dict[str, Any]:
     """Copy a free-form spec with the ``node`` keys and ``${node.path}``
     placeholders of mapped nodes renamed."""
-    return {key: _remap_entry(key, item, mapping) for key, item in spec.items()}
+    return {
+        key: _remap_entry(key, item, mapping, node_update) for key, item in spec.items()
+    }
 
 
 Column.model_rebuild()

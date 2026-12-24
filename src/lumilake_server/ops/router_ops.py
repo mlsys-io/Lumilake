@@ -23,7 +23,6 @@ from pydantic import (
 )
 
 from lumilake_server.paths import DotPath
-from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY
 
 
 class RouterMatch(StrEnum):
@@ -39,22 +38,6 @@ ERROR_BRANCH = "error"
 
 _NAME_RE = re.compile(r"^\w+$")
 _PATH_RE = re.compile(r"^\w+(\.\w+)*$")
-
-_MARKER = f"""\
-    def marked(row):
-        return isinstance(row, dict) and list(row) == ["{FAIL_KEY}"]
-"""
-
-_ROWS = """\
-    rows = []
-    for value in items[0] if items else []:
-        if isinstance(value, dict):
-            rows.append(value)
-        elif isinstance(value, list) and all(isinstance(r, dict) for r in value):
-            rows.extend(value)
-        else:
-            raise ValueError(LABEL + " expected a row list or object")
-"""
 
 
 class RouterRuleSpec(BaseModel):
@@ -85,16 +68,6 @@ class RouterRuleSpec(BaseModel):
         if not self.value:
             raise ValueError("requires a non-empty string value")
         return self
-
-    def matches(self) -> str:
-        """The Python expression this rule's match test renders to."""
-        if self.match is RouterMatch.EMPTY:
-            return "value is None or value == '' or value == [] or value == {}"
-        return (
-            f"{self.value!r} in text"
-            if self.match is RouterMatch.CONTAINS
-            else f"text == {self.value!r}"
-        )
 
 
 class RouterSpec(BaseModel):
@@ -154,61 +127,3 @@ class RouterSpec(BaseModel):
         """The branches in routing order, with ``error`` last when declared."""
         ordered = (self.default_branch, *(rule.branch for rule in self.rules))
         return (*ordered, ERROR_BRANCH) if self.error_branch else ordered
-
-
-def branch_lambda_code(router: RouterSpec, branch: str) -> str:
-    """The list-mode LambdaOp source that selects one ``branch`` of a router."""
-    rules = router.rules
-    names = [rule.branch for rule in rules]
-    header = [f"def route_{branch}(items):", f'    LABEL = "{router.id}.{branch}"']
-    if branch == ERROR_BRANCH and router.error_branch:
-        return (
-            "\n".join(
-                [
-                    *header,
-                    _ROWS,
-                    _MARKER,
-                    "    return [row for row in rows if marked(row)]",
-                ]
-            )
-            + "\n"
-        )
-    own = names.index(branch) if branch in names else None
-    tests = [rule.matches() for rule in rules]
-    if own is None:
-        # The default branch keeps the rows no rule matched.
-        skip, keep = tests, None
-    else:
-        skip, keep = tests[:own], [tests[own]]
-    lines = [
-        *header,
-        _ROWS,
-        _MARKER,
-        "    out = []",
-        "    for row in rows:",
-        "        if marked(row):",
-        "            continue",
-    ]
-    if router.path:
-        lines.append("        value = row")
-        lines.append(f"        for part in {router.path!r}:")
-        lines.append("            if not isinstance(value, dict) or part not in value:")
-        lines.append('                raise ValueError(f"{LABEL} row has no {part!r}")')
-        lines.append("            value = value[part]")
-        lines.append(
-            "        text = value if isinstance(value, str) else "
-            "json.dumps(value, ensure_ascii=False)"
-        )
-    else:
-        lines.append("        value = row")
-        lines.append("        text = json.dumps(row, ensure_ascii=False)")
-    if skip:
-        lines.append(f"        if {' or '.join(skip)}:")
-        lines.append("            continue")
-    if keep is None:
-        lines.append("        out.append(row)")
-    else:
-        lines.append(f"        if {' or '.join(keep)}:")
-        lines.append("            out.append(row)")
-    lines.append("    return out")
-    return "\n".join(lines) + "\n"

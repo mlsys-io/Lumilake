@@ -85,11 +85,12 @@ class _DerivedBuilder(_VisionBuilder):
         if not isinstance(values, OpOutput):
             return ColumnPlanEntry(kind=PlanKind.LITERAL, values=values or [])
         path = None
-        if not values.needs_flatten and values.path:
+        if not values.needs_flatten and values.path and values.branch is None:
             path = re.sub(r"\[(\d+)\]", r".\1", item_relative_path(values.path))
         return ColumnPlanEntry(
             kind=PlanKind.STAGE,
             node=values.node,
+            branch=values.branch,
             flatten=True if values.needs_flatten else None,
             path=path,
         )

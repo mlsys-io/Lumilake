@@ -42,16 +42,52 @@ def _make_graph() -> RuntimeGraph:
 
 
 def _python_graph() -> RuntimeGraph:
-    op = runtime_op(
+    part = runtime_op(
+        node_id="part",
+        task_type="python",
+        backend="python",
+        model="",
+        data_spec={
+            "code": "def route_partition(i): return {}",
+            "mode": "list",
+            "partition": True,
+        },
+        model_spec={},
+        inference_spec={},
+    )
+    role = runtime_op(
         node_id="n1",
         task_type="python",
         backend="python",
         model="",
-        data_spec={"code": "print(1)", "mode": "row"},
+        data_spec={
+            "code": "print(1)",
+            "mode": "row",
+            "plan": [
+                {"kind": "stage", "node": "part", "branch": "patient"},
+                {"kind": "literal", "values": [{"branch": "patient"}]},
+            ],
+        },
         model_spec={},
         inference_spec={},
     )
-    return RuntimeGraph(nodes={"n1": op}, node_order=["n1"])
+    caller = runtime_op(
+        node_id="caller",
+        task_type="api",
+        backend="http",
+        model="",
+        data_spec={},
+        model_spec={},
+        inference_spec={},
+        api_spec={
+            "url": "https://example.test/v1",
+            "headers": {"Authorization": "Bearer secret-token"},
+        },
+    )
+    return RuntimeGraph(
+        nodes={"part": part, "n1": role, "caller": caller},
+        node_order=["part", "n1", "caller"],
+    )
 
 
 def test_remote_optimizer_raises_when_url_unset(
@@ -122,11 +158,29 @@ def test_remote_optimizer_posts_each_node_spec(
         graph, worker_names=["w1"], worker_profiles={"w1": WorkerProfile()}
     )
 
+    graph_data = graph.model_dump(mode="json")
+    assert graph_data["nodes"]["part"]["data_spec"]["partition"] is True
+    assert graph_data["nodes"]["n1"]["data_spec"]["plan"][0]["branch"] == "patient"
+
+    posted_part = captured_body["graph"]["nodes"]["part"]
     posted = captured_body["graph"]["nodes"]["n1"]
-    assert posted["data_spec"] == graph.nodes["n1"].data_spec.model_dump(
-        mode="json", exclude_none=True
-    )
+    assert posted_part["data_spec"] == {
+        key: value
+        for key, value in graph_data["nodes"]["part"]["data_spec"].items()
+        if key != "partition"
+    }
+    assert posted["data_spec"]["plan"] == [
+        {"kind": "stage", "node": "part"},
+        {"kind": "literal", "values": [{"branch": "patient"}]},
+    ]
     assert "node_id" not in posted
+    assert (
+        captured_body["graph"]["nodes"]["caller"]["api_spec"]["headers"][
+            "Authorization"
+        ]
+        == "***REDACTED***"
+    )
+    assert "secret-token" not in json.dumps(captured_body)
 
 
 @respx.mock
