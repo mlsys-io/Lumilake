@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from typing import Any, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
@@ -1795,22 +1795,24 @@ async def _submit_dynamic_child(
             child_job_id, runtime_manager.get_data_credential(parent_job_id)
         )
     task = asyncio.create_task(
-        _run_job(
-            child_job_id,
-            graph_specs,
-            workflow_slices,
-            child_record,
-            priority,
-            principal,
-            runtime_token,
-            trace_id,
-            optimizer_type,
-            hardware_requirements,
-            parsed_graphs=child_graphs,
-            suppress_hooks=True,
-            chain_id=parent_job_id,
-            chain_round=round_index,
-            parent_job_id=parent_job_id,
+        _run_with_spans(
+            JobSpans(child_job_id, parent_job_id=parent_job_id),
+            _run_job(
+                child_job_id,
+                graph_specs,
+                workflow_slices,
+                child_record,
+                priority,
+                principal,
+                runtime_token,
+                trace_id,
+                optimizer_type,
+                hardware_requirements,
+                parsed_graphs=child_graphs,
+                suppress_hooks=True,
+                chain_id=parent_job_id,
+                chain_round=round_index,
+            ),
         )
     )
     span_since("next_child_submit", submit_started, logger=logger, round=round_index)
@@ -1983,44 +1985,6 @@ def _admit_subgraph(
 
 
 async def _run_dynamic_job(
-    parent_job_id: str,
-    spec: DynamicSpec,
-    library: dict[str, LibraryEntry],
-    record: JobRecord,
-    symbols: list[str],
-    output_location: IOLocation,
-    priority: Priority,
-    principal: PrincipalContext,
-    runtime_token: str | None,
-    trace_id: str,
-    optimizer_type: str | None = None,
-    hardware_requirements: HardwareRequirements | None = None,
-    spans: JobSpans | None = None,
-) -> None:
-    if spans is None:
-        spans = JobSpans(parent_job_id)
-    try:
-        with job_span_context(spans):
-            await _run_dynamic_job_body(
-                parent_job_id,
-                spec,
-                library,
-                record,
-                symbols,
-                output_location,
-                priority,
-                principal,
-                runtime_token,
-                trace_id,
-                optimizer_type=optimizer_type,
-                hardware_requirements=hardware_requirements,
-            )
-    finally:
-        spans.close()
-        await _write_job_spans(parent_job_id, spans)
-
-
-async def _run_dynamic_job_body(
     parent_job_id: str,
     spec: DynamicSpec,
     library: dict[str, LibraryEntry],
@@ -2710,47 +2674,14 @@ def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -
         logger.exception("Failed to resolve task ids for job %s", record.job_id)
 
 
-async def _run_job(
-    job_id: str,
-    graph_specs: dict[str, ParsedGraph],
-    workflow_slices: dict[str, WorkflowSliceMeta],
-    record: JobRecord,
-    priority: Priority,
-    principal: PrincipalContext,
-    runtime_token: str | None,
-    trace_id: str,
-    optimizer_type: str | None = None,
-    hardware_requirements: HardwareRequirements | None = None,
-    parsed_graphs: dict[str, CompiledGraph] | None = None,
-    suppress_hooks: bool = False,
-    chain_id: str | None = None,
-    chain_round: int = 0,
-    parent_job_id: str | None = None,
-    spans: JobSpans | None = None,
-) -> None:
-    if spans is None:
-        spans = JobSpans(job_id, parent_job_id=parent_job_id)
+async def _run_with_spans[T](job: JobSpans, coro: Coroutine[Any, Any, T]) -> T:
+    """Run a job coroutine in its span context; close and write its rows after."""
     try:
-        with job_span_context(spans):
-            await _run_job_body(
-                job_id,
-                graph_specs,
-                workflow_slices,
-                record,
-                priority,
-                principal,
-                runtime_token,
-                trace_id,
-                optimizer_type=optimizer_type,
-                hardware_requirements=hardware_requirements,
-                parsed_graphs=parsed_graphs,
-                suppress_hooks=suppress_hooks,
-                chain_id=chain_id,
-                chain_round=chain_round,
-            )
+        with job_span_context(job):
+            return await coro
     finally:
-        spans.close()
-        await _write_job_spans(job_id, spans)
+        job.close()
+        await _write_job_spans(job.job_id, job)
 
 
 async def _write_job_spans(job_id: str, spans: JobSpans) -> None:
@@ -2762,7 +2693,7 @@ async def _write_job_spans(job_id: str, spans: JobSpans) -> None:
         logger.exception("Failed to write spans for job %s", job_id)
 
 
-async def _run_job_body(
+async def _run_job(
     job_id: str,
     graph_specs: dict[str, ParsedGraph],
     workflow_slices: dict[str, WorkflowSliceMeta],
@@ -3880,37 +3811,41 @@ async def submit_job(
         symbols = list(resolved_inputs[name].get(INPUT_NODE_ID, []))
         effective_location = output_locations[name]
         task = asyncio.create_task(
-            _run_dynamic_job(
-                job_id,
-                dynamic_spec,
-                validate_library(dynamic_spec.library),
-                record,
-                symbols,
-                effective_location,
-                priority,
-                principal,
-                get_runtime_token(request),
-                str(getattr(request.state, "trace_id", job_id)),
-                optimizer,
-                hardware,
-                spans=submit_spans,
+            _run_with_spans(
+                submit_spans,
+                _run_dynamic_job(
+                    job_id,
+                    dynamic_spec,
+                    validate_library(dynamic_spec.library),
+                    record,
+                    symbols,
+                    effective_location,
+                    priority,
+                    principal,
+                    get_runtime_token(request),
+                    str(getattr(request.state, "trace_id", job_id)),
+                    optimizer,
+                    hardware,
+                ),
             )
         )
     else:
         task = asyncio.create_task(
-            _run_job(
-                job_id,
-                graph_specs,
-                workflow_slices,
-                record,
-                priority,
-                principal,
-                get_runtime_token(request),
-                str(getattr(request.state, "trace_id", job_id)),
-                optimizer,
-                hardware,
-                graphs,
-                spans=submit_spans,
+            _run_with_spans(
+                submit_spans,
+                _run_job(
+                    job_id,
+                    graph_specs,
+                    workflow_slices,
+                    record,
+                    priority,
+                    principal,
+                    get_runtime_token(request),
+                    str(getattr(request.state, "trace_id", job_id)),
+                    optimizer,
+                    hardware,
+                    graphs,
+                ),
             )
         )
     request.app.state.background_tasks.add(task)

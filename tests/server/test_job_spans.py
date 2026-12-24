@@ -153,7 +153,10 @@ async def _run_fake_job(
     storage: InMemoryJobStorage,
     job_id: str,
     fake_server: _FakeServer,
+    spans: JobSpans | None = None,
 ) -> JobSpans:
+    if spans is None:
+        spans = JobSpans(job_id)
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
@@ -171,15 +174,18 @@ async def _run_fake_job(
     monkeypatch.setattr(
         job_routes_module, "_dump_output_locations", _dump_output_locations
     )
-    await job_routes_module._run_job(
-        job_id=job_id,
-        graph_specs={},
-        workflow_slices={},
-        record=_record(job_id),
-        priority=Priority.MEDIUM,
-        principal=_principal(),
-        runtime_token=None,
-        trace_id=job_id,
+    await job_routes_module._run_with_spans(
+        spans,
+        job_routes_module._run_job(
+            job_id=job_id,
+            graph_specs={},
+            workflow_slices={},
+            record=_record(job_id),
+            priority=Priority.MEDIUM,
+            principal=_principal(),
+            runtime_token=None,
+            trace_id=job_id,
+        ),
     )
     rows = storage.get_spans(job_id)
     assert rows is not None
