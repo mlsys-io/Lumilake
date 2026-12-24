@@ -231,3 +231,50 @@ async def _noop(*args: Any, **kwargs: Any) -> None:
 @contextmanager
 def _noop_serve_instance(config: Any = None):
     yield None
+
+
+@pytest.mark.asyncio
+async def test_recover_cancels_recorded_flowmesh_workflows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = InMemoryJobStorage()
+    _seed(storage, "recorded-job", "running")
+    record = storage.load("recorded-job")
+    assert record is not None
+    record["flowmesh_workflow_ids"] = ["wf-1", "wf-2"]
+    storage.save(jobs_routes.record_from_payload(record))
+    _seed(storage, "quiet-job", "running")
+    cancelled: list[str] = []
+
+    async def fake_cancel(workflow_ids: list[str]) -> int:
+        cancelled.extend(workflow_ids)
+        return len(workflow_ids)
+
+    monkeypatch.setattr(jobs_routes, "_job_storage", storage)
+    monkeypatch.setattr(job_storage_module, "_job_storage", storage)
+    monkeypatch.setattr(jobs_routes, "jobs", {})
+    monkeypatch.setattr(jobs_routes, "cancel_recorded_workflows", fake_cancel)
+
+    affected = await jobs_routes.recover_in_flight_jobs(reason="restart")
+
+    assert affected == 2
+    assert cancelled == ["wf-1", "wf-2"]
+
+
+@pytest.mark.asyncio
+async def test_recover_cancels_nothing_when_no_workflow_was_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = InMemoryJobStorage()
+    _seed(storage, "quiet-job", "running")
+
+    async def fake_cancel(workflow_ids: list[str]) -> int:
+        raise AssertionError("no workflow recorded, nothing to cancel")
+
+    monkeypatch.setattr(jobs_routes, "_job_storage", storage)
+    monkeypatch.setattr(job_storage_module, "_job_storage", storage)
+    monkeypatch.setattr(jobs_routes, "jobs", {})
+    monkeypatch.setattr(jobs_routes, "cancel_recorded_workflows", fake_cancel)
+
+    affected = await jobs_routes.recover_in_flight_jobs(reason="restart")
+    assert affected == 1

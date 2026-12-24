@@ -387,6 +387,31 @@ _SUBMIT_LOOKUP_SKEW = timedelta(minutes=2)
 _read_logger = init_child_logger("FlowmeshReadRetry")
 
 
+async def cancel_recorded_workflows(workflow_ids: Sequence[str]) -> int:
+    """Cancel each recorded FlowMesh workflow; a missing one is already gone.
+
+    Uses the scheduler credential, so startup recovery cancels without a
+    caller's bearer in scope. Returns how many cancels FlowMesh accepted.
+    """
+    if not workflow_ids:
+        return 0
+    fm = flowmesh_for_server()
+    cancelled = 0
+    for workflow_id in dict.fromkeys(workflow_ids):
+        try:
+            await fm.workflows.cancel(workflow_id)
+            cancelled += 1
+        except APIError as e:
+            if e.status_code == 404:
+                continue
+            _read_logger.warning(
+                "Failed to cancel recorded workflow %s: %s",
+                workflow_id,
+                _sanitize_flowmesh_api_error(e),
+            )
+    return cancelled
+
+
 async def _retry_transient_read[T](call: Callable[[], Awaitable[T]], what: str) -> T:
     """Retry a read-only FlowMesh call on gateway errors and dropped connections."""
     for delay in _FLOWMESH_RETRY_DELAYS_S:
@@ -506,6 +531,7 @@ class FlowmeshRuntimeManager:
         # so threading lock, not asyncio.
         self._dispatch_tokens: dict[str, DispatchCredentials] = {}
         self._dispatch_tokens_lock = threading.Lock()
+        self._workflow_recorders: dict[str, Callable[[str], Awaitable[None]]] = {}
 
     @property
     def fm(self):
@@ -549,6 +575,36 @@ class FlowmeshRuntimeManager:
     def clear_dispatch_token(self, request_id: str) -> None:
         with self._dispatch_tokens_lock:
             self._dispatch_tokens.pop(request_id, None)
+
+    def set_workflow_recorder(
+        self, request_id: str, recorder: Callable[[str], Awaitable[None]]
+    ) -> None:
+        """Register the durable writer of FlowMesh workflow ids for a job."""
+        with self._dispatch_tokens_lock:
+            self._workflow_recorders[request_id] = recorder
+
+    def clear_workflow_recorder(self, request_id: str) -> None:
+        with self._dispatch_tokens_lock:
+            self._workflow_recorders.pop(request_id, None)
+
+    async def _record_workflow_id(
+        self, member_request_ids: Sequence[str], workflow_id: str
+    ) -> None:
+        """Record a submitted workflow id on each member job's record."""
+        with self._dispatch_tokens_lock:
+            recorders = [
+                self._workflow_recorders[job_id]
+                for job_id in member_request_ids
+                if job_id in self._workflow_recorders
+            ]
+        for recorder in recorders:
+            try:
+                await recorder(workflow_id)
+            except Exception:
+                self.logger.exception(
+                    "Failed to record FlowMesh workflow %s on its job record",
+                    workflow_id,
+                )
 
     async def is_request_cancelled(self, request_id: str) -> bool:
         """Return whether a request has been cancelled."""
@@ -1736,6 +1792,9 @@ class FlowmeshRuntimeManager:
             )
             raise sanitized from None
         submitted.append(workflow_id)
+        await self._record_workflow_id(
+            sorted(request_info.member_request_ids), workflow_id
+        )
 
         # Store FM workflow id for cancel + trace forwarding.
         async with self._task_status_lock:

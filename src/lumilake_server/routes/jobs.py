@@ -149,7 +149,11 @@ from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
 )
 from lumilake_server.runtime.runtime_graph.outputs import output_row_count
-from lumilake_server.runtime.runtime_manager import DataCredential, is_skipped_task
+from lumilake_server.runtime.runtime_manager import (
+    DataCredential,
+    cancel_recorded_workflows,
+    is_skipped_task,
+)
 from lumilake_server.runtime.server import LumilakeServer
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import DBLocation, IOLocation, LocationType, S3Location
@@ -1126,6 +1130,7 @@ async def recover_in_flight_jobs(
     """
     affected = 0
     repaired = 0
+    recorded_workflows: list[str] = []
     unreachable: list[str] = []
     summaries = await asyncio.to_thread(
         lambda: list(_job_storage.iter_summaries(set(_ACTIVE_STATUSES)))
@@ -1180,11 +1185,20 @@ async def recover_in_flight_jobs(
             unreachable.append(summary.job_id)
             continue
         _release_output_locations(record)
+        recorded_workflows.extend(record.flowmesh_workflow_ids)
         affected += 1
     if repaired:
         logger.warning(
             "Repaired %d stale jobs-index entries whose record was already terminal",
             repaired,
+        )
+    if recorded_workflows:
+        cancelled = await cancel_recorded_workflows(recorded_workflows)
+        logger.warning(
+            "Cancelled %d of %d FlowMesh workflow(s) recorded by %d recovered job(s)",
+            cancelled,
+            len(set(recorded_workflows)),
+            affected,
         )
     if affected:
         logger.warning(
@@ -2698,6 +2712,14 @@ async def _run_job(
         return
 
     server.runtime_manager.set_dispatch_token(job_id, runtime_token)
+
+    async def _record_flowmesh_workflow(workflow_id: str) -> None:
+        if workflow_id in record.flowmesh_workflow_ids:
+            return
+        record.flowmesh_workflow_ids = [*record.flowmesh_workflow_ids, workflow_id]
+        await asyncio.to_thread(_job_storage.save, record)
+
+    server.runtime_manager.set_workflow_recorder(job_id, _record_flowmesh_workflow)
     try:
         graphs = (
             parsed_graphs
@@ -2868,6 +2890,10 @@ async def _run_job(
                 record.trace_ids = list(
                     dict.fromkeys([*record.trace_ids, *final_trace_ids])
                 )
+                record.flowmesh_workflow_ids = list(
+                    dict.fromkeys([*record.flowmesh_workflow_ids, *final_trace_ids])
+                )
+        server.runtime_manager.clear_workflow_recorder(job_id)
         async with jobs_lock:
             _attach_dispatches_and_task_ids(record, server)
         if record.status in TERMINAL_JOB_STATUSES:

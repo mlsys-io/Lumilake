@@ -99,6 +99,7 @@ class JobRecord(BaseModel):
     result: LumilakeResponse | None = None
     folder_inputs: dict[str, str] = Field(default_factory=dict)
     trace_ids: list[str] = Field(default_factory=list)
+    flowmesh_workflow_ids: list[str] = Field(default_factory=list)
     job_task_ids: dict[str, list[str]] = Field(default_factory=dict)
     workflow_dispatches: list[WorkflowDispatch] = Field(default_factory=list)
     parent_job_id: str | None = None
