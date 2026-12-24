@@ -183,6 +183,7 @@ from lumilake_server.utils.spans import (
     no_job_spans,
     span,
     span_since,
+    timed_span,
 )
 from lumilake_server.utils.utils import unique_id
 
@@ -2730,54 +2731,58 @@ async def _run_job(
 
     server.runtime_manager.set_dispatch_token(job_id, runtime_token)
     try:
-        with span("parse_graph_build", logger=logger, job=job_id):
-            graphs = (
-                parsed_graphs
-                if parsed_graphs is not None
-                else server.parse_query(graph_specs)
-            )
+        parse_graph_build = timed_span("parse_graph_build", logger=logger, job=job_id)
+        graphs = (
+            parsed_graphs
+            if parsed_graphs is not None
+            else server.parse_query(graph_specs)
+        )
+        parse_graph_build.end()
         api_credential = _collect_api_credential(graph_specs)
         server.runtime_manager.set_api_credential(job_id, api_credential)
         record.progress.query_parsing.completed = True
-        with span("inline_data_profile", logger=logger, job=job_id):
-            if envs.LUMILAKE_DISABLE_DATA_PROFILE:
-                logger.info(
-                    "Skipping inline data profile build/run for job %s "
-                    "(LUMILAKE_DISABLE_DATA_PROFILE)",
-                    job_id,
-                )
-            else:
-                data_profile_tasks = build_request_data_profile_tasks(
-                    request_id=job_id,
-                    graphs=graphs,
-                    workflow_slices=workflow_slices,
-                )
-                for task in data_profile_tasks:
-                    result = await asyncio.to_thread(run_data_profile_task, task)
-                    data_profile_registry[task.task_key] = result
-                if data_profile_tasks:
-                    logger.info(
-                        "Ran %d data profile task(s) inline for job %s",
-                        len(data_profile_tasks),
-                        job_id,
-                    )
-
-        with span("execute", logger=logger, job=job_id):
-            response = await server.execute(
-                graphs,
+        inline_data_profile = timed_span(
+            "inline_data_profile", logger=logger, job=job_id
+        )
+        if envs.LUMILAKE_DISABLE_DATA_PROFILE:
+            logger.info(
+                "Skipping inline data profile build/run for job %s "
+                "(LUMILAKE_DISABLE_DATA_PROFILE)",
                 job_id,
-                LumilakeRequestConfig(
-                    priority=priority,
-                    user_id=principal.external_id,
-                    org_id=principal.org_id,
-                    principal_id=principal.principal_id,
-                    optimizer_type=optimizer_type,
-                    hardware_requirements=hardware_requirements,
-                    chain_id=chain_id,
-                    chain_round=chain_round,
-                ),
+            )
+        else:
+            data_profile_tasks = build_request_data_profile_tasks(
+                request_id=job_id,
+                graphs=graphs,
                 workflow_slices=workflow_slices,
             )
+            for task in data_profile_tasks:
+                result = await asyncio.to_thread(run_data_profile_task, task)
+                data_profile_registry[task.task_key] = result
+            if data_profile_tasks:
+                logger.info(
+                    "Ran %d data profile task(s) inline for job %s",
+                    len(data_profile_tasks),
+                    job_id,
+                )
+        inline_data_profile.end()
+        execute = timed_span("execute", logger=logger, job=job_id)
+        response = await server.execute(
+            graphs,
+            job_id,
+            LumilakeRequestConfig(
+                priority=priority,
+                user_id=principal.external_id,
+                org_id=principal.org_id,
+                principal_id=principal.principal_id,
+                optimizer_type=optimizer_type,
+                hardware_requirements=hardware_requirements,
+                chain_id=chain_id,
+                chain_round=chain_round,
+            ),
+            workflow_slices=workflow_slices,
+        )
+        execute.end()
         trace_ids: list[str] = []
         try:
             trace_ids = server.trace_ids_for_request(job_id)
@@ -2785,10 +2790,11 @@ async def _run_job(
             logger.exception("Failed to resolve trace ids for job %s", job_id)
         trace_ids = [trace_id.strip() for trace_id in trace_ids if trace_id.strip()]
         do_dump = False
-        with span("archive", logger=logger, job=job_id):
-            stored_payload = await asyncio.to_thread(
-                _store_artifacts, job_id, response.model_dump()
-            )
+        archive = timed_span("archive", logger=logger, job=job_id)
+        stored_payload = await asyncio.to_thread(
+            _store_artifacts, job_id, response.model_dump()
+        )
+        archive.end()
         artifact_uris = _collect_artifact_uris(stored_payload)
         validated_result = LumilakeResponse.model_validate(stored_payload)
         try:
@@ -3602,196 +3608,189 @@ async def submit_job(
         data_token_var.set(data_credential.token)
     job_id = f"req-{unique_id()}"
     submit_spans = JobSpans(job_id)
-    with job_span_context(submit_spans):
-        graph_specs: dict[str, ParsedGraph] = {}
-        workflow_slices: dict[str, WorkflowSliceMeta] = {}
-        resolved_inputs: dict[str, dict[str, list[str]]] = {}
-        output_locations: dict[str, IOLocation] = {}
-        seen_public_names: set[str] = set()
-        dynamic_spec: DynamicSpec | None = None
-        with span("input_resolution", logger=logger, job=job_id):
-            for idx, entry in enumerate(entries):
-                dynamic_output_location: dict[str, Any] | None = None
-                try:
-                    workflow_payload = decode_body(entry.workflow, workflow_format, idx)
-                except WorkflowFormatError as exc:
-                    raise HTTPException(
-                        status_code=exc.status, detail=str(exc)
-                    ) from exc
-                is_dynamic = (
-                    workflow_format == "yaml"
-                    and isinstance(workflow_payload, dict)
-                    and workflow_payload.get("type") == "dynamic"
-                )
-                if is_dynamic and len(entries) != 1:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=(
-                            "dynamic workflow requires exactly one entry per"
-                            " submission"
-                        ),
-                    )
-                if is_dynamic:
-                    dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
-                    workflow_payload, dynamic_output_location = _render_dynamic_round0(
-                        dynamic_spec
-                    )
-
-                name = entry.name or f"graph_{idx}"
-                if name in seen_public_names:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=f"duplicate workflow name: {name}",
-                    )
-                seen_public_names.add(name)
-                inputs: dict[str, list[str]] = {}
-                output_location = _effective_dynamic_output_location(
-                    dynamic_output_location, entry.output_location
-                )
-                await _require_location_permission(
-                    output_location,
-                    ResourceAction.WRITE,
-                    principal,
-                    hook_logger,
-                )
-                output_location = await _validate_location(
-                    location=output_location,
-                    must_exist_for_s3=False,
-                )
-                for input_name, raw in entry.inputs.items():
-                    inputs[input_name] = await _resolve_input_values(
-                        input_name=input_name,
-                        raw=raw,
-                        principal=principal,
-                        hook_logger=hook_logger,
-                    )
-                total_length, varying_input_keys = _input_shape(inputs)
-
-                input_batch_size = entry.input_batch_size
-                if input_batch_size is not None and input_batch_size <= 0:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail="input_batch_size must be a positive integer",
-                    )
-                effective_batch_size = input_batch_size or 1
-                try:
-                    input_batches = _chunk_inputs(inputs, effective_batch_size)
-                except ValueError as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=_SLICE_REMEDY.format(
-                            message=exc, total_length=total_length
-                        ),
-                    ) from exc
-
-                resolved_inputs[name] = inputs
-                output_locations[name] = output_location
-
-                if workflow_payload is not None:
-                    hashed = (
-                        _parsed_payload(workflow_payload)
-                        if isinstance(workflow_payload, ParsedGraph)
-                        else workflow_payload
-                    )
-                    template_hash = _workflow_template_hash(hashed, workflow_format)
-                    slice_start = 0
-                    for batch_idx, batch_inputs in enumerate(input_batches):
-                        graph_name = (
-                            name
-                            if len(input_batches) == 1
-                            else f"{name}__slice_{batch_idx + 1}"
-                        )
-                        if graph_name in graph_specs:
-                            raise HTTPException(
-                                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                                detail=f"duplicate internal graph name: {graph_name}",
-                            )
-                        slice_length, _ = _input_shape(batch_inputs)
-                        workflow_slices[graph_name] = WorkflowSliceMeta(
-                            public_graph_name=name,
-                            slice_index=batch_idx,
-                            slice_start=slice_start,
-                            slice_length=slice_length,
-                            total_length=total_length,
-                            template_hash=template_hash,
-                            varying_input_keys=varying_input_keys,
-                        )
-                        logger.debug(
-                            "Resolved inputs for %s: %s",
-                            graph_name,
-                            {key: list(vals) for key, vals in batch_inputs.items()},
-                        )
-                        _dispatch_workflow_to_graph_specs(
-                            workflow_format="native" if is_dynamic else workflow_format,
-                            workflow_payload=workflow_payload,
-                            batch_inputs=batch_inputs,
-                            graph_name=graph_name,
-                            graph_specs=graph_specs,
-                            idx=idx,
-                            parser_scope=name,
-                        )
-                        slice_start += slice_length
-
-                    logger.info(
-                        "Prepared workflow '%s' into %d slice(s) with batch size %d",
-                        name,
-                        len(input_batches),
-                        effective_batch_size,
-                    )
-
-        server = LumilakeServer.get_started_instance()
-        graphs: dict[str, CompiledGraph] = {}
-        with span("parse_graph_build", logger=logger, job=job_id):
-            if graph_specs:
-                try:
-                    graphs = server.parse_query(graph_specs)
-                except (ValueError, KeyError, RuntimeError) as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=f"Graph compilation failed: {exc}",
-                    ) from exc
-                runtime_graphs = _build_runtime_graphs(server, graphs, workflow_slices)
-                if (
-                    hardware is not None
-                    and hardware.gpu == 0
-                    and _any_graph_requires_gpu(server, graphs)
-                ):
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=_GPU_ZERO_CONFLICT,
-                    )
-                _validate_row_count_slice_span(
-                    runtime_graphs,
-                    {
-                        name: [
-                            meta
-                            for slice_name, meta in workflow_slices.items()
-                            if meta.public_graph_name
-                            == workflow_slices[name].public_graph_name
-                        ]
-                        for name in graphs
-                    },
-                )
-
-        if is_dynamic and dynamic_spec is not None:
-            _validate_dynamic_submission(resolved_inputs)
-
-        record = JobRecord(
-            job_id=job_id,
-            status=JobStatus.PENDING,
-            submitted_at=_now(),
-            inputs=resolved_inputs,
-            output_location=output_locations,
-            seed=_submitted_job_seed(graph_specs, dynamic_spec),
-            org_id=principal.org_id,
-            user_id=principal.external_id,
-            progress=JobProgress(),
-            lumid_job_id=(
-                str(submit_request.lumid_job.job_id)
-                if submit_request.lumid_job is not None
-                else None
-            ),
+    input_resolution = submit_spans.timed("input_resolution", logger=logger)
+    graph_specs: dict[str, ParsedGraph] = {}
+    workflow_slices: dict[str, WorkflowSliceMeta] = {}
+    resolved_inputs: dict[str, dict[str, list[str]]] = {}
+    output_locations: dict[str, IOLocation] = {}
+    seen_public_names: set[str] = set()
+    dynamic_spec: DynamicSpec | None = None
+    for idx, entry in enumerate(entries):
+        dynamic_output_location: dict[str, Any] | None = None
+        try:
+            workflow_payload = decode_body(entry.workflow, workflow_format, idx)
+        except WorkflowFormatError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        is_dynamic = (
+            workflow_format == "yaml"
+            and isinstance(workflow_payload, dict)
+            and workflow_payload.get("type") == "dynamic"
         )
+        if is_dynamic and len(entries) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="dynamic workflow requires exactly one entry per submission",
+            )
+        if is_dynamic:
+            dynamic_spec = _decode_dynamic_spec(entry.workflow, idx)
+            workflow_payload, dynamic_output_location = _render_dynamic_round0(
+                dynamic_spec
+            )
+
+        name = entry.name or f"graph_{idx}"
+        if name in seen_public_names:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"duplicate workflow name: {name}",
+            )
+        seen_public_names.add(name)
+        inputs: dict[str, list[str]] = {}
+        output_location = _effective_dynamic_output_location(
+            dynamic_output_location, entry.output_location
+        )
+        await _require_location_permission(
+            output_location,
+            ResourceAction.WRITE,
+            principal,
+            hook_logger,
+        )
+        output_location = await _validate_location(
+            location=output_location,
+            must_exist_for_s3=False,
+        )
+        for input_name, raw in entry.inputs.items():
+            inputs[input_name] = await _resolve_input_values(
+                input_name=input_name,
+                raw=raw,
+                principal=principal,
+                hook_logger=hook_logger,
+            )
+        total_length, varying_input_keys = _input_shape(inputs)
+
+        input_batch_size = entry.input_batch_size
+        if input_batch_size is not None and input_batch_size <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="input_batch_size must be a positive integer",
+            )
+        effective_batch_size = input_batch_size or 1
+        try:
+            input_batches = _chunk_inputs(inputs, effective_batch_size)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=_SLICE_REMEDY.format(message=exc, total_length=total_length),
+            ) from exc
+
+        resolved_inputs[name] = inputs
+        output_locations[name] = output_location
+
+        if workflow_payload is not None:
+            hashed = (
+                _parsed_payload(workflow_payload)
+                if isinstance(workflow_payload, ParsedGraph)
+                else workflow_payload
+            )
+            template_hash = _workflow_template_hash(hashed, workflow_format)
+            slice_start = 0
+            for batch_idx, batch_inputs in enumerate(input_batches):
+                graph_name = (
+                    name
+                    if len(input_batches) == 1
+                    else f"{name}__slice_{batch_idx + 1}"
+                )
+                if graph_name in graph_specs:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=f"duplicate internal graph name: {graph_name}",
+                    )
+                slice_length, _ = _input_shape(batch_inputs)
+                workflow_slices[graph_name] = WorkflowSliceMeta(
+                    public_graph_name=name,
+                    slice_index=batch_idx,
+                    slice_start=slice_start,
+                    slice_length=slice_length,
+                    total_length=total_length,
+                    template_hash=template_hash,
+                    varying_input_keys=varying_input_keys,
+                )
+                logger.debug(
+                    "Resolved inputs for %s: %s",
+                    graph_name,
+                    {key: list(vals) for key, vals in batch_inputs.items()},
+                )
+                _dispatch_workflow_to_graph_specs(
+                    workflow_format="native" if is_dynamic else workflow_format,
+                    workflow_payload=workflow_payload,
+                    batch_inputs=batch_inputs,
+                    graph_name=graph_name,
+                    graph_specs=graph_specs,
+                    idx=idx,
+                    parser_scope=name,
+                )
+                slice_start += slice_length
+
+            logger.info(
+                "Prepared workflow '%s' into %d slice(s) with batch size %d",
+                name,
+                len(input_batches),
+                effective_batch_size,
+            )
+    input_resolution.end()
+
+    server = LumilakeServer.get_started_instance()
+    graphs: dict[str, CompiledGraph] = {}
+    parse_graph_build = submit_spans.timed("parse_graph_build", logger=logger)
+    if graph_specs:
+        try:
+            graphs = server.parse_query(graph_specs)
+        except (ValueError, KeyError, RuntimeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Graph compilation failed: {exc}",
+            ) from exc
+        runtime_graphs = _build_runtime_graphs(server, graphs, workflow_slices)
+        if (
+            hardware is not None
+            and hardware.gpu == 0
+            and _any_graph_requires_gpu(server, graphs)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=_GPU_ZERO_CONFLICT,
+            )
+        _validate_row_count_slice_span(
+            runtime_graphs,
+            {
+                name: [
+                    meta
+                    for slice_name, meta in workflow_slices.items()
+                    if meta.public_graph_name == workflow_slices[name].public_graph_name
+                ]
+                for name in graphs
+            },
+        )
+    parse_graph_build.end()
+
+    if is_dynamic and dynamic_spec is not None:
+        _validate_dynamic_submission(resolved_inputs)
+
+    record = JobRecord(
+        job_id=job_id,
+        status=JobStatus.PENDING,
+        submitted_at=_now(),
+        inputs=resolved_inputs,
+        output_location=output_locations,
+        seed=_submitted_job_seed(graph_specs, dynamic_spec),
+        org_id=principal.org_id,
+        user_id=principal.external_id,
+        progress=JobProgress(),
+        lumid_job_id=(
+            str(submit_request.lumid_job.job_id)
+            if submit_request.lumid_job is not None
+            else None
+        ),
+    )
 
     async with jobs_lock:
         jobs[job_id] = record
