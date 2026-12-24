@@ -170,6 +170,14 @@ class NodeRead(DataSpecModel):
     path: str = ""
 
 
+class Condition(DataSpecModel):
+    """Runs a task only when an upstream result's ``field`` reads ``equals``."""
+
+    node: StrictStr = Field(min_length=1)
+    field: StrictStr = Field(min_length=1)
+    equals: StrictStr
+
+
 class RefTableEntry(NodeRead):
     """A column-table entry that reads an upstream result at a named path."""
 
@@ -303,6 +311,7 @@ class ListData(DataSpecModel):
     path: str | None = None
     grouped: bool | None = None
     lumid_cfg: dict[str, str] | None = None
+    seeds: list[int | None] | NodeRead | None = None
 
 
 class Message(DataSpecModel):

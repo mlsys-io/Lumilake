@@ -14,6 +14,7 @@ from lumilake_server.runtime.runtime_graph.lowering import (
     phase_hook,
 )
 from lumilake_server.runtime.runtime_graph.messages import _MessagesBuilder
+from lumilake_server.runtime.runtime_graph.outputs import output_row_count
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 
 
@@ -56,8 +57,8 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             visited=visited,
         )
         node_order = self._lower_ops(ctx, output_node_map, output_paths)
-
         if task_type_override != "data_profile":
+            self._apply_conditions(ctx)
             unvisited_node_ids = set(graph_dict) - visited
             if unvisited_node_ids:
                 raise ValueError(
@@ -152,6 +153,46 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             if after is not None:
                 after(self, ctx)
         return node_order
+
+    def _apply_conditions(self, ctx: LoweringContext) -> None:
+        """Gate every runtime node of each op that carries a condition. The gate
+        tests one value for a whole task, so it cannot choose among rows."""
+        for op in ctx.graph_dict.values():
+            condition = op.condition
+            if condition is None:
+                continue
+            gated = ctx.dsl_to_runtime.get(op.id)
+            if not gated:
+                raise ValueError(
+                    f"{type(op).__name__} '{op.id}' runs no task of its own, so it"
+                    " cannot carry a condition; put the condition on another op"
+                )
+            gate = ctx.dsl_to_runtime.get(condition.node)
+            if not gate:
+                raise ValueError(
+                    f"'{op.id}' has a condition on '{condition.node}', which runs no"
+                    " task whose result it could test"
+                )
+            gate_rows, rows = (
+                output_row_count(item, ctx.inputs_dict, ctx.graph_dict) or 1
+                for item in (ctx.graph_dict[condition.node], op)
+            )
+            if gate_rows > 1 and rows > 1:
+                raise ValueError(
+                    f"Condition node '{condition.node}' produces {gate_rows} rows and"
+                    f" the consumer produces {rows} rows; a condition can only gate a"
+                    " whole task, so this shape is not supported."
+                )
+            for node_id in gated:
+                node = ctx.nodes[node_id]
+                ctx.nodes[node_id] = node.model_copy(
+                    update={
+                        "condition": condition.model_copy(update={"node": gate[-1]}),
+                        "dependencies": tuple(
+                            dict.fromkeys([*node.dependencies, gate[-1]])
+                        ),
+                    }
+                )
 
     def _record_output(
         self,

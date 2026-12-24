@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from lumilake_server.common import GenerationConfig
 from lumilake_server.data_specs import (
     ColumnTable,
+    Condition,
     KeySeed,
     NodeColumn,
     NodeRead,
@@ -64,28 +65,11 @@ class LLMSpec(BaseModel):
         return False
 
 
-class RowwiseChatSpec(LLMSpec):
-    """The chat settings a text and vision op share."""
-
-    return_history: bool = False
-    rowwise_template: str | None = None
-    rowwise_columns: ColumnTable | None = None
-    system_messages: list[str] | None = None
-
-    @property
-    def column_tables(self) -> list[ColumnTable]:
-        """The node-column tables this spec declares, for input wiring."""
-        return [self.rowwise_columns] if self.rowwise_columns is not None else []
-
-
-class LLMChatSpec(RowwiseChatSpec):
-    """A text chat's declared settings."""
+class TextGenSpec(LLMSpec):
+    """The settings of an op that generates text: chat, vision and completion."""
 
     structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None
-    aggregate_table: ColumnTable | None = None
-    rowwise_messages: RowwiseMessages | None = None
     rowwise_seed: SeedForm | None = None
-    condition: dict[str, str] | None = None
 
     @field_validator("rowwise_seed", mode="before")
     @classmethod
@@ -109,6 +93,40 @@ class LLMChatSpec(RowwiseChatSpec):
         return value
 
     @model_validator(mode="after")
+    def _seed_fits_num_beams(self) -> Self:
+        """A per-row seed column ref fits only an op that takes one seed."""
+        if self.rowwise_seed is None:
+            return self
+        num_beams = self.config.num_beams
+        if num_beams is not None and num_beams > 1:
+            raise ValueError(
+                "rowwise_seed is not supported with num_beams > 1: the beam path takes"
+                " no per-row seed"
+            )
+        return self
+
+
+class RowwiseChatSpec(TextGenSpec):
+    """The chat settings a text and vision op share."""
+
+    return_history: bool = False
+    rowwise_template: str | None = None
+    rowwise_columns: ColumnTable | None = None
+    system_messages: list[str] | None = None
+
+    @property
+    def column_tables(self) -> list[ColumnTable]:
+        """The node-column tables this spec declares, for input wiring."""
+        return [self.rowwise_columns] if self.rowwise_columns is not None else []
+
+
+class LLMChatSpec(RowwiseChatSpec):
+    """A text chat's declared settings."""
+
+    aggregate_table: ColumnTable | None = None
+    rowwise_messages: RowwiseMessages | None = None
+
+    @model_validator(mode="after")
     def _seed_fits_a_rowwise_chat(self) -> Self:
         """A per-row seed column ref fits only a rowwise chat that takes one seed."""
         seed = self.rowwise_seed
@@ -118,12 +136,6 @@ class LLMChatSpec(RowwiseChatSpec):
             raise ValueError(
                 "rowwise_seed needs a rowwise_template; only a rowwise LLMChatOp seeds"
                 " each row separately"
-            )
-        num_beams = self.config.num_beams
-        if num_beams is not None and num_beams > 1:
-            raise ValueError(
-                "rowwise_seed is not supported with num_beams > 1: the beam path takes"
-                " no per-row seed"
             )
         return self
 
@@ -137,7 +149,7 @@ class LLMChatSpec(RowwiseChatSpec):
         return self.rowwise_messages is not None
 
 
-class LLMCompletionSpec(LLMSpec):
+class LLMCompletionSpec(TextGenSpec):
     """A completion op's declared settings."""
 
     @model_validator(mode="after")
@@ -166,6 +178,12 @@ class LLMVisionSpec(RowwiseChatSpec):
             raise ValueError("LLMVisionOp requires image_source")
         return value
 
+    @model_validator(mode="after")
+    def _no_seed(self) -> Self:
+        if self.rowwise_seed is not None:
+            raise ValueError("LLMVisionOp does not take rowwise_seed")
+        return self
+
 
 def _refuse_fields_beside_rowwise_messages(
     op_kind: str,
@@ -179,7 +197,6 @@ def _refuse_fields_beside_rowwise_messages(
         ("rowwise_template", spec.rowwise_template),
         ("rowwise_columns", spec.rowwise_columns),
         ("system_messages", spec.system_messages),
-        ("condition", spec.condition),
         ("return_history", spec.return_history or None),
     ]
     for field, value in beside:
@@ -332,8 +349,6 @@ class LLMChatOp(RowwiseChatOp):
             payload["rowwise_seed"] = spec.rowwise_seed.model_dump()
         if spec.system_messages is not None:
             payload["system_messages"] = spec.system_messages
-        if spec.condition is not None:
-            payload["condition"] = spec.condition
         return payload
 
 
@@ -349,7 +364,7 @@ def llm_chat(
     rowwise_messages: RowwiseMessages | None = None,
     rowwise_messages_op: Op | None = None,
     system_messages: list[str] | None = None,
-    condition: dict[str, str] | None = None,
+    condition: Condition | None = None,
     rowwise_seed: NodeRead | None = None,
     rowwise_seed_op: Op | None = None,
 ) -> LLMChatOp:
@@ -365,9 +380,10 @@ def llm_chat(
         rowwise_messages=rowwise_messages,
         rowwise_seed=rowwise_seed,
         system_messages=system_messages,
-        condition=condition,
     )
-    return LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op)
+    op = LLMChatOp(messages, spec, rowwise_messages_op, rowwise_seed_op)
+    op.condition = condition
+    return op
 
 
 class LLMCompletionOp(LLMOp):
@@ -392,11 +408,16 @@ class LLMCompletionOp(LLMOp):
         return self.inputs[0]
 
     def _serialize(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "prompt": self.prompt.id,
             "config": self.spec.config.model_dump(),
             "cacheable": self.spec.cacheable,
         }
+        if self.spec.structural_outputs is not None:
+            payload["structural_outputs"] = self.spec.structural_outputs
+        if self.spec.rowwise_seed is not None:
+            payload["rowwise_seed"] = self.spec.rowwise_seed.model_dump()
+        return payload
 
 
 def _as_prompt_list(prompt: str | list[str]) -> list[str]:
@@ -410,10 +431,15 @@ def llm_completion(
     prompt: str | list[str] | Op,
     config: GenerationConfig | None = None,
     cacheable: bool = False,
+    structural_outputs: dict[str, Any] | list[dict[str, Any]] | None = None,
+    rowwise_seed: NodeRead | None = None,
 ) -> LLMCompletionOp:
     """Run rendered string prompts through raw local generation."""
     spec = LLMCompletionSpec(
-        config=config or GenerationConfig.from_env(), cacheable=cacheable
+        config=config or GenerationConfig.from_env(),
+        cacheable=cacheable,
+        structural_outputs=structural_outputs,
+        rowwise_seed=rowwise_seed,
     )
     return LLMCompletionOp(prompt, spec)
 

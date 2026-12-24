@@ -144,6 +144,16 @@ def lower_workflow(
             if [ref for ref in entry.inputs if refs.target(ref) in pending]:
                 continue
             lowered = _lower(entry, refs, lowering)
+            if isinstance(entry, OpEntry) and entry.condition is not None:
+                if entry.condition.node not in refs:
+                    raise ValueError(
+                        f"op '{user_id}' condition references unknown id"
+                        f" '{entry.condition.node}'"
+                    )
+                condition = entry.condition.model_copy(
+                    update={"node": refs[entry.condition.node]}
+                )
+                lowered = lowered.model_copy(update={"condition": condition})
             lowering.queue(lowered)
             pending.pop(user_id)
             progress = True
@@ -199,13 +209,17 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     if isinstance(entry, VisionDoc):
         return _vision(entry, refs, lowering)
     if isinstance(entry, CompletionDoc):
+        seed = _bind_rowwise_seed(entry, refs, lowering)
         return CompletionOpEntry(
             id=internal,
             op=OpType.COMPLETION,
-            inputs=[refs[entry.prompt]],
+            inputs=[refs[entry.prompt]]
+            + ([seed.node] if seed and seed.node != refs[entry.prompt] else []),
             prompt=refs[entry.prompt],
             config=entry.config,
             cacheable=entry.cacheable,
+            structural_outputs=entry.structural_outputs,
+            rowwise_seed=seed,
         )
     if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
@@ -419,10 +433,11 @@ def _seed_identity(entry_id: str, lowering: _Lowering) -> tuple[str, int | None]
 
 
 def _bind_rowwise_seed(
-    entry: ChatDoc, refs: Scoped, lowering: _Lowering
+    entry: ChatDoc | CompletionDoc, refs: Scoped, lowering: _Lowering
 ) -> NodeRead | None:
-    """A chat's per-row seed: a key form's generated node, or a column read bound."""
+    """A text op's per-row seed: a key form's generated node, or a column read."""
     seed = entry.rowwise_seed
+    op_kind = OpType.COMPLETION if isinstance(entry, CompletionDoc) else OpType.CHAT
     if isinstance(seed, KeySeed):
         key_node = _seed_key_node(
             entry.id,
@@ -431,25 +446,25 @@ def _bind_rowwise_seed(
             PythonMode.ROW,
             refs,
             lowering,
-            OpType.CHAT,
+            op_kind,
         )
-        return _queue_seed_entry(OpType.CHAT.value, entry.id, seed, key_node, lowering)
+        return _queue_seed_entry(op_kind.value, entry.id, seed, key_node, lowering)
     if seed is None:
         return None
     node_ref = seed.node
     if node_ref not in refs:
         raise ValueError(
-            f"LLMChatOp '{entry.id}' rowwise_seed reads '{node_ref}', which is not"
-            " listed in the op's inputs; add it there so that its producer is built"
-            " before this chat op"
+            f"{op_kind.value} '{entry.id}' rowwise_seed reads '{node_ref}', which is"
+            " not listed in the op's inputs; add it there so that its producer is"
+            " built before this op"
         )
     if node_ref not in entry.inputs and not isinstance(
         lowering.built(refs[node_ref]), InputOpEntry
     ):
         raise ValueError(
-            f"LLMChatOp '{entry.id}' rowwise_seed reads '{node_ref}', which is not"
-            " listed in the op's inputs; add it there so that its producer is built"
-            " before this chat op"
+            f"{op_kind.value} '{entry.id}' rowwise_seed reads '{node_ref}', which is"
+            " not listed in the op's inputs; add it there so that its producer is"
+            " built before this op"
         )
     return seed.model_copy(update={"node": refs[node_ref]})
 
@@ -541,7 +556,6 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         rowwise_columns=columns,
         rowwise_messages=rowwise_messages,
         rowwise_seed=seed,
-        condition=entry.condition,
         system_messages=_system_messages(entry, entry.messages or []),
     )
     return chat
@@ -640,6 +654,7 @@ def _vision(entry: VisionDoc, refs: Scoped, lowering: _Lowering) -> VisionOpEntr
         return_history=entry.return_history,
         rowwise_template=entry.rowwise_template,
         rowwise_columns=rowwise,
+        structural_outputs=entry.structural_outputs,
         system_messages=_system_messages(entry, entry.messages or []),
         image_source=refs[entry.image_source],
         image_path=entry.image_path,

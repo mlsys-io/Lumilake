@@ -64,7 +64,12 @@ SEED_MODULUS = 2**31
 
 LAMBDA_OP = "LambdaOp"
 CHAT_OP = "LLMChatOp"
-SEED_FIELDS = {LAMBDA_OP: "seed", CHAT_OP: "rowwise_seed"}
+COMPLETION_OP = "LLMCompletionOp"
+SEED_FIELDS = {
+    LAMBDA_OP: "seed",
+    CHAT_OP: "rowwise_seed",
+    COMPLETION_OP: "rowwise_seed",
+}
 """The op kinds a key form fits, and the field each carries it in."""
 
 _NATIVE_CONFIG: TypeAdapter[GenerationConfig] = TypeAdapter(GenerationConfig)
@@ -446,8 +451,9 @@ def rewrite_native_keys(
 ) -> dict[str, dict[str, Any]]:
     """Rewrite every key-form seed of a native graph in place.
 
-    A Lambda's ``seed`` must be a key form; a chat's ``rowwise_seed`` may also
-    be a plain column read, which is left for the typed reader. The generated
+    A Lambda's ``seed`` must be a key form; a chat's or completion's
+    ``rowwise_seed`` may also be a plain column read, which is left for the
+    typed reader. The generated
     row function is inserted before its reader, and the reader lists it as an
     input. A chat's key form that draws several samples per row gets the
     fan-out instead, and reads its columns and seed from it.

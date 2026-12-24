@@ -10,7 +10,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from lumilake_server.data_specs import DataSpecModel, parse_data_spec
+from lumilake_server.data_specs import Condition, DataSpecModel, parse_data_spec
 from lumilake_server.runtime.worker_capability import (
     model_spec_gpu_memory_utilization,
 )
@@ -44,7 +44,7 @@ class RuntimeOp(BaseModel):
     output_enforcement: dict[str, Any] | None = None
     dependencies: tuple[str, ...] = ()
     output_spec: dict[str, Any] | None = None
-    condition: dict[str, str] | None = None
+    condition: Condition | None = None
     skip_when_all_inputs_empty: bool = False
     samples: bool = False
 
@@ -105,14 +105,14 @@ class RuntimeOp(BaseModel):
         # FlowMesh requires condition.node in dependsOn — it gates on the
         # task's result.
         deps: list[str] = [*self.dependencies]
-        if self.condition is not None and self.condition["node"] not in deps:
-            deps.append(self.condition["node"])
+        if self.condition is not None and self.condition.node not in deps:
+            deps.append(self.condition.node)
         if deps:
             spec["dependsOn"] = deps
         if self.output_spec:
             spec["spec"]["output"] = self.output_spec
-        if self.condition:
-            spec["spec"]["condition"] = self.condition
+        if self.condition is not None:
+            spec["spec"]["condition"] = self.condition.model_dump()
         if self.skip_when_all_inputs_empty:
             spec["spec"]["skipWhenAllInputsEmpty"] = True
         return spec

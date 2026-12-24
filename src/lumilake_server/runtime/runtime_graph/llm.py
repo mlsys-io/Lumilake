@@ -41,6 +41,7 @@ from lumilake_server.ops.llm_ops import (
     LLMChatOp,
     LLMCompletionOp,
     RowwiseChatOp,
+    TextGenSpec,
 )
 from lumilake_server.ops.util_ops import RowLambdaFn, SubmittedFunction
 from lumilake_server.runtime import lambda_task_helpers
@@ -68,7 +69,6 @@ from lumilake_server.runtime.runtime_graph.outputs import (
     column_row_count,
     emits_one_item_per_row,
     is_api_task,
-    output_row_count,
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.utils import lambda_runtime
@@ -77,15 +77,12 @@ from lumilake_server.utils import lambda_runtime
 def _emits_one_seed_per_row(op: Op) -> bool:
     """Whether the op is a supported seed producer, whose output holds one
     integer per row so a seed read from it pairs with the rowwise prompts.
-    Only a ``LambdaOp`` and a local non-rowwise ``LLMChatOp`` that carries
-    ``structural_outputs`` qualify: a retrieval, an API task, and a grouped
-    op hold a list per group instead, a completion op and a chat op without
-    structural outputs emit text, and any other op lowers to no runtime node
-    that could supply a seed."""
+    Only a ``LambdaOp`` and a local per-row text op with ``structural_outputs``."""
     if isinstance(op, LambdaOp):
         return True
     return (
-        isinstance(op, LLMChatOp)
+        isinstance(op, LLMOp)
+        and isinstance(op.spec, TextGenSpec)
         and op.spec.structural_outputs is not None
         and emits_one_item_per_row(op)
     )
@@ -118,38 +115,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         if isinstance(upstream, JoinOp) and upstream.spec.how is not JoinHow.LEFT:
             return None
         return column_row_count(column, inputs_dict, graph_dict)
-
-    def _row_condition(
-        self,
-        condition: dict[str, str] | None,
-        consumer_row_count: int,
-        graph_dict: dict[str, Op],
-        inputs_dict: dict[str, list[str]],
-        dsl_to_runtime: dict[str, list[str]] | None,
-    ) -> dict[str, str] | None:
-        """Validate a condition gates a whole task: fail closed when both the
-        condition source and the consumer produce multiple rows, since a single
-        gate cannot select which row's value to test."""
-        if condition is None:
-            return None
-        node = condition.get("node")
-        if node is None:
-            return condition
-        source = graph_dict.get(node)
-        if source is None:
-            return condition
-        source_row_count = output_row_count(source, inputs_dict, graph_dict)
-        if (
-            source_row_count is not None
-            and source_row_count > 1
-            and consumer_row_count > 1
-        ):
-            raise ValueError(
-                f"Condition node '{node}' produces {source_row_count} rows and"
-                f" the consumer produces {consumer_row_count} rows; a condition"
-                " can only gate a whole task, so this shape is not supported."
-            )
-        return condition
 
     def _api_prior_prompt(
         self,
@@ -283,7 +248,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         inference_spec = llm_op.spec.config.inference_spec()
         output_spec = None
 
-        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs:
+        if isinstance(llm_op.spec, TextGenSpec) and llm_op.spec.structural_outputs:
             inference_spec["templates"] = llm_op.spec.structural_outputs
         output_enforcement = llm_op.spec.config.output_enforcement_spec()
 
@@ -315,6 +280,15 @@ class _LLMBuilder(_EmbeddingBuilder):
                 prompt_path = self._op_output(prompt_op).path
                 data_spec = ListData(node=prompt_op.id, path=prompt_path)
                 row_dependencies = [prompt_op.id]
+            self._attach_rowwise_seed(
+                data_spec,
+                llm_op_id=llm_op_id,
+                llm_op=llm_op,
+                dependencies=row_dependencies,
+                graph_dict=graph_dict,
+                inputs_dict=inputs_dict,
+                visited_node_ids=visited_node_ids,
+            )
             return self._create_runtime_op(
                 name=llm_op_id,
                 task_type=task_type,
@@ -326,7 +300,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
-                condition=None,
                 skip_when_all_inputs_empty=bool(row_dependencies),
                 source_op=llm_op,
             )
@@ -361,13 +334,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=row_dependencies if row_dependencies else None,
                 output_spec=output_spec,
-                condition=self._row_condition(
-                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
-                    output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                    graph_dict,
-                    inputs_dict,
-                    dsl_to_runtime,
-                ),
                 skip_when_all_inputs_empty=True,
                 source_op=llm_op,
             )
@@ -393,13 +359,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=llm_op.spec.config.model,
                 dependencies=aggregate_dependencies if aggregate_dependencies else None,
                 output_spec=output_spec,
-                condition=self._row_condition(
-                    llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
-                    output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                    graph_dict,
-                    inputs_dict,
-                    dsl_to_runtime,
-                ),
                 source_op=llm_op,
             )
 
@@ -429,13 +388,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             model=llm_op.spec.config.model,
             dependencies=default_dependencies,
             output_spec=output_spec,
-            condition=self._row_condition(
-                llm_op.spec.condition if isinstance(llm_op, LLMChatOp) else None,
-                output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                graph_dict,
-                inputs_dict,
-                dsl_to_runtime,
-            ),
             source_op=llm_op,
         )
 
@@ -470,7 +422,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         template_spec: GraphTemplate,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
@@ -484,7 +435,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 api_config=api_config,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=output_spec,
-                condition=condition,
                 graph_dict=graph_dict,
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
@@ -498,7 +448,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 template_spec=template_spec,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=output_spec,
-                condition=condition,
                 graph_dict=graph_dict,
                 inputs_dict=inputs_dict,
                 dsl_to_runtime=dsl_to_runtime,
@@ -522,10 +471,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             ),
             dependencies=merged_dependencies or None,
             output_spec=output_spec,
-            condition=condition,
-            graph_dict=graph_dict,
-            inputs_dict=inputs_dict,
-            dsl_to_runtime=dsl_to_runtime,
         )
 
     def _build_api_task(
@@ -537,10 +482,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         data_spec: DataSpecModel,
         dependencies: list[str] | None,
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
-        graph_dict: dict[str, Op],
-        inputs_dict: dict[str, list[str]],
-        dsl_to_runtime: dict[str, list[str]] | None,
         skip_when_all_inputs_empty: bool = False,
     ) -> list[RuntimeOp]:
         """Build the single FlowMesh ``api`` task for an externally-hosted LLM:
@@ -556,7 +497,7 @@ class _LLMBuilder(_EmbeddingBuilder):
         headers = self._api_request_headers(llm_op_id, api_config, url)
         body: dict[str, Any] = {"model": model, "messages": "{{prompt}}"}
         body.update(llm_op.spec.config.inference_spec())
-        if isinstance(llm_op, LLMChatOp) and llm_op.spec.structural_outputs is not None:
+        if isinstance(llm_op.spec, TextGenSpec) and llm_op.spec.structural_outputs:
             if isinstance(llm_op.spec.structural_outputs, dict):
                 body["response_format"] = {
                     "type": "json_schema",
@@ -605,13 +546,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 model=model,
                 dependencies=dependencies,
                 output_spec=output_spec,
-                condition=self._row_condition(
-                    condition,
-                    output_row_count(llm_op, inputs_dict, graph_dict) or 1,
-                    graph_dict,
-                    inputs_dict,
-                    dsl_to_runtime,
-                ),
                 skip_when_all_inputs_empty=skip_when_all_inputs_empty,
                 source_op=llm_op,
             )
@@ -690,10 +624,10 @@ class _LLMBuilder(_EmbeddingBuilder):
 
     def _attach_rowwise_seed(
         self,
-        data_spec: DataFrame,
+        data_spec: DataFrame | ListData,
         *,
         llm_op_id: str,
-        llm_op: LLMChatOp,
+        llm_op: LLMChatOp | LLMCompletionOp,
         dependencies: list[str],
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
@@ -755,7 +689,7 @@ class _LLMBuilder(_EmbeddingBuilder):
 
     @staticmethod
     def _inline_seed_values(
-        data_spec: DataFrame,
+        data_spec: DataFrame | ListData,
         *,
         llm_op_id: str,
         values: list[str] | None,
@@ -879,7 +813,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         api_config: ApiConfig,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
@@ -913,10 +846,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             data_spec=data_spec,
             dependencies=dependencies or None,
             output_spec=output_spec,
-            condition=condition,
-            graph_dict=graph_dict,
-            inputs_dict=inputs_dict,
-            dsl_to_runtime=dsl_to_runtime,
             skip_when_all_inputs_empty=True,
         )
 
@@ -929,7 +858,6 @@ class _LLMBuilder(_EmbeddingBuilder):
         template_spec: GraphTemplate,
         upstream_llm_ids: list[str],
         output_spec: dict[str, Any] | None,
-        condition: dict[str, str] | None,
         graph_dict: dict[str, Op],
         inputs_dict: dict[str, list[str]],
         dsl_to_runtime: dict[str, list[str]] | None = None,
@@ -953,10 +881,6 @@ class _LLMBuilder(_EmbeddingBuilder):
             data_spec=data_spec,
             dependencies=aggregate_dependencies or None,
             output_spec=output_spec,
-            condition=condition,
-            graph_dict=graph_dict,
-            inputs_dict=inputs_dict,
-            dsl_to_runtime=dsl_to_runtime,
         )
 
     @register(LLMOp, Phase.LLM)
@@ -988,7 +912,6 @@ class _LLMBuilder(_EmbeddingBuilder):
                 template_spec=template_spec,
                 upstream_llm_ids=upstream_llm_ids,
                 output_spec=None,
-                condition=op.spec.condition if isinstance(op, LLMChatOp) else None,
                 graph_dict=ctx.graph_dict,
                 inputs_dict=ctx.inputs_dict,
                 dsl_to_runtime=ctx.dsl_to_runtime,
@@ -1232,6 +1155,13 @@ class _LLMBuilder(_EmbeddingBuilder):
                 ancestor_buffer[op.id] = [(Roles.USER, label)]
 
             elif isinstance(op, LambdaOp):
+                if op.condition is not None:
+                    raise ValueError(
+                        f"LLMOp '{llm_op_id}' consumes LambdaOp '{op.id}', which"
+                        " carries a condition, through its message chain; read it"
+                        " through a node column (rowwise_columns / aggregate_table)"
+                        " instead."
+                    )
                 if op.spec.image is not None or op.spec.gpu is not None:
                     raise ValueError(
                         f"LLMOp '{llm_op_id}' consumes LambdaOp '{op.id}' that asks for"

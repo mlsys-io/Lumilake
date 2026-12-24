@@ -267,6 +267,17 @@ ops:
      code: "def f(row):\\n    return row"}
 outputs: [{name: rows, ref: Out}]
 """
+_GATED = """
+name: w
+inputs: [unit]
+ops:
+  - {id: Gate, op: LambdaOp, mode: list, inputs: [unit], fn_name: f,
+     code: "def f(items):\\n    return items[0]"}
+  - {id: Out, op: LambdaOp, inputs: [unit], fn_name: g,
+     condition: {node: Gate, field: items.0.output, equals: "on"},
+     code: "def g(row):\\n    return row"}
+outputs: [{name: rows, ref: Out}]
+"""
 _CHAT_WORKFLOW = """
 name: w
 inputs: [unit, settings]
@@ -366,3 +377,16 @@ async def test_a_column_of_its_own_length_is_decided_at_submit(
     assert resp.status_code == status, resp.text
     if detail:
         assert detail in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("batch", "status"), [(3, 200), (1, 422)])
+async def test_a_gated_output_is_not_split_across_slices(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, batch: int, status: int
+) -> None:
+    """A skipped op has no rows to spread over several slices."""
+    _use_graph_server(monkeypatch)
+    resp = await _submit(app, _GATED, {"unit": ["a", "b", "c"]}, batch)
+    assert resp.status_code == status, resp.text
+    if status == 422:
+        assert "by an op with a condition" in resp.json()["detail"]

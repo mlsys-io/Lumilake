@@ -132,7 +132,7 @@ def _splice_entry(entry: Any, functions: WorkflowFunctions) -> Any:
 def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
     """Each error as the op it is about and the field path the user wrote."""
     parts: list[str] = []
-    unknown_config: dict[tuple[int, int | None], tuple[str, Any, list[str]]] = {}
+    unknown_config: dict[tuple[int, tuple[int, ...]], tuple[str, Any, list[str]]] = {}
     for error in exc.errors():
         loc = _named_location(error["loc"])
         message = error["msg"].removeprefix("Value error, ").strip()
@@ -154,8 +154,8 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
         field = _field_path(loc[2:])
         op_type = entry.get("op")
         config_at = loc.index("config", 2) if "config" in loc[2:] else None
-        body_at = int(loc[3]) if loc[2:3] == ["body"] and len(loc) > 3 else None
-        owner = entry if body_at is None else entry["body"][body_at]
+        owner, body_chain = _body_owner(entry, loc)
+        body_at = body_chain[-1] if body_chain else None
         where = _entry_where(entry, index)
         if config_at is not None:
             field = _field_path(loc[config_at:])
@@ -173,7 +173,7 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
                 and len(loc) == config_at + 2
             ):
                 named = unknown_config.setdefault(
-                    (index, body_at), (where, owner.get("op"), [])
+                    (index, body_chain), (where, owner.get("op"), [])
                 )
                 named[2].append(loc[-1])
                 continue
@@ -196,30 +196,8 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
             else:
                 parts.append(f"op entry at index {index}: id: Field required")
             continue
-        body = entry.get("body")
-        body_index = next(
-            (
-                int(loc[position + 1])
-                for position, part in enumerate(loc)
-                if part == "body"
-                and position + 1 < len(loc)
-                and loc[position + 1].isdigit()
-            ),
-            None,
-        )
-        if (
-            op_type == "RepeatOp"
-            and loc[2:3] == ["body"]
-            and body_index is not None
-            and isinstance(body, list)
-            and body_index < len(body)
-        ):
-            held = body[body_index].get("op")
-            if held == "RepeatOp":
-                parts.append(f"{where}: body may not hold a '{held}'")
-                continue
         parts.append(f"{where}: {field}: {message}" if field else f"{where}: {message}")
-    for (index, body_at), (where, op_type, names) in unknown_config.items():
+    for where, op_type, names in unknown_config.values():
         hint = (
             ". Use 'extra_sampling_params' for keys not on GenerationConfig."
             if op_type in {"LLMChatOp", "LLMVisionOp", "LLMCompletionOp", "EmbeddingOp"}
@@ -227,6 +205,26 @@ def _document_errors(exc: ValidationError, raw_ops: Any) -> str:
         )
         parts.append(f"{where} config has unknown fields: {sorted(names)}{hint}")
     return "; ".join(dict.fromkeys(parts))
+
+
+def _body_owner(
+    entry: dict[str, Any], loc: list[str]
+) -> tuple[dict[str, Any], tuple[int, ...]]:
+    """The op a location names inside nested repeat bodies, and its body indices."""
+    chain: list[int] = []
+    owner = entry
+    for position in range(2, len(loc) - 1, 2):
+        body = owner.get("body")
+        if loc[position] != "body" or not loc[position + 1].isdigit():
+            break
+        if not isinstance(body, list):
+            break
+        index = int(loc[position + 1])
+        if index >= len(body) or not isinstance(body[index], dict):
+            break
+        owner = body[index]
+        chain.append(index)
+    return owner, tuple(chain)
 
 
 def _owner_where(

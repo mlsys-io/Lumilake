@@ -134,13 +134,9 @@ class _Repeat(NamedTuple):
     def at(self, index: int, body_id: str) -> str:
         return f"{self.id}.{index}.{body_id}"
 
-    def names(self, index: int, source: str) -> dict[str, str]:
-        """The names iteration ``index`` writes, ``$in`` included."""
-        read = source if index == 1 else self.at(index - 1, self.entry.output)
-        return {
-            INPUT_REF: read,
-            **{name: self.at(index, name) for name in self.written_ids},
-        }
+    def names(self, index: int) -> dict[str, str]:
+        """The names iteration ``index`` writes."""
+        return {name: self.at(index, name) for name in self.written_ids}
 
 
 class Unrolled(NamedTuple):
@@ -186,6 +182,8 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
                 )
             owner[body_id] = spec.id
         _check_output(spec)
+        for child in _children(spec.entry):
+            _check_output(_Repeat(child))
         if spec.entry.input not in known_ids | plain | (set(repeats) - {spec.id}):
             raise ValueError(
                 f"RepeatOp '{spec.id}' input '{spec.entry.input}' is unknown"
@@ -194,42 +192,74 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
     ordered = _in_dependency_order(repeats)
     outside: dict[str, str] = {}
     sources: dict[str, str] = {}
-    total = 0
     for spec in ordered:
+        if spec.entry.input == INPUT_REF:
+            raise ValueError(f"RepeatOp '{spec.id}' input '{INPUT_REF}' is unknown")
         sources[spec.id] = outside.get(spec.entry.input, spec.entry.input)
-        outside[spec.id] = spec.at(spec.entry.times, spec.entry.output)
-        total += spec.entry.times * len(spec.entry.body)
-        if total > MAX_UNROLLED:
-            raise ValueError(
-                f"RepeatOp '{spec.id}' would unroll {total} entries, over the limit of"
-                f" {MAX_UNROLLED}"
-            )
+        outside[spec.id] = _output_id(spec.entry, "", spec.entry.times)
 
     frames: dict[str, dict[str, str]] = {}
     frame_owner: dict[str, str] = {}
     iterations: dict[str, list[DocumentOp]] = {}
     copies: dict[str, CopyIdentity] = {}
     copied_routers: set[str] = set()
-    for spec in ordered:
-        iterations[spec.id] = []
-        for index in range(1, spec.entry.times + 1):
-            iteration = spec.names(index, sources[spec.id])
-            frames.update(
-                (spec.at(index, name), {**outside, **iteration})
-                for name in spec.written_ids
-            )
-            frame_owner.update(
-                (spec.at(index, name), spec.id) for name in spec.written_ids
-            )
-            made = [
-                _iteration_copy(body, iteration[body.id], index)
-                for body in spec.entry.body
-            ]
-            for body, copy in zip(spec.entry.body, made):
-                copies[copy.id] = CopyIdentity(spec.id, index, body.id)
+    total = 0
+
+    def expand(
+        entry: RepeatOp, source: str, outer: dict[str, str], prefix: str
+    ) -> list[DocumentOp]:
+        nonlocal total
+        spec = _Repeat(entry.model_copy(update={"id": f"{prefix}{entry.id}"}))
+        made: list[DocumentOp] = []
+        last = source
+        for index in range(1, entry.times + 1):
+            iteration = {**spec.names(index), INPUT_REF: last}
+            here = f"{spec.id}.{index}."
+            frame = {**outside, **outer, **iteration}
+            for child in _children(entry):
+                ids = _Repeat(child).written_ids
+                if len(set(ids)) != len(ids) or any(
+                    one in frame or one in plain or one in known_ids for one in ids
+                ):
+                    raise ValueError(
+                        f"RepeatOp '{child.id}' body id collides with an id"
+                    )
+                frame[child.id] = _output_id(child, here, child.times)
+            last = frame[entry.output]
+            for body in entry.body:
+                if isinstance(body, RepeatOp):
+                    if body.input in {entry.id, body.id} or body.input not in (
+                        frame.keys() | plain | known_ids
+                    ):
+                        raise ValueError(
+                            f"RepeatOp '{body.id}' input '{body.input}' is unknown"
+                        )
+                    made.extend(
+                        expand(body, frame.get(body.input, body.input), frame, here)
+                    )
+                    continue
+                total += 1
+                if total > MAX_UNROLLED:
+                    raise ValueError(
+                        f"RepeatOp '{spec.id}' would unroll {total} entries, over the"
+                        f" limit of {MAX_UNROLLED}"
+                    )
+                new_id = iteration[body.id]
+                template = body.id if not prefix else f"{here}{body.id}"
+                copy = _iteration_copy(body, new_id, index, template)
+                frames[new_id] = frame
+                frame_owner[new_id] = entry.id
+                copies[copy.id] = CopyIdentity(spec.id, index, template)
                 if isinstance(body, RouterOp):
                     copied_routers.add(copy.id)
-            iterations[spec.id].extend(made)
+                    for branch in body.branches:
+                        frames[f"{new_id}.{branch}"] = frame
+                        frame_owner[f"{new_id}.{branch}"] = entry.id
+                made.append(copy)
+        return made
+
+    for spec in ordered:
+        iterations[spec.id] = expand(spec.entry, sources[spec.id], {}, "")
 
     unrolled: list[DocumentOp] = []
     for entry in ops:
@@ -248,6 +278,21 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
         )
 
     return Unrolled(unrolled, bind, copies, frozenset(copied_routers))
+
+
+def _children(entry: RepeatOp) -> list[RepeatOp]:
+    """Every repeat nested anywhere in ``entry``'s body."""
+    direct = [body for body in entry.body if isinstance(body, RepeatOp)]
+    return [child for one in direct for child in (one, *_children(one))]
+
+
+def _output_id(entry: RepeatOp, prefix: str, run: int) -> str:
+    """The generated id of a repeat's output in run ``run``, following nesting."""
+    inner = next(item for item in entry.body if item.id == entry.output)
+    here = f"{prefix}{entry.id}.{run}."
+    if isinstance(inner, RepeatOp):
+        return _output_id(inner, here, inner.times)
+    return f"{here}{inner.id}"
 
 
 def _router_branch_ids(ops: Sequence[DocumentOp]) -> set[str]:
@@ -278,13 +323,15 @@ def _check_output(spec: _Repeat) -> None:
         )
 
 
-def _iteration_copy(body: DocumentOp, new_id: str, index: int) -> DocumentOp:
+def _iteration_copy(
+    body: DocumentOp, new_id: str, index: int, template: str
+) -> DocumentOp:
     """``body`` as iteration ``index`` runs it, its literal seed redrawn."""
     copy = body.model_copy(update={"id": new_id})
     seed = _literal_seed(body)
     if seed is None or not isinstance(copy, _SEEDED_DOCS):
         return copy
-    drawn = keyed_seed(seed, body.id, index, "")
+    drawn = keyed_seed(seed, template, index, "")
     config = copy.config.model_copy(update={"seed": drawn})
     return copy.model_copy(update={"config": config})
 

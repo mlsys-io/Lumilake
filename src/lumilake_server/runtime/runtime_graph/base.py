@@ -124,6 +124,8 @@ def _iter_data_spec_refs(spec: DataSpecModel) -> Iterator[str]:
         if spec.node is not None:
             yield spec.node
         yield from _iter_literal_item_refs(spec.items)
+        if isinstance(spec.seeds, NodeRead):
+            yield spec.seeds.node
     elif isinstance(spec, DataFrame):
         yield from _iter_columns(spec.columns)
         if isinstance(spec.seeds, NodeRead):
@@ -176,7 +178,6 @@ class _RuntimeGraphBuilderBase:
         model: str,
         dependencies: list[str] | None = None,
         output_spec: dict[str, Any] | None = None,
-        condition: dict[str, str] | None = None,
         api_spec: dict[str, Any] | None = None,
         skip_when_all_inputs_empty: bool = False,
         output_enforcement: dict[str, Any] | None = None,
@@ -195,7 +196,6 @@ class _RuntimeGraphBuilderBase:
             output_enforcement=output_enforcement,
             dependencies=tuple(dependencies or []),
             output_spec=output_spec,
-            condition=condition,
             skip_when_all_inputs_empty=skip_when_all_inputs_empty,
             samples=source_op.samples if source_op is not None else False,
         )
@@ -402,14 +402,9 @@ class _RuntimeGraphBuilderBase:
 
     @staticmethod
     def _iter_runtime_refs(node: RuntimeOp) -> Iterator[str]:
-        """Yield every runtime node reference a RuntimeOp carries: the reads of
-        its data_spec, the stage entries of its python plan, and its condition."""
+        """Yield every runtime node reference a RuntimeOp's data_spec carries, the
+        stage entries of its python plan included."""
         yield from _iter_data_spec_refs(node.data_spec)
-        condition = node.condition
-        if condition is not None:
-            cond_node = condition.get("node")
-            if isinstance(cond_node, str):
-                yield cond_node
 
     def _guard_single_row_node_ref(
         self,
