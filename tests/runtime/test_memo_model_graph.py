@@ -13,6 +13,8 @@ from tests.support.memo_graph import (
     CHAT,
     PINNED_REVISION,
     PLAIN,
+    REDUCE_HEAD,
+    ROW_HEAD,
     SAMPLED,
     WORKFLOW_HEAD,
     build,
@@ -74,11 +76,6 @@ def test_trio(pipe: Callable[..., Any], op: str, misses: int, receipts: int) -> 
         ),
         (CHAT % (SAMPLED, "", "Q", ""), {}, ReuseIneligible.UNPINNED),
         (
-            CHAT % (SAMPLED, PINNED_REVISION, "G, path: items.output", ""),
-            {},
-            ReuseIneligible.UNSUPPORTED_INPUT,
-        ),
-        (
             CHAT % (SAMPLED, PINNED_REVISION, "Q", ", return_history: true"),
             {},
             ReuseIneligible.MODEL_SHAPE,
@@ -106,3 +103,30 @@ def test_false_condition_reaches_all_three() -> None:
     assert len({str(node.condition) for node in nodes}) == 1
     assert nodes[0].condition
     assert all("G" in node.dependencies for node in nodes)
+
+
+def test_a_per_row_lambda_prompt_is_admitted() -> None:
+    """A chat whose row values come from a per-row Lambda keeps its memo trio."""
+    graph = build(
+        CHAT % (SAMPLED, PINNED_REVISION, "P, path: items.output", ""), head=ROW_HEAD
+    )
+    lookup, infer, public = trio(graph)
+    spec = lookup.data_spec
+    assert isinstance(spec, PythonData)
+    assert spec.memo is not None
+    assert any("_P_" in dependency for dependency in lookup.dependencies)
+    assert [node.task_type for node in (lookup, infer, public)] == [
+        "python",
+        "inference",
+        "python",
+    ]
+
+
+def test_a_reduce_lambda_prompt_is_refused() -> None:
+    """A reduce Lambda emits one value per group, so its chat keeps no trio."""
+    graph = build(
+        CHAT % (SAMPLED, PINNED_REVISION, "R, path: items.output", ""),
+        head=REDUCE_HEAD,
+    )
+    (node,) = [node for node in graph.nodes.values() if node.task_type == "inference"]
+    assert node.memo is ReuseIneligible.UNSUPPORTED_INPUT

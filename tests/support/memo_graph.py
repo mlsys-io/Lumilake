@@ -11,6 +11,14 @@ WORKFLOW_HEAD = (
     'reuse: true\ninputs: {Q: [a, b, a, a], S: ["0", "1", "0", "1"], Z: [x]}\nops:\n'
     "- {id: G, op: LambdaOp, inputs: [Z], fn_name: g, code: 'def g(c): return c[0]'}\n"
 )
+ROW_HEAD = WORKFLOW_HEAD + (
+    "- {id: P, op: LambdaOp, inputs: [Q], mode: row, fn_name: p,"
+    " code: 'def p(q): return q + \"!\"'}\n"
+)
+REDUCE_HEAD = WORKFLOW_HEAD + (
+    "- {id: R, op: LambdaOp, inputs: [Q], mode: reduce, by: value, fn_name: r,"
+    " code: 'def r(c): return [len(c)]'}\n"
+)
 CHAT = (
     "- {id: A, op: LLMChatOp, inputs: [Q], config: {model: m, %s}%s,"
     " rowwise_template: '{q}', messages: [{role: user, content: p}],"

@@ -217,7 +217,6 @@ ops:
     assert decisions >= {
         ReuseIneligible.DISABLED,
         ReuseIneligible.KEYED_SEED,
-        ReuseIneligible.UNSUPPORTED_INPUT,
     }
     lookup = next(
         node for node in nodes.values() if isinstance(node.memo, MemoFingerprint)
