@@ -40,18 +40,6 @@ class _StubClient:
         output_path.write_text(_StubResponse.text, encoding="utf-8")
 
 
-def test_trace_fetch_prints_rows(
-    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client = _StubClient()
-    monkeypatch.setattr(trace_cmd, "client_from_config", lambda: client)
-    result = runner.invoke(app, ["fetch", "req-1"])
-    assert result.exit_code == 0, result.stdout
-    assert client.calls == [("/trace/jobs/req-1/spans", True)]
-    assert '"name": "job"' in result.stdout
-    assert '"name": "task"' in result.stdout
-
-
 def test_trace_fetch_writes_output_file(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

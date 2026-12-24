@@ -2766,23 +2766,22 @@ async def _run_job(
                     job_id,
                 )
         inline_data_profile.end()
-        execute = timed_span("execute", logger=logger, job=job_id)
-        response = await server.execute(
-            graphs,
-            job_id,
-            LumilakeRequestConfig(
-                priority=priority,
-                user_id=principal.external_id,
-                org_id=principal.org_id,
-                principal_id=principal.principal_id,
-                optimizer_type=optimizer_type,
-                hardware_requirements=hardware_requirements,
-                chain_id=chain_id,
-                chain_round=chain_round,
-            ),
-            workflow_slices=workflow_slices,
-        )
-        execute.end()
+        with span("execute", logger=logger, job=job_id):
+            response = await server.execute(
+                graphs,
+                job_id,
+                LumilakeRequestConfig(
+                    priority=priority,
+                    user_id=principal.external_id,
+                    org_id=principal.org_id,
+                    principal_id=principal.principal_id,
+                    optimizer_type=optimizer_type,
+                    hardware_requirements=hardware_requirements,
+                    chain_id=chain_id,
+                    chain_round=chain_round,
+                ),
+                workflow_slices=workflow_slices,
+            )
         trace_ids: list[str] = []
         try:
             trace_ids = server.trace_ids_for_request(job_id)

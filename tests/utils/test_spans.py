@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import time
 
@@ -65,6 +66,25 @@ async def test_scope_records_into_each_member_job() -> None:
         rows = job.rows_jsonl().decode().splitlines()
         assert any('"name": "batch_phase"' in r for r in rows)
         assert len(rows) == 2
+
+
+@pytest.mark.asyncio
+async def test_batch_span_nests_under_the_open_execute_span() -> None:
+    job = JobSpans("req-batch")
+    log = logging.getLogger("test.spans")
+    register_job_spans(job)
+    try:
+        with job_span_context(job):
+            with span("execute", logger=log):
+                with job_spans_scope(["req-batch"]):
+                    with span("optimize", logger=log):
+                        pass
+    finally:
+        unregister_job_spans("req-batch")
+    job.close()
+    rows = [json.loads(row) for row in job.rows_jsonl().decode().splitlines()]
+    by_name = {row["name"]: row for row in rows}
+    assert by_name["optimize"]["parent_id"] == by_name["execute"]["context"]["span_id"]
 
 
 def test_nested_spans_parent_under_active_span() -> None:

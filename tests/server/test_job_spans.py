@@ -177,32 +177,32 @@ def _rows(rows: bytes) -> list[dict[str, Any]]:
 
 
 @pytest.mark.anyio
-async def test_failed_job_still_has_its_spans_file(
-    monkeypatch: pytest.MonkeyPatch, storage: InMemoryJobStorage
+@pytest.mark.parametrize(
+    ("server_kwargs", "job_id", "status"),
+    [
+        ({"fail": True}, "req-failed", "failed"),
+        ({"cancel": True}, "req-cancelled", "cancelled"),
+    ],
+    ids=["failed", "cancelled"],
+)
+async def test_failed_or_cancelled_job_still_has_its_spans_file(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: InMemoryJobStorage,
+    server_kwargs: dict[str, bool],
+    job_id: str,
+    status: str,
 ) -> None:
     rows = await _run_fake_job(
-        monkeypatch, storage, "req-failed", _fake_server(fail=True)
+        monkeypatch, storage, job_id, _fake_server(**server_kwargs)
     )
+    record = storage.load(job_id)
+    assert record is not None
+    assert record["status"] == status
     parsed = _rows(rows)
-    record = storage.load("req-failed")
-    assert record is not None
-    assert record["status"] == "failed"
     assert any(row["name"] == "job" for row in parsed)
-    execute = next(row for row in parsed if row["name"] == "execute")
-    assert execute["status"]["status_code"] == "ERROR"
-
-
-@pytest.mark.anyio
-async def test_cancelled_job_still_has_its_spans_file(
-    monkeypatch: pytest.MonkeyPatch, storage: InMemoryJobStorage
-) -> None:
-    rows = await _run_fake_job(
-        monkeypatch, storage, "req-cancelled", _fake_server(cancel=True)
-    )
-    record = storage.load("req-cancelled")
-    assert record is not None
-    assert record["status"] == "cancelled"
-    assert any(row["name"] == "job" for row in _rows(rows))
+    if status == "failed":
+        execute = next(row for row in parsed if row["name"] == "execute")
+        assert execute["status"]["status_code"] == "ERROR"
 
 
 @pytest.mark.anyio
