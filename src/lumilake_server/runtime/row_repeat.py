@@ -25,7 +25,8 @@ from lumilake_server.data_specs import (
     PythonMode,
 )
 from lumilake_server.parser import keyed_seed
-from lumilake_server.parser.constructs import ChatDoc, LambdaDoc
+from lumilake_server.parser.constructs import ChatDoc, JoinOpEntry, LambdaDoc
+from lumilake_server.runtime.lambda_task_helpers import _decoded_cell, _decoded_rows
 from lumilake_server.runtime.row_repeat_plan import (
     CARRY_PORT,
     RowRepeatPlan,
@@ -196,11 +197,12 @@ class RowRepeatController:
                         " a literal rowwise column is not supported in the row"
                         " controller; use a port or invariant node"
                     )
-            elif not isinstance(op, LambdaDoc):
+            elif not isinstance(op, (LambdaDoc, JoinOpEntry)):
                 raise RowRepeatError(
                     f"repeat '{plan.authored_id}' step '{step.authored_id}':"
                     f" {type(op).__name__} is not yet supported in the row"
-                    " controller; only LambdaOp and rowwise LLMChatOp steps run"
+                    " controller; only LambdaOp, rowwise LLMChatOp and JoinOp"
+                    " steps run"
                 )
             if step.condition is not None:
                 node = step.condition.get("node")
@@ -248,6 +250,10 @@ class RowRepeatController:
                     " router branch reader must be a list-mode LambdaOp or a keyed"
                     " row-mode reader over one branch port"
                 )
+            if isinstance(step.op, JoinOpEntry):
+                ports = {slot.name for slot in step.inputs if slot.kind == "port"}
+                if all(dep in ports for dep in depend_on_selector):
+                    continue
             if step.step_id in self._route_chats:
                 if len(depend_on_selector) != 1:
                     raise RowRepeatError(
@@ -683,9 +689,37 @@ class RowRepeatController:
         attempt.issued.add(step.step_id)
         attempt.values[step.step_id] = []
 
+    def _issue_join(self, attempt: _Attempt, step: RowStep, op: JoinOpEntry) -> None:
+        """Run a singleton join in memory and settle it with its one row."""
+        attempt.issued.add(step.step_id)
+        attaches = [item for item in self._plan.joins if item.join_id == step.step_id]
+        attach_values = {item.value_port for item in attaches}
+        ports = [slot.name for slot in step.inputs if slot.kind == "port"]
+        columns = [port for port in ports if port not in attach_values]
+        where = (
+            f"repeat '{self._plan.authored_id}' position {attempt.position} key"
+            f" {attempt.key!r} step '{step.authored_id}'"
+        )
+        try:
+            merged = _join_singleton(
+                attempt,
+                where,
+                op.by[0],
+                columns,
+                attaches,
+            )
+        except ValueError as exc:
+            raise self._fail(f"{where}: {exc}") from exc
+        attempt.values[step.step_id] = [merged]
+        self._release_ready(attempt)
+        self._flush_deferred()
+
     def _issue(self, attempt: _Attempt, step: RowStep) -> None:
         """Issue a ready step, or queue it behind earlier deferred steps."""
         if self._cancelled:
+            return
+        if isinstance(step.op, JoinOpEntry):
+            self._issue_join(attempt, step, step.op)
             return
         if step.step_id in self._branch_selectors:
             self._check_route_source(attempt, self._selector_route[step.step_id])
@@ -713,6 +747,9 @@ class RowRepeatController:
         if step.step_id in self._branch_selectors:
             self._check_route_source(attempt, self._selector_route[step.step_id])
         op = step.op
+        if isinstance(op, JoinOpEntry):
+            self._issue_join(attempt, step, op)
+            return
         if isinstance(op, ChatDoc):
             self._issue_chat(attempt, step, op)
             return
@@ -1534,6 +1571,106 @@ def _steps_reaching_output(plan: RowRepeatPlan) -> set[str]:
             if dep not in reaching:
                 pending.append(dep)
     return reaching
+
+
+def _join_singleton(
+    attempt: _Attempt,
+    where: str,
+    by: str,
+    columns: Sequence[str],
+    attaches: Sequence[Any],
+) -> dict[str, Any]:
+    """Merge the singleton base row, keyed other columns and attached fields."""
+    if not columns:
+        raise ValueError("a singleton join needs a base row column")
+
+    def rows_of(port: str) -> list[Any]:
+        rows: list[Any] = []
+        for value in attempt.values.get(port, []):
+            rows.extend(_decoded_rows(_decoded_cell(value), where))
+        return rows
+
+    def key_of(row: dict[str, Any], input_where: str) -> str:
+        value = _join_path(row, by)
+        if value is None:
+            raise ValueError(f"{input_where}: row has no key field {by!r}")
+        try:
+            return json.dumps(value, sort_keys=True)
+        except TypeError:
+            raise ValueError(
+                f"{input_where}: key {value!r} is not a JSON value"
+            ) from None
+
+    base_rows = rows_of(columns[0])
+    if len(base_rows) != 1:
+        raise ValueError(
+            f"base input '{columns[0]}' must hold exactly one singleton row, got"
+            f" {len(base_rows)}"
+        )
+    base = base_rows[0]
+    if not isinstance(base, dict):
+        raise ValueError(f"base input '{columns[0]}' row is not an object")
+    key = key_of(base, f"base input '{columns[0]}'")
+    merged = dict(base)
+    for port in columns[1:]:
+        other_rows = rows_of(port)
+        if len(other_rows) > 1:
+            raise ValueError(
+                f"input '{port}' must hold zero or one row, got {len(other_rows)}"
+            )
+        if not other_rows:
+            continue
+        other = other_rows[0]
+        if not isinstance(other, dict):
+            raise ValueError(f"input '{port}' row is not an object")
+        other_key = key_of(other, f"input '{port}'")
+        if other_key != key:
+            raise ValueError(
+                f"input '{port}' row has key {other_key} but the base row has key"
+                f" {key}"
+            )
+        for name, value in other.items():
+            if name in merged and merged[name] != value:
+                raise ValueError(f"input '{port}': field {name!r} conflicts")
+            merged[name] = value
+    for attach in attaches:
+        values = [_decoded_cell(v) for v in attempt.values.get(attach.value_port, [])]
+        source_rows = rows_of(attach.source_port)
+        if len(source_rows) > 1:
+            raise ValueError(
+                f"attach field {attach.field!r}: source column holds"
+                f" {len(source_rows)} rows; it must hold zero or one"
+            )
+        if len(source_rows) != len(values):
+            raise ValueError(
+                f"attach field {attach.field!r}: {len(values)} value(s) paired with"
+                f" {len(source_rows)} source row(s); both must be zero or one"
+            )
+        if not source_rows:
+            continue
+        source = source_rows[0]
+        if not isinstance(source, dict):
+            raise ValueError(
+                f"attach field {attach.field!r}: source row is not an object"
+            )
+        if attach.field in merged and merged[attach.field] != values[0]:
+            raise ValueError(
+                f"attach field {attach.field!r} conflicts with an earlier input"
+            )
+        merged[attach.field] = values[0]
+    return merged
+
+
+def _join_path(row: dict[str, Any], path: str) -> Any:
+    """Follow a join key path into a row; a missing part is None."""
+    value: Any = row
+    for part in path.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+        if isinstance(value, dict) and list(value) == ["_fail"]:
+            return None
+    return value
 
 
 def _dig_condition_path(rows: Sequence[JsonValue], path: str) -> Any:

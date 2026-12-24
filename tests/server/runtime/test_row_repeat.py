@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import JsonValue
 
-from lumilake_server.parser.constructs import RowRepeatOp
+from lumilake_server.parser.constructs import JoinOpEntry, LambdaDoc, RowRepeatOp
 from lumilake_server.parser.yaml_workflow import read_workflow
 from lumilake_server.runtime.row_repeat import (
     RowRepeatController,
@@ -1177,3 +1177,265 @@ def _ok_gate(
         step_id,
         [{"node_id": f"u{position}", "accepted": True, "flag": flag}],
     )
+
+
+_ROUTE_FUNCTIONS = {
+    "norm": (
+        "def norm(items):\n"
+        "    row = dict(items[0][0])\n"
+        "    row['route'] = row.get('routes', ['test'])[min(int(row.get('turn', 0)),"
+        " len(row.get('routes', ['test'])) - 1)]\n"
+        "    row['text'] = f\"{row.get('q', '')}#{row.get('turn', 0)}\"\n"
+        "    return [row]\n"
+    ),
+    "finish": (
+        "def finish(items):\n"
+        "    row = dict(items[1][0])\n"
+        "    row['turn'] = int(row.get('turn', 0)) + 1\n"
+        "    row['finished'] = row.get('route') == 'diagnose' or row['turn'] >= 3\n"
+        "    return [row]\n"
+    ),
+}
+
+
+def _route_chat(chat_id: str, branch: str) -> dict[str, Any]:
+    return {
+        "id": chat_id,
+        "op": "LLMChatOp",
+        "inputs": [f"Route.{branch}"],
+        "messages": [{"role": "user", "content": "{text}"}],
+        "rowwise_template": "{text}",
+        "rowwise_columns": [
+            {
+                "label": "text",
+                "node": f"Route.{branch}",
+                "path": "items.output.text",
+            }
+        ],
+        "config": {"model": "m"},
+    }
+
+
+def _join_doc() -> dict[str, Any]:
+    body = [
+        {
+            "id": "Norm",
+            "op": "LambdaOp",
+            "inputs": ["$in"],
+            "mode": "list",
+            "fn_name": "norm",
+            "uses": ["norm"],
+        },
+        {
+            "id": "Route",
+            "op": "RouterOp",
+            "inputs": ["Norm"],
+            "path": "route",
+            "default_branch": "patient",
+            "rules": [
+                {"branch": "diagnose", "match": "equals", "value": "diagnose"},
+                {"branch": "test", "match": "equals", "value": "test"},
+            ],
+        },
+        _route_chat("PatientTurn", "patient"),
+        _route_chat("TestTurn", "test"),
+        _route_chat("Moderator", "diagnose"),
+        {
+            "id": "Merge",
+            "op": "JoinOp",
+            "inputs": [
+                "Norm",
+                "Route.patient",
+                "PatientTurn",
+                "Route.test",
+                "TestTurn",
+                "Route.diagnose",
+                "Moderator",
+            ],
+            "by": "case_id",
+            "attach": {
+                "patient_reply": "PatientTurn",
+                "test_reply": "TestTurn",
+                "diagnose_reply": "Moderator",
+            },
+            "on_missing": "null_fill",
+        },
+        {
+            "id": "Finish",
+            "op": "LambdaOp",
+            "inputs": ["$in", "Merge"],
+            "mode": "list",
+            "fn_name": "finish",
+            "uses": ["finish"],
+        },
+    ]
+    return {
+        "name": "t",
+        "inputs": {"Rows": []},
+        "functions": _ROUTE_FUNCTIONS,
+        "ops": [
+            {
+                "id": "Live",
+                "op": "RepeatOp",
+                "input": "Rows",
+                "key": "case_id",
+                "until": "finished",
+                "max_iter": 3,
+                "attempt_seconds": [40, 80],
+                "output": "Finish",
+                "body": body,
+            }
+        ],
+        "outputs": [{"name": "rows", "ref": "Live"}],
+    }
+
+
+def _run_python(plan: RowRepeatPlan, step: PythonStep) -> list[Any]:
+    step_def = next(item for item in plan.steps if item.step_id == step.key.step_id)
+    op = step_def.op
+    if not isinstance(op, LambdaDoc):
+        raise AssertionError(f"step {step.key.step_id} is not a LambdaOp")
+    namespace: dict[str, Any] = {"json": json}
+    exec(compile(op.code, step.key.step_id, "exec"), namespace)
+    fn = namespace[op.fn_name]
+    value = fn(tuple(step.inputs))
+    assert isinstance(value, list)
+    return value
+
+
+def _drain_plan(
+    controller: RowRepeatController, sink: _FakeSink, plan: RowRepeatPlan
+) -> list[Any]:
+    done: set[StepKey] = set()
+    replies = 0
+    for _ in range(500):
+        if controller.completed:
+            output = controller.output
+            assert output is not None
+            return output
+        pending = [step for step in sink.submitted if step.key not in done]
+        if not pending:
+            raise AssertionError("controller waits with no pending step")
+        step = pending[0]
+        done.add(step.key)
+        if isinstance(step, PythonStep):
+            value = _run_python(plan, step)
+            controller.on_result(
+                StepResult(step.key, StepOutcome.SUCCEEDED, value, None, None)
+            )
+        else:
+            replies += 1
+            text = f"reply:{step.messages[-1].content}#{replies}"
+            controller.on_result(
+                StepResult(
+                    step.key,
+                    StepOutcome.SUCCEEDED,
+                    [text],
+                    StepUsage(prompt_tokens=1, completion_tokens=1),
+                    None,
+                )
+            )
+    raise AssertionError("controller did not complete")
+
+
+def test_singleton_join_merges_only_the_selected_branch_in_memory() -> None:
+    plan = _plan(_join_doc())
+    sink = _FakeSink()
+    controller = RowRepeatController(plan, sink, _FakeClock(), {})
+    controller.admit([{"case_id": "a", "q": "one", "routes": ["test", "diagnose"]}])
+    output = _drain_plan(controller, sink, plan)
+    assert len(output) == 1
+    row = output[0]
+    assert isinstance(row, dict)
+    assert row["case_id"] == "a"
+    assert row["test_reply"].startswith("reply:one#0#")
+    assert row["diagnose_reply"].startswith("reply:one#1#")
+    assert "patient_reply" not in row
+    assert row["finished"] is True
+    chats = [step for step in sink.submitted if isinstance(step, ChatStep)]
+    assert len(chats) == 2
+
+
+def test_join_step_keeps_the_base_row_and_attaches_absent_fields_off() -> None:
+    plain = _document(
+        [
+            {
+                "id": "Base",
+                "op": "LambdaOp",
+                "inputs": ["$in"],
+                "mode": "list",
+                "fn_name": "decide",
+                "uses": ["decide"],
+            },
+            {
+                "id": "Reply",
+                "op": "LLMChatOp",
+                "inputs": ["Base"],
+                "messages": [{"role": "user", "content": "{node_id}"}],
+                "rowwise_template": "{node_id}",
+                "rowwise_columns": [
+                    {"label": "node_id", "node": "Base", "path": "items.output.node_id"}
+                ],
+                "config": {"model": "m"},
+            },
+            {
+                "id": "Merge",
+                "op": "JoinOp",
+                "inputs": ["Base", "Reply"],
+                "by": "node_id",
+                "attach": {"reply": "Reply"},
+                "on_missing": "null_fill",
+            },
+            {
+                "id": "Finish",
+                "op": "LambdaOp",
+                "inputs": ["Merge"],
+                "mode": "list",
+                "fn_name": "rows",
+                "code": "def rows(items):\n    return [dict(items[0][0])]\n",
+            },
+        ]
+    )
+    plan = _plan(plain)
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    merge = next(step for step in plan.steps if step.authored_id == "Merge")
+    assert isinstance(merge.op, JoinOpEntry)
+    assert merge.op.attach == {}
+    assert [item.field for item in plan.joins] == ["reply"]
+    assert plan.joins[0].value_port == ids["Reply"]
+    assert plan.joins[0].source_port == ids["Base"]
+
+    controller, sink, _clock, plan = _controller(plain)
+    controller.admit([{"node_id": "u0", "accepted": True, "p": "x"}])
+    (base,) = [s for s in sink.submitted if s.key.step_id == ids["Base"]]
+    assert isinstance(base, PythonStep)
+    _ok(controller, sink, 0, ids["Base"], [{"node_id": "u0", "accepted": True}])
+    (chat,) = [s for s in sink.submitted if s.key.step_id == ids["Reply"]]
+    assert isinstance(chat, ChatStep)
+    controller.on_result(
+        StepResult(
+            chat.key,
+            StepOutcome.SUCCEEDED,
+            ["hi"],
+            StepUsage(prompt_tokens=1, completion_tokens=1),
+            None,
+        )
+    )
+    (finish,) = [
+        s
+        for s in sink.submitted
+        if isinstance(s, PythonStep) and s.key.step_id == ids["Finish"]
+    ]
+    _ok(
+        controller,
+        sink,
+        0,
+        ids["Finish"],
+        [{"node_id": "u0", "accepted": True, "reply": "hi"}],
+    )
+    assert controller.completed is True
+    output = controller.output
+    assert output is not None and len(output) == 1
+    row = output[0]
+    assert isinstance(row, dict)
+    assert row == {"node_id": "u0", "accepted": True, "reply": "hi"}
