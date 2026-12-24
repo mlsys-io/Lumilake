@@ -115,10 +115,10 @@ class OpOutput:
         if self.kind is OutputKind.DECLARED:
             return declared
         dotted = paths.DotPath(declared)
-        if self.branch is not None and dotted.is_relative_to(paths.WHOLE_OUTPUT):
-            head = paths.DotPath(paths.VALUE_FIELD, "branches", self.branch)
-            return (head + dotted.relative_to(paths.WHOLE_OUTPUT)).as_dotted()
         if self.branch is not None:
+            if dotted.is_relative_to(paths.WHOLE_OUTPUT):
+                head = paths.DotPath(paths.VALUE_FIELD, "branches", self.branch)
+                return (head + dotted.relative_to(paths.WHOLE_OUTPUT)).as_dotted()
             raise ValueError(self._unreadable_message(declared, consumer))
         if dotted == paths.WHOLE_OUTPUT:
             return self.path
