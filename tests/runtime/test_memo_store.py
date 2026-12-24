@@ -155,8 +155,11 @@ def test_disagreement_tombstones_the_key_and_a_retry_changes_nothing(
     [
         {"_fail": {"op": "A"}},
         "Bearer abcdefghijk",
+        "Bearer abc:defghijk",
+        '{"authorization": "Basic dXNlcjpwYXNz"}',
         "Authorization: Basic dXNlcjpwYXNz",
         "lumid_data_token=test-token-value",
+        {"api": {"headers": {"x-api-key": "fake-value"}}},
     ],
 )
 def test_failures_and_redacted_values_are_never_stored(bad: Any) -> None:

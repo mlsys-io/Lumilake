@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -52,7 +53,9 @@ def test_exclusion_and_missing_reply(pipe: Callable[..., Any]) -> None:
 def test_clinical_replies_are_stored_but_credential_shapes_are_not(
     pipe: Callable[..., Any],
 ) -> None:
-    plan = [literal("q", ["a", "b", "c", "d", "e", "f"])]
+    plan = [literal("q", ["a", "b", "c", "d", "e", "f", "g", "h", "i"])]
+    escaped_once = '{"authorization": "Basic dXNlcjpwYXNz"}'
+    escaped_twice = json.dumps({"output": escaped_once})
     outputs = [
         "satisfying the requirement for consent and authorization.",
         "The bearer of any commitment to stay in their standing position.",
@@ -60,6 +63,9 @@ def test_clinical_replies_are_stored_but_credential_shapes_are_not(
         '{"authorization": "Bearer fake-token-123456"}',
         "Authorization: Basic dXNlcjpwYXNz",
         "lumid_data_token=test-token-value",
+        "Bearer abc:defghijk",
+        escaped_once,
+        escaped_twice,
     ]
 
     def reply(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -70,7 +76,7 @@ def test_clinical_replies_are_stored_but_credential_shapes_are_not(
     dispositions = [
         receipt and receipt["disposition"] for receipt in merged["receipts"]
     ]
-    assert dispositions == ["computed"] * 3 + [None] * 3
+    assert dispositions == ["computed"] * 3 + [None] * 6
 
 
 def test_shapes(pipe: Callable[..., Any]) -> None:

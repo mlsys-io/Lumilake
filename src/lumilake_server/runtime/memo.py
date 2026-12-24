@@ -30,7 +30,7 @@ from lumilake_server.runtime.memo_types import (
 )
 from lumilake_server.runtime.runtime_graph.graph import RuntimeGraph
 from lumilake_server.runtime.runtime_ops import RuntimeOp
-from lumilake_server.runtime.sensitive import redact_sensitive
+from lumilake_server.runtime.sensitive import has_structural_secret
 from lumilake_server.utils.job_storage import JobStorage
 
 COMMIT = r"^[0-9a-f]{40}$"
@@ -338,7 +338,7 @@ class ReuseState:
             origin = None
             if served and stored.origin:
                 origin = Origin.model_validate_json(stored.origin)
-            storable = redact_sensitive(value) == value
+            storable = not has_structural_secret(value)
             storable = storable and not is_credential(raw.decode())
             fresh = (
                 receipt is not None

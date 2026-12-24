@@ -16,21 +16,24 @@ def fail_marker(op: str, reason: str) -> dict[str, Any]:
     return {FAIL_KEY: {"op": op, "reason": reason}}
 
 
+_TOKEN = r"[^\s\"',]{8,}"
 _CREDENTIAL_PATTERNS = (
-    re.compile(r'(?i)"authorization"\s*:\s*"[^"]*[^"\s][^"]*"'),
-    re.compile(r'(?i)"lumid_data_token"\s*:\s*"[^"]+"'),
-    re.compile(r"(?i)\bbearer\s+[a-z0-9][a-z0-9._~+/=-]{7,}"),
-    re.compile(r"(?i)\bauthorization\s*:\s*[a-z][a-z0-9_-]*\s+[a-z0-9._~+/=-]{6,}"),
-    re.compile(r"(?i)\blumid_data_token\s*=\s*\S+"),
+    re.compile(r'(?i)\\*"authorization\\*"\s*:\s*\\*"[^"\\]+'),
+    re.compile(r'(?i)\\*"lumid_data_token\\*"\s*:\s*\\*"[^"\\]+'),
+    re.compile(rf"(?i)\bbearer\s+{_TOKEN}"),
+    re.compile(rf"(?i)\bauthorization\s*:\s*[a-z][a-z0-9_-]*\s+{_TOKEN}"),
+    re.compile(rf"(?i)\blumid_data_token\s*[:=]\s*{_TOKEN}"),
 )
-_RESERVED_KEY = re.compile(r'(?i)\\?"_fail\\?"\s*:')
+_RESERVED_KEY = re.compile(r'(?i)\\*"_fail\\*"\s*:')
 
 
 def is_credential(value: Any, *, reserved: bool = True) -> bool:
     """Whether a value in stored form (lower-cased JSON) holds a credential
     shape: an ``Authorization`` header with a value, a Bearer token, the
     lumid data token, or (when ``reserved``) the ``_fail`` record key.
-    Ordinary prose that merely contains the words does not match."""
+    A token is any run of eight or more characters that are not whitespace,
+    quotes or commas.  Quoted keys may be escaped or doubly escaped in JSON
+    text.  Ordinary prose that merely contains the words does not match."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     if any(pattern.search(text) for pattern in _CREDENTIAL_PATTERNS):
         return True

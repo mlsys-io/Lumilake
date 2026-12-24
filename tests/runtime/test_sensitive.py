@@ -1,7 +1,11 @@
 import json
 
+import pytest
+
+from lumilake_server.runtime.lambda_task_helpers import is_credential
 from lumilake_server.runtime.sensitive import (
     REDACTED_TOKEN_PLACEHOLDER,
+    has_structural_secret,
     redact_secrets_in_text,
     redact_sensitive,
 )
@@ -196,18 +200,34 @@ def test_redact_secrets_in_text_scrubs_lowercase_authorization_json_text() -> No
 
 
 def test_redact_sensitive_leaves_ordinary_clinical_text_untouched() -> None:
-    """Clinical replies that merely contain the words must survive: the
-    guard matches a credential shape, not a bare word."""
+    """Redaction only fires on header or token shapes, so the clinical
+    phrases without a bearer token survive it; the record guard judges the
+    bearer phrase with ``is_credential`` instead."""
     replies = [
         "The participant signs, satisfying the requirement for consent and "
         "authorization.",
-        "The bearer of any commitment to stay in their standing position.",
         "authorization at sigir-201416 pos 4",
     ]
     for reply in replies:
         result = redact_sensitive({"output": reply})
         assert result == {"output": reply}
         assert reply in redact_secrets_in_text(reply)
+    bearer = "The bearer of any commitment to stay in their standing position."
+    assert not is_credential(bearer)
+    assert redact_sensitive({"output": bearer}) == {
+        "output": "The Bearer ***REDACTED*** any commitment to stay in their "
+        "standing position."
+    }
+
+
+def test_redact_secrets_in_text_keeps_original_bearer_scrub() -> None:
+    """The shared redaction regex keeps its original broad behaviour: any
+    non-whitespace token after ``Bearer``, including ':' and '%'."""
+    value = "token is bearer abc:defghi%jk here"
+
+    result = redact_secrets_in_text(value)
+
+    assert result == "token is Bearer ***REDACTED*** here"
 
 
 def test_redact_sensitive_still_scrubs_credential_shapes() -> None:
@@ -229,3 +249,58 @@ def test_redact_secrets_in_text_scrubs_data_token_assignment() -> None:
 
     assert "test-token-value" not in result
     assert REDACTED_TOKEN_PLACEHOLDER in result
+
+
+def test_is_credential_accepts_ordinary_prose() -> None:
+    for value in (
+        "The participant signs, satisfying the requirement for consent and "
+        "authorization.",
+        "The bearer of any commitment to stay in their standing position.",
+        "authorization at sigir-201416 pos 4",
+    ):
+        assert not is_credential(value)
+        assert not is_credential(json.dumps({"output": value}).lower())
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Bearer abc:defghijk",
+        "bearer ab%cd:efghij",
+        '{"Authorization":"Basic dXNlcjpwYXNz"}',
+        '{"authorization":"Bearer fake-token-123456"}',
+        '{\\"authorization\\":\\"Basic dXNlcjpwYXNz\\"}',
+        '{\\\\\\"authorization\\\\\\":\\\\\\"Basic dXNlcjpwYXNz\\\\\\"}',
+        "Authorization: Basic dXNlcjpwYXNz",
+        "rejected: authorization: Basic dXNlcjpwYXNz is invalid",
+        '{"lumid_data_token":"test-token-value"}',
+        '{\\"lumid_data_token\\":\\"test-token-value\\"}',
+        "lumid_data_token=test-token-value in query",
+        '{"_fail":{"op":"x"}}',
+        '{\\"_fail\\":1}',
+    ],
+)
+def test_is_credential_refuses_credential_shapes(value: str) -> None:
+    assert is_credential(value.lower())
+
+
+def test_is_credential_refuses_nested_string_forms() -> None:
+    inner = '{"authorization": "Basic dXNlcjpwYXNz"}'
+    payload = json.dumps({"output": inner}, separators=(",", ":"))
+    assert is_credential(payload.lower())
+    doubly = json.dumps({"output": payload}, separators=(",", ":"))
+    assert is_credential(doubly.lower())
+    header = {"Authorization": "Basic dXNlcjpwYXNz"}
+    assert is_credential(json.dumps(header).lower())
+
+
+def test_structural_secret_distinguishes_keys_from_free_text() -> None:
+    """The record guard refuses sensitive keys and header mappings by
+    structure and leaves free text to ``is_credential``."""
+    assert has_structural_secret({"Authorization": "Basic dXNlcjpwYXNz"})
+    assert has_structural_secret({"output": {"lumid_data_token": "fake-value"}})
+    assert has_structural_secret({"api": {"headers": {"x-api-key": "k"}}})
+    assert not has_structural_secret(
+        {"output": "The bearer of any commitment to stay in their standing position."}
+    )
+    assert not has_structural_secret({"Authorization": ""})
