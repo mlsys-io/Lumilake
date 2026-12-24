@@ -1,7 +1,5 @@
 """Optimizer routes: schedule-protocol endpoint and type listing."""
 
-import asyncio
-
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from lumid_hooks import PrincipalContext
 
@@ -43,8 +41,7 @@ async def schedule(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
-    schedule_result = await asyncio.to_thread(
-        optimizer.generate_schedule,
+    schedule_result = await optimizer.generate_schedule_async(
         body.graph,
         body.worker_names,
         body.worker_profiles,
