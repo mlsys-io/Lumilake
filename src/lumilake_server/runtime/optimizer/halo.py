@@ -49,6 +49,7 @@ from .schedule.models import DBQuery, QueryPlanChoice, ScheduleNode, Worker
 _HF_SAFETENSORS_FILE = "model.safetensors"
 _HF_SAFETENSORS_INDEX_FILE = "model.safetensors.index.json"
 _NO_PROFILE = WorkerProfile()
+_CACHE_MULTIPLIER_MIN = 0.5
 
 
 def _describe_gpu_fractions(workers: Mapping[str, Worker]) -> str:
@@ -106,7 +107,6 @@ class HaloDPTuningParams:
     gpu_batch_slack: int
     enable_lower_bound_pruning: bool
     enable_worker_symmetry: bool
-    lower_bound_cost_factor: float
     gpu_depth_cost_weight: float
 
 
@@ -334,7 +334,7 @@ class HaloOptimizer(BaseOptimizer):
                 gpu_batch_slack=resolved_tuning.dp.gpu_batch_slack,
                 enable_lower_bound_pruning=resolved_tuning.dp.enable_lower_bound_pruning,
                 enable_worker_symmetry=resolved_tuning.dp.enable_worker_symmetry,
-                lower_bound_cost_factor=resolved_tuning.dp.lower_bound_cost_factor,
+                min_cache_multiplier=_CACHE_MULTIPLIER_MIN,
                 gpu_depth_cost_weight=resolved_tuning.dp.gpu_depth_cost_weight,
                 debug_log=False,
                 progress_enabled=self._dp_progress_enabled,
@@ -809,7 +809,6 @@ class HaloOptimizer(BaseOptimizer):
             gpu_batch_slack=0 if context.total_nodes > 32 else 1,
             enable_lower_bound_pruning=True,
             enable_worker_symmetry=True,
-            lower_bound_cost_factor=0.25 if context.total_nodes > 32 else 0.20,
             gpu_depth_cost_weight=gpu_depth_cost_weight,
         )
 
@@ -1143,7 +1142,7 @@ class HaloOptimizer(BaseOptimizer):
                     overlap += min(weight, base_fp[name])
         if overlap <= 0:
             return 1.0
-        return max(0.5, 1.0 - 0.01 * overlap)
+        return max(_CACHE_MULTIPLIER_MIN, 1.0 - 0.01 * overlap)
 
     def _model_init_cost(self, node: ScheduleNode, last_model: str | None) -> float:
         if node.engine != "vllm":
