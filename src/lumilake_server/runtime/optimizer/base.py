@@ -8,6 +8,7 @@ from typing import Any
 from lumilake.log import Logger, LogLevel, init_child_logger
 from lumilake_hook import DataProfileResultRow, Schedule, WorkerProfile
 from lumilake_server.data_specs import remap_model, remap_node_dict
+from lumilake_server.runtime.optimizer.process import schedule_in_process
 from lumilake_server.runtime.runtime_graph import (
     RuntimeGraph,
     chunk_group_parent,
@@ -265,6 +266,10 @@ class BaseOptimizer(ABC):
         self.logger: Logger = init_child_logger(
             f"Optimizer.{self.__class__.__name__}", logger, log_level
         )
+        self._registry_type: str = ""
+
+    def bind_optimizer_type(self, optimizer_type: str) -> None:
+        self._registry_type = optimizer_type
 
     @abstractmethod
     def generate_schedule(
@@ -295,6 +300,29 @@ class BaseOptimizer(ABC):
             Worker assignment mapping.
         """
         raise NotImplementedError
+
+    async def generate_schedule_async(
+        self,
+        graph: RuntimeGraph,
+        worker_names: list[str],
+        worker_profiles: Mapping[str, WorkerProfile],
+        data_profile_results: (
+            Mapping[str, Sequence[DataProfileResultRow]] | None
+        ) = None,
+    ) -> Schedule:
+        """Run ``generate_schedule`` of this optimizer type in the warm
+        optimizer process. Subclasses that run elsewhere override this."""
+        if not self._registry_type:
+            raise RuntimeError(
+                f"optimizer {type(self).__name__} has no registered type name"
+            )
+        return await schedule_in_process(
+            self._registry_type,
+            graph,
+            worker_names,
+            worker_profiles,
+            data_profile_results,
+        )
 
     def optimize_graphs(
         self,
