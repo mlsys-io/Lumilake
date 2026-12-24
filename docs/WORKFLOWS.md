@@ -86,6 +86,27 @@ A body may route its rows with a `RouterOp`, and a later body op reads a branch 
 
 `$in` is what the body reads: `input` on the first iteration and the previous iteration's `output` after it. An op outside the repeat that reads `Retry` gets the last iteration's `output`. A seeded body op draws a different seed in each iteration, so iterations never repeat one draw. Submit refuses a repeat it cannot unroll, for example a body id read from outside the repeat, or more than 1,000 unrolled entries in total.
 
+### Per-row loop (`RowRepeatOp`)
+
+A `RepeatOp` with a `key`, `until` and `max_iter` runs its body as one keyed loop over the input rows instead of unrolling it:
+
+```yaml
+ops:
+  - id: Live
+    op: RepeatOp
+    input: Users            # the rows; each must carry the key
+    key: node_id
+    until: stop             # output row field; true ends that row's loop
+    max_iter: 20
+    attempt_seconds: [40, 80]
+    output: Step
+    body: [...]             # the same body ops a fixed RepeatOp takes
+```
+
+Each row advances on its own: a body step is issued for a row as soon as the rows it reads have a value, and the output step's row commits in input order once its `until` field is `true`; a row that is still false on its last allowed iteration fails. The body admits `LambdaOp`, rowwise `LLMChatOp` (with `rowwise_template` and `rowwise_columns`, or `rowwise_messages`), `RouterOp` and the singleton `JoinOp` the workloads use; a `condition` on a body step decides per row, and `$in` is that row's carry value. Keyed seeds draw from `(row key, iteration, step)`. `input`, `key`, `until`, `max_iter`, `attempt_seconds`, `output` and `body` are the fields.
+
+A per-row loop is not sliced: submit refuses it when the job would split its input, because the loop runs over the whole input set at once. Running a per-row loop through the server's batch execution is not wired yet.
+
 Any op that runs a task takes a `condition`, which skips the op unless an upstream result holds a given value:
 
 ```yaml
