@@ -152,6 +152,43 @@ async def test_unreadable_flowmesh_workflow_is_an_error(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "status", [JobStatus.PENDING, JobStatus.RUNNING], ids=["pending", "running"]
+)
+async def test_unfinished_job_answers_409_and_asks_no_workflow(
+    storage: InMemoryJobStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    status: JobStatus,
+) -> None:
+    storage.save(_record("req-live", status=status, trace_ids=["wf-1"]))
+    fake_fm = _FakeTraceFlowMesh({"wf-1": _otlp_rows("wf-1")})
+    response = await _get_spans(monkeypatch, "req-live", fake_fm)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "job not finished yet"}
+    assert fake_fm.traces.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "status",
+    [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED],
+    ids=["completed", "failed", "cancelled"],
+)
+async def test_finished_job_still_fetches_its_spans(
+    storage: InMemoryJobStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    status: JobStatus,
+) -> None:
+    storage.save(_record("req-done", status=status, trace_ids=["wf-1"]))
+    storage.save_spans("req-done", _rows_jsonl(_otlp_rows("req-done")))
+    fake_fm = _FakeTraceFlowMesh({"wf-1": _otlp_rows("wf-1")})
+    response = await _get_spans(monkeypatch, "req-done", fake_fm)
+    assert response.status_code == 200
+    assert len([line for line in response.text.splitlines() if line.strip()]) == 4
+    assert fake_fm.traces.calls == [("wf-1", "spans")]
+
+
+@pytest.mark.anyio
 async def test_missing_child_record_is_an_error_naming_the_child(
     storage: InMemoryJobStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

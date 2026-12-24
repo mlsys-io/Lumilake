@@ -32,7 +32,12 @@ from lumilake_server.hooks.security import (
     require_permission,
     resolve_accessible_ids,
 )
-from lumilake_server.records import JobRecord, JobStatus, record_from_payload
+from lumilake_server.records import (
+    TERMINAL_JOB_STATUSES,
+    JobRecord,
+    JobStatus,
+    record_from_payload,
+)
 from lumilake_server.runtime.flowmesh_client import flowmesh_for
 from lumilake_server.schemas.response import OkResponse
 from lumilake_server.utils.job_storage import (
@@ -362,12 +367,14 @@ async def _fetch_flowmesh_spans(
     description=(
         "NDJSON rows: the job's own spans, its dynamic children's spans, "
         "then each FlowMesh workflow's rows. A FlowMesh workflow whose spans "
-        "cannot be read fails the request naming that workflow."
+        "cannot be read fails the request naming that workflow. A job that "
+        "has not finished (pending or running) answers 409."
     ),
     status_code=status.HTTP_200_OK,
     openapi_extra={
         "responses": {
             "404": {"description": "Job not found"},
+            "409": {"description": "Job not finished yet"},
             "502": {"description": "FlowMesh workflow spans could not be read"},
         },
     },
@@ -392,6 +399,11 @@ async def fetch_job_spans(
             status_code=status.HTTP_404_NOT_FOUND, detail="job not found"
         )
     record_obj = record_from_payload(record)
+    if record_obj.status not in TERMINAL_JOB_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="job not finished yet",
+        )
     child_job_ids = list(record_obj.child_job_ids)
     workflow_ids = [
         workflow_id
