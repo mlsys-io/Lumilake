@@ -1672,6 +1672,12 @@ async def _resolve_input_values_raw(
     )
 
 
+async def _save_child_record(record: JobRecord) -> None:
+    """Save a dynamic round's record outside the parent job's span rows."""
+    with no_job_spans():
+        await asyncio.to_thread(_job_storage.save, record)
+
+
 async def _submit_dynamic_child(
     *,
     parent_job_id: str,
@@ -1779,7 +1785,7 @@ async def _submit_dynamic_child(
         jobs[child_job_id] = child_record
         if child_job_id not in parent_record.child_job_ids:
             parent_record.child_job_ids.append(child_job_id)
-    await asyncio.to_thread(_job_storage.save, child_record)
+    await _save_child_record(child_record)
     if parent_record is not None:
         await asyncio.to_thread(_job_storage.save, parent_record)
     await register_resource(
@@ -1829,7 +1835,7 @@ async def _submit_dynamic_child(
                 child_record.status = JobStatus.FAILED
                 child_record.error = f"cancellation failed after timeout: {exc}"
                 child_record.finished_at = _now()
-            await asyncio.to_thread(_job_storage.save, child_record)
+            await _save_child_record(child_record)
             raise TimeoutError(
                 f"dynamic round {round_index} ({child_job_id}) exceeded "
                 f"job_timeout {job_timeout}s and backend cancellation failed"
@@ -1837,7 +1843,7 @@ async def _submit_dynamic_child(
         async with jobs_lock:
             child_record.status = JobStatus.CANCELLED
             child_record.finished_at = _now()
-        await asyncio.to_thread(_job_storage.save, child_record)
+        await _save_child_record(child_record)
         raise TimeoutError(
             f"dynamic round {round_index} ({child_job_id}) exceeded "
             f"job_timeout {job_timeout}s"

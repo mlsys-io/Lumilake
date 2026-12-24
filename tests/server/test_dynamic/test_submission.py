@@ -32,7 +32,7 @@ from lumilake_server.ops.entries import (
     RetrievalOpEntry,
 )
 from lumilake_server.parser.common import ParsedGraph
-from lumilake_server.records import JobStatus
+from lumilake_server.records import JobRecord, JobStatus
 from lumilake_server.routes import jobs as job_routes_module
 from lumilake_server.runtime.protocol import LumilakeResponse, Priority
 from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
@@ -40,6 +40,7 @@ from lumilake_server.runtime.runtime_manager import DataCredential
 from lumilake_server.schemas.dispatch import WorkflowDispatch
 from lumilake_server.schemas.io import LocationType, S3Location
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from lumilake_server.utils.spans import span
 from tests.support.data_specs import plan_ops as _plan_ops
 from tests.support.hooks import AllowAllPermissions
 from tests.support.lumid_envs import set_lumid_env
@@ -1828,3 +1829,45 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
     assert isinstance(retrieval_round, RetrievalOpEntry)
     assert retrieval_round.data_spec.params[0].node is not None
     assert retrieval_round.data_spec.params[0].node.startswith("data_round_1_syms_")
+
+
+class _SpanOnSaveStorage(InMemoryJobStorage):
+    """``save`` records a ``blob_write`` span, as the archive backend does."""
+
+    def _save_locked(self, record: JobRecord) -> None:
+        with span("blob_write", logger=self.logger, key=record.job_id, bytes=0):
+            super()._save_locked(record)
+
+
+@pytest.mark.anyio
+async def test_child_record_saves_stay_out_of_the_parent_spans(
+    app: FastAPI, job_routes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _SpanOnSaveStorage()
+    monkeypatch.setattr(job_storage_module, "_job_storage", store)
+    monkeypatch.setattr(job_routes_module, "_job_storage", store)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=_submit_body(_TEMPLATE_DYNAMIC_YAML),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    job_id = resp.json()["data"]["job_id"]
+    fake_server = job_routes._fake_runtime_server
+    replies = [[{"case_id": 1}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+    await _run_background(app)
+    record = job_routes.jobs[job_id]
+    assert record.status == "completed", record.error
+    assert len(record.child_job_ids) == 2
+    rows = store.get_spans(job_id)
+    assert rows is not None
+    written = [
+        json.loads(line)["attributes"]["key"]
+        for line in rows.decode().splitlines()
+        if line and json.loads(line)["name"] == "blob_write"
+    ]
+    assert written
+    assert set(written) == {job_id}
