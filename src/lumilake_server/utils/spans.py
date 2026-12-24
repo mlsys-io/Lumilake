@@ -58,18 +58,27 @@ class TimedSpan:
         self._labels = labels
         self._started = time.monotonic()
         start_ns = time.time_ns()
+        self._targets = targets
         self._spans = [
             job.start_span(name, parent=parent, start_ns=start_ns, **labels)
             for job, parent in targets
         ]
+        for job, _ in targets:
+            job._open.append(self)
 
     def end(self, error: BaseException | None = None) -> None:
+        if not self._spans:
+            return
         end_ns = time.time_ns()
         for span in self._spans:
             if error is not None:
                 span.set_status(StatusCode.ERROR)
                 span.record_exception(error)
             span.end(end_time=end_ns)
+        for job, _ in self._targets:
+            if self in job._open:
+                job._open.remove(self)
+        self._spans = []
         span_since(self._name, self._started, logger=self._logger, **self._labels)
 
 
@@ -80,6 +89,7 @@ class JobSpans:
         self.job_id = job_id
         self.rows: list[str] = []
         self.execute_span: Span | None = None
+        self._open: list[TimedSpan] = []
         self._provider = TracerProvider(
             resource=Resource.create({"service.name": _SERVICE_NAME})
         )
@@ -116,6 +126,8 @@ class JobSpans:
         return TimedSpan(name, logger, labels, [(self, None)])
 
     def close(self) -> None:
+        for timed in list(self._open):
+            timed.end(error=RuntimeError("job ended with span open"))
         if self._root.is_recording():
             self._root.end()
 

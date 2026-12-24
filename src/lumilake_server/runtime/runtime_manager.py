@@ -90,7 +90,7 @@ from lumilake_server.schemas.progress import (
 )
 from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
-from lumilake_server.utils.spans import span
+from lumilake_server.utils.spans import span, timed_span
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
 _STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
@@ -1680,16 +1680,15 @@ class FlowmeshRuntimeManager:
         self.logger.info(f"Submitting request {request_info.request_id} to Flowmesh.")
 
         # Build task spec from the runtime graph.
-        with span(
+        task_spec_build = timed_span(
             "task_spec_build", logger=self.logger, batch_id=request_info.batch_id
-        ):
-            task_spec, output_node_indices, flowmesh_to_raw = (
-                await self._build_task_spec(
-                    request_info,
-                    request_info.runtime_graph,
-                    schedule=schedule,
-                )
-            )
+        )
+        task_spec, output_node_indices, flowmesh_to_raw = await self._build_task_spec(
+            request_info,
+            request_info.runtime_graph,
+            schedule=schedule,
+        )
+        task_spec_build.end()
         self._resolve_api_credentials(request_info.member_request_ids, task_spec)
         self._resolve_data_credentials(request_info.member_request_ids, task_spec)
         submit_id = uuid.uuid4().hex
@@ -1701,24 +1700,27 @@ class FlowmeshRuntimeManager:
         task_yaml, archive_task_yaml = await asyncio.to_thread(
             _dump_task_spec_yaml, task_spec
         )
-        with span("submit_archive", logger=self.logger, batch_id=request_info.batch_id):
-            graph_uri = await self._save_yaml_artifact(
-                request_info,
-                "lumilake-runtime-graph.yaml",
-                {
-                    "node_order": request_info.runtime_graph.node_order,
-                    "output_nodes": sorted(
-                        request_info.runtime_graph.output_node_map.keys()
-                    ),
-                    "raw_nodes": raw_node_count,
-                    "flowmesh_nodes": flowmesh_node_count,
-                },
-            )
-            job_uri = await self._save_yaml_artifact(
-                request_info,
-                "flowmesh_job.yaml",
-                archive_task_yaml,
-            )
+        submit_archive = timed_span(
+            "submit_archive", logger=self.logger, batch_id=request_info.batch_id
+        )
+        graph_uri = await self._save_yaml_artifact(
+            request_info,
+            "lumilake-runtime-graph.yaml",
+            {
+                "node_order": request_info.runtime_graph.node_order,
+                "output_nodes": sorted(
+                    request_info.runtime_graph.output_node_map.keys()
+                ),
+                "raw_nodes": raw_node_count,
+                "flowmesh_nodes": flowmesh_node_count,
+            },
+        )
+        job_uri = await self._save_yaml_artifact(
+            request_info,
+            "flowmesh_job.yaml",
+            archive_task_yaml,
+        )
+        submit_archive.end()
         self.logger.info(
             "Archived runtime graph to %s and FlowMesh job spec to %s",
             graph_uri,
@@ -1833,103 +1835,100 @@ class FlowmeshRuntimeManager:
             output_task_status: dict[str, str] = {}
             start_time = time.time()
 
-            with span("run_wait", logger=self.logger, workflow_id=workflow_id):
-                while (elapsed := time.time() - start_time) < poll_timeout:
-                    if await self.is_request_cancelled(request_info.request_id):
-                        self.logger.info(
-                            "Stopping request %s (cancelled during execution)",
-                            request_info.request_id,
-                        )
-                        raise RequestCancelledError(request_info.request_id)
-                    await self.update_task_status(
-                        self._execution_task_status[batch_key],
-                        self._execution_workflow_id[batch_key],
-                    )
-
-                    # Download responses for newly completed tasks
-                    for tid in task_ids:
-                        status = self._execution_task_status[batch_key][tid]
-                        if status == "DONE" and tid not in downloaded_tasks:
-                            node_id = task_node_map.get(tid)
-                            if node_id is None:
-                                raise RuntimeError(
-                                    "Missing task->node mapping for task "
-                                    f"{tid}. Known task ids="
-                                    f"{sorted(task_node_map.keys())}"
-                                )
-                            task_result = await self._archive_task_response(
-                                request_info, tid, node_id
-                            )
-                            self._assert_rows_one(
-                                request_info.runtime_graph, node_id, task_result
-                            )
-                            self._assert_retrieval_key(
-                                request_info.runtime_graph, node_id, task_result
-                            )
-                            downloaded_tasks.add(tid)
-
-                    # Count statuses for all nodes and output nodes
-                    all_statuses = list(self._execution_task_status[batch_key].values())
-                    status_counts = {
-                        s: all_statuses.count(s) for s in set(all_statuses)
-                    }
-                    output_task_status = {
-                        task_id: self._execution_task_status[batch_key][task_id]
-                        for task_id in self._execution_output_tasks[batch_key]
-                    }
-                    output_status_counts = {
-                        s: list(output_task_status.values()).count(s)
-                        for s in output_task_status.values()
-                    }
-
+            run_wait = timed_span(
+                "run_wait", logger=self.logger, workflow_id=workflow_id
+            )
+            while (elapsed := time.time() - start_time) < poll_timeout:
+                if await self.is_request_cancelled(request_info.request_id):
                     self.logger.info(
-                        f"Polling {total_nodes} nodes ({output_nodes} outputs):"
-                        f" all={status_counts},"
-                        f" outputs={output_status_counts} | elapsed:"
+                        "Stopping request %s (cancelled during execution)",
+                        request_info.request_id,
+                    )
+                    raise RequestCancelledError(request_info.request_id)
+                await self.update_task_status(
+                    self._execution_task_status[batch_key],
+                    self._execution_workflow_id[batch_key],
+                )
+
+                # Download responses for newly completed tasks
+                for tid in task_ids:
+                    status = self._execution_task_status[batch_key][tid]
+                    if status == "DONE" and tid not in downloaded_tasks:
+                        node_id = task_node_map.get(tid)
+                        if node_id is None:
+                            raise RuntimeError(
+                                "Missing task->node mapping for task "
+                                f"{tid}. Known task ids={sorted(task_node_map.keys())}"
+                            )
+                        task_result = await self._archive_task_response(
+                            request_info, tid, node_id
+                        )
+                        self._assert_rows_one(
+                            request_info.runtime_graph, node_id, task_result
+                        )
+                        self._assert_retrieval_key(
+                            request_info.runtime_graph, node_id, task_result
+                        )
+                        downloaded_tasks.add(tid)
+
+                # Count statuses for all nodes and output nodes
+                all_statuses = list(self._execution_task_status[batch_key].values())
+                status_counts = {s: all_statuses.count(s) for s in set(all_statuses)}
+                output_task_status = {
+                    task_id: self._execution_task_status[batch_key][task_id]
+                    for task_id in self._execution_output_tasks[batch_key]
+                }
+                output_status_counts = {
+                    s: list(output_task_status.values()).count(s)
+                    for s in output_task_status.values()
+                }
+
+                self.logger.info(
+                    f"Polling {total_nodes} nodes ({output_nodes} outputs):"
+                    f" all={status_counts}, outputs={output_status_counts} | elapsed:"
+                    f" {elapsed:.1f}s"
+                )
+
+                # Check if all output nodes are terminal
+                output_terminal = all(
+                    status in TERMINAL_STATUSES
+                    for status in output_task_status.values()
+                )
+
+                if output_terminal:
+                    self.logger.info(
+                        "All output nodes reached terminal status. Total elapsed:"
                         f" {elapsed:.1f}s"
                     )
+                    break
 
-                    # Check if all output nodes are terminal
-                    output_terminal = all(
-                        status in TERMINAL_STATUSES
-                        for status in output_task_status.values()
+                # Fail fast: a crashed upstream task would run until timeout.
+                failed_tasks = [
+                    tid
+                    for tid, status in self._execution_task_status[batch_key].items()
+                    if status == "FAILED"
+                ]
+                if failed_tasks:
+                    self.logger.error(
+                        "Fast-failing request %s: %d task(s) reported FAILED at"
+                        " elapsed=%.1fs (first: %s)",
+                        request_info.request_id,
+                        len(failed_tasks),
+                        elapsed,
+                        failed_tasks[0],
+                    )
+                    reasons = "; ".join(
+                        f"Task {tid} failed"
+                        f"{self._task_failure_reason(tid, task_node_map)}"
+                        for tid in failed_tasks
+                    )
+                    raise RuntimeError(
+                        f"{reasons}; aborting workflow"
+                        f" ({len(failed_tasks)} task(s) failed in total)"
                     )
 
-                    if output_terminal:
-                        self.logger.info(
-                            "All output nodes reached terminal status. Total elapsed:"
-                            f" {elapsed:.1f}s"
-                        )
-                        break
-
-                    # Fail fast: a crashed upstream task would run until timeout.
-                    failed_tasks = [
-                        tid
-                        for tid, status in self._execution_task_status[
-                            batch_key
-                        ].items()
-                        if status == "FAILED"
-                    ]
-                    if failed_tasks:
-                        self.logger.error(
-                            "Fast-failing request %s: %d task(s) reported FAILED at"
-                            " elapsed=%.1fs (first: %s)",
-                            request_info.request_id,
-                            len(failed_tasks),
-                            elapsed,
-                            failed_tasks[0],
-                        )
-                        reasons = "; ".join(
-                            f"Task {tid} failed"
-                            f"{self._task_failure_reason(tid, task_node_map)}"
-                            for tid in failed_tasks
-                        )
-                        raise RuntimeError(
-                            f"{reasons}; aborting workflow"
-                            f" ({len(failed_tasks)} task(s) failed in total)"
-                        )
-
-                    await asyncio.sleep(poll_interval)
+                await asyncio.sleep(poll_interval)
+            run_wait.end()
         finally:
             self._active_execution_loops.discard(batch_key)
             self._workflow_status_cursors.pop(workflow_id, None)
@@ -1956,74 +1955,72 @@ class FlowmeshRuntimeManager:
             request_info.runtime_graph.list_lambda_direct_read_nodes()
         )
 
-        with span("result_aggregate", logger=self.logger):
-            for _, output_op_id in output_node_indices:
-                output_task_id = node_task_map.get(output_op_id)
-                if not output_task_id:
-                    raise RuntimeError(
-                        "Failed to resolve output node task mapping for "
-                        f"node={output_op_id}. Known nodes="
-                        f"{sorted(node_task_map.keys())}"
+        result_aggregate = timed_span("result_aggregate", logger=self.logger)
+        for _, output_op_id in output_node_indices:
+            output_task_id = node_task_map.get(output_op_id)
+            if not output_task_id:
+                raise RuntimeError(
+                    "Failed to resolve output node task mapping for "
+                    f"node={output_op_id}. Known nodes={sorted(node_task_map.keys())}"
+                )
+
+            output_result = await self._retrieve_result(output_task_id)
+            output_node = request_info.runtime_graph.nodes.get(output_op_id)
+            items = self._resolve_output_items(output_result, output_op_id)
+
+            output_path = request_info.runtime_graph.output_paths.get(output_op_id)
+            list_lambda = (
+                output_node is not None
+                and output_node.task_type == PYTHON_TASK_TYPE
+                and isinstance(output_node.data_spec, PythonData)
+                and output_node.data_spec.mode in python_step.WHOLE_RESULT_MODES
+            )
+            list_lambda_cardinality = output_op_id in list_lambda_cardinality_nodes
+            list_lambda_direct_read = output_op_id in list_lambda_direct_read_nodes
+            rowwise_llm = output_node is not None and isinstance(
+                output_node.data_spec, DataFrame
+            )
+            outputs = await self._aggregate_output_node(
+                output_op_id=output_op_id,
+                output_task_id=output_task_id,
+                request_id=request_info.request_id,
+                items=items,
+                output_path=output_path,
+                expected_row_count=self._embedding_row_count(
+                    request_info.runtime_graph, output_op_id
+                ),
+                list_lambda=list_lambda,
+                list_lambda_cardinality=list_lambda_cardinality,
+                list_lambda_direct_read=list_lambda_direct_read,
+                rowwise_llm=rowwise_llm,
+            )
+            flat_outputs[output_op_id] = outputs
+            output_prompts: list[list[dict[str, str]]] = []
+            # A flattened rowwise/items.rows output has one grouped item per
+            # table but one output value per row, so per-row prompts cannot be
+            # recovered from the grouped item (FlowMesh keeps only the first
+            # row's prompt). A value folded over a list-Lambda table covers its
+            # whole run the same way, even when the item and value counts
+            # happen to match. Emit history only for one unfolded value per
+            # item.
+            folded_list_lambda = list_lambda_direct_read or (
+                rowwise_llm and list_lambda_cardinality
+            )
+            if len(items) == len(outputs) and not (list_lambda or folded_list_lambda):
+                for item, text in zip(items, outputs):
+                    try:
+                        prompt = item["metadata"]["prompt"]
+                    except (KeyError, TypeError):
+                        continue
+                    if not isinstance(prompt, list):
+                        continue
+                    output_prompts.append(
+                        prompt + [{"role": Roles.ASSISTANT.value, "content": text}]
                     )
+            if output_prompts:
+                prompts[output_op_id] = output_prompts
 
-                output_result = await self._retrieve_result(output_task_id)
-                output_node = request_info.runtime_graph.nodes.get(output_op_id)
-                items = self._resolve_output_items(output_result, output_op_id)
-
-                output_path = request_info.runtime_graph.output_paths.get(output_op_id)
-                list_lambda = (
-                    output_node is not None
-                    and output_node.task_type == PYTHON_TASK_TYPE
-                    and isinstance(output_node.data_spec, PythonData)
-                    and output_node.data_spec.mode in python_step.WHOLE_RESULT_MODES
-                )
-                list_lambda_cardinality = output_op_id in list_lambda_cardinality_nodes
-                list_lambda_direct_read = output_op_id in list_lambda_direct_read_nodes
-                rowwise_llm = output_node is not None and isinstance(
-                    output_node.data_spec, DataFrame
-                )
-                outputs = await self._aggregate_output_node(
-                    output_op_id=output_op_id,
-                    output_task_id=output_task_id,
-                    request_id=request_info.request_id,
-                    items=items,
-                    output_path=output_path,
-                    expected_row_count=self._embedding_row_count(
-                        request_info.runtime_graph, output_op_id
-                    ),
-                    list_lambda=list_lambda,
-                    list_lambda_cardinality=list_lambda_cardinality,
-                    list_lambda_direct_read=list_lambda_direct_read,
-                    rowwise_llm=rowwise_llm,
-                )
-                flat_outputs[output_op_id] = outputs
-                output_prompts: list[list[dict[str, str]]] = []
-                # A flattened rowwise/items.rows output has one grouped item per
-                # table but one output value per row, so per-row prompts cannot be
-                # recovered from the grouped item (FlowMesh keeps only the first
-                # row's prompt). A value folded over a list-Lambda table covers its
-                # whole run the same way, even when the item and value counts
-                # happen to match. Emit history only for one unfolded value per
-                # item.
-                folded_list_lambda = list_lambda_direct_read or (
-                    rowwise_llm and list_lambda_cardinality
-                )
-                if len(items) == len(outputs) and not (
-                    list_lambda or folded_list_lambda
-                ):
-                    for item, text in zip(items, outputs):
-                        try:
-                            prompt = item["metadata"]["prompt"]
-                        except (KeyError, TypeError):
-                            continue
-                        if not isinstance(prompt, list):
-                            continue
-                        output_prompts.append(
-                            prompt + [{"role": Roles.ASSISTANT.value, "content": text}]
-                        )
-                if output_prompts:
-                    prompts[output_op_id] = output_prompts
-
+        result_aggregate.end()
         self.logger.info(f"Aggregated {len(flat_outputs)} output results.")
         return {
             "flat_outputs": flat_outputs,
