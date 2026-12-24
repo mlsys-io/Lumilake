@@ -1,7 +1,6 @@
 import asyncio
 import dataclasses
 import json
-import queue
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -52,7 +51,6 @@ def _schedule_on_first_worker(
         worker_profiles: dict[str, dict[str, Any]],
         data_profile_results: dict[str, list[DataProfileResultRow]],
         member_request_ids: set[str] | None = None,
-        bearer_token: str | None = None,
     ) -> Schedule:
         if observed is not None:
             observed.update(data_profile_results)
@@ -558,9 +556,7 @@ async def test_process_batch_uses_parent_workflow_grouping_and_relocates_artifac
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
     # Relocation reads and writes archive blobs, which can wait minutes out
     # on a 503, so it must not run on the event loop.
@@ -679,9 +675,7 @@ async def test_process_batch_uses_server_data_profile_collection(
     observed_sources: dict[str, list[Any]] = {}
     observed_optimizer_profile: dict[str, list[DataProfileResultRow]] = {}
 
-    server._generate_schedule_in_subprocess = _schedule_on_first_worker(
-        observed_optimizer_profile
-    )
+    server._generate_schedule = _schedule_on_first_worker(observed_optimizer_profile)
 
     async def _fake_collect_data_profile(
         **kwargs: Any,
@@ -779,9 +773,7 @@ async def test_run_batch_skips_data_profile_when_disabled(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
     collect_called = False
 
@@ -802,81 +794,6 @@ async def test_run_batch_skips_data_profile_when_disabled(
 
     assert data_profile_builds == []
     assert collect_called is False
-
-
-@pytest.mark.asyncio
-async def test_generate_schedule_subprocess_timeout_terminates_and_kills(
-    server_factory,
-    monkeypatch,
-) -> None:
-    server = server_factory()
-
-    class FakeQueue:
-        def close(self) -> None:
-            return
-
-        def join_thread(self) -> None:
-            return
-
-        def get_nowait(self) -> Any:
-            raise queue.Empty
-
-    class FakeProcess:
-        def __init__(self) -> None:
-            self.pid = 43210
-            self._alive = False
-            self.terminate_calls = 0
-            self.kill_calls = 0
-
-        def start(self) -> None:
-            self._alive = True
-
-        def is_alive(self) -> bool:
-            return self._alive
-
-        def terminate(self) -> None:
-            self.terminate_calls += 1
-
-        def kill(self) -> None:
-            self.kill_calls += 1
-            self._alive = False
-
-        def join(self, timeout: float | None = None) -> None:
-            return
-
-    fake_process = FakeProcess()
-
-    class FakeContext:
-        def Queue(self, maxsize: int = 0) -> FakeQueue:
-            return FakeQueue()
-
-        def Process(self, target: Any, args: tuple[Any, ...]) -> FakeProcess:
-            return fake_process
-
-    monkeypatch.setattr(
-        "lumilake_server.runtime.server.mp.get_context",
-        lambda mode: FakeContext(),
-    )
-    monkeypatch.setattr(
-        envs,
-        "LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS",
-        0.01,
-    )
-
-    runtime_graph = RuntimeGraph(nodes={}, node_order=[], output_node_map={})
-    with pytest.raises(RuntimeError, match="timed out"):
-        await server._generate_schedule_in_subprocess(
-            request_id="req-timeout",
-            batch_id="batch-timeout",
-            optimizer_type="halo",
-            runtime_graph=runtime_graph,
-            selected_workers=["worker-1"],
-            worker_profiles={},
-            data_profile_results={},
-        )
-
-    assert fake_process.terminate_calls >= 1
-    assert fake_process.kill_calls == 1
 
 
 class _EmbeddingRuntimeManager(RecordingRuntimeManager):
@@ -955,9 +872,7 @@ def _install_fake_build_and_schedule(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
 
 @pytest.mark.asyncio
@@ -1298,9 +1213,7 @@ def _install_rowwise_api_list_lambda_build_and_schedule(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
 
 def _install_rowwise_api_build_and_schedule(
@@ -1335,9 +1248,7 @@ def _install_rowwise_api_build_and_schedule(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
 
 def _install_list_lambda_build_and_schedule(
@@ -1371,9 +1282,7 @@ def _install_list_lambda_build_and_schedule(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
 
 def _install_list_lambda_downstream_build_and_schedule(
@@ -1422,9 +1331,7 @@ def _install_list_lambda_downstream_build_and_schedule(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
 
 def _install_rowwise_python_downstream_build_and_schedule(
@@ -1498,9 +1405,7 @@ def _install_rowwise_python_downstream_build_and_schedule(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
 
 @pytest.mark.asyncio
@@ -1703,9 +1608,7 @@ def _install_aligned_build_and_schedule(
 
     monkeypatch.setattr(server._runtime_builder, "build", _fake_build)
 
-    monkeypatch.setattr(
-        server, "_generate_schedule_in_subprocess", _schedule_on_first_worker()
-    )
+    monkeypatch.setattr(server, "_generate_schedule", _schedule_on_first_worker())
 
 
 @pytest.mark.asyncio
