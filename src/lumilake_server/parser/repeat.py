@@ -15,6 +15,7 @@ from .constructs import (
     ImageGenDoc,
     RepeatOp,
     RouterOp,
+    RowRepeatOp,
     VisionDoc,
 )
 
@@ -38,7 +39,12 @@ _SEEDED_DOCS: tuple[
 
 
 class Scoped(Mapping[str, str]):
-    """A parser id map with one op's scoped names in front of it."""
+    """A parser id map with one op's scoped names in front of it.
+
+    In a keyed repeat body the scope also resolves the body's own ids to
+    their private step ids and ``$in`` to the carry row, records every name
+    the body op reads in ``reads``, and notes whether it read ``$in``.
+    """
 
     def __init__(
         self,
@@ -47,17 +53,45 @@ class Scoped(Mapping[str, str]):
         body_owner: dict[str, str],
         names: dict[str, str],
         own: str | None,
+        body_names: dict[str, str] | None = None,
+        invariants: dict[str, str] | None = None,
     ) -> None:
         self._ids = ids
         self._where = where
         self._body_owner = body_owner
         self._names = names
         self._own = own
+        self._body_names = body_names
+        self._invariants = invariants
+        self.reads: set[str] = set()
+        self.uses_carry = False
+
+    def _body_target(self, ref: str) -> str:
+        if self._body_names is None:
+            raise KeyError(ref)
+        if ref == self._own:
+            raise ValueError(f"{self._where} reads the repeat '{ref}' it belongs to")
+        if ref in self._body_names:
+            return self._body_names[ref]
+        if ref == INPUT_REF:
+            self.uses_carry = True
+            return INPUT_REF
+        if ref in self._ids:
+            return ref
+        owner = self._body_owner.get(ref)
+        if owner is not None:
+            raise ValueError(f"{self._where} reads '{ref}', a body id of '{owner}'")
+        raise KeyError(ref)
 
     def target(self, ref: Any) -> Any:
         """The id ``ref`` names in this op's scope, before id derivation."""
         if not isinstance(ref, str):
             return ref
+        if self._body_names is not None:
+            resolved = self._body_target(ref)
+            if ref in self._body_names:
+                self.reads.add(ref)
+            return resolved
         if ref == self._own:
             raise ValueError(f"RepeatOp '{self._own}' body reads its own id")
         if ref in self._names:
@@ -70,12 +104,41 @@ class Scoped(Mapping[str, str]):
         return ref
 
     def __getitem__(self, ref: str) -> str:
+        if self._body_names is not None:
+            resolved = self._body_target(ref)
+            if resolved == INPUT_REF:
+                return INPUT_REF
+            if ref in self._body_names:
+                self.reads.add(ref)
+                return resolved
+            value = self._ids[ref]
+            if self._invariants is not None:
+                self._invariants.setdefault(ref, value)
+            return value
         return self._ids[self.target(ref)]
 
+    def __contains__(self, ref: object) -> bool:
+        if not isinstance(ref, str):
+            return False
+        if self._body_names is not None:
+            if ref == self._own:
+                return False
+            return ref in self._body_names or ref == INPUT_REF or ref in self._ids
+        try:
+            resolved = self.target(ref)
+        except KeyError:
+            return False
+        return isinstance(resolved, str) and resolved in self._ids
+
     def __iter__(self) -> Iterator[str]:
-        return iter(self._ids)
+        keys = list(self._ids)
+        if self._body_names is not None:
+            keys = [*self._body_names, INPUT_REF, *keys]
+        return iter(keys)
 
     def __len__(self) -> int:
+        if self._body_names is not None:
+            return len(self._body_names) + 1 + len(self._ids)
         return len(self._ids)
 
 
@@ -150,6 +213,8 @@ class Unrolled(NamedTuple):
     bind: References
     copies: dict[str, CopyIdentity]
     copied_routers: frozenset[str]
+    keyed: dict[str, RowRepeatOp]
+    """The keyed repeats not unrolled: one body each, for plan validation."""
 
 
 def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
@@ -160,33 +225,53 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
     takes a parser id map to one referring op. Each copy keeps the seed
     identity of the body entry and the one-based iteration it runs as.
     """
-    plain = {entry.id for entry in ops if not isinstance(entry, RepeatOp)}
+    plain = {
+        entry.id for entry in ops if not isinstance(entry, (RepeatOp, RowRepeatOp))
+    }
     repeats: dict[str, _Repeat] = {}
+    keyed: dict[str, RowRepeatOp] = {}
     for entry in ops:
-        if not isinstance(entry, RepeatOp):
-            continue
-        spec = _Repeat(entry)
-        if spec.id in repeats or spec.id in known_ids or spec.id in plain:
-            raise ValueError(f"duplicate id '{spec.id}'")
-        repeats[spec.id] = spec
-    if repeats:
+        if isinstance(entry, RowRepeatOp):
+            if entry.id in keyed or entry.id in repeats or entry.id in plain:
+                raise ValueError(f"duplicate id '{entry.id}'")
+            keyed[entry.id] = entry
+        elif isinstance(entry, RepeatOp):
+            spec = _Repeat(entry)
+            if spec.id in repeats or spec.id in keyed or spec.id in plain:
+                raise ValueError(f"duplicate id '{spec.id}'")
+            repeats[spec.id] = spec
+    for spec_id in (set(repeats) | set(keyed)) & known_ids:
+        raise ValueError(f"duplicate id '{spec_id}'")
+    if repeats or keyed:
         plain |= _router_branch_ids(ops)
 
     owner: dict[str, str] = {}
-    for spec in repeats.values():
-        for body_id in spec.written_ids:
-            if body_id in owner or body_id in plain:
+    for spec_id, spec_body, input_ref, output_ref in (
+        *(
+            (spec.id, spec.entry.body, spec.entry.input, spec.entry.output)
+            for spec in repeats.values()
+        ),
+        *((spec.id, spec.body, spec.input, spec.output) for spec in keyed.values()),
+    ):
+        for body_id in _written_ids(spec_body):
+            if body_id in owner or body_id in plain or body_id == spec_id:
                 raise ValueError(
-                    f"RepeatOp '{spec.id}' body id '{body_id}' collides with an id "
+                    f"RepeatOp '{spec_id}' body id '{body_id}' collides with an id "
                     "outside the repeat"
                 )
-            owner[body_id] = spec.id
-        _check_output(spec)
+            owner[body_id] = spec_id
+        _check_output(spec_id, output_ref, [item.id for item in spec_body], spec_body)
+        if input_ref not in known_ids | plain | (
+            (set(repeats) | set(keyed)) - {spec_id}
+        ):
+            raise ValueError(f"RepeatOp '{spec_id}' input '{input_ref}' is unknown")
+    for spec in repeats.values():
         for child in _children(spec.entry):
-            _check_output(_Repeat(child))
-        if spec.entry.input not in known_ids | plain | (set(repeats) - {spec.id}):
-            raise ValueError(
-                f"RepeatOp '{spec.id}' input '{spec.entry.input}' is unknown"
+            _check_output(
+                child.id,
+                child.output,
+                [item.id for item in child.body],
+                child.body,
             )
 
     ordered = _in_dependency_order(repeats)
@@ -227,6 +312,11 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
                 frame[child.id] = _output_id(child, here, child.times)
             last = frame[entry.output]
             for body in entry.body:
+                if isinstance(body, RowRepeatOp):
+                    raise ValueError(
+                        f"RepeatOp '{spec.id}' body op '{body.id}' is a nested"
+                        " keyed RepeatOp, which is not admitted"
+                    )
                 if isinstance(body, RepeatOp):
                     if body.input in {entry.id, body.id} or body.input not in (
                         frame.keys() | plain | known_ids
@@ -263,6 +353,8 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
 
     unrolled: list[DocumentOp] = []
     for entry in ops:
+        if isinstance(entry, RowRepeatOp):
+            continue
         if isinstance(entry, RepeatOp):
             unrolled.extend(iterations[entry.id])
         else:
@@ -277,7 +369,7 @@ def unroll_repeats(ops: Sequence[DocumentOp], known_ids: set[str]) -> Unrolled:
             frame_owner.get(referrer),
         )
 
-    return Unrolled(unrolled, bind, copies, frozenset(copied_routers))
+    return Unrolled(unrolled, bind, copies, frozenset(copied_routers), keyed)
 
 
 def _children(entry: RepeatOp) -> list[RepeatOp]:
@@ -305,21 +397,34 @@ def _router_branch_ids(ops: Sequence[DocumentOp]) -> set[str]:
     }
 
 
-def _check_output(spec: _Repeat) -> None:
+def _written_ids(body: Sequence[DocumentOp]) -> list[str]:
+    """Every name one iteration registers: each body id and its router branches."""
+    names: list[str] = []
+    for item in body:
+        names.append(item.id)
+        if isinstance(item, RouterOp):
+            names.extend(f"{item.id}.{branch}" for branch in item.branches)
+    return names
+
+
+def _check_output(
+    repeat_id: str,
+    output: str,
+    body_ids: Sequence[str],
+    body: Sequence[DocumentOp],
+) -> None:
     """A repeat's ``output`` is a body id that is not a body router."""
-    routed = spec.routed()
-    if spec.entry.output in routed:
-        branches = ", ".join(
-            f"'{spec.entry.output}.{branch}'" for branch in routed[spec.entry.output]
-        )
+    routed = {item.id: item.branches for item in body if isinstance(item, RouterOp)}
+    if output in routed:
+        branches = ", ".join(f"'{output}.{branch}'" for branch in routed[output])
         raise ValueError(
-            f"RepeatOp '{spec.id}' output '{spec.entry.output}' is a body router; name"
+            f"RepeatOp '{repeat_id}' output '{output}' is a body router; name"
             f" its branch, one of {branches}"
         )
-    if spec.entry.output not in spec.body_ids:
+    if output not in body_ids:
         raise ValueError(
-            f"RepeatOp '{spec.id}' output '{spec.entry.output}' is not one of its "
-            f"body ids {sorted(spec.body_ids)}"
+            f"RepeatOp '{repeat_id}' output '{output}' is not one of its "
+            f"body ids {sorted(body_ids)}"
         )
 
 
