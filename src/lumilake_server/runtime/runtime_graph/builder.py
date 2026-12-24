@@ -68,12 +68,16 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
                     f" {sorted(unvisited_node_ids)}"
                 )
 
+        row_repeats = (
+            compiled_graph.row_repeats if task_type_override != "data_profile" else {}
+        )
         runtime_graph = RuntimeGraph(
             nodes=nodes,
             node_order=topological_node_order(nodes, node_order),
             output_node_map=output_node_map,
             output_paths=output_paths,
             dsl_to_runtime=dsl_to_runtime,
+            row_repeats=row_repeats,
         )
         if node_prefix:
             runtime_graph = runtime_graph.with_node_prefix(

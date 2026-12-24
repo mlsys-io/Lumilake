@@ -19,6 +19,7 @@ from lumilake_server.data_specs import (
     remap_node_dict,
 )
 from lumilake_server.runtime import python_step
+from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.sensitive import redact_sensitive
 from lumilake_server.utils.graph import topological_sort
@@ -105,6 +106,8 @@ class RuntimeGraph(BaseModel):
     output_node_map: dict[str, str] = Field(default_factory=dict)
     output_paths: dict[str, str] = Field(default_factory=dict)
     dsl_to_runtime: dict[str, list[str]] = Field(default_factory=dict)
+    row_repeats: dict[str, RowRepeatPlan] = Field(default_factory=dict)
+    """The keyed row-repeat plans of this graph, keyed by each plan's id."""
 
     @model_validator(mode="before")
     @classmethod
@@ -149,6 +152,10 @@ class RuntimeGraph(BaseModel):
             "output_node_map": self.output_node_map,
             "output_paths": self.output_paths,
             "dsl_to_runtime": self.dsl_to_runtime,
+            "row_repeats": {
+                plan_id: plan.model_dump(mode="json")
+                for plan_id, plan in self.row_repeats.items()
+            },
         }
         return redact_sensitive(payload)
 
@@ -345,13 +352,36 @@ class RuntimeGraph(BaseModel):
             for op_id, runtime_ids in self.dsl_to_runtime.items()
         }
 
+        row_repeats = {
+            plan_id: remap_row_repeat_nodes(plan, mapping)
+            for plan_id, plan in self.row_repeats.items()
+        }
+
         return type(self)(
             nodes=nodes,
             node_order=node_order,
             output_node_map=output_node_map,
             output_paths=output_paths,
             dsl_to_runtime=dsl_to_runtime,
+            row_repeats=row_repeats,
         )
+
+
+def remap_row_repeat_nodes(
+    plan: RowRepeatPlan, mapping: Mapping[str, str]
+) -> RowRepeatPlan:
+    """Copy ``plan`` with its input, gather and invariant node refs remapped."""
+    invariants = tuple(
+        binding.model_copy(update={"node": mapping.get(binding.node, binding.node)})
+        for binding in plan.invariants
+    )
+    return plan.model_copy(
+        update={
+            "input_id": mapping.get(plan.input_id, plan.input_id),
+            "gather_id": mapping.get(plan.gather_id, plan.gather_id),
+            "invariants": invariants,
+        }
+    )
 
 
 def merge_runtime_graphs(
@@ -362,6 +392,7 @@ def merge_runtime_graphs(
     output_node_map: dict[str, str] = {}
     output_paths: dict[str, str] = {}
     dsl_to_runtime: dict[str, list[str]] = {}
+    row_repeats: dict[str, RowRepeatPlan] = {}
     output_mapping: dict[str, tuple[str, str]] = {}
 
     for graph_name, graph in graphs.items():
@@ -383,6 +414,11 @@ def merge_runtime_graphs(
             output_mapping[node_id] = (graph_name, output_name)
         for node_id, path in graph.output_paths.items():
             output_paths[node_id] = path
+        for plan_id, plan in graph.row_repeats.items():
+            key = f"{graph_name}::{plan_id}"
+            if key in row_repeats:
+                raise ValueError(f"Duplicate row repeat id across graphs: {key}")
+            row_repeats[key] = plan.model_copy(update={"plan_id": key})
 
     return (
         RuntimeGraph(
@@ -391,6 +427,7 @@ def merge_runtime_graphs(
             output_node_map=output_node_map,
             output_paths=output_paths,
             dsl_to_runtime=dsl_to_runtime,
+            row_repeats=row_repeats,
         ),
         output_mapping,
     )
