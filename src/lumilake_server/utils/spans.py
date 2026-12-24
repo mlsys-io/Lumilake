@@ -21,7 +21,7 @@ from opentelemetry.sdk.trace.export import (
     SpanExporter,
     SpanExportResult,
 )
-from opentelemetry.trace import Span, Tracer, set_span_in_context
+from opentelemetry.trace import Span, StatusCode, Tracer, set_span_in_context
 
 from lumilake.log import Logger
 
@@ -43,12 +43,43 @@ class _JobSpanExporter(SpanExporter):
         return None
 
 
+class TimedSpan:
+    """A span on the current jobs, ended by ``end()`` for blocks kept unindented."""
+
+    def __init__(
+        self,
+        name: str,
+        logger: Logger,
+        labels: dict[str, Any],
+        targets: list[tuple[Any, Span | None]],
+    ) -> None:
+        self._name = name
+        self._logger = logger
+        self._labels = labels
+        self._started = time.monotonic()
+        start_ns = time.time_ns()
+        self._spans = [
+            job.start_span(name, parent=parent, start_ns=start_ns, **labels)
+            for job, parent in targets
+        ]
+
+    def end(self, error: BaseException | None = None) -> None:
+        end_ns = time.time_ns()
+        for span in self._spans:
+            if error is not None:
+                span.set_status(StatusCode.ERROR)
+                span.record_exception(error)
+            span.end(end_time=end_ns)
+        span_since(self._name, self._started, logger=self._logger, **self._labels)
+
+
 class JobSpans:
     """Spans of one job; written once as ``<job_id>/spans.jsonl`` at the end."""
 
     def __init__(self, job_id: str, parent_job_id: str | None = None) -> None:
         self.job_id = job_id
         self.rows: list[str] = []
+        self.execute_span: Span | None = None
         self._provider = TracerProvider(
             resource=Resource.create({"service.name": _SERVICE_NAME})
         )
@@ -64,12 +95,25 @@ class JobSpans:
     def context(self) -> Context:
         return set_span_in_context(self._root)
 
-    def start_span(self, name: str, parent: Span | None = None, **labels: Any) -> Span:
+    def start_span(
+        self,
+        name: str,
+        parent: Span | None = None,
+        start_ns: int | None = None,
+        **labels: Any,
+    ) -> Span:
         """Start a span under ``parent``, or under the job's root."""
         parent_ctx = self.context() if parent is None else set_span_in_context(parent)
-        return self._tracer.start_span(
-            name, context=parent_ctx, attributes=dict(labels)
+        span = self._tracer.start_span(
+            name, context=parent_ctx, attributes=dict(labels), start_time=start_ns
         )
+        if name == "execute":
+            self.execute_span = span
+        return span
+
+    def timed(self, name: str, logger: Logger, **labels: Any) -> TimedSpan:
+        """A span under the root, ended by ``end()`` (used outside a job context)."""
+        return TimedSpan(name, logger, labels, [(self, None)])
 
     def close(self) -> None:
         if self._root.is_recording():
@@ -82,7 +126,11 @@ class JobSpans:
 _CURRENT: ContextVar[tuple[JobSpans, ...]] = ContextVar(
     "lumilake_job_spans", default=()
 )
-_ACTIVE: ContextVar[tuple[Span, ...]] = ContextVar(
+# Parent stack of the current context, one entry per current job: () outside a
+# batch scope, and (None,) inside a job task until a span opens. A server
+# batch task (job_spans_scope) has no active parent, so its spans hang under
+# the job's open execute span, or under the root when there is none.
+_ACTIVE: ContextVar[tuple[Span | None, ...]] = ContextVar(
     "lumilake_job_span_stack", default=()
 )
 # Jobs running on this server process, by job id. A server batch task belongs
@@ -116,7 +164,7 @@ def job_spans_scope(job_ids: Iterable[str]) -> Iterator[list[JobSpans]]:
     """Record spans into each named job: set inside a server batch task."""
     jobs = job_spans_for(job_ids)
     token: Token[tuple[JobSpans, ...]] = _CURRENT.set(tuple(jobs))
-    active_token: Token[tuple[Span, ...]] = _ACTIVE.set(())
+    active_token: Token[tuple[Span | None, ...]] = _ACTIVE.set(())
     try:
         yield jobs
     finally:
@@ -138,7 +186,7 @@ def no_job_spans() -> Iterator[None]:
 def job_span_context(job: JobSpans) -> Iterator[JobSpans]:
     """Bind ``job`` as current inside this task; carries into child tasks."""
     token: Token[tuple[JobSpans, ...]] = _CURRENT.set((job,))
-    active_token: Token[tuple[Span, ...]] = _ACTIVE.set(())
+    active_token: Token[tuple[Span | None, ...]] = _ACTIVE.set((None,))
     register_job_spans(job)
     try:
         yield job
@@ -161,28 +209,46 @@ def span_since(
     )
 
 
+def _targets() -> list[tuple[JobSpans, Span | None]]:
+    jobs = _CURRENT.get()
+    if not jobs:
+        return []
+    active = _ACTIVE.get()
+    if len(active) == len(jobs):
+        return list(zip(jobs, active))
+    return [(job, job.execute_span) for job in jobs]
+
+
+def timed_span(name: str, logger: Logger, **labels: Any) -> TimedSpan:
+    """Start a span on the current jobs; call ``end()`` when the block is done."""
+    return TimedSpan(name, logger, labels, _targets())
+
+
 @contextmanager
 def span(name: str, logger: Logger, **labels: str | int) -> Iterator[None]:
     """Time a labelled block, log its duration, and record it on the current job."""
     started_at = time.monotonic()
-    jobs = _CURRENT.get()
-    active = _ACTIVE.get()
-    children: list[Span] = []
-    active_token: Token[tuple[Span, ...]] | None = None
-    if jobs:
-        parents: tuple[Span | None, ...] = (
-            active if len(active) == len(jobs) else (None,) * len(jobs)
-        )
-        children = [
-            job.start_span(name, parent=parent, **labels)
-            for job, parent in zip(jobs, parents)
-        ]
+    start_ns = time.time_ns()
+    children = [
+        job.start_span(name, parent=parent, start_ns=start_ns, **labels)
+        for job, parent in _targets()
+    ]
+    active_token: Token[tuple[Span | None, ...]] | None = None
+    if children:
         active_token = _ACTIVE.set(tuple(children))
+    error: BaseException | None = None
     try:
         yield
+    except BaseException as raised:
+        error = raised
+        raise
     finally:
         if active_token is not None:
             _ACTIVE.reset(active_token)
+        end_ns = time.time_ns()
         for child in children:
-            child.end()
+            if error is not None:
+                child.set_status(StatusCode.ERROR)
+                child.record_exception(error)
+            child.end(end_time=end_ns)
         span_since(name, started_at, logger=logger, **labels)
