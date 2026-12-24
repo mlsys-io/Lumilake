@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -46,86 +47,62 @@ def _record(job_id: str, **changes: Any) -> JobRecord:
         submitted_at="2026-01-01T00:00:00+00:00",
         started_at="2026-01-01T00:00:00+00:00",
         inputs={},
-        output_location={
-            "g": S3Location(type=LocationType.S3, prefix="out/"),
-        },
+        output_location={"g": S3Location(type=LocationType.S3, prefix="out/")},
         **changes,
     )
 
 
-class _FakeWorkflow:
-    completed_tasks: list[str] = []
-
-
-class _SlowWorkflows:
-    async def retrieve(self, workflow_id: str) -> _FakeWorkflow:
-        await asyncio.sleep(0.1)
-        return _FakeWorkflow()
-
-
 class _FakeFm:
-    workflows = _SlowWorkflows()
-
-
-class _FakeRuntimeManager:
-    def set_dispatch_token(self, request_id: str, token: str | None) -> None:
-        return None
-
-    def set_api_credential(self, request_id: str, credential: str | None) -> None:
-        return None
-
-
-class _FakeServer:
-    runtime_manager = _FakeRuntimeManager()
-
-    def __init__(self, *, fail: bool = False, trace_ids: list[str] | None = None):
-        self._fail = fail
-        self._trace_ids = trace_ids or []
-
-    def parse_query(self, graph_specs: dict[str, Any]) -> dict[str, Any]:
-        time.sleep(0.1)
-        return graph_specs
-
-    async def execute(self, *args: Any, **kwargs: Any) -> LumilakeResponse:
+    async def _retrieve(self, workflow_id: str) -> Any:
         await asyncio.sleep(0.1)
-        if self._fail:
+        return SimpleNamespace(completed_tasks=[])
+
+    def __init__(self) -> None:
+        self.workflows = SimpleNamespace(retrieve=self._retrieve)
+
+
+def _fake_server(
+    *,
+    fail: bool = False,
+    cancel: bool = False,
+    trace_ids: list[str] | None = None,
+) -> Any:
+    async def execute(*args: Any, **kwargs: Any) -> LumilakeResponse:
+        await asyncio.sleep(0.1)
+        if cancel:
+            raise RequestCancelledError("cancelled")
+        if fail:
             raise RuntimeError("execute failed")
         return LumilakeResponse(outputs={})
 
-    def trace_ids_for_request(self, job_id: str) -> list[str]:
-        return list(self._trace_ids)
+    def parse_query(graph_specs: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.1)
+        return graph_specs
 
-    def workflow_dispatches_for_request(self, request_id: str) -> list[Any]:
-        return []
-
-    def task_ids_for_request(self, request_id: str) -> dict[str, list[str]]:
-        return {}
-
-    def optimization_seconds_for_request(self, job_id: str) -> float:
-        return 0.0
-
-    def selection_seconds_for_request(self, job_id: str) -> float:
-        return 0.0
-
-    def clustering_seconds_for_request(self, job_id: str) -> float:
-        return 0.0
-
-    def release_request_workflows(self, job_id: str) -> None:
-        return None
+    return SimpleNamespace(
+        runtime_manager=SimpleNamespace(
+            set_dispatch_token=lambda *a: None, set_api_credential=lambda *a: None
+        ),
+        parse_query=parse_query,
+        execute=execute,
+        trace_ids_for_request=lambda job_id: list(trace_ids or []),
+        workflow_dispatches_for_request=lambda request_id: [],
+        task_ids_for_request=lambda request_id: {},
+        optimization_seconds_for_request=lambda job_id: 0.0,
+        selection_seconds_for_request=lambda job_id: 0.0,
+        clustering_seconds_for_request=lambda job_id: 0.0,
+        release_request_workflows=lambda job_id: None,
+    )
 
 
 def _wire_fake_job(
-    monkeypatch: pytest.MonkeyPatch,
-    store: InMemoryJobStorage,
-    fake_server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch, store: InMemoryJobStorage, server: Any
 ) -> None:
     job_storage_module._job_storage = store
     job_routes_module._job_storage = store
     job_routes_module.jobs.clear()
     monkeypatch.setattr(
-        job_routes_module,
-        "build_request_data_profile_tasks",
-        lambda **_: [],
+        job_routes_module, "build_request_data_profile_tasks", lambda **_: []
     )
     monkeypatch.setattr(job_routes_module, "emit_usage", AsyncMock(return_value=None))
     monkeypatch.setattr(
@@ -137,7 +114,7 @@ def _wire_fake_job(
     monkeypatch.setattr(
         job_routes_module.LumilakeServer,
         "get_started_instance",
-        classmethod(lambda cls: fake_server),
+        classmethod(lambda cls: server),
     )
 
     def _store_artifacts(job_id: str, payload: Any) -> Any:
@@ -156,7 +133,7 @@ def _wire_fake_job(
 @pytest.fixture
 def storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryJobStorage:
     store = InMemoryJobStorage()
-    _wire_fake_job(monkeypatch, store, _FakeServer())
+    _wire_fake_job(monkeypatch, store, _fake_server())
     return store
 
 
@@ -174,9 +151,9 @@ async def _run_fake_job(
     monkeypatch: pytest.MonkeyPatch,
     storage: InMemoryJobStorage,
     job_id: str,
-    fake_server: _FakeServer,
+    server: Any,
 ) -> bytes:
-    _wire_fake_job(monkeypatch, storage, fake_server)
+    _wire_fake_job(monkeypatch, storage, server)
     await job_routes_module._run_with_spans(
         JobSpans(job_id),
         job_routes_module._run_job(
@@ -204,7 +181,7 @@ async def test_failed_job_still_has_its_spans_file(
     monkeypatch: pytest.MonkeyPatch, storage: InMemoryJobStorage
 ) -> None:
     rows = await _run_fake_job(
-        monkeypatch, storage, "req-failed", _FakeServer(fail=True)
+        monkeypatch, storage, "req-failed", _fake_server(fail=True)
     )
     parsed = _rows(rows)
     record = storage.load("req-failed")
@@ -219,18 +196,13 @@ async def test_failed_job_still_has_its_spans_file(
 async def test_cancelled_job_still_has_its_spans_file(
     monkeypatch: pytest.MonkeyPatch, storage: InMemoryJobStorage
 ) -> None:
-    class _CancelledServer(_FakeServer):
-        async def execute(self, *args: Any, **kwargs: Any) -> LumilakeResponse:
-            raise RequestCancelledError("req-cancelled")
-
     rows = await _run_fake_job(
-        monkeypatch, storage, "req-cancelled", _CancelledServer()
+        monkeypatch, storage, "req-cancelled", _fake_server(cancel=True)
     )
-    parsed = _rows(rows)
     record = storage.load("req-cancelled")
     assert record is not None
     assert record["status"] == "cancelled"
-    assert any(row["name"] == "job" for row in parsed)
+    assert any(row["name"] == "job" for row in _rows(rows))
 
 
 @pytest.mark.anyio
@@ -238,10 +210,7 @@ async def test_phases_cover_most_of_the_root_span(
     monkeypatch: pytest.MonkeyPatch, storage: InMemoryJobStorage
 ) -> None:
     rows = await _run_fake_job(
-        monkeypatch,
-        storage,
-        "req-phases",
-        _FakeServer(trace_ids=["wf-1"]),
+        monkeypatch, storage, "req-phases", _fake_server(trace_ids=["wf-1"])
     )
     parsed = _rows(rows)
     _assert_flowmesh_shape(parsed)
@@ -299,11 +268,10 @@ async def test_child_spans_write_is_not_in_the_parent_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = _SpanOnSaveStorage()
-    _wire_fake_job(monkeypatch, store, _FakeServer())
+    _wire_fake_job(monkeypatch, store, _fake_server())
     parent = JobSpans("req-parent")
     with job_span_context(parent):
-        await _run_fake_job(monkeypatch, store, "req-child", _FakeServer())
+        await _run_fake_job(monkeypatch, store, "req-child", _fake_server())
     parent.close()
-    parent_names = [row["name"] for row in _rows(parent.rows_jsonl())]
-    assert "blob_write" not in parent_names
+    assert "blob_write" not in [row["name"] for row in _rows(parent.rows_jsonl())]
     assert store.get_spans("req-child") is not None
