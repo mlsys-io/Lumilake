@@ -8,11 +8,16 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
+    Discriminator,
     Field,
     StrictBool,
+    StrictFloat,
     StrictInt,
     StrictStr,
+    StringConstraints,
+    Tag,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -246,6 +251,63 @@ class RepeatOp(BaseModel):
         return [entry.id for entry in self.body]
 
 
+_KEY_NAME = Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1)]
+_SECONDS = Annotated[StrictInt | StrictFloat, Field(gt=0, allow_inf_nan=False)]
+
+
+class RowRepeatOp(BaseModel):
+    """A keyed repeat: one bounded loop per row, with a stop flag and deadlines."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    id: StrictStr
+    op: Literal["RepeatOp"]
+    input: StrictStr
+    output: StrictStr
+    key: _KEY_NAME
+    until: _KEY_NAME
+    max_iter: StrictInt = Field(ge=1)
+    attempt_seconds: tuple[_SECONDS, _SECONDS]
+    body: list["DocumentOpKindField"]
+
+    @field_validator("body", mode="before")
+    @classmethod
+    def _body(cls, value: Any) -> Any:
+        if not isinstance(value, list) or not value:
+            raise ValueError("must be a non-empty list")
+        return value
+
+    @field_validator("input", "output", mode="before")
+    @classmethod
+    def _ref(cls, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("must be a non-empty string")
+        stripped = value.strip()
+        if INPUT_REF in stripped:
+            raise ValueError(f"may not use '{INPUT_REF}'")
+        return stripped
+
+    @field_validator("body")
+    @classmethod
+    def _body_shapes(cls, body: list[Any]) -> list[Any]:
+        for entry in body:
+            if entry.op == "RepeatOp":
+                raise ValueError(f"may not hold a '{entry.op}'")
+            if "." in entry.id:
+                raise ValueError(f"id '{entry.id}' may not contain '.'")
+        return body
+
+    @model_validator(mode="after")
+    def _distinct_columns(self) -> Self:
+        if self.key == self.until:
+            raise ValueError("key and until must name different row fields")
+        return self
+
+    @property
+    def body_ids(self) -> list[str]:
+        return [entry.id for entry in self.body]
+
+
 type DocumentOpKind = (
     DataOpEntry
     | RetrievalOpEntry
@@ -263,6 +325,7 @@ type DocumentOpKind = (
     | ParseOpEntry
     | RouterOp
     | RepeatOp
+    | RowRepeatOp
 )
 """Every op a YAML document holds: a typed entry, a router, or a repeat.
 
@@ -270,11 +333,98 @@ It is `OpEntryKind` with its Lambda entry carrying the document's ``uses``
 block, plus the two constructs the parser rewrites before a graph is built.
 """
 
-type DocumentOp = OpEntry | RouterOp | RepeatOp
+type DocumentOp = OpEntry | RouterOp | RepeatOp | RowRepeatOp
 """Every op a YAML document holds, for annotating a parser's sequences."""
 
-DocumentOpKindField = Annotated[DocumentOpKind, Field(discriminator="op")]
+_OP_TAGS: frozenset[str] = frozenset(
+    {
+        "DataOp",
+        "DataRetrievalOp",
+        "MessageOp",
+        "LLMChatOp",
+        "LLMCompletionOp",
+        "LLMVisionOp",
+        "ImageGenerationOp",
+        "EmbeddingOp",
+        "ClassificationOp",
+        "HttpFetchOp",
+        "FormatOp",
+        "LambdaOp",
+        "JoinOp",
+        "ParseOp",
+        "RouterOp",
+        "RepeatOp",
+    }
+)
+_ROW_REPEAT_FIELDS: tuple[str, ...] = ("key", "until", "attempt_seconds")
+
+
+def _document_op_form(value: Any) -> Any:
+    """Refuse an op entry that is not a mapping or names an unsupported op."""
+    if isinstance(value, BaseModel):
+        return value
+    if not isinstance(value, dict):
+        raise PydanticCustomError(
+            "model_attributes_type",
+            "Input should be a valid dictionary or object to extract fields from",
+        )
+    op = value.get("op")
+    if op is None:
+        raise PydanticCustomError(
+            "union_tag_not_found", "Unable to extract tag using discriminator 'op'"
+        )
+    if not isinstance(op, str) or op not in _OP_TAGS:
+        raise PydanticCustomError(
+            "union_tag_invalid",
+            "Input tag '{tag}' found using 'op' does not match any of the "
+            "expected tags: {expected}",
+            {"tag": str(op), "expected": sorted(_OP_TAGS)},
+        )
+    return value
+
+
+def _document_op_tag(value: Any) -> str:
+    """The choice tag of one op entry, keyed on its ``op`` and repeat form."""
+    if isinstance(value, RowRepeatOp):
+        return "RowRepeatOp"
+    if isinstance(value, RepeatOp):
+        return "RepeatOp"
+    if isinstance(value, (OpEntry, RouterOp)):
+        return value.op
+    if isinstance(value, dict):
+        op = value.get("op")
+        if op == "RepeatOp":
+            if any(field in value for field in _ROW_REPEAT_FIELDS):
+                return "RowRepeatOp"
+            return "RepeatOp"
+        if isinstance(op, str):
+            return op
+    return ""
+
+
+DocumentOpKindField = Annotated[
+    Annotated[DataOpEntry, Tag("DataOp")]
+    | Annotated[RetrievalOpEntry, Tag("DataRetrievalOp")]
+    | Annotated[MessageOpEntry, Tag("MessageOp")]
+    | Annotated[ChatDoc, Tag("LLMChatOp")]
+    | Annotated[CompletionDoc, Tag("LLMCompletionOp")]
+    | Annotated[VisionDoc, Tag("LLMVisionOp")]
+    | Annotated[ImageGenDoc, Tag("ImageGenerationOp")]
+    | Annotated[EmbeddingDoc, Tag("EmbeddingOp")]
+    | Annotated[ClassificationDoc, Tag("ClassificationOp")]
+    | Annotated[HttpFetchDoc, Tag("HttpFetchOp")]
+    | Annotated[FormatDoc, Tag("FormatOp")]
+    | Annotated[LambdaDoc, Tag("LambdaOp")]
+    | Annotated[JoinOpEntry, Tag("JoinOp")]
+    | Annotated[ParseOpEntry, Tag("ParseOp")]
+    | Annotated[RouterOp, Tag("RouterOp")]
+    | Annotated[RepeatOp, Tag("RepeatOp")]
+    | Annotated[RowRepeatOp, Tag("RowRepeatOp")],
+    Discriminator(_document_op_tag),
+    BeforeValidator(_document_op_form),
+]
 """The document union as a field validates it, told apart on ``op``."""
 
 
-RepeatOp.model_rebuild()
+RepeatOp.model_rebuild(_types_namespace={"DocumentOpKindField": DocumentOpKindField})
+RowRepeatOp.model_rebuild(_types_namespace={"DocumentOpKindField": DocumentOpKindField})
