@@ -63,16 +63,13 @@ class _FakeFm:
 
 def _fake_server(
     *,
-    fail: bool = False,
-    cancel: bool = False,
+    error: Exception | None = None,
     trace_ids: list[str] | None = None,
 ) -> Any:
     async def execute(*args: Any, **kwargs: Any) -> LumilakeResponse:
         await asyncio.sleep(0.1)
-        if cancel:
-            raise RequestCancelledError("cancelled")
-        if fail:
-            raise RuntimeError("execute failed")
+        if error is not None:
+            raise error
         return LumilakeResponse(outputs={})
 
     def parse_query(graph_specs: dict[str, Any]) -> dict[str, Any]:
@@ -178,23 +175,21 @@ def _rows(rows: bytes) -> list[dict[str, Any]]:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("server_kwargs", "job_id", "status"),
+    ("error", "job_id", "status"),
     [
-        ({"fail": True}, "req-failed", "failed"),
-        ({"cancel": True}, "req-cancelled", "cancelled"),
+        (RuntimeError("execute failed"), "req-failed", "failed"),
+        (RequestCancelledError("cancelled"), "req-cancelled", "cancelled"),
     ],
     ids=["failed", "cancelled"],
 )
 async def test_failed_or_cancelled_job_still_has_its_spans_file(
     monkeypatch: pytest.MonkeyPatch,
     storage: InMemoryJobStorage,
-    server_kwargs: dict[str, bool],
+    error: Exception,
     job_id: str,
     status: str,
 ) -> None:
-    rows = await _run_fake_job(
-        monkeypatch, storage, job_id, _fake_server(**server_kwargs)
-    )
+    rows = await _run_fake_job(monkeypatch, storage, job_id, _fake_server(error=error))
     record = storage.load(job_id)
     assert record is not None
     assert record["status"] == status
