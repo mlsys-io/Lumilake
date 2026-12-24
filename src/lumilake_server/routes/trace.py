@@ -9,12 +9,11 @@ import asyncio
 import datetime as dt
 import json
 from collections import defaultdict
-from collections.abc import AsyncIterator
 from enum import StrEnum
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
 from flowmesh.exceptions import (
     APIError,
     AuthenticationError,
@@ -328,10 +327,6 @@ async def get_execution_trace(
     )
 
 
-def _job_spans_rows(job_id: str) -> bytes | None:
-    return get_job_storage().get_spans(job_id)
-
-
 async def _fetch_flowmesh_spans(
     request: Request, job_id: str, workflow_ids: list[str]
 ) -> list[str]:
@@ -365,7 +360,7 @@ async def _fetch_flowmesh_spans(
     "/jobs/{job_id}/spans",
     summary="Fetch a job's spans (Lumilake and FlowMesh together)",
     description=(
-        "Stream NDJSON rows: the job's own spans, its dynamic children's spans, "
+        "NDJSON rows: the job's own spans, its dynamic children's spans, "
         "then each FlowMesh workflow's rows. A FlowMesh workflow whose spans "
         "cannot be read fails the request naming that workflow."
     ),
@@ -381,7 +376,7 @@ async def fetch_job_spans(
     job_id: str,
     request: Request,
     principal: PrincipalContext = Depends(authenticate_request),
-) -> StreamingResponse:
+) -> Response:
     hook_logger = request.app.state.logger
     await require_permission(
         principal,
@@ -413,22 +408,17 @@ async def fetch_job_spans(
             hook_logger,
         )
 
-    job_parts: list[bytes] = []
+    body = bytearray()
     for spans_job_id in [job_id, *child_job_ids]:
-        rows = await asyncio.to_thread(_job_spans_rows, spans_job_id)
+        rows = await asyncio.to_thread(storage.get_spans, spans_job_id)
         if rows:
-            job_parts.append(rows)
+            body.extend(rows)
 
-    flowmesh_rows = await _fetch_flowmesh_spans(request, job_id, workflow_ids)
+    for row in await _fetch_flowmesh_spans(request, job_id, workflow_ids):
+        body.extend((row + "\n").encode("utf-8"))
 
-    async def _stream() -> AsyncIterator[bytes]:
-        for part in job_parts:
-            yield part
-        for row in flowmesh_rows:
-            yield (row + "\n").encode("utf-8")
-
-    return StreamingResponse(
-        _stream(),
+    return Response(
+        bytes(body),
         media_type="application/x-ndjson",
         headers={"Content-Disposition": f'attachment; filename="{job_id}-spans.jsonl"'},
     )
