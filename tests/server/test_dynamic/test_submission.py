@@ -325,8 +325,10 @@ class _FakeUsageWorkflowsWithTasks:
 class _FakeUsageResults:
     def __init__(self, task_results: dict[str, dict[str, Any]]) -> None:
         self._task_results = task_results
+        self.calls = 0
 
     async def retrieve(self, task_id: str) -> Any:
+        self.calls += 1
         return ResultEnvelope.model_validate(
             {"task_id": task_id, "result": self._task_results[task_id]}
         ).result
@@ -978,10 +980,11 @@ async def test_dynamic_parent_persists_terminal_usage(
             "usage_summary": usage,
         }
     }
+    fake_fm = _FakeUsageFlowMeshWithTasks(task_results)
     monkeypatch.setattr(
         job_routes_module,
         "flowmesh_for_token",
-        lambda _token: _FakeUsageFlowMeshWithTasks(task_results),
+        lambda _token: fake_fm,
     )
 
     transport = httpx.ASGITransport(app=app)
@@ -1014,6 +1017,9 @@ async def test_dynamic_parent_persists_terminal_usage(
         "truncated_calls": 0,
         "wall_sec": 2.1,
     }
+    # Each child reads its own task once; the parent reuses the children's
+    # final usage without another result read.
+    assert fake_fm.results.calls == 2
 
 
 @pytest.mark.anyio

@@ -77,6 +77,7 @@ from lumilake_server.runtime.runtime_graph import (
 )
 from lumilake_server.runtime.runtime_ops import RuntimeOp
 from lumilake_server.runtime.sensitive import redact_secrets_in_text, redact_sensitive
+from lumilake_server.runtime.task_usage import task_usage_registry
 from lumilake_server.runtime.worker_capability import worker_profile
 from lumilake_server.schemas.progress import (
     BatchNodeStats,
@@ -92,7 +93,10 @@ from lumilake_server.utils.job_storage import get_job_storage
 from lumilake_server.utils.retrieval_spec import ROWS_ONE
 
 TERMINAL_STATUSES = {"DONE", "FAILED"}
-_STATUS_POLL_FIELDS: Final = ["status", "error", "last_error"]
+_STATUS_POLL_FIELDS: Final = ["status", "error", "last_error", "attempts"]
+# After a poll that saw a task status change, return promptly so a completed
+# task wakes the driver instead of waiting out the full poll interval.
+_WAKE_POLL_SECONDS: Final = 0.2
 
 
 @dataclass(frozen=True)
@@ -890,6 +894,10 @@ class FlowmeshRuntimeManager:
                 if row.task_id not in pending_task_ids or row.status is None:
                     continue
                 task_status[row.task_id] = row.status
+                if row.attempts is not None:
+                    task_usage_registry().observe_attempt(
+                        workflow_id, row.task_id, row.attempts
+                    )
                 if row.status == BatchStatus.FAILED:
                     self._record_task_error(row.task_id, row)
             cursor = page.next_cursor
@@ -1541,6 +1549,16 @@ class FlowmeshRuntimeManager:
             return [_coerce_output_value(values)]
         return [_coerce_output_value(value) for value in values]
 
+    async def _retrieve_result(self, tid: str) -> AnyExecutorResult:
+        """Retrieve one task result, retrying transient reads and sanitizing
+        FlowMesh API errors."""
+        try:
+            return await _retry_transient_read(
+                lambda: self.fm.results.retrieve(tid), f"task {tid}"
+            )
+        except APIError as e:
+            raise _sanitize_flowmesh_api_error(e) from None
+
     async def _archive_task_response(
         self,
         request_info: RequestInfo,
@@ -1548,12 +1566,7 @@ class FlowmeshRuntimeManager:
         node_id: str,
     ) -> AnyExecutorResult:
         """Archive a task's redacted FlowMesh response and return the result."""
-        try:
-            result = await _retry_transient_read(
-                lambda: self.fm.results.retrieve(tid), f"task {tid}"
-            )
-        except APIError as e:
-            raise _sanitize_flowmesh_api_error(e) from None
+        result = await self._retrieve_result(tid)
         response_data = result.model_dump(mode="json")
         response_uri = await self._save_json_artifact(
             request_info,
@@ -1566,7 +1579,21 @@ class FlowmeshRuntimeManager:
             node_id,
             response_uri,
         )
+        self._record_task_usage(request_info, tid, result)
         return result
+
+    def _record_task_usage(
+        self,
+        request_info: RequestInfo,
+        tid: str,
+        result: AnyExecutorResult,
+    ) -> None:
+        """Collect one archived task's usage under its workflow and attempt."""
+        batch_key = (request_info.request_id, request_info.batch_id)
+        workflow_id = self._execution_workflow_id.get(batch_key)
+        if workflow_id is None:
+            return
+        task_usage_registry().record(workflow_id, tid, result)
 
     def _assert_retrieval_key(
         self,
@@ -1812,9 +1839,11 @@ class FlowmeshRuntimeManager:
             poll_timeout = envs.LUMILAKE_POLL_TIMEOUT_SECONDS
             poll_interval = envs.LUMILAKE_POLL_INTERVAL_SECONDS
             downloaded_tasks: set[str] = set()
+            archived_outputs: dict[str, AnyExecutorResult] = {}
             output_terminal = False
             output_task_status: dict[str, str] = {}
             start_time = time.time()
+            poll_delay = min(_WAKE_POLL_SECONDS, poll_interval)
 
             while (elapsed := time.time() - start_time) < poll_timeout:
                 if await self.is_request_cancelled(request_info.request_id):
@@ -1823,6 +1852,7 @@ class FlowmeshRuntimeManager:
                         request_info.request_id,
                     )
                     raise RequestCancelledError(request_info.request_id)
+                status_before = dict(self._execution_task_status[batch_key])
                 await self.update_task_status(
                     self._execution_task_status[batch_key],
                     self._execution_workflow_id[batch_key],
@@ -1847,6 +1877,8 @@ class FlowmeshRuntimeManager:
                         self._assert_retrieval_key(
                             request_info.runtime_graph, node_id, task_result
                         )
+                        if tid in self._execution_output_tasks[batch_key]:
+                            archived_outputs[tid] = task_result
                         downloaded_tasks.add(tid)
 
                 # Count statuses for all nodes and output nodes
@@ -1905,7 +1937,12 @@ class FlowmeshRuntimeManager:
                         f" ({len(failed_tasks)} task(s) failed in total)"
                     )
 
-                await asyncio.sleep(poll_interval)
+                poll_delay = (
+                    min(_WAKE_POLL_SECONDS, poll_interval)
+                    if self._execution_task_status[batch_key] != status_before
+                    else min(poll_delay * 2, poll_interval)
+                )
+                await asyncio.sleep(poll_delay)
         finally:
             self._active_execution_loops.discard(batch_key)
             self._workflow_status_cursors.pop(workflow_id, None)
@@ -1940,13 +1977,9 @@ class FlowmeshRuntimeManager:
                     f"node={output_op_id}. Known nodes={sorted(node_task_map.keys())}"
                 )
 
-            try:
-                output_result = await _retry_transient_read(
-                    lambda: self.fm.results.retrieve(output_task_id),
-                    f"task {output_task_id}",
-                )
-            except APIError as e:
-                raise _sanitize_flowmesh_api_error(e) from None
+            output_result = archived_outputs.get(output_task_id)
+            if output_result is None:
+                output_result = await self._retrieve_result(output_task_id)
             output_node = request_info.runtime_graph.nodes.get(output_op_id)
             items = self._resolve_output_items(output_result, output_op_id)
 
@@ -3410,7 +3443,9 @@ class FlowmeshRuntimeManager:
         """
         for key in self._batch_workflow_id.copy():
             if key[0] in execution_ids:
-                self._batch_workflow_id.pop(key, None)
+                workflow_id = self._batch_workflow_id.pop(key, None)
+                if workflow_id is not None:
+                    task_usage_registry().forget(workflow_id)
 
     def release_request_task_ids(self, request_id: str) -> None:
         """Drop the member request's owned task ids; other members of a shared

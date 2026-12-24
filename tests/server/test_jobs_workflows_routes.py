@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from flowmesh import AsyncFlowMesh
 from flowmesh.exceptions import APIError, FlowMeshConnectionError, NotFoundError
 from flowmesh.models.result import ResultEnvelope
+from flowmesh.models.workflows import Workflow
 from flowmesh.resources.results import AsyncResults
 from flowmesh.resources.workflows import AsyncWorkflows
 
@@ -84,7 +85,7 @@ class _FakeLogQueryResponse:
 class _FakeWorkflows(AsyncWorkflows):
     def __init__(
         self,
-        workflows: dict[str, _FakeWorkflow],
+        workflows: dict[str, _FakeWorkflow | Workflow],
         logs_result: _FakeLogQueryResponse,
         stream_entries: list[_FakeLogEntry] | None = None,
         stream_error: Exception | None = None,
@@ -251,6 +252,25 @@ def _skip_result(task_id: str) -> dict[str, Any]:
 
 def _unknown_result(task_id: str) -> dict[str, Any]:
     return {"task_type": "quantum_thing"}
+
+
+def _workflow_model(
+    workflow_id: str,
+    completed_tasks: list[str],
+    status: str = "COMPLETED",
+) -> Workflow:
+    """A real FlowMesh workflow model holding ``completed_tasks``."""
+    return Workflow(
+        workflow_id=workflow_id,
+        task_ids=completed_tasks,
+        submitted_at="2026-05-31T00:00:00Z",
+        updated_at="2026-05-31T00:00:00Z",
+        status=status,
+        dispatched_tasks=[],
+        completed_tasks=completed_tasks,
+        failed_tasks=[],
+        cancelled_tasks=[],
+    )
 
 
 def _api_usage(
@@ -2276,3 +2296,105 @@ async def test_result_of_a_cancelled_job_is_refused_after_a_storage_reload(
         )
     assert resp.status_code == 409
     assert resp.json()["detail"] == "job cancelled"
+
+
+@pytest.mark.anyio
+async def test_terminal_usage_reads_collected_entries_without_fetch(
+    job_routes: Any,
+) -> None:
+    """Collected entries at attempt 0 supply terminal usage without a FlowMesh read."""
+    registry = job_routes_module.task_usage_registry()
+    workflow = _workflow_model("wf-9", ["tsk-9", "tsk-10"])
+    try:
+        for tid, p, c in (("tsk-9", 4, 2), ("tsk-10", 3, 1)):
+            result = ResultEnvelope.model_validate(
+                {"task_id": tid, "result": _api_result(tid, _api_usage(p, c))}
+            ).result
+            registry.record("wf-9", tid, result)
+        fake_fm = _FakeFlowMesh(
+            workflows=_FakeWorkflows(
+                {"wf-9": workflow}, _FakeLogQueryResponse([], None)
+            ),
+            task_result_errors={"tsk-9": AssertionError(), "tsk-10": AssertionError()},
+        )
+        usage = await job_routes_module._fetch_workflow_usage(
+            fake_fm, workflow, {"tsk-9", "tsk-10"}, logging.getLogger("test")
+        )
+        assert usage is not None
+        assert usage.prompt_tokens == 7
+        assert (usage.completion_tokens, usage.calls) == (3, 2)
+    finally:
+        registry.forget("wf-9")
+
+
+@pytest.mark.anyio
+async def test_merged_parent_usage_matches_on_registry_hit_and_fetch_miss() -> None:
+    """Lead + two 8 s children + a skipped member give 100/200/4/10 s both from
+    the collected registry and from a forced fetch miss."""
+    registry = job_routes_module.task_usage_registry()
+    workflow = _workflow_model("wf-10", ["tsk-lead", "tsk-c1", "tsk-c2", "tsk-skip"])
+    lead = _inference_result(
+        "tsk-lead",
+        _gen_usage(100, 200, num_requests=4, latency=10.0),
+        children={
+            "tsk-c1": {
+                "task_type": "inference",
+                "usage": _gen_usage(30, 50, num_requests=1, latency=8.0),
+            },
+            "tsk-c2": {
+                "task_type": "inference",
+                "usage": _gen_usage(10, 20, num_requests=1, latency=8.0),
+            },
+        },
+    )
+    fetched = {
+        "tsk-lead": lead,
+        "tsk-c1": _inference_result(
+            "tsk-c1", _gen_usage(30, 50, num_requests=1, latency=8.0)
+        ),
+        "tsk-c2": _inference_result(
+            "tsk-c2", _gen_usage(10, 20, num_requests=1, latency=8.0)
+        ),
+        "tsk-skip": _skip_result("tsk-skip"),
+    }
+    try:
+        for tid, payload in fetched.items():
+            result = ResultEnvelope.model_validate(
+                {"task_id": tid, "result": payload}
+            ).result
+            registry.record("wf-10", tid, result)
+        no_fetch = _FakeFlowMesh(
+            workflows=_FakeWorkflows(
+                {"wf-10": workflow}, _FakeLogQueryResponse([], None)
+            ),
+            task_result_errors={tid: AssertionError() for tid in fetched},
+        )
+        hit = await job_routes_module._fetch_workflow_usage(
+            no_fetch,
+            workflow,
+            set(fetched),
+            logging.getLogger("test"),
+        )
+        miss_fm = _FakeFlowMesh(
+            workflows=_FakeWorkflows(
+                {"wf-10": workflow}, _FakeLogQueryResponse([], None)
+            ),
+            task_results=fetched,
+        )
+        registry.forget("wf-10")
+        miss = await job_routes_module._fetch_workflow_usage(
+            miss_fm,
+            workflow,
+            set(fetched),
+            logging.getLogger("test"),
+        )
+        for usage in (hit, miss):
+            assert usage is not None
+            assert (
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.calls,
+                usage.wall_sec,
+            ) == (100, 200, 4, 10.0)
+    finally:
+        registry.forget("wf-10")
