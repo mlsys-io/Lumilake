@@ -17,7 +17,13 @@ from lumilake_server.ops.entries import OpEntry, OpType
 from lumilake_server.ops.spec_validation import entry_where
 from lumilake_server.utils.retrieval_spec import CHECK_ROW_ORDER
 
-from .constructs import DocumentOpKind, DocumentOpKindField, LambdaDoc, RepeatOp
+from .constructs import (
+    DocumentOpKind,
+    DocumentOpKindField,
+    LambdaDoc,
+    RepeatOp,
+    RowRepeatOp,
+)
 from .yaml_functions import WorkflowFunctions, parse_functions
 
 _OPEN = ConfigDict(extra="ignore")
@@ -123,7 +129,7 @@ def _splice_entry(entry: Any, functions: WorkflowFunctions) -> Any:
     if isinstance(entry, LambdaDoc) and entry.uses:
         code = functions.include(entry.uses, entry.id, entry.code or None)
         return entry.model_copy(update={"code": code})
-    if isinstance(entry, RepeatOp):
+    if isinstance(entry, (RepeatOp, RowRepeatOp)):
         body = [_splice_entry(item, functions) for item in entry.body]
         return entry.model_copy(update={"body": body})
     return entry
@@ -278,7 +284,7 @@ def _unsupported(entry: dict[str, Any]) -> str:
 _BRANCH_FIELDS: frozenset[str] = (
     frozenset(entry_type.__name__ for entry_type in _OP_TYPES)
     | frozenset(_op_tag(entry_type) for entry_type in _OP_TYPES)
-    | frozenset({"RouterOp", "RepeatOp", "NodeColumn", "LiteralColumn"})
+    | frozenset({"RouterOp", "RepeatOp", "RowRepeatOp", "NodeColumn", "LiteralColumn"})
     | SEED_FORM_TAGS
 )
 """Union branch names and tags pydantic puts in an error's location; a refusal

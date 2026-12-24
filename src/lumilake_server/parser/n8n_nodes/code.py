@@ -10,7 +10,7 @@ from lumilake_server.ops.entries import (
 )
 from lumilake_server.ops.util_ops import LambdaMode, build_lambda_spec
 
-from ..common import make_id as _make_id
+from ..ids import make_id as _make_id
 from ..n8n_models import N8nChatTriggerNode, N8nCodeNode
 from . import references, shared
 from .entries import OpContext

@@ -10,13 +10,13 @@ Anything that is specific to the n8n wire format lives in
 :mod:`lumilake_server.parser.n8n` — this module stays neutral.
 """
 
-import hashlib
-import re
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any
 
 from lumilake_server.ops.entries import OpEntry
+from lumilake_server.parser.ids import make_id as make_id
+from lumilake_server.runtime.row_repeat_plan import RowRepeatPlan
 
 
 @dataclass
@@ -35,24 +35,5 @@ class ParsedGraph:
     ops: dict[str, OpEntry]
     inputs: dict[str, list[str]]
     seed: int = 0
-
-
-def make_id(scope: str, prefix: str, name: str) -> str:
-    """Derive a stable op id from ``(scope, prefix, name)``.
-
-    Called by both :mod:`lumilake_server.parser.n8n` and
-    :mod:`lumilake_server.parser.yaml_parser`. The slug components ensure
-    the id stays readable; the digest suffix disambiguates
-    ``(scope, name)`` pairs that slugify to the same string.
-
-    The suffix is a 16-bit :func:`hashlib.blake2b` digest of
-    ``"{scope}:{name}"``. It is deterministic across Python processes
-    (unlike the built-in :func:`hash`, which is salted by
-    ``PYTHONHASHSEED``), so the same workflow always compiles to the same
-    op ids.
-    """
-    scope_slug = re.sub(r"[^A-Za-z0-9]+", "_", scope).strip("_") or "graph"
-    name_slug = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "node"
-    digest = hashlib.blake2b(f"{scope}:{name}".encode(), digest_size=2)
-    suffix = int(digest.hexdigest(), 16) % 10000
-    return f"{prefix}_{scope_slug}_{name_slug}_{suffix}"
+    row_repeats: dict[str, RowRepeatPlan] = dataclass_field(default_factory=dict)
+    """The keyed row-repeat plans, keyed by each repeat's internal id."""

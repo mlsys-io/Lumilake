@@ -7,7 +7,7 @@ reference) are built here. Routers and repeats are rewritten first, so no
 graph after this step sees them.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 from lumilake_server.data_specs import (
     ColumnTable,
@@ -44,6 +44,7 @@ from lumilake_server.ops.util_ops import check_seed_mode
 from lumilake_server.parser import keyed_seed
 from lumilake_server.parser.common import ParsedGraph, make_id
 from lumilake_server.parser.constructs import (
+    INPUT_REF,
     ChatDoc,
     ClassificationDoc,
     CompletionDoc,
@@ -53,11 +54,24 @@ from lumilake_server.parser.constructs import (
     HttpFetchDoc,
     ImageGenDoc,
     LambdaDoc,
+    RepeatOp,
+    RouterOp,
+    RowRepeatOp,
     VisionDoc,
 )
-from lumilake_server.parser.repeat import CopyIdentity, Scoped, unroll_repeats
+from lumilake_server.parser.repeat import (
+    CopyIdentity,
+    Scoped,
+    Unrolled,
+    unroll_repeats,
+)
 from lumilake_server.parser.routers import expand_routers
 from lumilake_server.parser.yaml_workflow import YamlOutput
+from lumilake_server.runtime.row_repeat_plan import (
+    RowRepeatPlan,
+    plan_from_repeat,
+    row_step_id,
+)
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
 
@@ -67,7 +81,7 @@ class _Lowering:
     def __init__(
         self,
         scope: str,
-        user_id_to_internal: dict[str, str],
+        user_id_to_internal: Mapping[str, str],
         graph_ops: dict[str, OpEntry],
         job_seed: int,
         round_number: int | None,
@@ -113,6 +127,15 @@ def lower_workflow(
     one. A lowering reads them to render a key-form seed's row function.
     """
     unrolled = unroll_repeats(ops, set(inputs))
+    if unrolled.keyed:
+        return _lower_with_row_repeats(
+            unrolled,
+            inputs,
+            outputs,
+            scope,
+            job_seed=job_seed,
+            round_number=round_number,
+        )
     expanded = expand_routers(unrolled.ops, unrolled.copied_routers)
 
     graph_ops: dict[str, OpEntry] = {}
@@ -137,6 +160,11 @@ def lower_workflow(
     while pending:
         progress = False
         for user_id, entry in list(pending.items()):
+            if isinstance(entry, RowRepeatOp):
+                raise ValueError(
+                    f"RepeatOp '{entry.id}' is a keyed row repeat, which is not"
+                    " lowered by this path"
+                )
             refs = unrolled.bind(user_id_to_internal, f"op '{user_id}'", user_id)
             missing = [ref for ref in entry.inputs if ref not in refs]
             if missing:
@@ -179,8 +207,478 @@ def lower_workflow(
     return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
 
 
+_GATHER_CODE = "def gather_rows(args):\n    return args[0]\n"
+
+
+def _lower_with_row_repeats(
+    unrolled: Unrolled,
+    inputs: dict[str, list[str]],
+    outputs: Sequence[YamlOutput],
+    scope: str,
+    *,
+    job_seed: int,
+    round_number: int | None,
+) -> ParsedGraph:
+    """Lower a document holding keyed row repeats.
+
+    Each keyed repeat's body becomes one ``RowRepeatPlan``; its id in the
+    ordinary graph is the pass-through gather node the plan names. Every
+    other op, including fixed-repeat copies and their routers, lowers as it
+    does without row repeats.
+    """
+    expanded = expand_routers(unrolled.ops, unrolled.copied_routers)
+    body_ids: set[str] = set()
+    for repeat in unrolled.keyed.values():
+        for item in repeat.body:
+            body_ids.add(item.id)
+            if isinstance(item, RouterOp):
+                body_ids.update(f"{item.id}.{branch}" for branch in item.branches)
+
+    graph_ops: dict[str, OpEntry] = {}
+    user_id_to_internal: dict[str, str] = {}
+    for input_name in inputs:
+        if input_name in user_id_to_internal:
+            raise ValueError(f"duplicate id '{input_name}' (input collides with op)")
+        op_id = make_id(scope, "input", input_name)
+        graph_ops[op_id] = InputOpEntry(id=op_id, op=OpType.INPUT, name=input_name)
+        user_id_to_internal[input_name] = op_id
+
+    for entry in expanded:
+        if entry.id in user_id_to_internal or entry.id in body_ids:
+            raise ValueError(f"duplicate id '{entry.id}'")
+        user_id_to_internal[entry.id] = make_id(scope, op_id_prefix(entry.op), entry.id)
+
+    for repeat_id in unrolled.keyed:
+        gather_id = make_id(scope, "gather", repeat_id)
+        user_id_to_internal[repeat_id] = gather_id
+
+    lowering = _Lowering(
+        scope, user_id_to_internal, graph_ops, job_seed, round_number, unrolled.copies
+    )
+    pending: dict[str, DocumentOp] = {
+        entry.id: entry for entry in expanded if entry.id not in body_ids
+    }
+    _lower_pending(pending, unrolled, lowering)
+
+    plans: dict[str, RowRepeatPlan] = {}
+    for repeat_id, repeat in unrolled.keyed.items():
+        plan = _lower_row_repeat(
+            repeat,
+            unrolled,
+            lowering,
+            user_id_to_internal=user_id_to_internal,
+            gather_id=user_id_to_internal[repeat_id],
+        )
+        plans[plan.plan_id] = plan
+        _queue_gather(plan, lowering)
+    _check_repeat_cycles(unrolled.keyed, plans, user_id_to_internal)
+
+    for out in outputs:
+        where = f"output '{out.name}'"
+        refs = unrolled.bind(user_id_to_internal, where, where)
+        if out.ref not in refs:
+            raise ValueError(f"output '{out.name}' references unknown id '{out.ref}'")
+        op_id = make_id(scope, "output", out.name)
+        if op_id in graph_ops:
+            raise ValueError(f"duplicate output id derived for '{out.name}'")
+        graph_ops[op_id] = OutputOpEntry(
+            id=op_id,
+            op=OpType.OUTPUT,
+            inputs=[refs[out.ref]],
+            name=out.name,
+            path=out.path,
+        )
+
+    _check_graph_cycles(graph_ops)
+    return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed, row_repeats=plans)
+
+
+def _check_graph_cycles(graph_ops: dict[str, OpEntry]) -> None:
+    """Refuse an op cycle in the lowered graph, including repeats' gathers."""
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def walk(op_id: str, path: list[str]) -> None:
+        if op_id in visiting:
+            cycle = " -> ".join([*path[path.index(op_id) :], op_id])
+            raise ValueError(f"cycle detected in YAML workflow ops: {cycle}")
+        if op_id in visited:
+            return
+        visiting.add(op_id)
+        for dep in graph_ops[op_id].inputs:
+            if dep in graph_ops:
+                walk(dep, [*path, op_id])
+        visiting.remove(op_id)
+        visited.add(op_id)
+
+    for op_id in graph_ops:
+        walk(op_id, [])
+
+
+def _lower_pending(
+    pending: dict[str, DocumentOp],
+    unrolled: Unrolled,
+    lowering: _Lowering,
+) -> None:
+    """Lower each pending op once the ops it reads are lowered."""
+    while pending:
+        progress = False
+        for user_id, entry in list(pending.items()):
+            if isinstance(entry, RowRepeatOp):
+                raise ValueError(
+                    f"RepeatOp '{entry.id}' is a keyed row repeat, which is not"
+                    " lowered by this path"
+                )
+            refs = unrolled.bind(
+                lowering.user_id_to_internal, f"op '{user_id}'", user_id
+            )
+            missing = [ref for ref in entry.inputs if ref not in refs]
+            if missing:
+                raise ValueError(f"op '{user_id}' references unknown id(s): {missing}")
+            if [ref for ref in entry.inputs if refs.target(ref) in pending]:
+                continue
+            lowered = _lower(entry, refs, lowering)
+            if isinstance(entry, OpEntry) and entry.condition is not None:
+                if entry.condition.node not in refs:
+                    raise ValueError(
+                        f"op '{user_id}' condition references unknown id"
+                        f" '{entry.condition.node}'"
+                    )
+                condition = entry.condition.model_copy(
+                    update={"node": refs[entry.condition.node]}
+                )
+                lowered = lowered.model_copy(update={"condition": condition})
+            lowering.queue(lowered)
+            pending.pop(user_id)
+            progress = True
+        if not progress:
+            raise ValueError(f"cycle detected in YAML workflow ops: {sorted(pending)}")
+
+
+def _check_repeat_cycles(
+    keyed: dict[str, RowRepeatOp],
+    plans: dict[str, RowRepeatPlan],
+    user_id_to_internal: Mapping[str, str],
+) -> None:
+    """Refuse keyed repeats whose inputs or invariants depend on each other."""
+    gathers = {user_id_to_internal[rid]: rid for rid in keyed}
+    deps: dict[str, set[str]] = {}
+    for plan_id, plan in plans.items():
+        repeat_deps: set[str] = set()
+        if plan.input_id in gathers:
+            repeat_deps.add(gathers[plan.input_id])
+        for binding in plan.invariants:
+            if binding.node in gathers:
+                repeat_deps.add(gathers[binding.node])
+        deps[plan.authored_id] = repeat_deps
+    done: set[str] = set()
+    pending = set(deps)
+    while pending:
+        ready = [rid for rid in pending if deps[rid] <= done]
+        if not ready:
+            named = ", ".join(f"'{rid}'" for rid in sorted(pending))
+            raise ValueError(f"cycle detected between repeats {named}")
+        done.update(ready)
+        pending -= set(ready)
+
+
+class _BodyIds(Mapping[str, str]):
+    """The id map of one body op's lowering.
+
+    Body ids resolve to their private step ids; an outer id resolves to its
+    outer node and is recorded as a read-only invariant when the ordinary
+    lowering reads it, so every reference kind the lowering binds becomes
+    either a port or an invariant.
+    """
+
+    def __init__(
+        self,
+        outer: Mapping[str, str],
+        body: dict[str, str],
+        invariants: dict[str, str],
+    ) -> None:
+        self._outer = outer
+        self._body = body
+        self._invariants = invariants
+
+    def __getitem__(self, ref: str) -> str:
+        if ref in self._body:
+            return self._body[ref]
+        value = self._outer[ref]
+        self._invariants.setdefault(ref, value)
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        return iter({**self._body, **self._outer})
+
+    def __len__(self) -> int:
+        return len(set(self._body) | set(self._outer))
+
+
+def _body_deps(
+    repeat: RowRepeatOp, scoped: dict[str, Scoped], written: set[str]
+) -> dict[str, set[str]]:
+    """Each body op's body-id reads, refused on an unknown id."""
+    authors = {item.id for item in repeat.body}
+    deps: dict[str, set[str]] = {}
+    for item in repeat.body:
+        reads: set[str] = set()
+        for ref in scoped[item.id].reads:
+            if ref == INPUT_REF:
+                continue
+            if ref not in written:
+                raise ValueError(
+                    f"RepeatOp '{repeat.id}' body op '{item.id}' references unknown"
+                    f" id '{ref}'"
+                )
+            owner = ref.split(".", 1)[0]
+            if owner not in authors:
+                raise ValueError(
+                    f"RepeatOp '{repeat.id}' body op '{item.id}' references unknown"
+                    f" id '{ref}'"
+                )
+            reads.add(owner)
+        deps[item.id] = reads
+    return deps
+
+
+def _ordered_body(repeat: RowRepeatOp, deps: dict[str, set[str]]) -> list[DocumentOp]:
+    """``repeat.body`` in an order where every body op's reads come first."""
+    by_author = {item.id: item for item in repeat.body}
+    ordered: list[DocumentOp] = []
+    done: set[str] = set()
+    pending = [item.id for item in repeat.body]
+    while pending:
+        ready = [rid for rid in pending if deps[rid] <= done]
+        if not ready:
+            cycle = ", ".join(f"'{rid}'" for rid in pending)
+            raise ValueError(
+                f"RepeatOp '{repeat.id}' body has a cycle among body ops: {cycle}"
+            )
+        for rid in ready:
+            ordered.append(by_author[rid])
+            done.add(rid)
+        pending = [rid for rid in pending if rid not in done]
+    return ordered
+
+
+def _lower_row_repeat(
+    repeat: RowRepeatOp,
+    unrolled: Unrolled,
+    lowering: _Lowering,
+    *,
+    user_id_to_internal: Mapping[str, str],
+    gather_id: str,
+) -> RowRepeatPlan:
+    """One keyed repeat's body as its single, statically bound plan.
+
+    Each body op is bound through the ordinary ``_lower`` with one scoped
+    body view: body ids resolve to their private step ids, ``$in`` to the
+    carry row, and every outer id it reads becomes a read-only invariant.
+    """
+    refs = unrolled.bind(user_id_to_internal, f"RepeatOp '{repeat.id}'", repeat.id)
+    if repeat.input == repeat.id:
+        raise ValueError(
+            f"RepeatOp '{repeat.id}' input '{repeat.input}' reads the repeat itself"
+        )
+    if repeat.input not in refs:
+        raise ValueError(f"RepeatOp '{repeat.id}' input '{repeat.input}' is unknown")
+    input_id = refs[repeat.input]
+    plan_id = make_id(lowering.scope, "repeat", repeat.id)
+    nested = [
+        item.id for item in repeat.body if isinstance(item, (RepeatOp, RowRepeatOp))
+    ]
+    if nested:
+        raise ValueError(
+            f"RepeatOp '{repeat.id}' body op '{nested[0]}' is a nested RepeatOp"
+        )
+    written = set(repeat.body_ids) | {
+        f"{item.id}.{branch}"
+        for item in repeat.body
+        if isinstance(item, RouterOp)
+        for branch in item.branches
+    }
+    step_ids: dict[str, str] = {}
+    for item in repeat.body:
+        step_ids[item.id] = row_step_id(plan_id, item.id)
+        if isinstance(item, RouterOp):
+            for branch in item.branches:
+                branch_id = f"{item.id}.{branch}"
+                step_ids[branch_id] = row_step_id(plan_id, branch_id)
+    owners = {name: repeat.id for name in written}
+    invariants: dict[str, str] = {}
+    scoped: dict[str, Scoped] = {}
+    bound_body: list[DocumentOp] = []
+    for item in repeat.body:
+        if isinstance(item, (RepeatOp, RowRepeatOp)):
+            raise ValueError(
+                f"RepeatOp '{repeat.id}' body op '{item.id}' is a nested RepeatOp"
+            )
+        where = f"RepeatOp '{repeat.id}' body op '{item.id}'"
+        body_refs = Scoped(
+            user_id_to_internal,
+            where,
+            owners,
+            {},
+            repeat.id,
+            body_names=step_ids,
+            invariants=invariants,
+        )
+        for ref in item.inputs:
+            if ref == repeat.id:
+                raise ValueError(f"{where} reads the repeat '{ref}' it belongs to")
+            if ref not in body_refs:
+                raise ValueError(f"{where} references unknown id '{ref}'")
+            body_refs[ref]
+        if isinstance(item, RouterOp):
+            bound_item: DocumentOp = item
+        else:
+            body_lowering = _Lowering(
+                lowering.scope,
+                _BodyIds(user_id_to_internal, step_ids, invariants),
+                dict(lowering.graph_ops),
+                lowering.job_seed,
+                lowering.round_number,
+                lowering.copies,
+            )
+            try:
+                lowered_entry = _lower(item, body_refs, body_lowering)
+            except ValueError as exc:
+                if str(exc).startswith(f"RepeatOp '{repeat.id}'"):
+                    raise
+                raise ValueError(f"{where}: {exc}") from exc
+            bound_item = _with_bound_inputs(
+                item,
+                lowered_entry.inputs,
+                step_ids,
+                user_id_to_internal,
+            )
+        scoped[item.id] = body_refs
+        bound_body.append(bound_item)
+    deps = _body_deps(repeat, scoped, written)
+    ordered = _ordered_body(repeat, deps)
+    _check_row_body(repeat, written, deps, scoped)
+    by_author = {item.id: item for item in bound_body}
+    final_body = [by_author[item.id] for item in ordered]
+    return plan_from_repeat(
+        repeat.model_copy(update={"body": final_body}),
+        plan_id=plan_id,
+        input_id=input_id,
+        gather_id=gather_id,
+        invariant_nodes=invariants,
+        job_seed=lowering.job_seed,
+    )
+
+
+def _with_bound_inputs(
+    item: DocumentOp,
+    bound_inputs: Sequence[str],
+    step_ids: Mapping[str, str],
+    outer: Mapping[str, str],
+) -> DocumentOp:
+    """``item`` with ``inputs`` naming every reference the lowering bound.
+
+    The ordinary lowering returns the internal ids it read, including
+    references that live outside ``inputs`` (a completion's prompt, a chat's
+    column nodes). Naming their authored ids here keeps the plan's slots and
+    its invariants in step with what the lowered op reads.
+    """
+    if isinstance(item, (RouterOp, RepeatOp, RowRepeatOp)):
+        return item
+    by_step = {step: author for author, step in step_ids.items()}
+    by_outer = {internal: author for author, internal in outer.items()}
+    authored = list(item.inputs)
+    for ref in bound_inputs:
+        if ref == INPUT_REF:
+            name = INPUT_REF
+        elif ref in by_step:
+            name = by_step[ref]
+        elif ref in by_outer:
+            name = by_outer[ref]
+        else:
+            continue
+        if name not in authored:
+            authored.append(name)
+    return item.model_copy(update={"inputs": authored})
+
+
+def _check_row_body(
+    repeat: RowRepeatOp,
+    written: set[str],
+    deps: dict[str, set[str]],
+    scoped: dict[str, Scoped],
+) -> None:
+    """The output is a body op, not a router, and the body stays one DAG."""
+    output = repeat.output
+    if output not in written:
+        raise ValueError(
+            f"RepeatOp '{repeat.id}' output '{output}' is not one of its body ids"
+        )
+    if any(isinstance(item, RouterOp) and item.id == output for item in repeat.body):
+        branches = next(
+            item.branches
+            for item in repeat.body
+            if isinstance(item, RouterOp) and item.id == output
+        )
+        named = ", ".join(f"'{output}.{branch}'" for branch in branches)
+        raise ValueError(
+            f"RepeatOp '{repeat.id}' output '{output}' is a body router; name a"
+            f" branch instead, one of {named}"
+        )
+    needed: set[str] = {output}
+    stack = [output]
+    while stack:
+        node = stack.pop()
+        for dep in deps.get(node, ()):
+            if dep not in needed:
+                needed.add(dep)
+                stack.append(dep)
+    for item in repeat.body:
+        if item.id not in needed:
+            raise ValueError(
+                f"RepeatOp '{repeat.id}' body op '{item.id}' does not feed the"
+                " output; a non-output observer is not admitted in a row body"
+            )
+    carry: set[str] = {item.id for item in repeat.body if scoped[item.id].uses_carry}
+    changed = True
+    while changed:
+        changed = False
+        for item in repeat.body:
+            if item.id in carry:
+                continue
+            if deps.get(item.id, set()) & carry:
+                carry.add(item.id)
+                changed = True
+    if output not in carry:
+        raise ValueError(
+            f"RepeatOp '{repeat.id}' body op '{output}' is not connected to the"
+            " carry row ('$in')"
+        )
+
+
+def _queue_gather(plan: RowRepeatPlan, lowering: _Lowering) -> None:
+    """Queue the pass-through Python node that publishes one gathered list."""
+    deps = [plan.input_id, *(item.node for item in plan.invariants)]
+    lowering.queue(
+        LambdaOpEntry(
+            id=plan.gather_id,
+            op=OpType.LAMBDA,
+            inputs=list(dict.fromkeys(deps)),
+            fn_name="gather_rows",
+            code=_GATHER_CODE,
+            mode=PythonMode.LIST,
+            clears_markers=True,
+        )
+    )
+
+
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
     """One document op as its shared entry, its references bound."""
+    if isinstance(entry, RowRepeatOp):
+        raise ValueError(
+            f"RepeatOp '{entry.id}' is a keyed row repeat, which is not lowered by"
+            " this path"
+        )
     internal = lowering.internal(entry.id)
     input_ids = [refs[ref] for ref in entry.inputs]
     if isinstance(entry, DataOpEntry):
