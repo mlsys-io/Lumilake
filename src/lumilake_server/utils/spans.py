@@ -67,18 +67,17 @@ class TimedSpan:
             job._open.append(self)
 
     def end(self, error: BaseException | None = None) -> None:
-        if not self._spans:
-            return
-        end_ns = time.time_ns()
-        for span in self._spans:
-            if error is not None:
-                span.set_status(StatusCode.ERROR)
-                span.record_exception(error)
-            span.end(end_time=end_ns)
-        for job, _ in self._targets:
-            if self in job._open:
-                job._open.remove(self)
-        self._spans = []
+        if self._spans:
+            end_ns = time.time_ns()
+            for span in self._spans:
+                if error is not None:
+                    span.set_status(StatusCode.ERROR)
+                    span.record_exception(error)
+                span.end(end_time=end_ns)
+            for job, _ in self._targets:
+                if self in job._open:
+                    job._open.remove(self)
+            self._spans = []
         span_since(self._name, self._started, logger=self._logger, **self._labels)
 
 
@@ -166,11 +165,6 @@ def job_spans_for(job_ids: Iterable[str]) -> list[JobSpans]:
         return [job for job_id in job_ids if (job := _RUNNING.get(job_id)) is not None]
 
 
-def current_job_spans() -> JobSpans | None:
-    jobs = _CURRENT.get()
-    return jobs[0] if jobs else None
-
-
 @contextmanager
 def job_spans_scope(job_ids: Iterable[str]) -> Iterator[list[JobSpans]]:
     """Record spans into each named job: set inside a server batch task."""
@@ -239,28 +233,17 @@ def timed_span(name: str, logger: Logger, **labels: Any) -> TimedSpan:
 @contextmanager
 def span(name: str, logger: Logger, **labels: str | int) -> Iterator[None]:
     """Time a labelled block, log its duration, and record it on the current job."""
-    started_at = time.monotonic()
-    start_ns = time.time_ns()
-    children = [
-        job.start_span(name, parent=parent, start_ns=start_ns, **labels)
-        for job, parent in _targets()
-    ]
+    timed = timed_span(name, logger, **labels)
     active_token: Token[tuple[Span | None, ...]] | None = None
-    if children:
-        active_token = _ACTIVE.set(tuple(children))
+    if timed._spans:
+        active_token = _ACTIVE.set(tuple(timed._spans))
     error: BaseException | None = None
     try:
         yield
-    except BaseException as raised:
-        error = raised
+    except BaseException as exc:
+        error = exc
         raise
     finally:
         if active_token is not None:
             _ACTIVE.reset(active_token)
-        end_ns = time.time_ns()
-        for child in children:
-            if error is not None:
-                child.set_status(StatusCode.ERROR)
-                child.record_exception(error)
-            child.end(end_time=end_ns)
-        span_since(name, started_at, logger=logger, **labels)
+        timed.end(error)
