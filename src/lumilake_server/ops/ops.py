@@ -53,7 +53,7 @@ class Op(ABC):
         self.inputs = [] if inputs is None else inputs
         self._max_iter: int | None = None
         self.reuse: bool = True
-        self.revision: str | None = None
+        self.model_revision: str | None = None
 
     @property
     def looping(self) -> bool:
@@ -121,8 +121,8 @@ class Op(ABC):
         serialized["_inputs"] = [op.id for op in self.inputs]
         if not self.reuse:
             serialized["reuse"] = False
-        if self.revision is not None:
-            serialized["revision"] = self.revision
+        if self.model_revision is not None:
+            serialized["model_revision"] = self.model_revision
         return serialized
 
     def __hash__(self) -> int:

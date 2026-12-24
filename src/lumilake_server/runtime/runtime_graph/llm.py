@@ -355,7 +355,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 task_type=task_type,
                 data_spec=data_spec,
                 model_spec=self._build_model_spec(
-                    llm_op.spec.config, backend, revision=llm_op.revision
+                    llm_op.spec.config, backend, revision=llm_op.model_revision
                 ),
                 inference_spec={**inference_spec, "apply_chat_template": False},
                 output_enforcement=output_enforcement,
@@ -392,7 +392,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 task_type=task_type,
                 data_spec=rowwise_spec,
                 model_spec=self._build_model_spec(
-                    llm_op.spec.config, backend, revision=llm_op.revision
+                    llm_op.spec.config, backend, revision=llm_op.model_revision
                 ),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
@@ -426,7 +426,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 task_type=task_type,
                 data_spec=aggregate_spec,
                 model_spec=self._build_model_spec(
-                    llm_op.spec.config, backend, revision=llm_op.revision
+                    llm_op.spec.config, backend, revision=llm_op.model_revision
                 ),
                 inference_spec=inference_spec,
                 output_enforcement=output_enforcement,
@@ -464,7 +464,7 @@ class _LLMBuilder(_EmbeddingBuilder):
                 type=DataType.GRAPH_TEMPLATE, template=template_spec
             ),
             model_spec=self._build_model_spec(
-                llm_op.spec.config, backend, revision=llm_op.revision
+                llm_op.spec.config, backend, revision=llm_op.model_revision
             ),
             inference_spec=inference_spec,
             output_enforcement=output_enforcement,

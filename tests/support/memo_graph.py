@@ -6,7 +6,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
 from tests.support.workflows import compile_yaml
 
 WORKER_IMAGE_DIGEST = "sha256:" + "a" * 64
-PINNED_REVISION = ", revision: " + "b" * 40
+PINNED_REVISION = ", model_revision: " + "b" * 40
 WORKFLOW_HEAD = (
     'reuse: true\ninputs: {Q: [a, b, a, a], S: ["0", "1", "0", "1"], Z: [x]}\nops:\n'
     "- {id: G, op: LambdaOp, inputs: [Z], fn_name: g, code: 'def g(c): return c[0]'}\n"
@@ -34,7 +34,7 @@ def trio(graph):
 
 def build(op, image=WORKER_IMAGE_DIGEST, head=WORKFLOW_HEAD):
     text = head + op + "outputs: [{name: out, ref: A}]\n"
-    builder = RuntimeGraphBuilder(worker_image_digest=image)
+    builder = RuntimeGraphBuilder(flowmesh_worker_image_digest=image)
     return builder.build(compile_yaml(text))
 
 

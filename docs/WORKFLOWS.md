@@ -108,7 +108,7 @@ A `LambdaOp` that an `LLMChatOp` reads is evaluated inline, where the code may i
 
 ## Record reuse
 
-A workflow with top-level `reuse: true` serves a repeated local model call or python step from the results of earlier jobs and computes only what is new, and a wrapped native payload takes the same `reuse` field. Set `reuse: false` on an op to keep it out. A local `LLMChatOp` or `LLMCompletionOp` needs a pinned `revision:` (a 40-character commit), and a sampled op needs a `seed`. Reuse needs the sqlite job index (see [ENV.md](ENV.md)), and `GET /api/v1/jobs/{job_id}` reports what each op reused.
+A workflow with top-level `reuse: true` serves a repeated local model call or python step from the results of earlier jobs and computes only what is new, and a wrapped native payload takes the same `reuse` field. Set `reuse: false` on an op to keep it out. A local `LLMChatOp` or `LLMCompletionOp` needs `model_revision:`, the 40-character commit of the model repository, and a sampled op needs a `seed`. Reuse needs the sqlite job index (see [ENV.md](ENV.md)), and `GET /api/v1/jobs/{job_id}` reports what each op reused.
 
 ## n8n code-node notes
 

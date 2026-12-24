@@ -240,8 +240,8 @@ class LumilakeServerConfig(BaseModel):
     poll_interval_seconds: float = envs.LUMILAKE_POLL_INTERVAL_SECONDS
     capacity_aware_selection: bool = envs.LUMILAKE_CAPACITY_AWARE_SELECTION
     dispatch_queue_depth: int = envs.LUMILAKE_DISPATCH_QUEUE_DEPTH
-    worker_image_digest: str | None = Field(
-        default_factory=lambda: envs.LUMILAKE_WORKER_IMAGE_DIGEST or None
+    flowmesh_worker_image_digest: str | None = Field(
+        default_factory=lambda: envs.LUMILAKE_FLOWMESH_WORKER_IMAGE_DIGEST or None
     )
 
     @model_validator(mode="after")
@@ -321,7 +321,7 @@ class LumilakeServer:
         )
         self._runtime_builder = RuntimeGraphBuilder(
             logger=self.logger,
-            worker_image_digest=self.config.worker_image_digest,
+            flowmesh_worker_image_digest=self.config.flowmesh_worker_image_digest,
         )
 
         self._event_loop: AsyncEventLoop[RequestHandler, None, None] | None = None

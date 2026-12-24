@@ -122,7 +122,7 @@ class _MessagesBuilder(_DerivedBuilder):
             task_type="inference",
             data_spec=data_spec,
             model_spec=self._build_model_spec(
-                llm_op.spec.config, revision=llm_op.revision
+                llm_op.spec.config, revision=llm_op.model_revision
             ),
             inference_spec=inference_spec,
             backend="vllm",

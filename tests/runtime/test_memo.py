@@ -183,7 +183,7 @@ def test_parsed_to_dispatched_matrix() -> None:
     def build_nodes(
         workflow: str, image: str | None = IMAGE_DIGEST
     ) -> dict[str, RuntimeOp]:
-        builder = RuntimeGraphBuilder(worker_image_digest=image)
+        builder = RuntimeGraphBuilder(flowmesh_worker_image_digest=image)
         return builder.build(compile_yaml(workflow)).nodes
 
     workflow = f"""\
@@ -193,8 +193,8 @@ ops:
 - {{id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a,s):pass',
    seed: {{key: {{node: D, path: items.output}}}}}}
 - {{id: G, op: LLMCompletionOp, prompt: D, config: &c {{model: m, temperature: 0}},
-   revision: &r {COMMIT}}}
-- {{id: U, op: LLMCompletionOp, prompt: L, config: *c, revision: *r}}
+   model_revision: &r {COMMIT}}}
+- {{id: U, op: LLMCompletionOp, prompt: L, config: *c, model_revision: *r}}
 - {{id: O, op: LambdaOp, inputs: [D], fn_name: g, code: 'def g(a): a',
    reuse: false}}
 """

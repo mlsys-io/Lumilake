@@ -209,7 +209,7 @@ def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
             prompt=refs[entry.prompt],
             config=entry.config,
             cacheable=entry.cacheable,
-            revision=entry.revision,
+            model_revision=entry.model_revision,
         )
     if isinstance(entry, ImageGenDoc):
         content = _content_producer(entry.content, entry.id, refs, lowering)
@@ -538,7 +538,7 @@ def _chat(entry: ChatDoc, refs: Scoped, lowering: _Lowering) -> ChatOpEntry:
         messages=messages,
         config=config,
         cacheable=entry.cacheable,
-        revision=entry.revision,
+        model_revision=entry.model_revision,
         return_history=entry.return_history,
         structural_outputs=entry.structural_outputs,
         aggregate_table=aggregate,

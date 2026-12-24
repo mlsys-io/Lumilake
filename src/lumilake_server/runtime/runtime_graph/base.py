@@ -156,10 +156,10 @@ class _RuntimeGraphBuilderBase:
         self,
         logger: Logger | None = None,
         log_level: LogLevel | None = None,
-        worker_image_digest: str | None = None,
+        flowmesh_worker_image_digest: str | None = None,
     ) -> None:
         self.logger = init_child_logger("RuntimeGraphBuilder", logger, log_level)
-        self.worker_image_digest = worker_image_digest
+        self.flowmesh_worker_image_digest = flowmesh_worker_image_digest
         self.runtime_version = __version__
         # Per-row VLMs over a retrieval, flattened to one embedding + one
         # inference + a regroup step; readers bind to the regrouped output.
@@ -198,7 +198,7 @@ class _RuntimeGraphBuilderBase:
             )
             if output.one_item_per_row and inside_output:
                 proven.append(read)
-        image = self.worker_image_digest
+        image = self.flowmesh_worker_image_digest
         if isinstance(spec, PythonData) and spec.image:
             image = None
         decision = memo.fingerprint(node, self.runtime_version, image, proven)
