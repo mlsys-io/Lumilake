@@ -203,10 +203,24 @@ class RowRepeatController:
                     " controller; only LambdaOp and rowwise LLMChatOp steps run"
                 )
             if step.condition is not None:
-                raise RowRepeatError(
-                    f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
-                    " condition is not yet supported in the row controller"
-                )
+                node = step.condition.get("node")
+                if not isinstance(node, str) or not node:
+                    raise RowRepeatError(
+                        f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
+                        " condition needs a node"
+                    )
+                if node == step.step_id:
+                    raise RowRepeatError(
+                        f"repeat '{plan.authored_id}' step '{step.authored_id}': a"
+                        " condition cannot test the step it gates"
+                    )
+                if node != CARRY_PORT and node not in self._steps:
+                    if node not in {item.name for item in plan.invariants}:
+                        raise RowRepeatError(
+                            f"repeat '{plan.authored_id}' step '{step.authored_id}':"
+                            f" condition node '{node}' is not a body step, the carry"
+                            " row or an invariant"
+                        )
         for route in plan.routes:
             if route.error_branch:
                 raise RowRepeatError(
@@ -247,6 +261,12 @@ class RowRepeatController:
                 " chats over a branch"
             )
         output_step = self._steps.get(plan.output.port)
+        if output_step is not None and output_step.condition is not None:
+            raise RowRepeatError(
+                f"repeat '{plan.authored_id}' step '{output_step.authored_id}': the"
+                " output step cannot carry a condition; a skipped output has no"
+                " row to commit"
+            )
         if output_step is None or not isinstance(output_step.op, LambdaDoc):
             authored = (
                 output_step.authored_id if output_step is not None else plan.output.port
@@ -513,6 +533,12 @@ class RowRepeatController:
                 continue
             if not self._route_ready(attempt, step):
                 continue
+            if not self._condition_ready(attempt, step):
+                continue
+            if not self._condition_holds(attempt, step):
+                self._skip_step(attempt, step)
+                self._release_ready(attempt)
+                continue
             if step.step_id in self._route_chats:
                 branch_port = self._route_chats[step.step_id]
                 if attempt.values.get(branch_port) == []:
@@ -615,6 +641,45 @@ class RowRepeatController:
 
     def _skip_route_chat(self, attempt: _Attempt, step: RowStep) -> None:
         """Settle an empty branch chat locally with []; no credit or result."""
+        attempt.issued.add(step.step_id)
+        attempt.values[step.step_id] = []
+
+    def _condition_ready(self, attempt: _Attempt, step: RowStep) -> bool:
+        """Whether the step's condition node has a value in this iteration."""
+        if step.condition is None:
+            return True
+        node = step.condition.get("node")
+        if node == CARRY_PORT:
+            return True
+        return node in attempt.values or (
+            isinstance(node, str) and node in self._invariants
+        )
+
+    def _condition_holds(self, attempt: _Attempt, step: RowStep) -> bool:
+        """Evaluate the step's body condition by the FlowMesh skip rule."""
+        condition = step.condition
+        if condition is None:
+            return True
+        node = condition.get("node")
+        field_path = condition.get("field", "")
+        equals = condition.get("equals")
+        if node == CARRY_PORT:
+            rows: list[JsonValue] = [attempt.carry]
+        elif isinstance(node, str) and node in attempt.values:
+            rows = list(attempt.values[node])
+        elif isinstance(node, str) and node in self._invariants:
+            rows = list(self._invariants[node])
+        else:
+            raise self._fail(
+                f"repeat '{self._plan.authored_id}' position {attempt.position} key"
+                f" {attempt.key!r} step '{step.authored_id}': condition node"
+                f" '{node}' has no value"
+            )
+        actual = _dig_condition_path(rows, field_path)
+        return str(actual) == equals
+
+    def _skip_step(self, attempt: _Attempt, step: RowStep) -> None:
+        """Settle a step whose condition is false with an empty result."""
         attempt.issued.add(step.step_id)
         attempt.values[step.step_id] = []
 
@@ -914,6 +979,12 @@ class RowRepeatController:
             if not all(dep in attempt.values for dep in step.dependencies):
                 continue
             if not self._route_ready(attempt, step):
+                continue
+            if not self._condition_ready(attempt, step):
+                continue
+            if not self._condition_holds(attempt, step):
+                self._skip_step(attempt, step)
+                self._release_ready(attempt)
                 continue
             if step.step_id in self._route_chats:
                 branch_port = self._route_chats[step.step_id]
@@ -1463,6 +1534,51 @@ def _steps_reaching_output(plan: RowRepeatPlan) -> set[str]:
             if dep not in reaching:
                 pending.append(dep)
     return reaching
+
+
+def _dig_condition_path(rows: Sequence[JsonValue], path: str) -> Any:
+    """Follow a condition ``field`` path into a step's value list.
+
+    ``items`` names the value list, a number indexes it, ``output`` names the
+    row itself, and further parts drill into objects. A missing part is None,
+    as FlowMesh's ``dig_result_path`` returns it.
+    """
+    parts = [part.strip() for part in re.split(r"[.\[\]]", path) if part.strip()]
+    if parts[:1] == ["value"]:
+        parts = parts[1:]
+    if parts[:1] == ["items"]:
+        parts = parts[1:]
+    current: Any = list(rows)
+    if not parts:
+        return current
+    index = parts[0]
+    if isinstance(current, list):
+        try:
+            position = int(index)
+        except ValueError:
+            return None
+        if position < 0 or position >= len(current):
+            return None
+        current = current[position]
+    rest = parts[1:]
+    if rest[:1] == ["output"]:
+        rest = rest[1:]
+    for part in rest:
+        if isinstance(current, dict):
+            if part not in current:
+                return None
+            current = current[part]
+        elif isinstance(current, list):
+            try:
+                position = int(part)
+            except ValueError:
+                return None
+            if position < 0 or position >= len(current):
+                return None
+            current = current[position]
+        else:
+            return None
+    return current
 
 
 def _typed_identity(key: JsonValue) -> str:

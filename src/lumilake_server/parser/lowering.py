@@ -530,6 +530,11 @@ def _lower_row_repeat(
             if ref not in body_refs:
                 raise ValueError(f"{where} references unknown id '{ref}'")
             body_refs[ref]
+        if isinstance(item, OpEntry) and item.condition is not None:
+            node = item.condition.node
+            if node not in body_refs:
+                raise ValueError(f"{where} condition references unknown id '{node}'")
+            body_refs[node]
         if isinstance(item, RouterOp):
             bound_item: DocumentOp = item
         else:

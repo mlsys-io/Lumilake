@@ -362,9 +362,9 @@ def test_unsupported_body_steps_are_refused_before_any_issue() -> None:
         RowRepeatController(
             _plan(no_columns), _FakeSink(), _FakeClock(), {"Topics": []}
         )
-    cond_plan = _plan_with_condition(_single_step_doc())
-    with pytest.raises(RowRepeatError, match="condition is not yet supported"):
-        RowRepeatController(cond_plan, _FakeSink(), _FakeClock(), {"Topics": []})
+    gate_plan = _plan_with_condition(_single_step_doc())
+    with pytest.raises(RowRepeatError, match="cannot test the step it gates"):
+        RowRepeatController(gate_plan, _FakeSink(), _FakeClock(), {"Topics": []})
     router = _document(
         [
             {
@@ -413,6 +413,42 @@ def _plan_with_condition(document: dict[str, Any]) -> RowRepeatPlan:
         update={
             "steps": (step.model_copy(update={"condition": {"node": step.step_id}}),)
         }
+    )
+
+
+def _conditional_doc(node: str = "Gate") -> dict[str, Any]:
+    return _document(
+        [
+            {
+                "id": "Gate",
+                "op": "LambdaOp",
+                "inputs": ["$in"],
+                "mode": "list",
+                "fn_name": "decide",
+                "uses": ["decide"],
+            },
+            {
+                "id": "Prompt",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Gate"],
+                "mode": "list",
+                "fn_name": "prompt",
+                "uses": ["prompt"],
+                "condition": {
+                    "node": node,
+                    "field": "items.0.output.flag",
+                    "equals": "on",
+                },
+            },
+            {
+                "id": "Decide",
+                "op": "LambdaOp",
+                "inputs": ["$in", "Prompt"],
+                "mode": "list",
+                "fn_name": "decide",
+                "uses": ["decide"],
+            },
+        ]
     )
 
 
@@ -1030,3 +1066,114 @@ def test_non_output_observer_step_is_refused() -> None:
     plan = _plan(document)
     with pytest.raises(RowRepeatError, match="does not reach the output"):
         RowRepeatController(plan, _FakeSink(), _FakeClock(), {"Topics": []})
+
+
+def test_body_condition_skips_a_step_per_row_with_an_empty_port() -> None:
+    controller, sink, _clock, plan = _controller(_conditional_doc())
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    assert plan.steps[1].condition == {
+        "node": ids["Gate"],
+        "field": "items.0.output.flag",
+        "equals": "on",
+    }
+    assert ids["Gate"] in plan.steps[1].dependencies
+    controller.admit(
+        [
+            {"node_id": "u0", "accepted": True, "flag": "on"},
+            {"node_id": "u1", "accepted": True, "flag": "off"},
+            {"node_id": "u2", "accepted": True, "flag": "on"},
+        ]
+    )
+    gate_steps = [step for step in sink.submitted if step.key.step_id == ids["Gate"]]
+    assert len(gate_steps) == 3
+    _ok_gate(controller, sink, 0, ids["Gate"], flag="on")
+    _ok_gate(controller, sink, 1, ids["Gate"], flag="off")
+    _ok_gate(controller, sink, 2, ids["Gate"], flag="on")
+    prompts = [step for step in sink.submitted if step.key.step_id == ids["Prompt"]]
+    assert sorted(step.key.position for step in prompts) == [0, 2]
+    for step in prompts:
+        _ok(controller, sink, step.key.position, ids["Prompt"], ["p"])
+    decides = [step for step in sink.submitted if step.key.step_id == ids["Decide"]]
+    assert len(decides) == 3
+    skipped = next(step for step in decides if step.key.position == 1)
+    assert isinstance(skipped, PythonStep)
+    assert skipped.inputs[1] == []
+    for step in decides:
+        _ok(
+            controller,
+            sink,
+            step.key.position,
+            ids["Decide"],
+            [_row(f"u{step.key.position}")],
+        )
+    output = controller.output
+    assert output is not None
+    assert [row["node_id"] for row in output if isinstance(row, dict)] == [
+        "u0",
+        "u1",
+        "u2",
+    ]
+
+
+def test_body_condition_on_the_carry_row_reads_the_incoming_row() -> None:
+    controller, sink, _clock, plan = _controller(_conditional_doc(node="$in"))
+    ids = {step.authored_id: step.step_id for step in plan.steps}
+    assert plan.steps[1].condition == {
+        "node": "carry",
+        "field": "items.0.output.flag",
+        "equals": "on",
+    }
+    assert plan.steps[1].condition is not None
+    controller.admit([{"node_id": "u0", "accepted": True, "flag": "off"}])
+    _ok_gate(controller, sink, 0, ids["Gate"], flag="on")
+    assert not any(step.key.step_id == ids["Prompt"] for step in sink.submitted)
+    (decide,) = [step for step in sink.submitted if step.key.step_id == ids["Decide"]]
+    assert isinstance(decide, PythonStep)
+    assert decide.inputs[1] == []
+    _ok(controller, sink, 0, ids["Decide"], [_row("u0")])
+    assert controller.completed is True
+
+
+def test_body_condition_on_an_unknown_node_or_output_step_is_refused() -> None:
+    unknown = _conditional_doc(node="Nowhere")
+    with pytest.raises(RowRepeatError, match="condition node 'Nowhere' is not"):
+        RowRepeatController(
+            _plan(unknown), _FakeSink(), _FakeClock(), {"Topics": ["t0"]}
+        )
+    output_condition = _plan(_conditional_doc())
+    last = output_condition.steps[-1]
+    conditioned = output_condition.model_copy(
+        update={
+            "steps": (
+                *output_condition.steps[:-1],
+                last.model_copy(
+                    update={
+                        "condition": {
+                            "node": output_condition.steps[0].step_id,
+                            "field": "items.0.output.flag",
+                            "equals": "on",
+                        }
+                    }
+                ),
+            )
+        }
+    )
+    with pytest.raises(RowRepeatError, match="output step cannot carry a condition"):
+        RowRepeatController(conditioned, _FakeSink(), _FakeClock(), {"Topics": []})
+
+
+def _ok_gate(
+    controller: RowRepeatController,
+    sink: _FakeSink,
+    position: int,
+    step_id: str,
+    *,
+    flag: str,
+) -> None:
+    _ok(
+        controller,
+        sink,
+        position,
+        step_id,
+        [{"node_id": f"u{position}", "accepted": True, "flag": flag}],
+    )

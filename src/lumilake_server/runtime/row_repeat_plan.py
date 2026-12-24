@@ -854,10 +854,17 @@ def plan_from_repeat(
                 slots.append(RowInputSlot(kind="invariant", name=ref))
         condition = _condition_of(step_op)
         rewritten: dict[str, str] | None = None
+        condition_dep: tuple[str, ...] = ()
         if condition is not None:
             node = condition.get("node")
             if isinstance(node, str):
-                rewritten = {**condition, "node": ids.get(node, node)}
+                if node == INPUT_REF:
+                    rewritten = {**condition, "node": CARRY_PORT}
+                elif node in ids:
+                    rewritten = {**condition, "node": ids[node]}
+                    condition_dep = (ids[node],)
+                else:
+                    rewritten = dict(condition)
             else:
                 rewritten = dict(condition)
         steps.append(
@@ -867,7 +874,7 @@ def plan_from_repeat(
                 op=step_op,
                 inputs=tuple(slots),
                 requirement=requirement_for(step_op),
-                dependencies=tuple(dict.fromkeys(deps)),
+                dependencies=tuple(dict.fromkeys([*deps, *condition_dep])),
                 condition=rewritten,
             )
         )
