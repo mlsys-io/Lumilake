@@ -1445,7 +1445,12 @@ def _build_llm_graph(**config_kwargs):
 
 @pytest.mark.parametrize(
     ("config_kwargs", "samples"),
-    [({}, True), ({"temperature": 0.0}, False), ({"num_beams": 3}, False)],
+    [
+        ({}, True),
+        ({"temperature": 0.0}, False),
+        ({"num_beams": 3}, False),
+        ({"temperature": 0.7, "extra_sampling_params": {"num_beams": 3}}, False),
+    ],
 )
 def test_runtime_node_carries_the_sampling_tag_of_its_op(
     config_kwargs: dict, samples: bool

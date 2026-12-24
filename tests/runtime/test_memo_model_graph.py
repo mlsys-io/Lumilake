@@ -130,3 +130,17 @@ def test_a_reduce_lambda_prompt_is_refused() -> None:
     )
     (node,) = [node for node in graph.nodes.values() if node.task_type == "inference"]
     assert node.memo is ReuseIneligible.UNSUPPORTED_INPUT
+
+
+def test_a_beam_count_in_extra_sampling_params_is_not_a_sampled_draw() -> None:
+    """A deterministic beam op serves without a seed, typed or through the extras."""
+    for config in (
+        "temperature: 0.7, num_beams: 3",
+        "temperature: 0.7, extra_sampling_params: {num_beams: 3}",
+    ):
+        graph = build(CHAT % (config, PINNED_REVISION, "Q", ""))
+        lookup, infer, public = trio(graph)
+        assert public.samples is False
+        assert infer.samples is False
+        assert lookup.data_spec.memo is not None
+        assert lookup.data_spec.memo.sampled is False

@@ -209,10 +209,20 @@ def _refuse_fields_beside_rowwise_messages(
         )
 
 
+def _beam_count(config: GenerationConfig) -> int:
+    """The beam count the sampler uses, typed or passed through the extra params."""
+    if config.num_beams is not None:
+        return config.num_beams
+    extra = (config.extra_sampling_params or {}).get("num_beams")
+    if isinstance(extra, int) and not isinstance(extra, bool):
+        return extra
+    return 1
+
+
 def _decodes_by_sampling(config: GenerationConfig) -> bool:
     """An absent temperature draws; ``temperature: 0`` or ``num_beams > 1`` is
     deterministic."""
-    if config.num_beams is not None and config.num_beams > 1:
+    if _beam_count(config) > 1:
         return False
     return config.temperature != 0
 
