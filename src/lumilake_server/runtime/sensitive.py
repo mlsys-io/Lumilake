@@ -15,11 +15,13 @@ SENSITIVE_DATA_SPEC_KEYS: frozenset[str] = frozenset(
     {"lumid_data_token", "Authorization"}
 )
 
-_BEARER_TOKEN_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_BEARER_TOKEN_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
 _AUTH_HEADER_RE = re.compile(
     r"(Authorization\s*:\s*[A-Za-z][A-Za-z0-9_-]*\s+)[^\n]*", re.IGNORECASE
 )
 _AUTH_HEADER_JSON_RE = re.compile(r'("Authorization"\s*:\s*)"[^"]*"', re.IGNORECASE)
+_DATA_TOKEN_TEXT_RE = re.compile(r"(?i)\blumid_data_token\s*=\s*[^\s,;]+")
+_DATA_TOKEN_JSON_RE = re.compile(r'(?i)("lumid_data_token"\s*:\s*)"[^"]*"')
 
 _REQUEST_HEADER_PARENT_KEYS: frozenset[str] = frozenset({"api", "api_spec", "config"})
 
@@ -51,6 +53,10 @@ def _redact_text(text: str) -> str:
     scrubbed = _BEARER_TOKEN_RE.sub(f"Bearer {REDACTED_TOKEN_PLACEHOLDER}", text)
     scrubbed = _AUTH_HEADER_RE.sub(rf"\1{REDACTED_TOKEN_PLACEHOLDER}", scrubbed)
     scrubbed = _AUTH_HEADER_JSON_RE.sub(rf'\1"{REDACTED_TOKEN_PLACEHOLDER}"', scrubbed)
+    scrubbed = _DATA_TOKEN_JSON_RE.sub(rf'\1"{REDACTED_TOKEN_PLACEHOLDER}"', scrubbed)
+    scrubbed = _DATA_TOKEN_TEXT_RE.sub(
+        f"lumid_data_token={REDACTED_TOKEN_PLACEHOLDER}", scrubbed
+    )
     return scrubbed
 
 

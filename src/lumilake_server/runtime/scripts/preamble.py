@@ -39,7 +39,7 @@ _JSON_OPTIONS: dict[str, Any] = {
     "separators": (",", ":"),
     "allow_nan": False,
 }
-_SENSITIVE_MARKERS = ("bearer ", "authorization", "lumid_data_token", "_fail")
+is_credential = _RUNTIME.is_credential
 
 
 def raw(value: Any) -> Any:
@@ -84,7 +84,7 @@ class Memo:
             return None
         try:
             encoded = json.dumps(value, **_JSON_OPTIONS).lower()
-            sensitive = any(marker in encoded for marker in _SENSITIVE_MARKERS)
+            sensitive = is_credential(encoded)
         except (TypeError, ValueError):
             sensitive = True
         if served:

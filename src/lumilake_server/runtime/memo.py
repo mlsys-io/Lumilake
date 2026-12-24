@@ -10,7 +10,7 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from lumilake_server import data_specs as ds
 from lumilake_server.parser import keyed_seed
-from lumilake_server.runtime.lambda_task_helpers import FAIL_KEY, _result_body
+from lumilake_server.runtime.lambda_task_helpers import _result_body, is_credential
 from lumilake_server.runtime.memo_types import (
     IMAGE_DIGEST,
     RUNTIME_VERSION,
@@ -339,7 +339,7 @@ class ReuseState:
             if served and stored.origin:
                 origin = Origin.model_validate_json(stored.origin)
             storable = redact_sensitive(value) == value
-            storable = storable and FAIL_KEY not in raw.decode()
+            storable = storable and not is_credential(raw.decode())
             fresh = (
                 receipt is not None
                 and storable

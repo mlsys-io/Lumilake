@@ -150,7 +150,15 @@ def test_disagreement_tombstones_the_key_and_a_retry_changes_nothing(
     assert {row.value for row in first.delta()} == {None}
 
 
-@pytest.mark.parametrize("bad", [{"_fail": {"op": "A"}}, "Bearer abcdefghijk"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"_fail": {"op": "A"}},
+        "Bearer abcdefghijk",
+        "Authorization: Basic dXNlcjpwYXNz",
+        "lumid_data_token=test-token-value",
+    ],
+)
 def test_failures_and_redacted_values_are_never_stored(bad: Any) -> None:
     graph = build(PLAIN)
     state = memo.ReuseState("j1", ALICE)

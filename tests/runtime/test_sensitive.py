@@ -193,3 +193,39 @@ def test_redact_secrets_in_text_scrubs_lowercase_authorization_json_text() -> No
 
     assert "bWU6c2VjcmV0" not in result
     assert REDACTED_TOKEN_PLACEHOLDER in result
+
+
+def test_redact_sensitive_leaves_ordinary_clinical_text_untouched() -> None:
+    """Clinical replies that merely contain the words must survive: the
+    guard matches a credential shape, not a bare word."""
+    replies = [
+        "The participant signs, satisfying the requirement for consent and "
+        "authorization.",
+        "The bearer of any commitment to stay in their standing position.",
+        "authorization at sigir-201416 pos 4",
+    ]
+    for reply in replies:
+        result = redact_sensitive({"output": reply})
+        assert result == {"output": reply}
+        assert reply in redact_secrets_in_text(reply)
+
+
+def test_redact_sensitive_still_scrubs_credential_shapes() -> None:
+    for value in (
+        {"headers": "Authorization: Bearer sk-live-secret-value"},
+        {"body": "Authorization: Basic dXNlcjpwYXNz"},
+        {"body": "lumid_data_token=test-token-value"},
+        {"debug": "token is bearer fake-token-123456"},
+    ):
+        result = redact_sensitive(value)
+        assert json.dumps(result) != json.dumps(value)
+        assert REDACTED_TOKEN_PLACEHOLDER in json.dumps(result)
+
+
+def test_redact_secrets_in_text_scrubs_data_token_assignment() -> None:
+    value = "request failed with lumid_data_token=test-token-value in query"
+
+    result = redact_secrets_in_text(value)
+
+    assert "test-token-value" not in result
+    assert REDACTED_TOKEN_PLACEHOLDER in result

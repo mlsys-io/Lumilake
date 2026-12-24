@@ -49,6 +49,30 @@ def test_exclusion_and_missing_reply(pipe: Callable[..., Any]) -> None:
         pipe(plan, {}, lambda items: [{"output": outputs[:3]}])
 
 
+def test_clinical_replies_are_stored_but_credential_shapes_are_not(
+    pipe: Callable[..., Any],
+) -> None:
+    plan = [literal("q", ["a", "b", "c", "d", "e", "f"])]
+    outputs = [
+        "satisfying the requirement for consent and authorization.",
+        "The bearer of any commitment to stay in their standing position.",
+        "authorization at sigir-201416 pos 4",
+        '{"authorization": "Bearer fake-token-123456"}',
+        "Authorization: Basic dXNlcjpwYXNz",
+        "lumid_data_token=test-token-value",
+    ]
+
+    def reply(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{"output": outputs, "validation_ok": [True] * len(outputs)}]
+
+    _, merged = pipe(plan, {}, reply)
+    assert [item["output"] for item in merged["items"]] == outputs
+    dispositions = [
+        receipt and receipt["disposition"] for receipt in merged["receipts"]
+    ]
+    assert dispositions == ["computed"] * 3 + [None] * 3
+
+
 def test_shapes(pipe: Callable[..., Any]) -> None:
     lookup, _ = pipe([literal("q", ["a", "b"]), literal("t", ["T"])], {})
     rows = [item["output"] for item in lookup["items"]]
