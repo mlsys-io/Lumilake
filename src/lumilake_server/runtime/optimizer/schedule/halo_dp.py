@@ -51,14 +51,15 @@ class DPSolver:
 
     Comparisons use a relative tolerance ``TIE_TOLERANCE`` (1e-9): a branch
     whose cost plus lower bound is within that tolerance of the incumbent is
-    treated as no better and skipped. The tolerance applies at every state of
-    the recursion, so the returned cost of a plan is the cost of a feasible
-    schedule, at least the exact optimum and at most
-    ``optimum / (1 - TIE_TOLERANCE) ** N`` for ``N`` nodes; at each state the
-    chosen branch is within the factor of its subproblem optimum, and the
-    factor can compound once per node on the path. Equal-cost branches are
-    therefore visited at most once per state, independent of floating-point
-    summation order.
+    treated as no better and skipped, and an incumbent is replaced only by a
+    cost below it by more than that tolerance. The comparison applies at
+    every state of the recursion, so the returned whole-plan cost is the cost
+    of a feasible schedule, never below the exact optimum and at most one
+    factor of ``1 / (1 - TIE_TOLERANCE)`` per recursion level above it (about
+    ``N * 1e-9`` relative for an ``N``-node plan in the worst case; the tests
+    check the returned cost against the unpruned optimum within ``1e-9``
+    relative). Equal-cost branches are therefore visited at most once per
+    state, independent of floating-point summation order.
     """
 
     TIE_TOLERANCE = 1e-9
