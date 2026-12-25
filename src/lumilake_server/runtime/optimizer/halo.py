@@ -334,7 +334,7 @@ class HaloOptimizer(BaseOptimizer):
                 gpu_batch_slack=resolved_tuning.dp.gpu_batch_slack,
                 enable_lower_bound_pruning=resolved_tuning.dp.enable_lower_bound_pruning,
                 enable_worker_symmetry=resolved_tuning.dp.enable_worker_symmetry,
-                min_cache_multiplier=_CACHE_MULTIPLIER_MIN,
+                cache_multiplier_floor=_CACHE_MULTIPLIER_MIN,
                 gpu_depth_cost_weight=resolved_tuning.dp.gpu_depth_cost_weight,
                 debug_log=False,
                 progress_enabled=self._dp_progress_enabled,

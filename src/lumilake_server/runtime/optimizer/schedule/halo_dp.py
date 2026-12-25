@@ -86,7 +86,7 @@ class DPSolver:
         gpu_batch_slack: int = 1,
         enable_lower_bound_pruning: bool = True,
         enable_worker_symmetry: bool = True,
-        min_cache_multiplier: float = 0.0,
+        cache_multiplier_floor: float = 0.0,
         gpu_depth_cost_weight: float | None = None,
         debug_log: bool = True,
         debug_every: int = 100000,
@@ -144,7 +144,7 @@ class DPSolver:
         self.gpu_batch_slack = max(0, gpu_batch_slack)
         self.enable_lower_bound_pruning = enable_lower_bound_pruning
         self.enable_worker_symmetry = enable_worker_symmetry
-        self.min_cache_multiplier = max(0.0, float(min_cache_multiplier))
+        self.cache_multiplier_floor = max(0.0, float(cache_multiplier_floor))
         self.debug_log = debug_log
         self.debug_every = max(1, debug_every)
         self._progress_logger = progress_logger
@@ -268,10 +268,7 @@ class DPSolver:
                 ...,
             ],
         ] = {}
-        self._lower_bound_cache: dict[tuple[int, int], float] = {}
         self._window_sig_cache: dict[tuple[int, ...], tuple[QuerySignature, ...]] = {}
-        self._gpu_node_exec_lb = self._precompute_gpu_node_exec_lb()
-        self._db_node_plan_lb = self._precompute_db_node_plan_lb()
         self._solve_calls = 0
         self._best_root_cost = float("inf")
         self._memo_hits = 0
@@ -287,6 +284,7 @@ class DPSolver:
         ] = {}
 
         self._cpu_dep_counts = self._precompute_cpu_dep_counts()
+        self._init_lower_bound_tables()
 
     # === Public interface ===
 
@@ -539,63 +537,232 @@ class DPSolver:
         self._progress_last = now
         self._progress_last_states = self._solve_calls
 
-    # === Sound lower bound (used for branch-and-bound pruning) ===
+    # === Lower bound (used for branch-and-bound pruning) ===
+
+    def _init_lower_bound_tables(self) -> None:
+        """Per-node minima used by ``_lower_bound_remaining``.
+
+        Every minimum is taken over all values the factor can take, so it
+        never exceeds the charge made by ``_assignment_outcomes`` /
+        ``_apply_cpu_load``:
+        * ``_lb_gpu_tmin[v]`` = min_w exec(v, w) * min_bonus(v)
+          + min_last model_init(v, last): the lineage factor scales only the
+          execution part, and the model load is minimised separately.
+        * ``_lb_cpu_min[u]`` = fixed latency for an HTTP node (profiled
+          latency, no cache discount), or the sum over u's queries of min_plan
+          base_cost times ``cache_multiplier_floor`` (SQL only), 0 when u has
+          neither.
+        * ``_lb_naive[v]`` = ``_cpu_dep_counts[v]`` (cpu_cost_mode == "naive").
+        ``_lb_valid`` is False when a non-negativity assumption fails; the
+        bound is then disabled (returns -inf) instead of weakened.
+        """
+        self._lb_valid = True
+        self._lb_mult_floor = self.cache_multiplier_floor
+        gpu_last_nodes = [-1] + [self.node_index[n] for n in self._gpu_node_ids]
+        model_ids = [self._none_id] + list(range(len(self._model_int_to_name)))
+        self._lb_gpu_tmin: dict[str, float] = {}
+        self._lb_gpu_exec_min: dict[str, float] = {}
+        self._lb_cpu_min: dict[str, float] = {}
+        self._lb_cpu_plan: dict[str, float] = {}
+        self._lb_naive: dict[str, float] = {}
+        for nid in self.node_ids:
+            node = self.graph[nid]
+            fixed = None if self._is_gpu_node(nid) else self._fixed_cpu_cost(node)
+            if fixed is not None:
+                cmin = float(fixed)
+            else:
+                cmin = 0.0
+                for query in node.db_queries:
+                    choices = self.plan_choices.get((node.node_id, query.name)) or (
+                        self._fallback_choice,
+                    )
+                    cmin += min(self._min_plan_base_cost(c) for c in choices)
+                cmin *= self._lb_mult_floor
+            if cmin < 0.0:
+                self._lb_valid = False
+            self._lb_cpu_min[nid] = cmin
+            if fixed is None:
+                self._lb_cpu_plan[nid] = (
+                    float(cmin) * self.cpu_load_cost_weight
+                    if not self.disable_cpu_load_cost and self.cpu_cost_mode != "naive"
+                    else 0.0
+                )
+            if not self._is_gpu_node(nid):
+                continue
+            self._lb_naive[nid] = float(self._cpu_dep_counts.get(nid, 0))
+            parents = tuple(self.dependencies.get(nid, ()))
+            bonuses = {
+                (b if b > 0 else 1.0)
+                for b in (
+                    self._llm_bonus_cached(nid, last, parents)
+                    for last in gpu_last_nodes
+                )
+            }
+            allowed = self.node_worker_options.get(nid, self.gpu_worker_ids)
+            execs = []
+            for wid in self.gpu_worker_ids:
+                if wid in allowed:
+                    try:
+                        execs.append(float(self._exec_cost_cached(nid, wid)))
+                    except Exception:
+                        pass
+            if not execs:
+                tmin = 0.0
+            else:
+                tmin = min(e * b for e in execs for b in bonuses)
+                tmin += min(self._model_init_cost_cached(nid, m) for m in model_ids)
+                if min(execs) < 0.0 or tmin < 0.0:
+                    self._lb_valid = False
+            self._lb_gpu_tmin[nid] = tmin
+            min_bonus = min(bonuses) if bonuses else 1.0
+            self._lb_gpu_exec_min[nid] = min(execs) * min_bonus if execs else 0.0
+        if not self.disable_epoch_batch_cost:
+            for epoch in range(len(self.node_ids) + 2):
+                if float(self._epoch_penalty_fn(epoch)) < 0.0:
+                    self._lb_valid = False
+        self._lb_mask_cache: dict[
+            int, tuple[int, int, float, float, float, float, int]
+        ] = {}
 
     def _lower_bound_remaining(self, done_mask: int, epoch_idx: int) -> float:
-        """Lower bound on the cost of the remaining nodes from this state.
+        """Lower bound on the cost ``_solve(done_mask, ., epoch_idx)`` returns.
 
-        Each term bounds one component of the real remaining cost from below:
-        the epoch penalties of at least the minimum number of remaining epochs,
-        the GPU execution cost (cache bonus at most 1.0, or at most 0.9 when the
-        node has a GPU parent; max/sum weights over the GPU workers), and the
-        DB plan cost of every remaining query (cache multiplier at least
-        ``min_cache_multiplier`` and epoch weight at least ``cpu_load_cost_weight``).
-        Model-init cost, depth penalty and the early CPU weight are non-negative
-        and left out.
+        A schedule from this state has K epochs, epoch i (0-based) has index
+        epoch_idx+i and costs
+            pen(e) + wmax*max_w T_w + wsum*sum_w T_w + beta(e)*C_cpu + depth
+        with depth >= 0.  All remaining terms are >= 0 (checked at init), so
+        the sum of lower bounds of the separate terms bounds the total:
+
+        1. Epoch count.  An epoch runs at most M GPU operators
+           (``_enumerate_gpu_batches``) and at least one node (empty epochs are
+           skipped), so K >= max(ceil(G/M), 1) while R > 0, G remaining GPU
+           operators, R remaining nodes, M = max(1, #GPU workers).
+        2. Regularizer.  pen(e) >= 0, so sum_{i<K} pen(epoch_idx+i) >=
+           sum_{i<K_min} pen(...).
+        3. GPU sum term.  Each remaining operator runs once on one allowed
+           worker with T = exec(v, w)*bonus + model_init >= tmin(v) (factor
+           minima taken separately, any resident-model load charged); idle
+           workers add 0.
+        4. GPU max term.  In an epoch max_w T_w >= max_{v in B} tmin(v) and
+           |B| <= M, so sorting the remaining tmin descending, sum_e max_B tmin
+           >= sum_{j>=0} t[j*M].
+        5. CPU term.  Every remaining node is charged once: HTTP nodes at their
+           fixed (profiled) latency, SQL nodes (and the own queries of a GPU
+           operator) at >= sum_q min_plan base_cost * cache_multiplier_floor.
+           beta(e) = 1 + early/(1+e) decreases in e and every epoch finishes a
+           node, so e <= epoch_idx + R - 1 and beta >= 1 + early/(epoch_idx +
+           R).  In ``naive`` mode the CPU cost of an epoch is the sum of
+           ``_cpu_dep_counts`` over its GPU batch; CPU nodes are not counted.
+
+        The bound is the larger of this sum and a companion in the previous
+        summation form (per-node GPU exec minimum grouped by max/sum weights
+        and CPU plan minimum times the base weight).  Both are valid lower
+        bounds, so their maximum is valid too; keeping the companion avoids
+        near-equal floating-point sums turning a tie into a prune.
+
+        Returns -inf (no pruning) when ``_lb_valid`` is False.
         """
         if not self.enable_lower_bound_pruning:
             return 0.0
-
-        cached = self._lower_bound_cache.get((done_mask, epoch_idx))
-        if cached is not None:
-            return cached
-
-        remaining_gpu = [
-            nid for nid in self._gpu_node_ids if not self._is_done(done_mask, nid)
-        ]
-        remaining_cpu = [
-            nid for nid in self._db_node_ids if not self._is_done(done_mask, nid)
-        ]
-        if not remaining_gpu and not remaining_cpu:
-            self._lower_bound_cache[(done_mask, epoch_idx)] = 0.0
+        if not self._lb_valid:
+            return float("-inf")
+        entry = self._lb_mask_cache.get(done_mask)
+        if entry is None:
+            max_gpu_per_epoch = max(1, len(self.gpu_worker_ids))
+            gpu_terms: list[float] = []
+            gpu_exec_sum = 0.0
+            cpu_sum = 0.0
+            cpu_plan_sum = 0.0
+            r_total = 0
+            remaining_cpu = 0
+            naive = self.cpu_cost_mode == "naive"
+            for nid in self.node_ids:
+                if self._is_done(done_mask, nid):
+                    continue
+                r_total += 1
+                if self._is_gpu_node(nid):
+                    gpu_terms.append(self._lb_gpu_tmin[nid])
+                    gpu_exec_sum += self._lb_gpu_exec_min[nid]
+                    cpu_sum += self._lb_naive[nid] if naive else self._lb_cpu_min[nid]
+                else:
+                    remaining_cpu += 1
+                    if not naive:
+                        cpu_sum += self._lb_cpu_min[nid]
+                cpu_plan_sum += self._lb_cpu_plan.get(nid, 0.0)
+            gpu_terms.sort(reverse=True)
+            max_term = sum(gpu_terms[0::max_gpu_per_epoch])
+            gpu_lb = (
+                self.gpu_cost_max_weight * max_term
+                + self.gpu_cost_sum_weight * sum(gpu_terms)
+            )
+            entry = (
+                len(gpu_terms),
+                r_total,
+                gpu_lb,
+                cpu_sum,
+                gpu_exec_sum,
+                cpu_plan_sum,
+                remaining_cpu,
+            )
+            self._lb_mask_cache[done_mask] = entry
+        (
+            n_gpu,
+            r_total,
+            gpu_lb,
+            cpu_sum,
+            gpu_exec_sum,
+            cpu_plan_sum,
+            remaining_cpu,
+        ) = entry
+        if r_total == 0:
             return 0.0
-
         max_gpu_per_epoch = max(1, len(self.gpu_worker_ids))
-        min_epoch_gpu = (
-            math.ceil(len(remaining_gpu) / max_gpu_per_epoch) if remaining_gpu else 0
-        )
-        min_epoch_cpu = 1 if remaining_cpu else 0
-        min_epochs = max(min_epoch_gpu, min_epoch_cpu)
-
+        min_epochs = max(math.ceil(n_gpu / max_gpu_per_epoch), 1)
         if self.disable_epoch_batch_cost:
             penalty_lb = 0.0
         else:
             penalty_lb = sum(
                 float(self._epoch_penalty_fn(epoch_idx + i)) for i in range(min_epochs)
             )
+        if self.disable_cpu_load_cost:
+            cpu_lb = 0.0
+        else:
+            weight = self.cpu_load_cost_weight
+            if self.cpu_load_early_weight > 0:
+                weight *= 1.0 + self.cpu_load_early_weight / float(epoch_idx + r_total)
+            cpu_lb = weight * cpu_sum
+        lb = penalty_lb + gpu_lb + cpu_lb
+        companion_epochs = max(
+            math.ceil(n_gpu / max_gpu_per_epoch) if n_gpu else 0,
+            1 if remaining_cpu else 0,
+        )
+        if self.disable_epoch_batch_cost:
+            companion_penalty = 0.0
+        else:
+            companion_penalty = sum(
+                float(self._epoch_penalty_fn(epoch_idx + i))
+                for i in range(companion_epochs)
+            )
+        companion = (
+            companion_penalty
+            + (self.gpu_cost_max_weight / max_gpu_per_epoch + self.gpu_cost_sum_weight)
+            * gpu_exec_sum
+            + cpu_plan_sum
+        )
+        return max(lb, companion)
 
-        gpu_exec_sum = 0.0
-        for nid in remaining_gpu:
-            gpu_exec_sum += self._gpu_node_exec_lb.get(nid, 0.0)
-        gpu_lb = (
-            self.gpu_cost_max_weight / max_gpu_per_epoch + self.gpu_cost_sum_weight
-        ) * gpu_exec_sum
-        plan_lb = 0.0
-        for nid in remaining_gpu + remaining_cpu:
-            plan_lb += self._db_node_plan_lb.get(nid, 0.0)
-        lb = penalty_lb + gpu_lb + plan_lb
-        self._lower_bound_cache[(done_mask, epoch_idx)] = lb
-        return lb
+    def _min_plan_base_cost(self, choice: QueryPlanChoice) -> float:
+        if choice.raw_cost is not None:
+            return max(0.0, float(choice.raw_cost))
+        if choice.cost is not None:
+            return float(choice.cost)
+        return 1.0
+
+    def _fixed_cpu_cost(self, node: ScheduleNode) -> float | None:
+        """Profiled latency of an HTTP node; None for DB nodes."""
+        if node.engine == "http":
+            return self._http_sleep_cost(node)
+        return None
 
     def _resolve_cpu_cost_mode(self, mode: str | None) -> str:
         raw = (mode or "default").strip().lower()
@@ -610,63 +777,6 @@ class DPSolver:
         for node_id in self._gpu_node_ids:
             counts[node_id] = len(self._cpu_needed_for_gpu([node_id]))
         return counts
-
-    def _precompute_gpu_node_exec_lb(self) -> dict[str, float]:
-        """Per-GPU-node lower bound on its execution cost on any GPU worker,
-        including the lowest cache bonus it can receive."""
-        res: dict[str, float] = {}
-        for node_id in self._gpu_node_ids:
-            node = self.graph[node_id]
-            allowed_workers = self.node_worker_options.get(node_id, self.worker_ids)
-            gpu_allowed = [
-                wid for wid in allowed_workers if wid in self.gpu_worker_ids
-            ] or list(self.gpu_worker_ids)
-            min_exec = float("inf")
-            for wid in gpu_allowed:
-                try:
-                    cost = float(self.exec_cost_fn(node, self.workers[wid]))
-                except Exception:
-                    cost = float("inf")
-                min_exec = min(min_exec, cost)
-            if not math.isfinite(min_exec):
-                continue
-            has_gpu_parent = any(
-                self._is_gpu_node(parent)
-                for parent in self.dependencies.get(node_id, ())
-            )
-            res[node_id] = min_exec * (0.9 if has_gpu_parent else 1.0)
-        return res
-
-    def _precompute_db_node_plan_lb(self) -> dict[str, float]:
-        """Per-node lower bound on the DB plan cost its queries add to the epoch
-        CPU load, before the epoch weight."""
-        if self.disable_cpu_load_cost or self.cpu_cost_mode == "naive":
-            return {}
-        res: dict[str, float] = {}
-        for node_id in self.node_ids:
-            node = self.graph[node_id]
-            if node.engine == "http" or not node.db_queries:
-                continue
-            min_plan_cost = 0.0
-            for q in node.db_queries:
-                choices = self.plan_choices.get((node.node_id, q.name), ())
-                if not choices:
-                    choices = (self._fallback_choice,)
-                best = float("inf")
-                for choice in choices:
-                    if choice.raw_cost is not None:
-                        base = max(0.0, float(choice.raw_cost))
-                    elif choice.cost is not None:
-                        base = float(choice.cost)
-                    else:
-                        base = 1.0
-                    best = min(best, base)
-                if math.isfinite(best):
-                    min_plan_cost += best
-            res[node_id] = (
-                self.min_cache_multiplier * min_plan_cost * self.cpu_load_cost_weight
-            )
-        return res
 
     # === assignment → cost + state update (GPU + CPU-load costs separate) ===
 
