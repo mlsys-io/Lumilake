@@ -2122,7 +2122,7 @@ class FlowmeshRuntimeManager:
         if state is not None and readers:
             try:
                 bodies = await asyncio.to_thread(
-                    state.views, get_job_storage(), readers
+                    state.views, get_job_storage(), readers, runtime_graph
                 )
             except (sqlite3.Error, ValueError, RuntimeError) as exc:
                 for name in readers:

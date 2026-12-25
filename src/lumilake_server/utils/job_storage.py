@@ -53,7 +53,12 @@ class JobStorage:
         with self._save_lock(record.job_id):
             self._save_locked(record)
 
-    def reuse_read(self, scope: Scope, fingerprints: list[str], limit: int) -> Rows:
+    def reuse_read_each(
+        self, scope: Scope, fingerprints: list[str], limit: int
+    ) -> tuple[Rows, dict[str, str]]:
+        """``scope``'s rows for each fingerprint up to ``limit`` bytes, newest
+        first, plus why rows were omitted for a fingerprint (only when some
+        were left out)."""
         raise RuntimeError("record reuse needs the sqlite job storage backend")
 
     def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:
@@ -544,7 +549,7 @@ class SqliteJobStorage(PersistentJobStorage):
         CREATE TABLE IF NOT EXISTS reuse_cache (
             org_id TEXT NOT NULL, principal_id TEXT NOT NULL,
             fingerprint TEXT NOT NULL, unit TEXT NOT NULL,
-            value BLOB, origin TEXT,
+            value BLOB, origin TEXT, seq INTEGER NOT NULL,
             PRIMARY KEY (org_id, principal_id, fingerprint, unit)
         ) WITHOUT ROWID
         """,
@@ -747,34 +752,58 @@ class SqliteJobStorage(PersistentJobStorage):
             )
             self._conn.commit()
 
-    def reuse_read(self, scope: Scope, fingerprints: list[str], limit: int) -> Rows:
-        """``scope``'s rows for ``fingerprints``, refused past ``limit`` bytes."""
+    def reuse_read_each(
+        self, scope: Scope, fingerprints: list[str], limit: int
+    ) -> tuple[Rows, dict[str, str]]:
         rows: Rows = {fingerprint: {} for fingerprint in fingerprints}
-        placeholders = ",".join("?" * len(fingerprints))
-        size = 0
-        select = f"""
-            SELECT fingerprint, unit, value, origin FROM reuse_cache
-            WHERE org_id = ? AND principal_id = ? AND fingerprint IN ({placeholders})
-        """
+        omitted: dict[str, str] = {}
         with self._index_lock:
-            cursor = self._conn.execute(select, (*scope, *fingerprints))
-            for fingerprint, unit, value, origin in cursor:
-                size += len(value or b"")
-                if size > limit:
-                    raise ValueError(f"reuse view exceeds {limit} bytes")
-                rows[fingerprint][unit] = StoredValue(value, origin)
-        return rows
+            for fingerprint in fingerprints:
+                cursor = self._conn.execute(
+                    "SELECT unit, value, origin FROM reuse_cache WHERE org_id = ?"
+                    " AND principal_id = ? AND fingerprint = ?"
+                    " ORDER BY seq DESC, unit DESC",
+                    (*scope, fingerprint),
+                )
+                total = 0
+                size = 0
+                held: dict[str, StoredValue] = {}
+                for unit, value, origin in cursor:
+                    total += 1
+                    cost = len(value or b"")
+                    if size + cost > limit:
+                        continue
+                    size += cost
+                    held[unit] = StoredValue(value, origin)
+                rows[fingerprint] = held
+                if len(held) < total:
+                    omitted[fingerprint] = (
+                        f"reuse view exceeds {limit} bytes:"
+                        f" {total - len(held)} of {total} rows omitted"
+                    )
+        return rows, omitted
 
     def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:
         """Upsert atomically; a differing value NULLs the key for good."""
         upsert = """
-            INSERT INTO reuse_cache VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO reuse_cache (org_id, principal_id, fingerprint, unit,
+                                     value, origin, seq)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (org_id, principal_id, fingerprint, unit) DO UPDATE SET
                 origin = CASE WHEN value IS excluded.value THEN origin END,
-                value = CASE WHEN value IS excluded.value THEN value END
+                value = CASE WHEN value IS excluded.value THEN value END,
+                seq = excluded.seq
         """
         with self._index_lock, self._conn:
-            self._conn.executemany(upsert, [(*scope, *row) for row in rows])
+            start = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM reuse_cache")
+            last = start.fetchone()[0]
+            self._conn.executemany(
+                upsert,
+                [
+                    (*scope, *row, last + position)
+                    for position, row in enumerate(rows, 1)
+                ],
+            )
 
     # ---- retention -----------------------------------------------------
 

@@ -108,7 +108,8 @@ def report_counts(state: memo.ReuseState) -> tuple[Any, ...]:
 
 def stored_rows(store: JobStorage, graph: RuntimeGraph) -> dict[str, Any]:
     digest = memo.fingerprint_id(trio(graph)[2].memo)
-    return store.reuse_read(ALICE, [digest], 1 << 20)[digest]
+    rows, _ = store.reuse_read_each(ALICE, [digest], 1 << 20)
+    return rows[digest]
 
 
 def test_warm_jobs_after_a_restart_keep_the_first_origin_and_the_owner(
@@ -226,10 +227,10 @@ def test_a_failing_store_read_still_computes_the_job(
 
     def unreadable(
         scope: memo_types.Scope, fingerprints: list[str], limit: int
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], dict[str, str]]:
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(store, "reuse_read", unreadable)
+    monkeypatch.setattr(store, "reuse_read_each", unreadable)
     state = run(volume, pipe, build(PLAIN), "j1", publish=False)
     ops = state.ops.values()
     assert {op.reuse_unavailable for op in ops} == {
@@ -237,3 +238,83 @@ def test_a_failing_store_read_still_computes_the_job(
     }
     (model_op,) = [op for name, op in state.ops.items() if name.startswith("llm_")]
     assert (model_op.positions_served, model_op.engine_calls) == (0, 4)
+
+
+def test_a_capped_view_serves_the_newest_rows_that_fit(
+    volume: SimpleNamespace,
+    pipe: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = volume.reopen()
+    assert isinstance(store, job_storage.SqliteJobStorage)
+    graph = build(PLAIN)
+    assert report_counts(run(volume, pipe, graph, "j1")) == (0, 4, 2, 2)
+    digest = memo.fingerprint_id(trio(graph)[2].memo)
+    rows = store._conn.execute(
+        "SELECT unit, LENGTH(value) FROM reuse_cache WHERE fingerprint = ?"
+        " ORDER BY seq DESC",
+        (digest,),
+    ).fetchall()
+    assert len(rows) == 2
+    newest, newest_size = rows[0]
+    monkeypatch.setattr(memo, "VIEW_MAX_BYTES", newest_size)
+    warm = run(volume, pipe, graph, "j2", publish=False)
+    op = only_op(warm)
+    assert op.positions_served == 1
+    assert op.positions_computed == 3
+    assert op.engine_calls == 1
+    assert op.reuse_unavailable is None
+    assert op.reuse_partial is not None
+    assert op.reuse_partial.startswith("views partial: reuse view exceeds")
+    assert "1 of 2 rows omitted" in op.reuse_partial
+    assert len(op.served) == 1
+    assert op.reuse_partial is not None
+    assert op.reuse_partial.startswith("views partial: reuse view exceeds")
+    assert "1 of 2 rows omitted" in op.reuse_partial
+    stored, omitted = store.reuse_read_each(ALICE, [digest], newest_size)
+    assert list(stored[digest]) == [newest]
+
+
+def test_reuse_read_each_returns_the_newest_rows_within_the_cap(
+    volume: SimpleNamespace,
+) -> None:
+    store = volume.reopen()
+    assert isinstance(store, job_storage.SqliteJobStorage)
+    scope = ALICE
+    origin = '{"job_id":"j1","workflow_id":"w","task_id":"t","unit_index":0}'
+    first = job_storage.StoredRow("fp", "old", b"x" * 10, origin)
+    second = job_storage.StoredRow("fp", "new", b"y" * 10, origin)
+    store.reuse_publish(scope, [first])
+    store.reuse_publish(scope, [second])
+    rows, omitted = store.reuse_read_each(scope, ["fp"], 10)
+    assert list(rows["fp"]) == ["new"]
+    assert omitted == {"fp": "reuse view exceeds 10 bytes: 1 of 2 rows omitted"}
+    rows, omitted = store.reuse_read_each(scope, ["fp"], 20)
+    assert list(rows["fp"]) == ["new", "old"]
+    assert omitted == {}
+    other = job_storage.StoredRow("fp2", "only", b"z" * 10, origin)
+    store.reuse_publish(scope, [other])
+    rows, omitted = store.reuse_read_each(scope, ["fp", "fp2"], 10)
+    assert list(rows["fp"]) == ["new"]
+    assert list(rows["fp2"]) == ["only"]
+    assert list(omitted) == ["fp"]
+
+
+def test_a_capped_view_over_every_row_still_serves_the_ones_that_fit(
+    volume: SimpleNamespace,
+    pipe: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = volume.reopen()
+    assert isinstance(store, job_storage.SqliteJobStorage)
+    graph = build(PLAIN)
+    run(volume, pipe, graph, "j1")
+    monkeypatch.setattr(memo, "VIEW_MAX_BYTES", 2)
+    warm = run(volume, pipe, graph, "j2", publish=False)
+    op = only_op(warm)
+    assert op.positions_served == 0
+    assert op.positions_computed == 4
+    assert op.engine_calls == 2
+    assert op.reuse_unavailable is not None
+    assert op.reuse_unavailable.startswith("views unavailable: reuse view exceeds")
+    assert op.reuse_partial is None

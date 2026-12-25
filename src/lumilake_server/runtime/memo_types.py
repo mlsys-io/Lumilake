@@ -94,6 +94,7 @@ class OpReuse(ReuseModel):
     clashes: list[str] = Field(default_factory=list)
     served: dict[str, Origin] = Field(default_factory=dict)
     reuse_unavailable: str | None = None
+    reuse_partial: str | None = None
 
 
 class JobReuse(ReuseModel):

@@ -246,6 +246,10 @@ class ReuseState:
         for name in logical_ops(graph, node_id):
             self.op(name).reuse_unavailable = why
 
+    def partial(self, graph: RuntimeGraph, node_id: str, why: str) -> None:
+        for name in logical_ops(graph, node_id):
+            self.op(name).reuse_partial = why
+
     def note(self, graph: RuntimeGraph) -> None:
         for name, node_ids in graph.dsl_to_runtime.items():
             reasons: set[ReuseIneligible] = set()
@@ -269,13 +273,31 @@ class ReuseState:
         return encode(document).encode()
 
     def views(
-        self, store: JobStorage, readers: dict[str, MemoFingerprint]
+        self,
+        store: JobStorage,
+        readers: dict[str, MemoFingerprint],
+        graph: RuntimeGraph | None = None,
     ) -> dict[str, bytes]:
-        """Read the readers' rows into the frozen view, then mount one per reader."""
+        """Read each reader's rows into its own view, then mount one per reader.
+
+        A reader whose rows exceed the byte cap still gets the rows that fit,
+        newest first; its logical ops carry ``reuse_partial`` (or
+        ``reuse_unavailable`` when nothing fit). The other readers keep all
+        their rows.
+        """
         digests = sorted({fingerprint_id(reader) for reader in readers.values()})
-        stored = store.reuse_read(self.scope, digests, VIEW_MAX_BYTES)
+        stored, omitted = store.reuse_read_each(self.scope, digests, VIEW_MAX_BYTES)
         for digest, rows in stored.items():
             self.view.setdefault(digest, {}).update(rows)
+        if graph is not None:
+            for name, reader in readers.items():
+                digest = fingerprint_id(reader)
+                if digest not in omitted:
+                    continue
+                if stored.get(digest):
+                    self.partial(graph, name, f"views partial: {omitted[digest]}")
+                else:
+                    self.off(graph, name, f"views unavailable: {omitted[digest]}")
         return {name: self.mount(reader) for name, reader in readers.items()}
 
     def collect(
