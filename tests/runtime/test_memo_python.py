@@ -159,3 +159,42 @@ def test_rows(build: Builder, mount: Put) -> None:
     for view, extra in ((None, {}), ({}, {"receipts": [None]})):
         mount(view)
         assert surrogate({}) == {"items": [{"output": "ok", "value": "ok"}]} | extra
+
+
+def _retrieved(run: str, cell: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "index": 0,
+            "query": "SELECT c FROM t",
+            "table": {"df": json.dumps({"c": {"0": cell}})},
+            "rows": 1,
+            "run_id": run,
+            "access_chain": [{"op": "sql", "run_id": run}],
+            "materialized_uri": f"/blobs/retrievals/{run}/result.jsonl",
+            "size_bytes": len(run),
+        }
+    ]
+
+
+def _run_on(main: Main, path: Path, items: list[dict[str, Any]]) -> dict[str, Any]:
+    results = json.dumps({"result": {"items": items}})
+    (path / "results.json").write_text(results, encoding="utf-8")
+    return main({"R": str(path)})
+
+
+@pytest.mark.parametrize(
+    "mode,whole", [(MODE.ROW, None), (MODE.ROW, True), (MODE.LIST, None)]
+)
+def test_a_step_over_a_retrieval_is_served_on_the_next_run(
+    build: Builder, mount: Put, tmp_path: Path, mode: ds.PythonMode, whole: bool | None
+) -> None:
+    plan: Plan = [{"kind": "stage", "node": "R", "whole": whole}]
+    main = build(plan, code="def f(r):return ['v']", mode=mode)
+    mount({})
+    first = _run_on(main, tmp_path, _retrieved("run-1", "a"))
+    key = first["receipts"][0]["key"]
+    mount({key: first["items"] if mode is MODE.LIST else "v"})
+    again = _run_on(main, tmp_path, _retrieved("run-2", "a"))
+    assert again["receipts"] == [{"key": key, "disposition": "served"}]
+    changed = _run_on(main, tmp_path, _retrieved("run-2", "b"))
+    assert changed["receipts"][0]["disposition"] == "computed"

@@ -372,6 +372,23 @@ def _keep(value: Any) -> Any:
     return value
 
 
+_RETRIEVAL_ITEM = frozenset({"index", "table", "run_id", "materialized_uri"})
+_RUN_RECORD = frozenset(
+    "run_id access_chain materialized_uri size_bytes transcript_url tokens_in"
+    " tokens_out steps_taken replay_latency_ms".split()
+)
+
+
+def key_value(unit: Any) -> Any:
+    """``unit`` as a reuse key reads it: a retrieval item without the record of
+    the run that fetched it."""
+    if isinstance(unit, list | tuple):
+        return [key_value(value) for value in unit]
+    if isinstance(unit, dict) and _RETRIEVAL_ITEM <= unit.keys():
+        return {name: cell for name, cell in unit.items() if name not in _RUN_RECORD}
+    return unit
+
+
 def _column(
     entry: dict[str, Any], inputs: dict[str, str], read: Callable[[Any], Any]
 ) -> list[Any]:

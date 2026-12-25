@@ -22,6 +22,7 @@ _decoded_rows = _RUNTIME._decoded_rows
 failure_of = _RUNTIME.failure_of
 carried_marker = _RUNTIME.carried_marker
 reject_reserved_key = _RUNTIME.reject_reserved_key
+key_value = _RUNTIME.key_value
 materialize = _RUNTIME.materialize
 parse_row = _RUNTIME.parse_row
 fail_marker = _RUNTIME.fail_marker
@@ -67,7 +68,7 @@ class Memo:
         if self.id is None:
             return None
         try:
-            text = self.id + json.dumps(unit, **_JSON_OPTIONS)
+            text = self.id + json.dumps(key_value(unit), **_JSON_OPTIONS)
             return hashlib.sha256(text.encode()).hexdigest()
         except (TypeError, ValueError, UnicodeEncodeError):
             return None
