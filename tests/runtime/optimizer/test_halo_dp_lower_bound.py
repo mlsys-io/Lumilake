@@ -629,14 +629,38 @@ def test_worker_symmetry_keeps_interchangeable_workers_apart(
     assert math.isclose(symmetric, exhaustive, rel_tol=1e-9, abs_tol=1e-9)
 
 
-def test_gpu_node_without_an_eligible_worker_fails_like_main() -> None:
-    graph, profiles, plans = _trialgpt_shape_graph(1)
+def test_gpu_node_without_an_eligible_worker_fails_like_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    op = RuntimeOp(
+        node_id="a",
+        task_type="inference",
+        backend="vllm",
+        model="Qwen/Qwen3.8-27B-FP8",
+        data_spec=DataSpecModel(),
+        inference_spec={},
+    )
+    graph = RuntimeGraph(
+        nodes={"a": op}, node_order=["a"], output_node_map={}, dsl_to_runtime={}
+    )
+    profiles = {
+        "gpu-0": worker_profile(
+            devices=(GpuDevice(),), task_types={"python", "data_retrieval"}
+        )
+    }
+
+    def no_eligible(self, halo_nodes, workers, worker_profiles):
+        return {nid: () for nid in halo_nodes}
+
+    monkeypatch.setattr(HaloOptimizer, "_build_node_worker_options", no_eligible)
     with pytest.raises(
         RuntimeError, match="Halo optimizer failed to generate schedule"
-    ):
+    ) as excinfo:
         HaloOptimizer().generate_schedule(
             graph=graph,
-            worker_names=["cpu-0"],
-            worker_profiles={"cpu-0": profiles["cpu-0"]},
-            data_profile_results=plans,
+            worker_names=["gpu-0"],
+            worker_profiles=profiles,
+            data_profile_results={},
         )
+    assert isinstance(excinfo.value.__cause__, ValueError)
+    assert "no eligible GPU worker" in str(excinfo.value.__cause__)
