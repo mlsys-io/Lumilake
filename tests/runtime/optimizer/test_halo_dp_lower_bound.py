@@ -646,3 +646,50 @@ def test_192_node_shape_finishes_on_several_gpus(
     memo = int(solved[-1].split("memo=")[1].split()[0])
     assert states < 1000
     assert memo < 1000
+
+
+@pytest.mark.parametrize("distinct_exec_costs", [False, True])
+def test_worker_symmetry_keeps_interchangeable_workers_apart(
+    distinct_exec_costs: bool,
+) -> None:
+    def llm(nid: str) -> ScheduleNode:
+        return ScheduleNode(
+            op=_op(nid, "vllm", "mA"),
+            engine="vllm",
+            db_queries=(),
+        )
+
+    kwargs = _random_solver_kwargs(random.Random(77), gpu_worker_count=2)
+    graph = {"a": llm("a"), "b": llm("b"), "c": llm("c")}
+    kwargs.update(
+        graph=graph,
+        dependencies={"a": (), "b": (), "c": ("a", "b")},
+        node_ids=["a", "b", "c"],
+        node_worker_options={
+            "a": ("gpu-0", "gpu-1"),
+            "b": ("gpu-0", "gpu-1"),
+            "c": ("gpu-0",),
+            "cpu-0": ("cpu-0",),
+        },
+        workers={
+            "gpu-0": Worker(id="gpu-0", kind="gpu", device="cuda:0"),
+            "gpu-1": Worker(id="gpu-1", kind="gpu", device="cuda:0"),
+            "cpu-0": Worker(id="cpu-0", kind="cpu", device="cpu"),
+        },
+        exec_cost_fn=lambda node, worker: (
+            10.0 if distinct_exec_costs and worker.id == "gpu-0" else 1.0
+        ),
+        model_init_cost_fn=lambda node, last: (0.0 if last == node.op.model else 10.0),
+        llm_cache_bonus_fn=lambda node, last, parents: 1.0,
+        epoch_penalty_fn=lambda epoch: 1.0,
+        cpu_load_cost_weight=0.0,
+        cpu_load_early_weight=0.0,
+        gpu_cost_max_weight=0.0,
+        gpu_cost_sum_weight=1.0,
+        enable_lower_bound_pruning=False,
+    )
+    kwargs["enable_worker_symmetry"] = True
+    symmetric = DPSolver(**kwargs).solve()[0]
+    kwargs["enable_worker_symmetry"] = False
+    exhaustive = DPSolver(**kwargs).solve()[0]
+    assert math.isclose(symmetric, exhaustive, rel_tol=1e-9, abs_tol=1e-9)

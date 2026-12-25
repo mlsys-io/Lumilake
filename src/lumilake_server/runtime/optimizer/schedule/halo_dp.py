@@ -49,12 +49,16 @@ class DPSolver:
       5. The deeper the topological depth of the chosen GPU subgraph, the
          larger the additional depth penalty added to epoch cost.
 
-    The search returns a cost optimal within a relative tolerance of
-    ``TIE_TOLERANCE`` (1e-9): a branch whose cost plus lower bound is within
-    that tolerance of the incumbent is treated as no better and skipped, and
-    an incumbent is replaced only by a cost below it by more than the
-    tolerance. Equal-cost branches are therefore visited at most once per
-    state, independent of floating-point summation order.
+    Comparisons use a relative tolerance ``TIE_TOLERANCE`` (1e-9): a branch
+    whose cost plus lower bound is within that tolerance of the incumbent is
+    treated as no better and skipped. The tolerance applies at every state of
+    the recursion, so the returned cost of a plan is the cost of a feasible
+    schedule, at least the exact optimum and at most
+    ``optimum / (1 - TIE_TOLERANCE) ** N`` for ``N`` nodes; at each state the
+    chosen branch is within the factor of its subproblem optimum, and the
+    factor can compound once per node on the path. Equal-cost branches are
+    therefore visited at most once per state, independent of floating-point
+    summation order.
     """
 
     TIE_TOLERANCE = 1e-9
@@ -558,19 +562,14 @@ class DPSolver:
     def _init_lower_bound_tables(self) -> None:
         """Per-node minima used by ``_lower_bound_remaining``.
 
-        Every minimum is taken over all values the factor can take, so it
-        never exceeds the charge made by ``_assignment_outcomes`` /
-        ``_apply_cpu_load``:
-        * ``_lb_gpu_tmin[v]`` = min_w exec(v, w) * min_bonus(v)
-          + min_last model_init(v, last): the lineage factor scales only the
-          execution part, and the model load is minimised separately.
-        * ``_lb_cpu_min[u]`` = fixed latency for an HTTP node (profiled
-          latency, no cache discount), or the sum over u's queries of min_plan
-          base_cost times ``cache_multiplier_floor`` (SQL only), 0 when u has
-          neither.
-        * ``_lb_naive[v]`` = ``_cpu_dep_counts[v]`` (cpu_cost_mode == "naive").
-        ``_lb_valid`` is False when a non-negativity assumption fails; the
-        bound is then disabled (returns -inf) instead of weakened.
+        * ``_lb_gpu_tmin[v]`` = min_w exec(v, w) * min_bonus(v) + min_last
+          model_init(v, last), each factor minimised separately.
+        * ``_lb_cpu_min[u]`` = profiled latency for an HTTP node, or
+          ``cache_multiplier_floor`` times the cheapest plan cost summed over
+          u's queries.
+        * ``_lb_naive[v]`` = ``_cpu_dep_counts[v]`` for ``naive`` CPU cost.
+        ``_lb_valid`` is False when a cost can be negative; the bound is then
+        disabled (returns -inf) instead of weakened.
         """
         self._lb_valid = True
         self._lb_mult_floor = self.cache_multiplier_floor
@@ -607,20 +606,19 @@ class DPSolver:
                 )
             }
             allowed = self.node_worker_options.get(nid, self.gpu_worker_ids)
-            execs = []
-            for wid in self.gpu_worker_ids:
-                if wid in allowed:
-                    try:
-                        execs.append(float(self._exec_cost_cached(nid, wid)))
-                    except Exception:
-                        pass
+            execs = [
+                float(self._exec_cost_cached(nid, wid))
+                for wid in self.gpu_worker_ids
+                if wid in allowed
+            ]
             if not execs:
-                tmin = 0.0
-            else:
-                tmin = min(e * b for e in execs for b in bonuses)
-                tmin += min(self._model_init_cost_cached(nid, m) for m in model_ids)
-                if min(execs) < 0.0 or tmin < 0.0:
-                    self._lb_valid = False
+                raise ValueError(
+                    f"GPU node {nid!r} has no eligible GPU worker in {allowed!r}"
+                )
+            tmin = min(e * b for e in execs for b in bonuses)
+            tmin += min(self._model_init_cost_cached(nid, m) for m in model_ids)
+            if min(execs) < 0.0 or tmin < 0.0:
+                self._lb_valid = False
             self._lb_gpu_tmin[nid] = tmin
         if not self.disable_epoch_batch_cost:
             for epoch in range(len(self.node_ids) + 2):
@@ -1212,13 +1210,22 @@ class DPSolver:
     # === Worker symmetry elimination ===
 
     def _worker_signature(self, worker_idx: int, state: WorkerState) -> tuple:
-        worker = self.workers[self._worker_id_by_idx[worker_idx]]
+        """Two workers are interchangeable only when they share attributes,
+        the nodes eligible to run on them, and those nodes' exec costs."""
+        worker_id = self._worker_id_by_idx[worker_idx]
+        worker = self.workers[worker_id]
+        eligible = tuple(
+            (idx, float(self._exec_cost_cached(nid, worker_id)))
+            for idx, nid in enumerate(self.node_ids)
+            if worker_id in self.node_worker_options[nid]
+        )
         return (
             worker.kind,
             float(worker.capacity),
             state.last_model_id,
             state.last_node_id,
             worker.gpu_memory_fraction or -1.0,
+            eligible,
         )
 
     def _dedup_worker_assignments(
