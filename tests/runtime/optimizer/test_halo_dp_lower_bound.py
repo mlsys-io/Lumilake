@@ -482,3 +482,163 @@ def test_progress_log_reports_root_cost_not_subproblem_cost() -> None:
     for line in best_lines:
         value = float(line.split("cost=")[1].split()[0])
         assert value >= cost - 1e-9
+
+
+def _http_op(node_id: str) -> RuntimeOp:
+    return RuntimeOp(
+        node_id=node_id,
+        task_type="http",
+        backend="http",
+        model="",
+        data_spec=DataSpecModel(),
+        inference_spec={},
+    )
+
+
+def _unequal_worker_kwargs(rng: random.Random) -> dict:
+    """Random graph with HTTP nodes, unequal GPU workers and uneven eligibility."""
+    kwargs = _random_solver_kwargs(rng, gpu_worker_count=3)
+    nodes = kwargs["graph"]
+    order = list(kwargs["node_ids"])
+    for idx in range(2):
+        nid = f"http{idx}"
+        parents = tuple(order[-2:]) if order else ()
+        nodes[nid] = ScheduleNode(op=_http_op(nid), engine="http", db_queries=())
+        kwargs["dependencies"][nid] = parents
+        order.append(nid)
+        kwargs["node_worker_options"][nid] = kwargs["cpu_worker_ids"]
+    kwargs["node_ids"] = order
+    kwargs["http_latency_s"] = {
+        nid: rng.uniform(0.5, 4.0) for nid in order if nodes[nid].engine == "http"
+    }
+    gpu_ids = tuple(kwargs["gpu_worker_ids"])
+    for idx, wid in enumerate(gpu_ids):
+        kwargs["workers"][wid] = Worker(
+            id=wid,
+            kind="gpu",
+            device="cuda:0",
+            capacity=1.0 + 0.5 * idx,
+            gpu_memory_fraction=0.25 * (idx + 1),
+        )
+    return kwargs
+
+
+def test_lower_bound_exact_with_http_nodes_and_unequal_workers() -> None:
+    rng = random.Random(2026)
+    for index in range(48):
+        kwargs = _unequal_worker_kwargs(rng)
+        pruned = DPSolver(**kwargs, enable_lower_bound_pruning=True)
+        unpruned = DPSolver(**kwargs, enable_lower_bound_pruning=False)
+        pruned_cost = pruned.solve()[0]
+        unpruned_cost = unpruned.solve()[0]
+        assert math.isclose(
+            pruned_cost, unpruned_cost, rel_tol=1e-9, abs_tol=1e-9
+        ), f"graph {index}: pruned={pruned_cost} unpruned={unpruned_cost}"
+
+
+@pytest.mark.parametrize("gpu_count", [1, 2, 3])
+def test_tolerance_keeps_the_exact_cost_on_tie_heavy_graphs(gpu_count: int) -> None:
+    rng = random.Random(9000 + gpu_count)
+    for index in range(24):
+        kwargs = _random_solver_kwargs(rng, gpu_worker_count=gpu_count)
+        kwargs["epoch_penalty_fn"] = lambda epoch: 1.0
+        kwargs["cpu_load_cost_weight"] = 0.0
+        kwargs["gpu_cost_max_weight"] = 1.0
+        kwargs["gpu_cost_sum_weight"] = 0.0
+        pruned = DPSolver(**kwargs, enable_lower_bound_pruning=True)
+        unpruned = DPSolver(**kwargs, enable_lower_bound_pruning=False)
+        pruned_cost = pruned.solve()[0]
+        unpruned_cost = unpruned.solve()[0]
+        assert math.isclose(pruned_cost, unpruned_cost, rel_tol=1e-9, abs_tol=1e-9), (
+            f"gpu_workers={gpu_count} graph {index}: "
+            f"pruned={pruned_cost} unpruned={unpruned_cost}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("cache_multiplier", "cpu_load_cost_weight"),
+    [
+        (1.0, 0.25),
+        (0.8, 1.0),
+        (0.5, 2.0),
+        (0.25, 0.5),
+    ],
+)
+def test_192_node_wideshape_states_stay_small_on_one_gpu(
+    cache_multiplier: float, cpu_load_cost_weight: float
+) -> None:
+    nodes, order, dependencies, plans, workers, options = _wide_graph(8)
+    solver = DPSolver(
+        graph=nodes,
+        dependencies=dependencies,
+        workers=workers,
+        worker_ids=("gpu-0", "cpu-0"),
+        plan_choices=plans,
+        window_size=2,
+        exec_cost_fn=lambda node, worker: (
+            (0.5846 * 27.0 + 0.15) if node.engine == "vllm" else 0.0
+        ),
+        cache_multiplier_fn=lambda sigs, choice: cache_multiplier,
+        model_init_cost_fn=lambda node, last: (
+            135.0 if node.engine == "vllm" and last != node.op.model else 0.0
+        ),
+        llm_cache_bonus_fn=lambda node, last, parents: 1.0,
+        node_ids=order,
+        epoch_penalty_fn=lambda epoch: 1.0 + 0.1 * epoch,
+        cpu_load_cost_weight=cpu_load_cost_weight,
+        cpu_load_early_weight=2.2,
+        node_worker_options=options,
+        gpu_worker_ids=("gpu-0",),
+        cpu_worker_ids=("cpu-0",),
+        gpu_cost_max_weight=1.0,
+        gpu_cost_sum_weight=0.0,
+        gpu_batch_slack=0,
+        cache_multiplier_floor=cache_multiplier,
+        gpu_depth_cost_weight=1.075,
+        debug_log=False,
+        progress_enabled=False,
+    )
+    cost, schedule, _ = solver.solve()
+    assert math.isfinite(cost)
+    assert len(schedule) == len(order)
+    assert solver._solve_calls < 1000
+    assert len(solver._memo) < 1000
+
+
+@pytest.mark.parametrize("gpu_count", [2, 3])
+def test_192_node_shape_finishes_on_several_gpus(
+    monkeypatch: pytest.MonkeyPatch, gpu_count: int
+) -> None:
+    graph, profiles, plans = _trialgpt_shape_graph(8)
+    worker_names = [f"gpu-{i}" for i in range(gpu_count)] + ["cpu-0"]
+    worker_profiles = {
+        f"gpu-{i}": worker_profile(
+            devices=(GpuDevice(),), task_types={"python", "data_retrieval"}
+        )
+        for i in range(gpu_count)
+    }
+    worker_profiles["cpu-0"] = worker_profile(task_types={"python", "data_retrieval"})
+    lines: list[str] = []
+    optimizer = HaloOptimizer()
+    monkeypatch.setattr(
+        optimizer.logger, "info", lambda msg, *args: lines.append(str(msg) % args)
+    )
+    schedule = optimizer.generate_schedule(
+        graph=graph,
+        worker_names=worker_names,
+        worker_profiles=worker_profiles,
+        data_profile_results=plans,
+    )
+    scheduled = [
+        node_id
+        for worker_nodes in schedule.worker_assignment.values()
+        for node_id in worker_nodes
+    ]
+    assert len(scheduled) == 192
+    assert set(scheduled) == set(graph.nodes)
+    solved = [line for line in lines if "Halo DP solved:" in line]
+    assert solved, lines
+    states = int(solved[-1].split("states=")[1].split()[0])
+    memo = int(solved[-1].split("memo=")[1].split()[0])
+    assert states < 1000
+    assert memo < 1000
