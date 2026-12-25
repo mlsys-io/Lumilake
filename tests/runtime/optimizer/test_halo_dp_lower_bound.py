@@ -495,9 +495,9 @@ def _http_op(node_id: str) -> RuntimeOp:
     )
 
 
-def _unequal_worker_kwargs(rng: random.Random) -> dict:
+def _unequal_worker_kwargs(rng: random.Random, gpu_worker_count: int) -> dict:
     """Random graph with HTTP nodes, unequal GPU workers and uneven eligibility."""
-    kwargs = _random_solver_kwargs(rng, gpu_worker_count=3)
+    kwargs = _random_solver_kwargs(rng, gpu_worker_count=gpu_worker_count)
     nodes = kwargs["graph"]
     order = list(kwargs["node_ids"])
     for idx in range(2):
@@ -523,17 +523,21 @@ def _unequal_worker_kwargs(rng: random.Random) -> dict:
     return kwargs
 
 
-def test_lower_bound_exact_with_http_nodes_and_unequal_workers() -> None:
-    rng = random.Random(2026)
-    for index in range(48):
-        kwargs = _unequal_worker_kwargs(rng)
+@pytest.mark.parametrize("gpu_count", [2, 3])
+def test_lower_bound_exact_with_http_nodes_and_unequal_workers(
+    gpu_count: int,
+) -> None:
+    rng = random.Random(2026 + gpu_count)
+    for index in range(24):
+        kwargs = _unequal_worker_kwargs(rng, gpu_count)
         pruned = DPSolver(**kwargs, enable_lower_bound_pruning=True)
         unpruned = DPSolver(**kwargs, enable_lower_bound_pruning=False)
         pruned_cost = pruned.solve()[0]
         unpruned_cost = unpruned.solve()[0]
-        assert math.isclose(
-            pruned_cost, unpruned_cost, rel_tol=1e-9, abs_tol=1e-9
-        ), f"graph {index}: pruned={pruned_cost} unpruned={unpruned_cost}"
+        assert math.isclose(pruned_cost, unpruned_cost, rel_tol=1e-9, abs_tol=1e-9), (
+            f"gpus={gpu_count} graph {index}: "
+            f"pruned={pruned_cost} unpruned={unpruned_cost}"
+        )
 
 
 @pytest.mark.parametrize("gpu_count", [1, 2, 3])
