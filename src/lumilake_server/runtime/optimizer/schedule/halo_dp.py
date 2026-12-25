@@ -48,7 +48,16 @@ class DPSolver:
          (cpu_load_cost already accounts for ordering effects).
       5. The deeper the topological depth of the chosen GPU subgraph, the
          larger the additional depth penalty added to epoch cost.
+
+    The search returns a cost optimal within a relative tolerance of
+    ``TIE_TOLERANCE`` (1e-9): a branch whose cost plus lower bound is within
+    that tolerance of the incumbent is treated as no better and skipped, and
+    an incumbent is replaced only by a cost below it by more than the
+    tolerance. Equal-cost branches are therefore visited at most once per
+    state, independent of floating-point summation order.
     """
+
+    TIE_TOLERANCE = 1e-9
 
     def __init__(
         self,
@@ -360,6 +369,11 @@ class DPSolver:
             self._memo_hits += 1
             return self._memo[key]
 
+        def is_better(cost: float, incumbent: float) -> bool:
+            if not math.isfinite(incumbent):
+                return cost < incumbent
+            return cost < incumbent - self.TIE_TOLERANCE * abs(incumbent)
+
         best_cost = float("inf")
         best_schedule_rel: list[tuple[int, str, str]] = []
         best_plans: dict[tuple[str, str], QueryPlanChoice] = {}
@@ -437,7 +451,7 @@ class DPSolver:
                         remaining_lb = self._lower_bound_remaining(
                             new_done_mask, epoch_idx + 1
                         )
-                        if epoch_cost + remaining_lb >= best_cost:
+                        if not is_better(epoch_cost + remaining_lb, best_cost):
                             continue
 
                     sub_cost, sub_sched_rel, sub_plans = self._solve(
@@ -448,8 +462,10 @@ class DPSolver:
                     )
 
                     total_cost = epoch_cost + sub_cost
-                    if total_cost < best_cost:
-                        if epoch_idx == 0 and total_cost < self._best_root_cost:
+                    if is_better(total_cost, best_cost):
+                        if epoch_idx == 0 and is_better(
+                            total_cost, self._best_root_cost
+                        ):
                             self._best_root_cost = total_cost
                             if self.debug_log:
                                 self._emit_progress_log(
@@ -561,9 +577,7 @@ class DPSolver:
         gpu_last_nodes = [-1] + [self.node_index[n] for n in self._gpu_node_ids]
         model_ids = [self._none_id] + list(range(len(self._model_int_to_name)))
         self._lb_gpu_tmin: dict[str, float] = {}
-        self._lb_gpu_exec_min: dict[str, float] = {}
         self._lb_cpu_min: dict[str, float] = {}
-        self._lb_cpu_plan: dict[str, float] = {}
         self._lb_naive: dict[str, float] = {}
         for nid in self.node_ids:
             node = self.graph[nid]
@@ -581,12 +595,6 @@ class DPSolver:
             if cmin < 0.0:
                 self._lb_valid = False
             self._lb_cpu_min[nid] = cmin
-            if fixed is None:
-                self._lb_cpu_plan[nid] = (
-                    float(cmin) * self.cpu_load_cost_weight
-                    if not self.disable_cpu_load_cost and self.cpu_cost_mode != "naive"
-                    else 0.0
-                )
             if not self._is_gpu_node(nid):
                 continue
             self._lb_naive[nid] = float(self._cpu_dep_counts.get(nid, 0))
@@ -614,15 +622,11 @@ class DPSolver:
                 if min(execs) < 0.0 or tmin < 0.0:
                     self._lb_valid = False
             self._lb_gpu_tmin[nid] = tmin
-            min_bonus = min(bonuses) if bonuses else 1.0
-            self._lb_gpu_exec_min[nid] = min(execs) * min_bonus if execs else 0.0
         if not self.disable_epoch_batch_cost:
             for epoch in range(len(self.node_ids) + 2):
                 if float(self._epoch_penalty_fn(epoch)) < 0.0:
                     self._lb_valid = False
-        self._lb_mask_cache: dict[
-            int, tuple[int, int, float, float, float, float, int]
-        ] = {}
+        self._lb_mask_cache: dict[int, tuple[int, int, float, float]] = {}
 
     def _lower_bound_remaining(self, done_mask: int, epoch_idx: int) -> float:
         """Lower bound on the cost ``_solve(done_mask, ., epoch_idx)`` returns.
@@ -654,12 +658,6 @@ class DPSolver:
            R).  In ``naive`` mode the CPU cost of an epoch is the sum of
            ``_cpu_dep_counts`` over its GPU batch; CPU nodes are not counted.
 
-        The bound is the larger of this sum and a companion in the previous
-        summation form (per-node GPU exec minimum grouped by max/sum weights
-        and CPU plan minimum times the base weight).  Both are valid lower
-        bounds, so their maximum is valid too; keeping the companion avoids
-        near-equal floating-point sums turning a tie into a prune.
-
         Returns -inf (no pruning) when ``_lb_valid`` is False.
         """
         if not self.enable_lower_bound_pruning:
@@ -670,11 +668,8 @@ class DPSolver:
         if entry is None:
             max_gpu_per_epoch = max(1, len(self.gpu_worker_ids))
             gpu_terms: list[float] = []
-            gpu_exec_sum = 0.0
             cpu_sum = 0.0
-            cpu_plan_sum = 0.0
             r_total = 0
-            remaining_cpu = 0
             naive = self.cpu_cost_mode == "naive"
             for nid in self.node_ids:
                 if self._is_done(done_mask, nid):
@@ -682,38 +677,18 @@ class DPSolver:
                 r_total += 1
                 if self._is_gpu_node(nid):
                     gpu_terms.append(self._lb_gpu_tmin[nid])
-                    gpu_exec_sum += self._lb_gpu_exec_min[nid]
                     cpu_sum += self._lb_naive[nid] if naive else self._lb_cpu_min[nid]
-                else:
-                    remaining_cpu += 1
-                    if not naive:
-                        cpu_sum += self._lb_cpu_min[nid]
-                cpu_plan_sum += self._lb_cpu_plan.get(nid, 0.0)
+                elif not naive:
+                    cpu_sum += self._lb_cpu_min[nid]
             gpu_terms.sort(reverse=True)
             max_term = sum(gpu_terms[0::max_gpu_per_epoch])
             gpu_lb = (
                 self.gpu_cost_max_weight * max_term
                 + self.gpu_cost_sum_weight * sum(gpu_terms)
             )
-            entry = (
-                len(gpu_terms),
-                r_total,
-                gpu_lb,
-                cpu_sum,
-                gpu_exec_sum,
-                cpu_plan_sum,
-                remaining_cpu,
-            )
+            entry = (len(gpu_terms), r_total, gpu_lb, cpu_sum)
             self._lb_mask_cache[done_mask] = entry
-        (
-            n_gpu,
-            r_total,
-            gpu_lb,
-            cpu_sum,
-            gpu_exec_sum,
-            cpu_plan_sum,
-            remaining_cpu,
-        ) = entry
+        n_gpu, r_total, gpu_lb, cpu_sum = entry
         if r_total == 0:
             return 0.0
         max_gpu_per_epoch = max(1, len(self.gpu_worker_ids))
@@ -731,25 +706,7 @@ class DPSolver:
             if self.cpu_load_early_weight > 0:
                 weight *= 1.0 + self.cpu_load_early_weight / float(epoch_idx + r_total)
             cpu_lb = weight * cpu_sum
-        lb = penalty_lb + gpu_lb + cpu_lb
-        companion_epochs = max(
-            math.ceil(n_gpu / max_gpu_per_epoch) if n_gpu else 0,
-            1 if remaining_cpu else 0,
-        )
-        if self.disable_epoch_batch_cost:
-            companion_penalty = 0.0
-        else:
-            companion_penalty = sum(
-                float(self._epoch_penalty_fn(epoch_idx + i))
-                for i in range(companion_epochs)
-            )
-        companion = (
-            companion_penalty
-            + (self.gpu_cost_max_weight / max_gpu_per_epoch + self.gpu_cost_sum_weight)
-            * gpu_exec_sum
-            + cpu_plan_sum
-        )
-        return max(lb, companion)
+        return penalty_lb + gpu_lb + cpu_lb
 
     def _min_plan_base_cost(self, choice: QueryPlanChoice) -> float:
         if choice.raw_cost is not None:
