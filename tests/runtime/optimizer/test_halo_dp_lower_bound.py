@@ -176,27 +176,27 @@ def _random_solver_kwargs(rng: random.Random, *, gpu_worker_count: int) -> dict:
     }
 
 
+def _assert_exact(kwargs: dict, label: str) -> None:
+    pruned = DPSolver(**kwargs, enable_lower_bound_pruning=True)
+    unpruned = DPSolver(**kwargs, enable_lower_bound_pruning=False)
+    assert math.isclose(
+        pruned.solve()[0], unpruned.solve()[0], rel_tol=1e-9, abs_tol=1e-9
+    ), label
+    assert pruned._solve_calls <= unpruned._solve_calls
+
+
 def test_lower_bound_keeps_the_exact_optimum_on_random_graphs() -> None:
     rng = random.Random(12345)
     gpu_counts: set[int] = set()
     for index in range(96):
         gpu_worker_count = (0, 1, 2, 3)[index % 4]
         kwargs = _random_solver_kwargs(rng, gpu_worker_count=gpu_worker_count)
-        pruned = DPSolver(**kwargs, enable_lower_bound_pruning=True)
-        unpruned = DPSolver(**kwargs, enable_lower_bound_pruning=False)
-        pruned_cost = pruned.solve()[0]
-        unpruned_cost = unpruned.solve()[0]
-        assert math.isclose(pruned_cost, unpruned_cost, rel_tol=1e-9, abs_tol=1e-9), (
-            f"graph {index} gpu_workers={gpu_worker_count}: "
-            f"pruned={pruned_cost} unpruned={unpruned_cost}"
-        )
-        assert pruned._solve_calls <= unpruned._solve_calls
+        _assert_exact(kwargs, f"graph {index} gpu_workers={gpu_worker_count}")
         gpu_counts.add(gpu_worker_count)
     assert gpu_counts == {0, 1, 2, 3}
 
 
 def _wide_graph(groups: int):
-    """Independent 24-node entries shaped like the TrialGPT batch."""
     nodes: dict[str, ScheduleNode] = {}
     order: list[str] = []
     dependencies: dict[str, tuple[str, ...]] = {}
@@ -400,11 +400,15 @@ def _trialgpt_shape_graph(groups: int):
     return graph, profiles, plans
 
 
+@pytest.mark.parametrize(("gpu_count", "limit"), [(1, 10_000), (2, 1_000), (3, 1_000)])
 def test_lower_bound_bounds_states_on_the_192_node_shape(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, gpu_count: int, limit: int
 ) -> None:
     graph, profiles, plans = _trialgpt_shape_graph(8)
     assert len(graph.nodes) == 192
+    profiles = {f"gpu-{i}": profiles["gpu-0"] for i in range(gpu_count)} | {
+        "cpu-0": profiles["cpu-0"]
+    }
     lines: list[str] = []
     optimizer = HaloOptimizer()
     monkeypatch.setattr(
@@ -412,7 +416,7 @@ def test_lower_bound_bounds_states_on_the_192_node_shape(
     )
     schedule = optimizer.generate_schedule(
         graph=graph,
-        worker_names=["gpu-0", "cpu-0"],
+        worker_names=[*profiles],
         worker_profiles=profiles,
         data_profile_results=plans,
     )
@@ -427,40 +431,51 @@ def test_lower_bound_bounds_states_on_the_192_node_shape(
     assert solved, lines
     states = int(solved[-1].split("states=")[1].split()[0])
     memo = int(solved[-1].split("memo=")[1].split()[0])
-    assert states < 10_000
-    assert memo < 10_000
+    assert states < limit
+    assert memo < limit
+
+
+def _wide_solver_kwargs() -> dict:
+    nodes, order, dependencies, plans, workers, options = _wide_graph(8)
+    return {
+        "graph": nodes,
+        "dependencies": dependencies,
+        "workers": workers,
+        "worker_ids": ("gpu-0", "cpu-0"),
+        "plan_choices": plans,
+        "window_size": 2,
+        "exec_cost_fn": lambda node, worker: (
+            (0.5846 * 27.0 + 0.15) if node.engine == "vllm" else 0.0
+        ),
+        "cache_multiplier_fn": lambda sigs, choice: 1.0,
+        "model_init_cost_fn": lambda node, last: (
+            135.0 if node.engine == "vllm" and last != node.op.model else 0.0
+        ),
+        "llm_cache_bonus_fn": lambda node, last, parents: 1.0,
+        "node_ids": order,
+        "epoch_penalty_fn": lambda epoch: 1.0 + 0.1 * epoch,
+        "cpu_load_cost_weight": 1.1375,
+        "cpu_load_early_weight": 2.2,
+        "node_worker_options": options,
+        "gpu_worker_ids": ("gpu-0",),
+        "cpu_worker_ids": ("cpu-0",),
+        "gpu_cost_max_weight": 1.0,
+        "gpu_cost_sum_weight": 0.0,
+        "gpu_batch_slack": 0,
+        "cache_multiplier_floor": 0.5,
+        "gpu_depth_cost_weight": 1.075,
+        "debug_log": False,
+        "progress_enabled": False,
+    }
 
 
 def test_progress_log_reports_root_cost_not_subproblem_cost() -> None:
-    nodes, order, dependencies, plans, workers, options = _wide_graph(3)
+    kwargs = _wide_solver_kwargs()
+    kwargs.pop("debug_log")
+    kwargs.pop("progress_enabled")
     lines: list[str] = []
     solver = DPSolver(
-        graph=nodes,
-        dependencies=dependencies,
-        workers=workers,
-        worker_ids=("gpu-0", "cpu-0"),
-        plan_choices=plans,
-        window_size=2,
-        exec_cost_fn=lambda node, worker: (
-            (0.5846 * 27.0 + 0.15) if node.engine == "vllm" else 0.0
-        ),
-        cache_multiplier_fn=lambda sigs, choice: 1.0,
-        model_init_cost_fn=lambda node, last: (
-            135.0 if node.engine == "vllm" and last != node.op.model else 0.0
-        ),
-        llm_cache_bonus_fn=lambda node, last, parents: 1.0,
-        node_ids=order,
-        epoch_penalty_fn=lambda epoch: 1.0 * (1.0 + 0.1 * epoch),
-        cpu_load_cost_weight=1.1375,
-        cpu_load_early_weight=2.2,
-        node_worker_options=options,
-        gpu_worker_ids=("gpu-0",),
-        cpu_worker_ids=("cpu-0",),
-        gpu_cost_max_weight=1.0,
-        gpu_cost_sum_weight=0.0,
-        gpu_batch_slack=0,
-        cache_multiplier_floor=0.5,
-        gpu_depth_cost_weight=1.075,
+        **kwargs,
         debug_log=True,
         progress_enabled=True,
         progress_interval_s=1e-9,
@@ -474,8 +489,6 @@ def test_progress_log_reports_root_cost_not_subproblem_cost() -> None:
         for line in progress
         if "best=" in line and line.split("best=")[1].split()[0] != "n/a"
     ]
-    # Every reported best must be a root-level schedule cost, i.e. at least the
-    # final optimum (intermediate root candidates are >= optimum).
     assert reported
     assert all(value >= cost - 1e-9 for value in reported)
     best_lines = [line for line in lines if "[DP][best]" in line]
@@ -496,7 +509,6 @@ def _http_op(node_id: str) -> RuntimeOp:
 
 
 def _unequal_worker_kwargs(rng: random.Random, gpu_worker_count: int) -> dict:
-    """Random graph with HTTP nodes, unequal GPU workers and uneven eligibility."""
     kwargs = _random_solver_kwargs(rng, gpu_worker_count=gpu_worker_count)
     nodes = kwargs["graph"]
     order = list(kwargs["node_ids"])
@@ -529,14 +541,8 @@ def test_lower_bound_exact_with_http_nodes_and_unequal_workers(
 ) -> None:
     rng = random.Random(2026 + gpu_count)
     for index in range(24):
-        kwargs = _unequal_worker_kwargs(rng, gpu_count)
-        pruned = DPSolver(**kwargs, enable_lower_bound_pruning=True)
-        unpruned = DPSolver(**kwargs, enable_lower_bound_pruning=False)
-        pruned_cost = pruned.solve()[0]
-        unpruned_cost = unpruned.solve()[0]
-        assert math.isclose(pruned_cost, unpruned_cost, rel_tol=1e-9, abs_tol=1e-9), (
-            f"gpus={gpu_count} graph {index}: "
-            f"pruned={pruned_cost} unpruned={unpruned_cost}"
+        _assert_exact(
+            _unequal_worker_kwargs(rng, gpu_count), f"gpus={gpu_count} #{index}"
         )
 
 
@@ -549,14 +555,7 @@ def test_tolerance_keeps_the_exact_cost_on_tie_heavy_graphs(gpu_count: int) -> N
         kwargs["cpu_load_cost_weight"] = 0.0
         kwargs["gpu_cost_max_weight"] = 1.0
         kwargs["gpu_cost_sum_weight"] = 0.0
-        pruned = DPSolver(**kwargs, enable_lower_bound_pruning=True)
-        unpruned = DPSolver(**kwargs, enable_lower_bound_pruning=False)
-        pruned_cost = pruned.solve()[0]
-        unpruned_cost = unpruned.solve()[0]
-        assert math.isclose(pruned_cost, unpruned_cost, rel_tol=1e-9, abs_tol=1e-9), (
-            f"gpu_workers={gpu_count} graph {index}: "
-            f"pruned={pruned_cost} unpruned={unpruned_cost}"
-        )
+        _assert_exact(kwargs, f"gpu_workers={gpu_count} #{index}")
 
 
 @pytest.mark.parametrize(
@@ -571,81 +570,16 @@ def test_tolerance_keeps_the_exact_cost_on_tie_heavy_graphs(gpu_count: int) -> N
 def test_192_node_wideshape_states_stay_small_on_one_gpu(
     cache_multiplier: float, cpu_load_cost_weight: float
 ) -> None:
-    nodes, order, dependencies, plans, workers, options = _wide_graph(8)
-    solver = DPSolver(
-        graph=nodes,
-        dependencies=dependencies,
-        workers=workers,
-        worker_ids=("gpu-0", "cpu-0"),
-        plan_choices=plans,
-        window_size=2,
-        exec_cost_fn=lambda node, worker: (
-            (0.5846 * 27.0 + 0.15) if node.engine == "vllm" else 0.0
-        ),
-        cache_multiplier_fn=lambda sigs, choice: cache_multiplier,
-        model_init_cost_fn=lambda node, last: (
-            135.0 if node.engine == "vllm" and last != node.op.model else 0.0
-        ),
-        llm_cache_bonus_fn=lambda node, last, parents: 1.0,
-        node_ids=order,
-        epoch_penalty_fn=lambda epoch: 1.0 + 0.1 * epoch,
-        cpu_load_cost_weight=cpu_load_cost_weight,
-        cpu_load_early_weight=2.2,
-        node_worker_options=options,
-        gpu_worker_ids=("gpu-0",),
-        cpu_worker_ids=("cpu-0",),
-        gpu_cost_max_weight=1.0,
-        gpu_cost_sum_weight=0.0,
-        gpu_batch_slack=0,
-        cache_multiplier_floor=cache_multiplier,
-        gpu_depth_cost_weight=1.075,
-        debug_log=False,
-        progress_enabled=False,
-    )
+    kwargs = _wide_solver_kwargs()
+    kwargs["cache_multiplier_fn"] = lambda sigs, choice, m=cache_multiplier: m
+    kwargs["cache_multiplier_floor"] = cache_multiplier
+    kwargs["cpu_load_cost_weight"] = cpu_load_cost_weight
+    solver = DPSolver(**kwargs)
     cost, schedule, _ = solver.solve()
     assert math.isfinite(cost)
-    assert len(schedule) == len(order)
+    assert len(schedule) == len(kwargs["node_ids"])
     assert solver._solve_calls < 1000
     assert len(solver._memo) < 1000
-
-
-@pytest.mark.parametrize("gpu_count", [2, 3])
-def test_192_node_shape_finishes_on_several_gpus(
-    monkeypatch: pytest.MonkeyPatch, gpu_count: int
-) -> None:
-    graph, profiles, plans = _trialgpt_shape_graph(8)
-    worker_names = [f"gpu-{i}" for i in range(gpu_count)] + ["cpu-0"]
-    worker_profiles = {
-        f"gpu-{i}": worker_profile(
-            devices=(GpuDevice(),), task_types={"python", "data_retrieval"}
-        )
-        for i in range(gpu_count)
-    }
-    worker_profiles["cpu-0"] = worker_profile(task_types={"python", "data_retrieval"})
-    lines: list[str] = []
-    optimizer = HaloOptimizer()
-    monkeypatch.setattr(
-        optimizer.logger, "info", lambda msg, *args: lines.append(str(msg) % args)
-    )
-    schedule = optimizer.generate_schedule(
-        graph=graph,
-        worker_names=worker_names,
-        worker_profiles=worker_profiles,
-        data_profile_results=plans,
-    )
-    scheduled = [
-        node_id
-        for worker_nodes in schedule.worker_assignment.values()
-        for node_id in worker_nodes
-    ]
-    assert len(scheduled) == 192
-    assert set(scheduled) == set(graph.nodes)
-    solved = [line for line in lines if "Halo DP solved:" in line]
-    assert solved, lines
-    states = int(solved[-1].split("states=")[1].split()[0])
-    memo = int(solved[-1].split("memo=")[1].split()[0])
-    assert states < 1000
-    assert memo < 1000
 
 
 @pytest.mark.parametrize("distinct_exec_costs", [False, True])
