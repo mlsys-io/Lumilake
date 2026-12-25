@@ -185,15 +185,34 @@ def _assert_exact(kwargs: dict, label: str) -> None:
     assert pruned._solve_calls <= unpruned._solve_calls
 
 
-def test_lower_bound_keeps_the_exact_optimum_on_random_graphs() -> None:
-    rng = random.Random(12345)
-    gpu_counts: set[int] = set()
-    for index in range(96):
-        gpu_worker_count = (0, 1, 2, 3)[index % 4]
-        kwargs = _random_solver_kwargs(rng, gpu_worker_count=gpu_worker_count)
-        _assert_exact(kwargs, f"graph {index} gpu_workers={gpu_worker_count}")
-        gpu_counts.add(gpu_worker_count)
-    assert gpu_counts == {0, 1, 2, 3}
+def _exactness_graph(kind: str, rng: random.Random, gpu_count: int) -> dict:
+    if kind == "http_unequal":
+        return _unequal_worker_kwargs(rng, gpu_count)
+    kwargs = _random_solver_kwargs(rng, gpu_worker_count=gpu_count)
+    if kind == "tie_heavy":
+        kwargs["epoch_penalty_fn"] = lambda epoch: 1.0
+        kwargs["cpu_load_cost_weight"] = 0.0
+        kwargs["gpu_cost_max_weight"] = 1.0
+        kwargs["gpu_cost_sum_weight"] = 0.0
+    return kwargs
+
+
+@pytest.mark.parametrize(
+    ("kind", "seed", "gpu_counts", "per_gpu"),
+    [
+        ("default", 12345, (0, 1, 2, 3), 24),
+        ("tie_heavy", 9000, (1, 2, 3), 24),
+        ("http_unequal", 2026, (2, 3), 24),
+    ],
+)
+def test_lower_bound_keeps_the_exact_optimum(
+    kind: str, seed: int, gpu_counts: tuple[int, ...], per_gpu: int
+) -> None:
+    for gpu_count in gpu_counts:
+        rng = random.Random(seed + gpu_count)
+        for index in range(per_gpu):
+            kwargs = _exactness_graph(kind, rng, gpu_count)
+            _assert_exact(kwargs, f"{kind} gpus={gpu_count} #{index}")
 
 
 def _wide_graph(groups: int):
@@ -535,29 +554,6 @@ def _unequal_worker_kwargs(rng: random.Random, gpu_worker_count: int) -> dict:
     return kwargs
 
 
-@pytest.mark.parametrize("gpu_count", [2, 3])
-def test_lower_bound_exact_with_http_nodes_and_unequal_workers(
-    gpu_count: int,
-) -> None:
-    rng = random.Random(2026 + gpu_count)
-    for index in range(24):
-        _assert_exact(
-            _unequal_worker_kwargs(rng, gpu_count), f"gpus={gpu_count} #{index}"
-        )
-
-
-@pytest.mark.parametrize("gpu_count", [1, 2, 3])
-def test_tolerance_keeps_the_exact_cost_on_tie_heavy_graphs(gpu_count: int) -> None:
-    rng = random.Random(9000 + gpu_count)
-    for index in range(24):
-        kwargs = _random_solver_kwargs(rng, gpu_worker_count=gpu_count)
-        kwargs["epoch_penalty_fn"] = lambda epoch: 1.0
-        kwargs["cpu_load_cost_weight"] = 0.0
-        kwargs["gpu_cost_max_weight"] = 1.0
-        kwargs["gpu_cost_sum_weight"] = 0.0
-        _assert_exact(kwargs, f"gpu_workers={gpu_count} #{index}")
-
-
 @pytest.mark.parametrize(
     ("cache_multiplier", "cpu_load_cost_weight"),
     [
@@ -664,3 +660,17 @@ def test_gpu_node_without_an_eligible_worker_fails_like_main(
         )
     assert isinstance(excinfo.value.__cause__, ValueError)
     assert "no eligible GPU worker" in str(excinfo.value.__cause__)
+
+
+def test_query_cost_clamps_the_cache_multiplier_at_the_floor() -> None:
+    kwargs = _random_solver_kwargs(random.Random(5), gpu_worker_count=1)
+    kwargs["cache_multiplier_fn"] = lambda sigs, choice: 0.01
+    kwargs["cache_multiplier_floor"] = 0.5
+    solver = DPSolver(**kwargs)
+    assert kwargs["plan_choices"]
+    for (node_id, query_name), choices in kwargs["plan_choices"].items():
+        del node_id, query_name
+        assert all(
+            solver._query_cost((), choice) >= 0.5 * solver._min_plan_base_cost(choice)
+            for choice in choices
+        )

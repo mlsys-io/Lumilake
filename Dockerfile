@@ -35,6 +35,7 @@ COPY src/lumilake_server/requirements.txt ./requirements.txt
 RUN --mount=from=uv,source=/uv,target=/bin/uv uv pip install --system -r requirements.txt
 
 COPY LICENSE ./LICENSE
+COPY NOTICE ./NOTICE
 COPY packages/sdk ./packages/sdk
 COPY packages/hook ./packages/hook
 RUN --mount=from=uv,source=/uv,target=/bin/uv uv pip install --system --no-deps ./packages/sdk ./packages/hook

@@ -1,3 +1,9 @@
+# Adapted from Halo_demo (https://github.com/mlsys-io/Halo_demo),
+# halo/optimizers/dp.py, which is licensed under the Apache License,
+# Version 2.0 (see LICENSE and NOTICE). This file was modified for Lumilake:
+# the lower bound terms, the tie tolerance and the worker symmetry signature
+# follow the upstream solver, with changes for this package's worker states,
+# SQL plan costs and exhaustive worker eligibility.
 import logging
 import math
 import time
@@ -53,13 +59,18 @@ class DPSolver:
     whose cost plus lower bound is within that tolerance of the incumbent is
     treated as no better and skipped, and an incumbent is replaced only by a
     cost below it by more than that tolerance. Because the bound is a valid
-    lower bound and epoch costs are non-negative, the returned whole-plan
+    lower bound and every epoch cost is non-negative, the returned whole-plan
     cost is the cost of a feasible schedule, at least the exact optimum and at
     most ``optimum / (1 - TIE_TOLERANCE)``: at any state the optimal branch is
     either explored (its sub-cost within the same factor of its subproblem
     optimum, so the factor does not compound with depth) or the incumbent is
-    already within the factor. Equal-cost branches are therefore visited at
-    most once per state, independent of floating-point summation order.
+    already within the factor. ``epoch_cost >= 0`` holds because the
+    constructor clamps ``gpu_cost_max_weight``, ``gpu_cost_sum_weight``,
+    ``cpu_load_cost_weight``, ``cpu_load_early_weight`` and
+    ``gpu_depth_cost_weight`` to non-negative values, and the bound's own
+    tables check the rest (removing a clamp would be a correctness change).
+    Equal-cost branches are therefore visited at most once per state,
+    independent of floating-point summation order.
     """
 
     TIE_TOLERANCE = 1e-9
@@ -213,6 +224,8 @@ class DPSolver:
         self.worker_index = {wid: idx for idx, wid in enumerate(worker_ids)}
         self._worker_id_by_idx = worker_ids
         gpu_ids = set(self.gpu_worker_ids)
+        # CPU nodes are costed per node in _apply_cpu_load (worker-independent),
+        # so a non-GPU worker's exec costs are fixed at 0.0 here.
         self._worker_eligibility = {
             wid: tuple(
                 (
@@ -609,6 +622,8 @@ class DPSolver:
             self._lb_cpu_min[nid] = cmin
             if not self._is_gpu_node(nid):
                 continue
+            # _naive_cpu_cost sums per-node counts without de-duplicating a CPU
+            # dependency shared inside one batch, matching this term.
             self._lb_naive[nid] = float(self._cpu_dep_counts.get(nid, 0))
             parents = tuple(self.dependencies.get(nid, ()))
             bonuses = {
@@ -618,7 +633,7 @@ class DPSolver:
                     for last in gpu_last_nodes
                 )
             }
-            allowed = self.node_worker_options.get(nid, self.gpu_worker_ids)
+            allowed = self.node_worker_options[nid]
             execs = [
                 float(self._exec_cost_cached(nid, wid))
                 for wid in self.gpu_worker_ids
@@ -991,13 +1006,13 @@ class DPSolver:
         window: tuple[int, ...],
         choice: QueryPlanChoice,
     ) -> float:
-        if choice.raw_cost is not None:
-            base = max(0.0, float(choice.raw_cost))
-        elif choice.cost is not None:
-            base = float(choice.cost)
-        else:
-            base = 1.0
-        return base * self.cache_multiplier_fn(self._window_signatures(window), choice)
+        # Clamp at the floor: the lower bound multiplies the cheapest plan
+        # cost by cache_multiplier_floor, so the charge can never fall below it.
+        multiplier = max(
+            self.cache_multiplier_floor,
+            float(self.cache_multiplier_fn(self._window_signatures(window), choice)),
+        )
+        return self._min_plan_base_cost(choice) * multiplier
 
     def _append_window(
         self,
@@ -1444,7 +1459,7 @@ class DPSolver:
                 results.append(list(current))
                 return
             node_id = gpu_nodes[idx]
-            allowed = self.node_worker_options.get(node_id, self.gpu_worker_ids)
+            allowed = self.node_worker_options[node_id]
             for wid in self.gpu_worker_ids:
                 if wid not in allowed:
                     continue
