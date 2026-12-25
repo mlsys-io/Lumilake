@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from flowmesh.models.result import DataRetrievalItem
 
 from lumilake_server import data_specs as ds
-from lumilake_server.runtime import join_step, python_step
+from lumilake_server.runtime import join_step, lambda_task_helpers, python_step
 from tests.support.task_runtime import exec_main
 
 MODE = ds.PythonMode
@@ -161,19 +162,19 @@ def test_rows(build: Builder, mount: Put) -> None:
         assert surrogate({}) == {"items": [{"output": "ok", "value": "ok"}]} | extra
 
 
-def _retrieved(run: str, cell: str) -> list[dict[str, Any]]:
-    return [
-        {
-            "index": 0,
-            "query": "SELECT c FROM t",
-            "table": {"df": json.dumps({"c": {"0": cell}})},
-            "rows": 1,
-            "run_id": run,
-            "access_chain": [{"op": "sql", "run_id": run}],
-            "materialized_uri": f"/blobs/retrievals/{run}/result.jsonl",
-            "size_bytes": len(run),
-        }
-    ]
+def _retrieved(run: str, cell: str, **fields: Any) -> list[dict[str, Any]]:
+    item = {
+        "index": 0,
+        "query": "SELECT c FROM t",
+        "table": {"df": json.dumps({"c": {"0": cell}})},
+        "rows": 1,
+        "run_id": run,
+        "access_chain": [{"op": "sql", "run_id": run}],
+        "materialized_uri": f"/blobs/retrievals/{run}/result.jsonl",
+        "size_bytes": len(run),
+    } | fields
+    # FlowMesh leaves a field with no value out of the item.
+    return [{name: value for name, value in item.items() if value is not None}]
 
 
 def _run_on(main: Main, path: Path, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -198,3 +199,50 @@ def test_a_step_over_a_retrieval_is_served_on_the_next_run(
     assert again["receipts"] == [{"key": key, "disposition": "served"}]
     changed = _run_on(main, tmp_path, _retrieved("run-2", "b"))
     assert changed["receipts"][0]["disposition"] == "computed"
+
+
+@pytest.mark.parametrize(
+    "first,second,disposition",
+    [
+        ({"materialized_uri": None}, {"materialized_uri": None}, "served"),
+        ({"tokens_in": 5}, {"tokens_in": 9}, "computed"),
+        ({"transcript_url": "/t/1"}, {"transcript_url": "/t/2"}, "computed"),
+    ],
+    ids=["no-blob-address", "agent-tokens", "agent-transcript"],
+)
+def test_only_the_run_record_is_left_out_of_the_key(
+    build: Builder,
+    mount: Put,
+    tmp_path: Path,
+    first: dict[str, Any],
+    second: dict[str, Any],
+    disposition: str,
+) -> None:
+    plan: Plan = [{"kind": "stage", "node": "R"}]
+    main = build(plan, code="def f(r):return ['v']", mode=MODE.LIST)
+    mount({})
+    cold = _run_on(main, tmp_path, _retrieved("run-1", "a", **first))
+    mount({cold["receipts"][0]["key"]: cold["items"]})
+    again = _run_on(main, tmp_path, _retrieved("run-2", "a", **second))
+    assert again["receipts"][0]["disposition"] == disposition
+
+
+def test_every_retrieval_item_field_is_placed_in_or_out_of_the_key() -> None:
+    keyed = {
+        "index",
+        "query",
+        "description",
+        "params",
+        "table",
+        "rows",
+        "keys",
+        "content",
+        "size_bytes",
+        "transcript_url",
+        "tokens_in",
+        "tokens_out",
+        "steps_taken",
+        "replay_latency_ms",
+    }
+    run_record = lambda_task_helpers._RUN_RECORD
+    assert set(DataRetrievalItem.model_fields) == keyed | run_record

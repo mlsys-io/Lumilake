@@ -372,16 +372,16 @@ def _keep(value: Any) -> Any:
     return value
 
 
-_RETRIEVAL_ITEM = frozenset({"index", "table", "run_id", "materialized_uri"})
-_RUN_RECORD = frozenset(
-    "run_id access_chain materialized_uri size_bytes transcript_url tokens_in"
-    " tokens_out steps_taken replay_latency_ms".split()
-)
+# FlowMesh's ``DataRetrievalItem``: the fields that mark one, and those that name
+# the run that fetched it.
+_RETRIEVAL_ITEM = frozenset({"index", "run_id", "access_chain"})
+_RUN_RECORD = frozenset({"run_id", "access_chain", "materialized_uri"})
 
 
 def key_value(unit: Any) -> Any:
-    """``unit`` as a reuse key reads it: a retrieval item without the record of
-    the run that fetched it."""
+    """``unit`` as a reuse key reads it: a retrieval item without its run record."""
+    # A unit is cells in lists, so an item sits in a list; a dict holding items is
+    # a value some program built, and is keyed as that program wrote it.
     if isinstance(unit, list | tuple):
         return [key_value(value) for value in unit]
     if isinstance(unit, dict) and _RETRIEVAL_ITEM <= unit.keys():
