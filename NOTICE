@@ -1,8 +1,0 @@
-Lumilake
-Copyright Zhengyuan Su and contributors
-
-This product includes software adapted from Halo_demo
-(https://github.com/mlsys-io/Halo_demo), file halo/optimizers/dp.py,
-licensed under the Apache License, Version 2.0. The prefill/driver schedule
-solver in src/lumilake_server/runtime/optimizer/schedule/halo_dp.py was
-modified for Lumilake; see the header of that file.

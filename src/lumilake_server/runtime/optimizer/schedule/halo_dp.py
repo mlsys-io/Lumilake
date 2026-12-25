@@ -1,9 +1,8 @@
-# Adapted from Halo_demo (https://github.com/mlsys-io/Halo_demo),
-# halo/optimizers/dp.py, which is licensed under the Apache License,
-# Version 2.0 (see LICENSE and NOTICE). This file was modified for Lumilake:
-# the lower bound terms, the tie tolerance and the worker symmetry signature
-# follow the upstream solver, with changes for this package's worker states,
-# SQL plan costs and exhaustive worker eligibility.
+# Adapted from halo/optimizers/dp.py in Halo_demo
+# (https://github.com/mlsys-io/Halo_demo), licensed under the Apache License,
+# Version 2.0; see LICENSE. Modified for Lumilake: the lower bound and the worker
+# symmetry signature follow the upstream solver, wired to this package's worker
+# states and SQL plan costs; the tie tolerance is Lumilake's.
 import logging
 import math
 import time
