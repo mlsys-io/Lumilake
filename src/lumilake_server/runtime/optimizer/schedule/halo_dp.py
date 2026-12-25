@@ -212,6 +212,18 @@ class DPSolver:
         self.all_mask = (1 << len(self.node_ids)) - 1
         self.worker_index = {wid: idx for idx, wid in enumerate(worker_ids)}
         self._worker_id_by_idx = worker_ids
+        gpu_ids = set(self.gpu_worker_ids)
+        self._worker_eligibility = {
+            wid: tuple(
+                (
+                    idx,
+                    float(self._exec_cost_cached(nid, wid)) if wid in gpu_ids else 0.0,
+                )
+                for idx, nid in enumerate(self.node_ids)
+                if wid in self.node_worker_options[nid]
+            )
+            for wid in worker_ids
+        }
 
         # Fallback plan: used when a query has no plan_choices.
         self._fallback_choice = QueryPlanChoice(
@@ -1215,18 +1227,13 @@ class DPSolver:
         the nodes eligible to run on them, and those nodes' exec costs."""
         worker_id = self._worker_id_by_idx[worker_idx]
         worker = self.workers[worker_id]
-        eligible = tuple(
-            (idx, float(self._exec_cost_cached(nid, worker_id)))
-            for idx, nid in enumerate(self.node_ids)
-            if worker_id in self.node_worker_options[nid]
-        )
         return (
             worker.kind,
             float(worker.capacity),
             state.last_model_id,
             state.last_node_id,
             worker.gpu_memory_fraction or -1.0,
-            eligible,
+            self._worker_eligibility[worker_id],
         )
 
     def _dedup_worker_assignments(

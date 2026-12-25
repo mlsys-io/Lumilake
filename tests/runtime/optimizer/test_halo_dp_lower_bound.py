@@ -627,3 +627,16 @@ def test_worker_symmetry_keeps_interchangeable_workers_apart(
     kwargs["enable_worker_symmetry"] = False
     exhaustive = DPSolver(**kwargs).solve()[0]
     assert math.isclose(symmetric, exhaustive, rel_tol=1e-9, abs_tol=1e-9)
+
+
+def test_gpu_node_without_an_eligible_worker_fails_like_main() -> None:
+    graph, profiles, plans = _trialgpt_shape_graph(1)
+    with pytest.raises(
+        RuntimeError, match="Halo optimizer failed to generate schedule"
+    ):
+        HaloOptimizer().generate_schedule(
+            graph=graph,
+            worker_names=["cpu-0"],
+            worker_profiles={"cpu-0": profiles["cpu-0"]},
+            data_profile_results=plans,
+        )
