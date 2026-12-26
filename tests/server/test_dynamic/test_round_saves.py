@@ -135,3 +135,61 @@ async def test_direct_save_lands_after_queued_saves(
     storage.release.set()
     await direct
     assert storage.written == [("j", JobStatus.RUNNING), ("j", JobStatus.CANCELLED)]
+
+
+@pytest.mark.anyio
+async def test_writer_cancelled_at_shutdown_settles_queued_saves(
+    storage: _RecordingStorage,
+) -> None:
+    storage.blocked = True
+    await job_routes._submit_save(_record("j"))
+    assert await _wait_entered(storage)
+    await job_routes._submit_save(_record("j", JobStatus.COMPLETED))
+    writer = job_routes._writer_for("j")
+    assert writer._task is not None
+    writer._task.cancel()
+    storage.release.set()
+    # The writer lets the save in flight finish and frees the queued ones, so
+    # settle returns instead of waiting forever.
+    await writer.settle()
+    assert storage.written == [("j", JobStatus.RUNNING)]
+
+
+@pytest.mark.anyio
+async def test_submit_waits_when_the_queue_is_full(
+    storage: _RecordingStorage,
+) -> None:
+    storage.blocked = True
+    await job_routes._submit_save(_record("j"))
+    assert await _wait_entered(storage)
+    for _ in range(job_routes._MAX_PENDING_JOB_SAVES):
+        await job_routes._submit_save(_record("j"))
+    extra = asyncio.create_task(job_routes._submit_save(_record("j")))
+    await asyncio.sleep(0.05)
+    assert not extra.done()
+    storage.release.set()
+    await asyncio.wait_for(extra, timeout=5)
+    await job_routes._settle_job_saves("j")
+    # The blocked save plus the queue limit plus the one that waited for room.
+    assert len(storage.written) == job_routes._MAX_PENDING_JOB_SAVES + 2
+
+
+@pytest.mark.anyio
+async def test_failed_background_save_fails_the_loop(
+    storage: _RecordingStorage,
+) -> None:
+    calls = {"n": 0}
+    real_save = storage.save
+
+    def fail_second(record: JobRecord) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("archive unavailable")
+        real_save(record)
+
+    storage.save = fail_second  # type: ignore[method-assign]
+    await job_routes._submit_save(_record("j"))
+    await job_routes._submit_save(_record("j", JobStatus.COMPLETED))
+    with pytest.raises(RuntimeError, match="archive unavailable"):
+        await job_routes._settle_job_saves("j")
+    assert storage.load("j") is not None

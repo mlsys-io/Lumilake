@@ -171,3 +171,29 @@ def test_concurrent_saves_preserve_all_jobs_in_index(
     body, _ = backend.store["arc/jobs_index.json"]
     index = json.loads(body.decode("utf-8"))
     assert sorted(index) == [f"j{i}" for i in range(8)]
+
+
+def test_record_is_written_after_the_blobs_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage, backend = _make_storage("arc", monkeypatch)
+    order: list[str] = []
+    put = backend.put_blob
+
+    def recording_put(key: str, body: bytes, content_type: str) -> None:
+        order.append(key)
+        put(key, body, content_type)
+
+    monkeypatch.setattr(job_storage_module.lumid_data_client, "put_blob", recording_put)
+    rec = job_record(
+        job_id="job-order",
+        status="completed",
+        output_location={"g": {"type": "s3", "prefix": "out/"}},
+    )
+    storage.save(rec)
+    per_job = [key for key in order if key.startswith("arc/job-order/")]
+    assert per_job[-1] == "arc/job-order/record.json"
+    assert set(per_job[:-1]) == {
+        "arc/job-order/inputs.json",
+        "arc/job-order/progress.json",
+    }

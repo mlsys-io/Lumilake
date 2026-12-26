@@ -857,19 +857,32 @@ class _JobSaveWriter:
             while self._items:
                 record, outcome = self._items.popleft()
                 self._running = outcome
-                if self._first_error is not None:
-                    outcome.set_result(None)
-                    continue
+                save = asyncio.ensure_future(
+                    asyncio.to_thread(_job_storage.save, record)
+                )
+                cancelled: asyncio.CancelledError | None = None
+                while not save.done():
+                    try:
+                        await asyncio.shield(save)
+                    except asyncio.CancelledError as exc:
+                        cancelled = exc
+                    except Exception:
+                        pass
                 try:
-                    await asyncio.to_thread(_job_storage.save, record)
+                    save.result()
                 except Exception as exc:
                     self._first_error = exc
                     logger.exception("Failed to save job %s", record.job_id)
-                    outcome.set_result(None)
-                else:
-                    outcome.set_result(None)
-                finally:
-                    self._running = None
+                outcome.set_result(None)
+                self._running = None
+                if cancelled is not None:
+                    # Shutdown cancelled the writer: the save in flight has
+                    # finished, and the queued snapshots are dropped (the
+                    # earlier state on disk is consistent).
+                    while self._items:
+                        _record, queued = self._items.popleft()
+                        queued.set_result(None)
+                    raise cancelled
 
     async def settle(self) -> None:
         """Wait for the queued saves and the one in flight; raise the first failure."""
