@@ -190,13 +190,12 @@ def _referenced_branches(
     identity = {name: name for name in names}
 
     def rename(referrer: str | None, ref: str) -> str | None:
-        if referrer is None:
-            where = "output"
-            referrer = where
-        else:
-            where = f"op '{referrer}'"
+        where = "output" if referrer is None else f"op '{referrer}'"
+        # ``bind`` maps an in-scope name to its unrolled copy and raises
+        # ``ValueError`` for everything else (a name outside any repeat
+        # frame, a repeat body id, ``$in``); those are no reader's branch.
         try:
-            return unrolled.bind(identity, where, referrer).target(ref)
+            return unrolled.bind(identity, where, referrer or where).target(ref)
         except ValueError:
             return None
 

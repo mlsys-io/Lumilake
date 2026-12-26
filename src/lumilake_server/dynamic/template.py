@@ -191,26 +191,42 @@ def _require_row_list_export(op: OpEntry, export_id: str) -> None:
         )
 
 
+def template_referenced(
+    template: DriverTemplate,
+    library: dict[str, LibraryEntry] | None,
+    max_rounds: int,
+) -> set[str]:
+    """The ids any rendered round of a template reads or exports.
+
+    A template is known whole, so a branch no rendered round names is not
+    emitted, and a branch a later round reads is kept in the round that
+    holds it.
+    """
+    referenced: set[str] = set()
+    for number in range(1, max(max_rounds, 3) + 1):
+        plan = plan_for_round(template, number)
+        layout = resolve_subgraph(plan.ops, library)
+        referenced |= referenced_ids(layout, plan.export)
+    return referenced
+
+
 def validate_template(
     template: DriverTemplate,
     library: dict[str, LibraryEntry] | None,
     *,
     max_nodes_per_round: int,
+    max_rounds: int,
 ) -> None:
     """Validate a template at submit: rounds 1-3 and their stop exports."""
     plans = {number: plan_for_round(template, number) for number in (1, 2, 3)}
     _require_export(plans[1], stop_export(template, 2), 1)
     _require_export(plans[2], stop_export(template, 3), 2)
+    referenced = template_referenced(template, library, max_rounds)
     registry: dict[str, OpEntry] = {}
     for number in (1, 2, 3):
         plan = plans[number]
         resolved_ops = resolve_subgraph(plan.ops, library)
-        expanded = entries_of(
-            expand_routers(
-                resolved_ops,
-                referenced=referenced_ids(resolved_ops, plan.export),
-            )
-        )
+        expanded = entries_of(expand_routers(resolved_ops, referenced=referenced))
         validate_emitted_subgraph(
             expanded,
             registry,

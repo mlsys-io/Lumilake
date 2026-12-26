@@ -27,7 +27,7 @@ from lumilake_server.dynamic.driver import (
     walk_archived_items,
 )
 from lumilake_server.graphs import Graph
-from lumilake_server.ops.entries import op_id_prefix
+from lumilake_server.ops.entries import OpEntry, op_id_prefix
 from lumilake_server.parser.common import make_id
 from lumilake_server.parser.keyed_seed import SEED_FN_NAME
 from lumilake_server.parser.yaml_parser import parse_yaml_payload
@@ -361,7 +361,7 @@ def test_a_plan_router_marks_its_branches_for_the_round():
         for branch in subgraph
         if branch.id.startswith("route.")
     }
-    assert flags == {"route.ok": True}
+    assert flags == {"route.ok": True, "route.no": True}
     round_build = build_round(
         subgraph,
         node_registry={},
@@ -379,9 +379,78 @@ def test_a_plan_router_marks_its_branches_for_the_round():
         user_id: round_build.graph.ops[
             make_id("round_1", "lambda", user_id)
         ].clears_markers
-        for user_id in ("route.ok", "tail")
+        for user_id in ("route.no", "route.ok", "tail")
     }
-    assert round_flags == {"route.ok": True, "tail": False}
+    assert round_flags == {"route.no": True, "route.ok": True, "tail": False}
+
+
+def test_a_planner_round_keeps_a_branch_only_a_later_round_reads() -> None:
+    first = {
+        "next": "subgraph",
+        "ops": [
+            {"id": "src", "op": "DataOp", "data": ["x"]},
+            {
+                "id": "route",
+                "op": "RouterOp",
+                "inputs": ["src"],
+                "path": "kind",
+                "default_branch": "ok",
+                "rules": [{"branch": "skip", "match": "equals", "value": "skip"}],
+            },
+            {
+                "id": "tail",
+                "op": "LambdaOp",
+                "inputs": ["route.ok"],
+                "fn_name": "tail",
+                "code": "def tail(c):\n    return c[0]\n",
+            },
+        ],
+        "export": ["tail"],
+    }
+    second = {
+        "next": "subgraph",
+        "ops": [
+            {
+                "id": "again",
+                "op": "LambdaOp",
+                "inputs": ["route.skip"],
+                "fn_name": "again",
+                "code": "def again(c):\n    return c[0]\n",
+            },
+        ],
+    }
+    plans = []
+    for plan in (first, second):
+        admitted = validate_plan_text(json.dumps(plan))
+        assert admitted is not None
+        plans.append(admitted)
+    # Round 1 keeps the branch nothing in round 1 reads; the planner sees it
+    # as a leaf, and round 2 may bind it.
+    node_registry: dict[str, OpEntry] = {}
+    first_ops = _admit_subgraph(plans[0], node_registry, 8, None, {})
+    assert sorted(op.id for op in first_ops if op.id.startswith("route.")) == [
+        "route.ok",
+        "route.skip",
+    ]
+    round_build = build_round(
+        first_ops,
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        include_proposer=False,
+        export=["tail"],
+    )
+    assert "route.skip" in round_build.leaf_user_ids
+    assert "tail" in round_build.leaf_user_ids
+    results: dict[str, list[dict[str, Any]]] = {op_id: [] for op_id in node_registry}
+    second_ops = _admit_subgraph(plans[1], node_registry, 8, None, results)
+    assert [op.id for op in second_ops] == ["again"]
 
 
 def test_a_model_op_behind_a_planned_router_builds():

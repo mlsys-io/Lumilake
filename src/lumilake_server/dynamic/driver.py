@@ -59,7 +59,7 @@ from lumilake_server.parser.constructs import (
 )
 from lumilake_server.parser.forwarding import forward_document_op
 from lumilake_server.parser.lowering import lower_workflow
-from lumilake_server.parser.routers import expand_routers, referenced_ids
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.runtime.runtime_manager import (
     _coerce_output_value,
     _walk_output_path,
@@ -644,12 +644,7 @@ def validate_emitted_subgraph(
     if not subgraph:
         raise DriverProtocolError("subgraph must not be empty")
 
-    resolved_ops = resolve_subgraph(subgraph, library)
-    resolved = entries_of(
-        expand_routers(
-            resolved_ops, referenced=referenced_ids(resolved_ops, export or ())
-        )
-    )
+    resolved = entries_of(expand_routers(resolve_subgraph(subgraph, library)))
 
     ids: set[str] = set()
     types: dict[str, str] = {}
@@ -996,10 +991,7 @@ def build_round(
     ``job_seed`` is the draw a key-form seed folds into its hash, beside the
     round number.
     """
-    resolved_ops = resolve_subgraph(subgraph, library)
-    expanded = expand_routers(
-        resolved_ops, referenced=referenced_ids(resolved_ops, list(export))
-    )
+    expanded = expand_routers(resolve_subgraph(subgraph, library))
     resolved = entries_of(expanded)
     forwarded, inputs = forward_refs(
         resolved, results if results is not None else {}, node_registry, rows

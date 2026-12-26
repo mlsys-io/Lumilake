@@ -63,7 +63,7 @@ def expand_routers(
 
 def referenced_ids(
     ops: Sequence[DocumentOp],
-    outputs: Sequence[Any] = (),
+    outputs: Sequence[YamlOutput | str] = (),
     rename: Callable[[str | None, str], str | None] | None = None,
 ) -> set[str]:
     """Every id the document reads through an op or an output.
@@ -102,12 +102,8 @@ def _resolve(
     return mapped
 
 
-def _output_ref(out: Any) -> str:
-    if isinstance(out, YamlOutput):
-        return out.ref
-    if isinstance(out, str):
-        return out
-    return ""
+def _output_ref(out: YamlOutput | str) -> str:
+    return out.ref if isinstance(out, YamlOutput) else out
 
 
 def _entry_refs(entry: DocumentOp) -> set[str]:

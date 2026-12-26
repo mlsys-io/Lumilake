@@ -94,6 +94,7 @@ from lumilake_server.dynamic.template import (
     DriverTemplate,
     archive_result_items,
     run_round,
+    template_referenced,
     validate_template,
 )
 from lumilake_server.graphs import CompiledGraph
@@ -119,7 +120,7 @@ from lumilake_server.parser.entry import (
     parse_workflow,
 )
 from lumilake_server.parser.native import native_payload
-from lumilake_server.parser.routers import expand_routers, referenced_ids
+from lumilake_server.parser.routers import expand_routers
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     TERMINAL_JOB_STATUSES,
@@ -344,6 +345,7 @@ def _render_dynamic_round0(
                 spec.driver.template,
                 library,
                 max_nodes_per_round=spec.driver.max_nodes_per_round,
+                max_rounds=spec.driver.max_rounds,
             )
         if spec.driver.api is not None or spec.driver.template is not None:
             return None, declared_output_location
@@ -1956,15 +1958,15 @@ def _admit_subgraph(
     max_nodes: int,
     library: dict[str, LibraryEntry] | None,
     results: dict[str, list[dict[str, Any]]],
+    referenced: set[str] | None = None,
 ) -> list[OpEntry]:
-    """Validate an emitted subgraph, resolve it, and register its nodes."""
+    """Validate an emitted subgraph, resolve it, and register its nodes.
+
+    ``referenced`` prunes router branches no round of a template reads; a
+    planner-driven round keeps every branch because a later round may read it.
+    """
     resolved_ops = resolve_subgraph(plan.ops, library)
-    expanded = entries_of(
-        expand_routers(
-            resolved_ops,
-            referenced=referenced_ids(resolved_ops, plan.export),
-        )
-    )
+    expanded = entries_of(expand_routers(resolved_ops, referenced=referenced))
     validate_emitted_subgraph(
         expanded,
         node_registry,
@@ -2408,6 +2410,7 @@ async def _run_template_job(
             )
         await asyncio.to_thread(_job_storage.save, record)
 
+        referenced = template_referenced(template, library, max_rounds)
         round_index = 1
         while round_index <= max_rounds:
             topology = list(node_registry.keys())
@@ -2422,6 +2425,7 @@ async def _run_template_job(
                     max_nodes,
                     library,
                     all_results,
+                    referenced,
                 )
                 plans.append(template_round.record())
                 round_build = build_round(

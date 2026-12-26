@@ -19,7 +19,7 @@ from lumilake_server.data_specs import (
     ReduceOnFail,
 )
 from lumilake_server.dynamic import driver
-from lumilake_server.dynamic.driver import DriverProtocolError
+from lumilake_server.dynamic.driver import DriverProtocolError, resolve_subgraph
 from lumilake_server.dynamic.library import read_library
 from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
@@ -27,6 +27,7 @@ from lumilake_server.dynamic.template import (
     archived_element_count,
     plan_for_round,
     stop_export,
+    template_referenced,
     validate_template,
 )
 from lumilake_server.parser import parse_yaml_payload
@@ -308,7 +309,7 @@ def test_a_template_round_may_hold_a_router_with_a_rendered_id() -> None:
     plan = plan_for_round(template, 1)
     assert [op.id for op in plan.ops] == ["Live_r0", "route_r0"]
     assert plan_for_round(template, 2).ops[0].inputs == ["Live_r0"]
-    validate_template(template, None, max_nodes_per_round=8)
+    validate_template(template, None, max_nodes_per_round=8, max_rounds=10)
 
 
 def test_a_template_whose_third_round_reads_an_undefined_id_is_refused() -> None:
@@ -332,7 +333,7 @@ def test_a_template_whose_third_round_reads_an_undefined_id_is_refused() -> None
         }
     )
     with pytest.raises(DriverProtocolError, match=r"references unknown node id 'Y_r1'"):
-        validate_template(template, None, max_nodes_per_round=32)
+        validate_template(template, None, max_nodes_per_round=32, max_rounds=10)
 
 
 def test_the_planner_library_block_prints_values_and_the_binding_hint() -> None:
@@ -419,7 +420,7 @@ def test_template_refuses_a_body_at_submit(
     template = _spec(first, next_ops).driver.template
     assert template is not None
     with pytest.raises((DriverProtocolError, ValueError), match=message):
-        validate_template(template, None, max_nodes_per_round=8)
+        validate_template(template, None, max_nodes_per_round=8, max_rounds=10)
 
 
 def test_template_accepts_a_list_lambda_export_and_counts_its_rows() -> None:
@@ -428,7 +429,7 @@ def test_template_accepts_a_list_lambda_export_and_counts_its_rows() -> None:
         [_state("Live_r{{round}}", ["Live_r{{prev}}"])],
     ).driver.template
     assert template is not None
-    validate_template(template, None, max_nodes_per_round=8)
+    validate_template(template, None, max_nodes_per_round=8, max_rounds=10)
     # A list-mode export archives one item holding the list its step returned.
     assert archived_element_count([{"output": [{"case_id": 1}, {"case_id": 2}]}]) == 2
     assert archived_element_count([{"output": []}]) == 0
@@ -460,7 +461,7 @@ def test_template_accepts_a_join_as_the_round_export_and_stop_leaf() -> None:
     template.first.export = ["Merged_r{{round}}"]
     template.next.export = ["Merged_r{{round}}"]
     template.stop_when_empty = "Merged_r{{prev}}"
-    validate_template(template, None, max_nodes_per_round=8)
+    validate_template(template, None, max_nodes_per_round=8, max_rounds=10)
 
 
 def test_partition_lambda_splits_rows_into_every_branch() -> None:
@@ -797,7 +798,7 @@ outputs: [{name: out, ref: Chat}]
     assert kept == [make_id("w", "lambda", "Route")]
 
 
-def test_a_dynamic_round_keeps_only_the_branches_its_ops_read_or_export() -> None:
+def test_a_planner_round_keeps_every_branch() -> None:
     plan = {
         "next": "subgraph",
         "ops": [
@@ -831,6 +832,7 @@ def test_a_dynamic_round_keeps_only_the_branches_its_ops_read_or_export() -> Non
     assert sorted(op.id for op in subgraph if op.id.startswith("route.")) == [
         "route.no",
         "route.ok",
+        "route.skip",
     ]
     round_build = driver.build_round(
         subgraph,
@@ -846,9 +848,8 @@ def test_a_dynamic_round_keeps_only_the_branches_its_ops_read_or_export() -> Non
         include_proposer=False,
         export=["route.no"],
     )
-    assert "route.skip" not in round_build.leaf_user_ids
+    assert "route.skip" in round_build.leaf_user_ids
     assert "route.skip" not in round_build.export_user_ids
-    assert all("route_skip" not in op_id for op_id in round_build.graph.ops)
 
 
 def test_a_router_with_one_read_branch_drops_the_others_from_its_partition() -> None:
@@ -864,3 +865,67 @@ def test_a_router_with_one_read_branch_drops_the_others_from_its_partition() -> 
     result = namespace["route_partition"]([list(_ROWS)])["branches"]
     assert sorted(result) == ["test"]
     assert [row["case_id"] for row in result["test"]] == ["c", "d"]
+
+
+def _template_with_router(second_reads: str | None) -> DriverTemplate:
+    first = [
+        _state("S_r{{round}}", ["Symbols"]),
+        {
+            "id": "route_r{{round}}",
+            "op": "RouterOp",
+            "inputs": ["S_r{{round}}"],
+            "path": "kind",
+            "default_branch": "ok",
+            "rules": [{"branch": "skip", "match": "equals", "value": "skip"}],
+        },
+        _state("Live_r{{round}}", ["route_r{{round}}.ok"]),
+    ]
+    next_ops = [
+        _state("S_r{{round}}", ["Live_r{{prev}}"]),
+        {
+            "id": "route_r{{round}}",
+            "op": "RouterOp",
+            "inputs": ["S_r{{round}}"],
+            "path": "kind",
+            "default_branch": "ok",
+            "rules": [{"branch": "skip", "match": "equals", "value": "skip"}],
+        },
+        _state("Live_r{{round}}", ["route_r{{round}}.ok"]),
+    ]
+    if second_reads is not None:
+        next_ops.append(_state("Late_r{{round}}", [second_reads]))
+    return DriverTemplate.model_validate(
+        {
+            "first": {"ops": first, "export": ["Live_r{{round}}"]},
+            "next": {"ops": next_ops, "export": ["Live_r{{round}}"]},
+            "stop_when_empty": "Live_r{{prev}}",
+        }
+    )
+
+
+def test_a_template_drops_a_branch_no_round_reads() -> None:
+    template = _template_with_router(None)
+    validate_template(template, None, max_nodes_per_round=16, max_rounds=4)
+    referenced = template_referenced(template, None, 4)
+    assert "route_r0.skip" not in referenced and "route_r3.skip" not in referenced
+    plan = plan_for_round(template, 1)
+    expanded = expand_routers(resolve_subgraph(plan.ops, None), referenced=referenced)
+    assert sorted(op.id for op in expanded if op.id.startswith("route_r0.")) == [
+        "route_r0.ok",
+    ]
+
+
+def test_a_template_keeps_a_branch_a_later_round_reads() -> None:
+    # The next body reads the previous round's unread branch. All rendered
+    # rounds are known at submit, so round 1 keeps route_r0.skip and round 2
+    # binds it.
+    template = _template_with_router("route_r{{prev}}.skip")
+    validate_template(template, None, max_nodes_per_round=16, max_rounds=4)
+    referenced = template_referenced(template, None, 4)
+    assert {"route_r0.skip", "route_r1.skip", "route_r2.skip"} <= referenced
+    plan = plan_for_round(template, 1)
+    expanded = expand_routers(resolve_subgraph(plan.ops, None), referenced=referenced)
+    assert sorted(op.id for op in expanded if op.id.startswith("route_r0.")) == [
+        "route_r0.ok",
+        "route_r0.skip",
+    ]
