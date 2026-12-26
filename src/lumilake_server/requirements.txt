@@ -30,6 +30,8 @@ lumid-hooks==0.2.0
 multidict==6.9.1
 numpy==2.5.3
 opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-semantic-conventions==0.66b2
 packaging==26.3
 pandas==3.0.6
 propcache==0.5.4

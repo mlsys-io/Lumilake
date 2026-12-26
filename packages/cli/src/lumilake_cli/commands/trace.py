@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from typing import Any
 
 import typer
@@ -42,6 +43,37 @@ def list_traces(
         logging.error(str(exc))
         raise typer.Exit(code=1)
     logging.log(json.dumps(response.json(), indent=2))
+
+
+@app.command("fetch")
+def fetch_trace(
+    job_id: str = typer.Argument(..., help="Job identifier"),
+    output: Path | None = typer.Option(
+        None, "--out", "-o", help="Write rows to this JSONL file (default: stdout)"
+    ),
+) -> None:
+    """Fetch a job's spans: Lumilake and FlowMesh rows together as JSONL."""
+    client = client_from_config()
+    if output is not None:
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            client.download(f"/trace/jobs/{job_id}/spans", output, version_prefix=True)
+        except HttpError as exc:
+            logging.error(str(exc))
+            raise typer.Exit(code=1)
+        except OSError as exc:
+            logging.error(f"Failed to write {output}: {exc}")
+            raise typer.Exit(code=1)
+        logging.success(f"Spans saved to {output}")
+        return
+    try:
+        response = client.get(f"/trace/jobs/{job_id}/spans", version_prefix=True)
+    except HttpError as exc:
+        logging.error(str(exc))
+        raise typer.Exit(code=1)
+    for line in response.text.splitlines():
+        if line.strip():
+            logging.log(line)
 
 
 @app.command("get")

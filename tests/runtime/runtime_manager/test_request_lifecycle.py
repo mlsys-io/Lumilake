@@ -34,6 +34,7 @@ from lumilake_server.runtime.runtime_graph import RuntimeGraph, RuntimeGraphBuil
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.schemas.progress import BatchStatus
 from lumilake_server.utils.job_storage import InMemoryJobStorage
+from lumilake_server.utils.spans import JobSpans, job_span_context
 from tests.runtime.runtime_manager.conftest import (
     API_URL,
     api_result,
@@ -946,3 +947,31 @@ async def test_rowwise_lambda_output_emits_no_history_when_grouped(
     assert result_["flat_outputs"][llm_row_id] == ["reply-0", "reply-1", "reply-2"]
     # One grouped item for three outputs: no recoverable per-row history.
     assert result_["chat_histories"] == {}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_request_ends_its_wait_span_around_the_fetches_inside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A phase that raises ends right there, and work done during it is its
+    child rather than a sibling over the same stretch of time."""
+    job = JobSpans("req-failfast")
+
+    async def cancelled_after_first_fetch(
+        self: FlowmeshRuntimeManager, request_id: str
+    ) -> bool:
+        return any('"name": "task_result_fetch"' in row for row in job.rows)
+
+    monkeypatch.setattr(
+        FlowmeshRuntimeManager, "is_request_cancelled", cancelled_after_first_fetch
+    )
+    monkeypatch.setattr(envs, "LUMILAKE_POLL_INTERVAL_SECONDS", 0.0)
+    with job_span_context(job):
+        await _run_failing_request(
+            monkeypatch, {"task-row0": "DONE", "task-row1": "PENDING"}, {}
+        )
+
+    rows = {row["name"]: row for row in map(json.loads, job.rows)}
+    wait = rows["run_wait"]
+    assert wait["status"]["status_code"] == "ERROR"
+    assert rows["task_result_fetch"]["parent_id"] == wait["context"]["span_id"]

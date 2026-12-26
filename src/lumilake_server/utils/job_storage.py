@@ -12,8 +12,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from lumilake import envs
+from lumilake.log import init_child_logger
 from lumilake_server.records import JobRecord, JobSummary
 from lumilake_server.utils import lumid_data_client
+from lumilake_server.utils.spans import no_job_spans, span
+
+_span_logger = init_child_logger("JobStorage")
 
 
 class ArchiveNotFound(Exception):
@@ -75,6 +79,13 @@ class JobStorage:
         raise NotImplementedError
 
     def save_blob(self, key: str, data: bytes, content_type: str) -> str:
+        raise NotImplementedError
+
+    def save_spans(self, job_id: str, data: bytes) -> str:
+        raise NotImplementedError
+
+    def get_spans(self, job_id: str) -> bytes | None:
+        """The job's ``spans.jsonl`` rows, or ``None`` when none were written."""
         raise NotImplementedError
 
     def list_summaries(
@@ -163,6 +174,7 @@ class InMemoryJobStorage(JobStorage):
         self._output_index: dict[str, str] = {}
         self._artifacts: dict[str, dict[str, tuple[bytes, str]]] = {}
         self._blobs: dict[str, tuple[bytes, str]] = {}
+        self._spans: dict[str, bytes] = {}
         self._summaries: dict[str, JobSummary] = {}
 
     def _save_locked(self, record: JobRecord) -> None:
@@ -219,6 +231,13 @@ class InMemoryJobStorage(JobStorage):
         self._blobs[key] = (data, content_type)
         return key
 
+    def save_spans(self, job_id: str, data: bytes) -> str:
+        self._spans[job_id] = data
+        return f"memory://{job_id}/spans.jsonl"
+
+    def get_spans(self, job_id: str) -> bytes | None:
+        return self._spans.get(job_id)
+
     def list_summaries(
         self,
         *,
@@ -259,7 +278,8 @@ class PersistentJobStorage(JobStorage):
         self._index_lock = threading.Lock()
 
     def _put_blob(self, key: str, body: bytes, content_type: str) -> None:
-        lumid_data_client.put_blob(key, body, content_type)
+        with span("blob_write", logger=_span_logger, key=key, bytes=len(body)):
+            lumid_data_client.put_blob(key, body, content_type)
 
     def _get_blob(self, key: str) -> tuple[bytes, str]:
         try:
@@ -318,7 +338,7 @@ class PersistentJobStorage(JobStorage):
     def _save_locked(self, record: JobRecord) -> None:
         summary, obj_name = self._save_record_blobs(record)
         index_name = self._jobs_index_name()
-        with self._index_lock:
+        with no_job_spans(), self._index_lock:
             index = self._get_json_optional(index_name) or {}
             index[record.job_id] = summary.model_dump(mode="json")
             self._put_json(
@@ -346,7 +366,7 @@ class PersistentJobStorage(JobStorage):
 
     def reserve_output_location(self, location_key: str, job_id: str) -> None:
         index_name = self._output_index_name()
-        with self._index_lock:
+        with no_job_spans(), self._index_lock:
             index = self._get_json_optional(index_name) or {}
             existing = index.get(location_key)
             if existing and existing != job_id:
@@ -362,7 +382,7 @@ class PersistentJobStorage(JobStorage):
 
     def release_output_location(self, location_key: str, job_id: str) -> None:
         index_name = self._output_index_name()
-        with self._index_lock:
+        with no_job_spans(), self._index_lock:
             index = self._get_json_optional(index_name)
             if index is None:
                 return
@@ -390,6 +410,18 @@ class PersistentJobStorage(JobStorage):
         object_name = f"{self.key_prefix}/{key}" if self.key_prefix else key
         self._put_blob(object_name, data, content_type)
         return object_name
+
+    def save_spans(self, job_id: str, data: bytes) -> str:
+        object_name = self._job_object_name(job_id, "spans.jsonl")
+        self._put_blob(object_name, data, "application/x-ndjson")
+        return object_name
+
+    def get_spans(self, job_id: str) -> bytes | None:
+        try:
+            body, _ = self._get_blob(self._job_object_name(job_id, "spans.jsonl"))
+        except ArchiveNotFound:
+            return None
+        return body
 
     def _put_json(self, object_name: str, body: bytes) -> None:
         self._put_blob(object_name, body, "application/json")

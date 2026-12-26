@@ -48,6 +48,7 @@ Versioned API routes live under `/api/v1`.
 |-------|---------|
 | `GET /api/v1/trace` | List execution traces. |
 | `GET /api/v1/trace/{exec_id}` | Fetch one execution trace. |
+| `GET /api/v1/trace/jobs/{job_id}/spans` | NDJSON span rows for one job: the job's own spans, its dynamic children's spans, then each FlowMesh workflow's rows. A FlowMesh workflow whose spans cannot be read fails the request naming that workflow. Lumilake rows exist once the job has ended; a job lost in a server crash has none. A job that has not finished yet (pending or running) returns 409 `job not finished yet`. |
 
 ## Response Shape
 

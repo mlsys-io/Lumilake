@@ -3,10 +3,11 @@ fetch a single trace's full payload. Traces capture per-op metrics +
 inputs / outputs for a job's runtime DAG.
 """
 
+import json
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
-from lumilake._base_client import unwrap
+from lumilake._base_client import _raise_for_status, unwrap
 from lumilake.resources._base import AsyncResource, SyncResource
 
 
@@ -96,6 +97,25 @@ class Traces(SyncResource):
             self._client.get(f"/traces/{trace_id}", **_request_kwargs(timeout))
         )
 
+    def fetch(
+        self, job_id: str, *, timeout: float | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """Yield a job's span rows: Lumilake spans, dynamic children, FlowMesh spans."""
+        url = f"{self._client.base_url.rstrip('/')}/api/v1/trace/jobs/{job_id}/spans"
+        headers = {"Accept": "application/x-ndjson"}
+        if self._client.api_key:
+            headers["Authorization"] = f"Bearer {self._client.api_key}"
+        with self._client._http.stream(
+            "GET", url, headers=headers, **_request_kwargs(timeout)
+        ) as response:
+            if response.status_code >= 400:
+                response.read()
+            _raise_for_status(response, url)
+            for raw_line in response.iter_lines():
+                raw_line = raw_line.strip()
+                if raw_line:
+                    yield json.loads(raw_line)
+
 
 class AsyncTraces(AsyncResource):
     async def list(
@@ -146,3 +166,22 @@ class AsyncTraces(AsyncResource):
             f"/traces/{trace_id}", **_request_kwargs(timeout)
         )
         return unwrap(response)
+
+    async def fetch(
+        self, job_id: str, *, timeout: float | None = None
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield a job's span rows: Lumilake spans, dynamic children, FlowMesh spans."""
+        url = f"{self._client.base_url.rstrip('/')}/api/v1/trace/jobs/{job_id}/spans"
+        headers = {"Accept": "application/x-ndjson"}
+        if self._client.api_key:
+            headers["Authorization"] = f"Bearer {self._client.api_key}"
+        async with self._client._http.stream(
+            "GET", url, headers=headers, **_request_kwargs(timeout)
+        ) as response:
+            if response.status_code >= 400:
+                await response.aread()
+            _raise_for_status(response, url)
+            async for raw_line in response.aiter_lines():
+                raw_line = raw_line.strip()
+                if raw_line:
+                    yield json.loads(raw_line)

@@ -9,8 +9,9 @@ import json
 import re
 import tarfile
 import tempfile
+import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from typing import Any, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
@@ -176,6 +177,13 @@ from lumilake_server.utils.lumid_data_client import (
     put_blob,
 )
 from lumilake_server.utils.parsing import split_bucket_prefix
+from lumilake_server.utils.spans import (
+    JobSpans,
+    job_span_context,
+    no_job_spans,
+    span,
+    span_since,
+)
 from lumilake_server.utils.utils import unique_id
 
 _SLICE_REMEDY = (
@@ -1663,6 +1671,12 @@ async def _resolve_input_values_raw(
     )
 
 
+async def _save_child_record(record: JobRecord) -> None:
+    """Save a dynamic round's record outside the parent job's span rows."""
+    with no_job_spans():
+        await asyncio.to_thread(_job_storage.save, record)
+
+
 async def _submit_dynamic_child(
     *,
     parent_job_id: str,
@@ -1686,6 +1700,7 @@ async def _submit_dynamic_child(
     The caller must check the child record's status after this returns,
     because ``_run_job`` swallows failures.
     """
+    submit_started = time.monotonic()
     child_job_id = f"req-{unique_id()}"
     graph_name = f"round_{round_index}"
     inputs = {INPUT_NODE_ID: list(symbols)}
@@ -1769,7 +1784,7 @@ async def _submit_dynamic_child(
         jobs[child_job_id] = child_record
         if child_job_id not in parent_record.child_job_ids:
             parent_record.child_job_ids.append(child_job_id)
-    await asyncio.to_thread(_job_storage.save, child_record)
+    await _save_child_record(child_record)
     if parent_record is not None:
         await asyncio.to_thread(_job_storage.save, parent_record)
     await register_resource(
@@ -1786,23 +1801,27 @@ async def _submit_dynamic_child(
             child_job_id, runtime_manager.get_data_credential(parent_job_id)
         )
     task = asyncio.create_task(
-        _run_job(
-            child_job_id,
-            graph_specs,
-            workflow_slices,
-            child_record,
-            priority,
-            principal,
-            runtime_token,
-            trace_id,
-            optimizer_type,
-            hardware_requirements,
-            parsed_graphs=child_graphs,
-            suppress_hooks=True,
-            chain_id=parent_job_id,
-            chain_round=round_index,
+        _run_with_spans(
+            JobSpans(child_job_id, parent_job_id=parent_job_id),
+            _run_job(
+                child_job_id,
+                graph_specs,
+                workflow_slices,
+                child_record,
+                priority,
+                principal,
+                runtime_token,
+                trace_id,
+                optimizer_type,
+                hardware_requirements,
+                parsed_graphs=child_graphs,
+                suppress_hooks=True,
+                chain_id=parent_job_id,
+                chain_round=round_index,
+            ),
         )
     )
+    span_since("next_child_submit", submit_started, logger=logger, round=round_index)
     try:
         await asyncio.wait_for(task, timeout=job_timeout)
     except TimeoutError:
@@ -1815,7 +1834,7 @@ async def _submit_dynamic_child(
                 child_record.status = JobStatus.FAILED
                 child_record.error = f"cancellation failed after timeout: {exc}"
                 child_record.finished_at = _now()
-            await asyncio.to_thread(_job_storage.save, child_record)
+            await _save_child_record(child_record)
             raise TimeoutError(
                 f"dynamic round {round_index} ({child_job_id}) exceeded "
                 f"job_timeout {job_timeout}s and backend cancellation failed"
@@ -1823,7 +1842,7 @@ async def _submit_dynamic_child(
         async with jobs_lock:
             child_record.status = JobStatus.CANCELLED
             child_record.finished_at = _now()
-        await asyncio.to_thread(_job_storage.save, child_record)
+        await _save_child_record(child_record)
         raise TimeoutError(
             f"dynamic round {round_index} ({child_job_id}) exceeded "
             f"job_timeout {job_timeout}s"
@@ -2661,6 +2680,25 @@ def _attach_dispatches_and_task_ids(record: JobRecord, server: LumilakeServer) -
         logger.exception("Failed to resolve task ids for job %s", record.job_id)
 
 
+async def _run_with_spans[T](job: JobSpans, coro: Coroutine[Any, Any, T]) -> T:
+    """Run a job coroutine in its span context; close and write its rows after."""
+    try:
+        with job_span_context(job):
+            return await coro
+    finally:
+        job.close()
+        await _write_job_spans(job.job_id, job)
+
+
+async def _write_job_spans(job_id: str, spans: JobSpans) -> None:
+    """Persist the job's rows once; a failed write is logged, never raised."""
+    try:
+        with no_job_spans():
+            await asyncio.to_thread(_job_storage.save_spans, job_id, spans.rows_jsonl())
+    except Exception:
+        logger.exception("Failed to write spans for job %s", job_id)
+
+
 async def _run_job(
     job_id: str,
     graph_specs: dict[str, ParsedGraph],
@@ -2698,50 +2736,53 @@ async def _run_job(
 
     server.runtime_manager.set_dispatch_token(job_id, runtime_token)
     try:
-        graphs = (
-            parsed_graphs
-            if parsed_graphs is not None
-            else server.parse_query(graph_specs)
-        )
+        with span("parse_graph_build", logger=logger, job=job_id):
+            graphs = (
+                parsed_graphs
+                if parsed_graphs is not None
+                else server.parse_query(graph_specs)
+            )
         api_credential = _collect_api_credential(graph_specs)
         server.runtime_manager.set_api_credential(job_id, api_credential)
         record.progress.query_parsing.completed = True
-        if envs.LUMILAKE_DISABLE_DATA_PROFILE:
-            logger.info(
-                "Skipping inline data profile build/run for job %s "
-                "(LUMILAKE_DISABLE_DATA_PROFILE)",
-                job_id,
-            )
-        else:
-            data_profile_tasks = build_request_data_profile_tasks(
-                request_id=job_id,
-                graphs=graphs,
-                workflow_slices=workflow_slices,
-            )
-            for task in data_profile_tasks:
-                result = await asyncio.to_thread(run_data_profile_task, task)
-                data_profile_registry[task.task_key] = result
-            if data_profile_tasks:
+        with span("inline_data_profile", logger=logger, job=job_id):
+            if envs.LUMILAKE_DISABLE_DATA_PROFILE:
                 logger.info(
-                    "Ran %d data profile task(s) inline for job %s",
-                    len(data_profile_tasks),
+                    "Skipping inline data profile build/run for job %s "
+                    "(LUMILAKE_DISABLE_DATA_PROFILE)",
                     job_id,
                 )
-        response = await server.execute(
-            graphs,
-            job_id,
-            LumilakeRequestConfig(
-                priority=priority,
-                user_id=principal.external_id,
-                org_id=principal.org_id,
-                principal_id=principal.principal_id,
-                optimizer_type=optimizer_type,
-                hardware_requirements=hardware_requirements,
-                chain_id=chain_id,
-                chain_round=chain_round,
-            ),
-            workflow_slices=workflow_slices,
-        )
+            else:
+                data_profile_tasks = build_request_data_profile_tasks(
+                    request_id=job_id,
+                    graphs=graphs,
+                    workflow_slices=workflow_slices,
+                )
+                for task in data_profile_tasks:
+                    result = await asyncio.to_thread(run_data_profile_task, task)
+                    data_profile_registry[task.task_key] = result
+                if data_profile_tasks:
+                    logger.info(
+                        "Ran %d data profile task(s) inline for job %s",
+                        len(data_profile_tasks),
+                        job_id,
+                    )
+        with span("execute", logger=logger, job=job_id):
+            response = await server.execute(
+                graphs,
+                job_id,
+                LumilakeRequestConfig(
+                    priority=priority,
+                    user_id=principal.external_id,
+                    org_id=principal.org_id,
+                    principal_id=principal.principal_id,
+                    optimizer_type=optimizer_type,
+                    hardware_requirements=hardware_requirements,
+                    chain_id=chain_id,
+                    chain_round=chain_round,
+                ),
+                workflow_slices=workflow_slices,
+            )
         trace_ids: list[str] = []
         try:
             trace_ids = server.trace_ids_for_request(job_id)
@@ -2749,9 +2790,10 @@ async def _run_job(
             logger.exception("Failed to resolve trace ids for job %s", job_id)
         trace_ids = [trace_id.strip() for trace_id in trace_ids if trace_id.strip()]
         do_dump = False
-        stored_payload = await asyncio.to_thread(
-            _store_artifacts, job_id, response.model_dump()
-        )
+        with span("archive", logger=logger, job=job_id):
+            stored_payload = await asyncio.to_thread(
+                _store_artifacts, job_id, response.model_dump()
+            )
         artifact_uris = _collect_artifact_uris(stored_payload)
         validated_result = LumilakeResponse.model_validate(stored_payload)
         try:
@@ -2827,10 +2869,11 @@ async def _run_job(
         if do_dump:
             try:
                 result_outputs = record.result.outputs if record.result else {}
-                await _dump_output_locations(
-                    output_locations=record.output_location,
-                    response_outputs=result_outputs,
-                )
+                with span("output_dump", logger=logger, job=job_id):
+                    await _dump_output_locations(
+                        output_locations=record.output_location,
+                        response_outputs=result_outputs,
+                    )
             except Exception:
                 logger.exception(
                     "Failed to write outputs for job %s",
@@ -3563,6 +3606,8 @@ async def submit_job(
     if data_credential is not None:
         data_token_var.set(data_credential.token)
     job_id = f"req-{unique_id()}"
+    submit_spans = JobSpans(job_id)
+    input_resolution = submit_spans.timed("input_resolution", logger=logger)
     graph_specs: dict[str, ParsedGraph] = {}
     workflow_slices: dict[str, WorkflowSliceMeta] = {}
     resolved_inputs: dict[str, dict[str, list[str]]] = {}
@@ -3690,9 +3735,11 @@ async def submit_job(
                 len(input_batches),
                 effective_batch_size,
             )
+    input_resolution.end()
 
     server = LumilakeServer.get_started_instance()
     graphs: dict[str, CompiledGraph] = {}
+    parse_graph_build = submit_spans.timed("parse_graph_build", logger=logger)
     if graph_specs:
         try:
             graphs = server.parse_query(graph_specs)
@@ -3722,6 +3769,7 @@ async def submit_job(
                 for name in graphs
             },
         )
+    parse_graph_build.end()
 
     if is_dynamic and dynamic_spec is not None:
         _validate_dynamic_submission(resolved_inputs)
@@ -3761,35 +3809,41 @@ async def submit_job(
         symbols = list(resolved_inputs[name].get(INPUT_NODE_ID, []))
         effective_location = output_locations[name]
         task = asyncio.create_task(
-            _run_dynamic_job(
-                job_id,
-                dynamic_spec,
-                validate_library(dynamic_spec.library),
-                record,
-                symbols,
-                effective_location,
-                priority,
-                principal,
-                get_runtime_token(request),
-                str(getattr(request.state, "trace_id", job_id)),
-                optimizer,
-                hardware,
+            _run_with_spans(
+                submit_spans,
+                _run_dynamic_job(
+                    job_id,
+                    dynamic_spec,
+                    validate_library(dynamic_spec.library),
+                    record,
+                    symbols,
+                    effective_location,
+                    priority,
+                    principal,
+                    get_runtime_token(request),
+                    str(getattr(request.state, "trace_id", job_id)),
+                    optimizer,
+                    hardware,
+                ),
             )
         )
     else:
         task = asyncio.create_task(
-            _run_job(
-                job_id,
-                graph_specs,
-                workflow_slices,
-                record,
-                priority,
-                principal,
-                get_runtime_token(request),
-                str(getattr(request.state, "trace_id", job_id)),
-                optimizer,
-                hardware,
-                graphs,
+            _run_with_spans(
+                submit_spans,
+                _run_job(
+                    job_id,
+                    graph_specs,
+                    workflow_slices,
+                    record,
+                    priority,
+                    principal,
+                    get_runtime_token(request),
+                    str(getattr(request.state, "trace_id", job_id)),
+                    optimizer,
+                    hardware,
+                    graphs,
+                ),
             )
         )
     request.app.state.background_tasks.add(task)
@@ -4423,7 +4477,8 @@ async def _fetch_task_results(
                 ) from exc
             return task_id, result
 
-    return await asyncio.gather(*(_fetch(t) for t in task_ids))
+    with span("result_fetch", logger=logger, tasks=len(task_ids)):
+        return await asyncio.gather(*(_fetch(t) for t in task_ids))
 
 
 def _sum_usage(usages: list[WorkflowUsage]) -> WorkflowUsage:
@@ -4491,27 +4546,28 @@ async def _persist_terminal_usage(
     """Persist the summed usage onto a terminal job's progress; ``None`` when
     it cannot be read, never a partial sum. A record a progress read already
     finalized keeps that usage if this read fails."""
-    try:
-        computed = await _compute_job_usage(
-            fm,
-            _job_workflow_ids(record),
-            logger,
-            task_ids_by_workflow=record.job_task_ids or None,
-        )
-    except HTTPException:
-        logger.exception(
-            "Failed to read workflow usage at terminal time; storing null job usage"
-        )
-        computed = None
-    async with jobs_lock:
-        if (
-            computed is None
-            and record.terminal_usage_finalized
-            and record.progress.usage is not None
-        ):
-            return
-        record.progress.usage = computed
-        record.terminal_usage_finalized = True
+    with span("terminal_accounting", logger=logger, job=record.job_id):
+        try:
+            computed = await _compute_job_usage(
+                fm,
+                _job_workflow_ids(record),
+                logger,
+                task_ids_by_workflow=record.job_task_ids or None,
+            )
+        except HTTPException:
+            logger.exception(
+                "Failed to read workflow usage at terminal time; storing null job usage"
+            )
+            computed = None
+        async with jobs_lock:
+            if (
+                computed is None
+                and record.terminal_usage_finalized
+                and record.progress.usage is not None
+            ):
+                return
+            record.progress.usage = computed
+            record.terminal_usage_finalized = True
 
 
 @router.get(

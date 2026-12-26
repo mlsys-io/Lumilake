@@ -89,7 +89,7 @@ with LumilakeClient(api_key="lm_pat_live_…") as client:
 | Deploy | `client.deploy.<verb>(...)` | `await client.deploy.<verb>(...)` |
 | Jobs | `client.jobs.submit / preview / list / list_all / get / progress / result / inputs / artifact / list_workflows / get_logs / stream_logs / download_logs / cancel / wait / watch(...)` | same, await |
 | Workers | `client.workers.list / list_all / get(...)` | same, await |
-| Traces | `client.traces.list / list_all / get(...)` | same, await |
+| Traces | `client.traces.list / list_all / get / fetch(...)` | same, await |
 
 ### Jobs
 

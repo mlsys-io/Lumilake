@@ -5,6 +5,7 @@ import pytest
 import respx
 
 from lumilake import AsyncTraces, BaseAsyncClient, BaseClient, Traces
+from lumilake.errors import NotFoundError
 
 
 @pytest.fixture
@@ -76,3 +77,43 @@ async def test_async_list_all_raises_on_replayed_cursor(
             async for _ in async_traces.list_all(page_size=1):
                 pass
         await async_traces._client.close()
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.asyncio
+async def test_fetch_streams_job_span_rows(
+    traces: Traces,
+    async_traces: AsyncTraces,
+    base_url: str,
+    is_async: bool,
+) -> None:
+    body = '{"name": "job", "n": 1}\n\n{"name": "task", "n": 2}\n'
+    with respx.mock(base_url=base_url) as mocked:
+        route = mocked.get("/api/v1/trace/jobs/req-1/spans").mock(
+            return_value=httpx.Response(200, text=body)
+        )
+        if is_async:
+            rows = [row async for row in async_traces.fetch("req-1")]
+        else:
+            rows = list(traces.fetch("req-1"))
+    assert route.called
+    assert [row["name"] for row in rows] == ["job", "task"]
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.asyncio
+async def test_fetch_raises_on_missing_job(
+    traces: Traces,
+    async_traces: AsyncTraces,
+    base_url: str,
+    is_async: bool,
+) -> None:
+    with respx.mock(base_url=base_url) as mocked:
+        mocked.get("/api/v1/trace/jobs/req-gone/spans").mock(
+            return_value=httpx.Response(404, json={"detail": "job not found"})
+        )
+        with pytest.raises(NotFoundError):
+            if is_async:
+                [row async for row in async_traces.fetch("req-gone")]
+            else:
+                list(traces.fetch("req-gone"))
