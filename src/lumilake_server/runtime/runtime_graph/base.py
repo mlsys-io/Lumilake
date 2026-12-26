@@ -159,6 +159,8 @@ class _RuntimeGraphBuilderBase:
         # Per-row VLMs over a retrieval, flattened to one embedding + one
         # inference + a regroup step; readers bind to the regrouped output.
         self._flattened_vlm_ids: set[str] = set()
+        # Retrievals the last data-profile build left out, by op id.
+        self.unprofiled_retrievals: list[str] = []
         # The workflow being built, so every read site describes the same one.
         self._inputs_dict: dict[str, list[str]] = {}
         self._graph_dict: dict[str, Op] = {}

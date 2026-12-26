@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from lumilake import envs
+from lumilake.log import init_child_logger
 from lumilake_hook import (
     DataProfileCostEstimate,
     DataProfileResultRow,
@@ -19,6 +20,7 @@ from lumilake_server.runtime.runtime_graph.graph import RuntimeGraph
 from lumilake_server.utils.lumid_data_client import profile as lumid_profile
 
 RuntimeGraphBuilder = None
+_logger = init_child_logger("DataProfile")
 
 
 @dataclass(slots=True)
@@ -132,6 +134,13 @@ def build_request_data_profile_tasks(
             task_type_override="data_profile",
             node_prefix=task_key,
         )
+        for op_id in runtime_builder.unprofiled_retrievals:
+            _logger.info(
+                "Retrieval %s of job %s is not data-profiled: a step of the job"
+                " writes its SQL",
+                op_id,
+                request_id,
+            )
         runtime_to_raw = _runtime_to_raw_node_map(runtime_graph)
 
         node_order: list[str] = []

@@ -93,6 +93,10 @@ def _inline_single_value_list_params(
     return rendered, remaining
 
 
+# A template that is one placeholder, so the whole statement is the param's value.
+_WHOLE_STATEMENT = re.compile(r"\s*\{([^{}]+)\}\s*;?\s*")
+
+
 class _RetrievalBuilder(_LLMBuilder):
     def _resolve_param_upstream(
         self,
@@ -418,6 +422,9 @@ class _RetrievalBuilder(_LLMBuilder):
             raise ValueError(f"DataRetrievalOp {op_id} missing template")
         resolver_visited: set[str] = set(visited) if visited is not None else set()
         resolver_visited.add(op_id)
+        if mode == "sql" and self._written_by_the_job(op, ctx):
+            self.unprofiled_retrievals.append(op_id)
+            return None
         if mode == "sql":
             resolved_params = [
                 resolved
@@ -480,6 +487,32 @@ class _RetrievalBuilder(_LLMBuilder):
             dependencies=None,
             source_op=op,
         )
+
+    def _written_by_the_job(self, op: DataRetrievalOp, ctx: LoweringContext) -> bool:
+        """Whether a step of the job writes the whole statement and the preflight
+        lacks the ``table`` or the sample statement it needs to profile it."""
+        spec = op.spec
+        match = _WHOLE_STATEMENT.fullmatch(spec.template or "")
+        if match is None:
+            return False
+        node_id = next((p.node for p in spec.params if p.label == match[1]), None)
+        if node_id is None:
+            return False
+        upstream = self._resolve_param_upstream(
+            node_id, ctx.graph_dict, ctx.input_ops_by_id
+        )
+        if upstream is None or isinstance(upstream, InputOp):
+            return False
+        if spec.table is None:
+            return True
+        if isinstance(upstream, LambdaOp):
+            return upstream.sample_value is None
+        if isinstance(upstream, DataRetrievalOp):
+            return (
+                upstream.spec.sample_value is None
+                and not envs.LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING
+            )
+        return True
 
     def _extract_table_from_sql_template(self, template: str) -> str:
         match = re.search(r"\bFROM\s+([^\s]+)", template, re.IGNORECASE)

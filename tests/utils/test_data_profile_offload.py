@@ -122,6 +122,7 @@ def test_build_request_data_profile_tasks_builds_one_node_from_merged_slices(
 
     class _Builder:
         build = _build
+        unprofiled_retrievals: tuple[str, ...] = ()
 
     monkeypatch.setattr(data_profile_offload, "RuntimeGraphBuilder", _Builder)
     tasks = data_profile_offload.build_request_data_profile_tasks(

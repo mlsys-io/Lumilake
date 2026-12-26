@@ -30,6 +30,7 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         self._inputs_dict = inputs_dict
         self._graph_dict = graph_dict
         self._marker_cache = {}
+        self.unprofiled_retrievals = []
         self._flattened_vlm_ids = self._flattened_vision_ids(graph_dict)
 
         visited: set[str] = set()

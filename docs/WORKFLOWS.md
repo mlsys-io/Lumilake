@@ -173,6 +173,8 @@ A `sql` retrieval can name the column that identifies its rows with `key: {colum
 
 For `DataRetrievalOp` placeholders whose upstream is another `DataRetrievalOp`, set `sample_value` in the upstream `data_spec` to supply a representative value for data-profile preflight without issuing a live sample query. Use a scalar for single-column sources, or a `{column: value, ...}` mapping when downstream `path` entries project specific columns. For a `LambdaOp` upstream, set `sample_value` on the op (or the Code node's `sample-value` note) the same way — preflight never executes user code, so it needs a representative value to resolve the placeholder.
 
+A `sql` retrieval whose whole `template` is one placeholder filled by a step of the job, such as `"{sql}"` reading a `LambdaOp` or an LLM, has no statement to profile before the job runs. It is profiled only when the retrieval declares `table` and the producing `LambdaOp` or `DataRetrievalOp` has a `sample_value` holding a sample statement (for a `DataRetrievalOp`, live sampling also serves). Otherwise the preflight leaves it unprofiled, logs that once per job, and the job runs.
+
 An `aggregate_table` or `rowwise_columns` column may reference a workflow input or a `DataOp` by `node` alone: the column carries that op's literal values whole and takes no `path`.
 
 A `sql`-mode retrieval must define its row order; see [`docs/OPS.md`](OPS.md#dataretrievalop) for the rule and its refusals. A retrieval whose whole result is one value declares `rows: table` instead.

@@ -21,13 +21,17 @@ from lumilake_server.ops import (
     llm_chat,
 )
 from lumilake_server.runtime import runtime_graph as rg
+from lumilake_server.runtime.optimizer.halo import HaloOptimizer
+from lumilake_server.runtime.protocol import WorkflowSliceMeta
 from lumilake_server.runtime.runtime_graph import _default_sql_sampler
+from lumilake_server.utils import data_profile_offload
 from lumilake_server.utils.data_profile_offload import (
     _build_sample_data_profile_queries,
     _collect_data_profile_param_candidates,
 )
 from tests.support.lumid_envs import set_lumid_env
 from tests.support.retrieval import retrieval_op
+from tests.support.worker_profiles import worker_profile
 
 
 def _build_profile_node(compiled: Any, op_id: str) -> Any:
@@ -943,3 +947,92 @@ class TestTimeoutEnvValidation:
         )
         result = _default_sql_sampler("SELECT id FROM t LIMIT 1")
         assert result == []
+
+
+class TestStatementWrittenByTheJob:
+    """A retrieval whose whole statement comes from a step of the job."""
+
+    def _graphs(self, table: str | None, sample: str | None) -> dict[str, Any]:
+        stock = input_placeholder("Stock")
+        writer = lambda_op([stock], lambda inputs: "SELECT 1 FROM t")
+        writer.sample_value = sample
+        written = retrieval_op(
+            data_spec={
+                "type": "lumid",
+                "mode": "sql",
+                "template": "{sql}",
+                "rows": "table",
+                "params": [{"label": "sql", "node": writer.id, "path": "items.output"}],
+                **({"table": table} if table else {}),
+            },
+            inputs=[writer],
+        )
+        known = retrieval_op(
+            data_spec={
+                "type": "lumid",
+                "mode": "sql",
+                "template": "SELECT * FROM prices WHERE s='{s}'",
+                "rows": "table",
+                "params": [{"label": "s", "node": stock.id}],
+            },
+            inputs=[stock],
+        )
+        graph = Graph.from_ops([as_output("w", written), as_output("k", known)])
+        return {"g": graph.compile(Stock=["NVDA"])}
+
+    def _tasks(self, graphs: dict[str, Any]) -> Any:
+        meta = WorkflowSliceMeta(
+            public_graph_name="g",
+            template_hash="h",
+            slice_index=0,
+            slice_start=0,
+            slice_length=1,
+            total_length=1,
+            varying_input_keys=(),
+        )
+        return data_profile_offload.build_request_data_profile_tasks(
+            request_id="req-1", graphs=graphs, workflow_slices={"g": meta}
+        )
+
+    def _specs(self, tasks: Any) -> dict[str, Any]:
+        return {
+            node.data_spec.template: node.data_spec
+            for task in tasks
+            for node in task.nodes.values()
+        }
+
+    @pytest.mark.parametrize(
+        ("table", "sample"),
+        [(None, None), ("t", None), (None, "SELECT 1 FROM t")],
+    )
+    def test_left_unprofiled_and_logged_once_without_both_hints(
+        self, table: str | None, sample: str | None
+    ) -> None:
+        with patch.object(data_profile_offload, "_logger") as log:
+            specs = self._specs(self._tasks(self._graphs(table, sample)))
+        assert list(specs) == ["SELECT * FROM prices WHERE s='{s}'"]
+        assert log.info.call_count == 1
+
+    def test_the_job_is_planned_without_that_profile(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        set_lumid_env(monkeypatch)
+        graph = rg.RuntimeGraphBuilder().build(self._graphs(None, None)["g"])
+        worker = worker_profile(
+            task_types={op.task_type for op in graph.nodes.values()}, cpu_cores=4
+        )
+        schedule = HaloOptimizer().generate_schedule(graph, ["w"], {"w": worker}, {})
+        assert len(schedule.worker_assignment["w"]) == len(graph.nodes)
+
+    def test_profiled_with_both_hints_and_a_wrong_table_still_fails(self) -> None:
+        tasks = self._tasks(self._graphs("no_such_table", "SELECT 1 FROM t"))
+        assert self._specs(tasks)["{sql}"].table == "no_such_table"
+        with (
+            patch.object(
+                data_profile_offload,
+                "lumid_profile",
+                side_effect=RuntimeError("relation does not exist"),
+            ),
+            pytest.raises(RuntimeError, match="relation does not exist"),
+        ):
+            data_profile_offload.run_data_profile_task(tasks[0])
