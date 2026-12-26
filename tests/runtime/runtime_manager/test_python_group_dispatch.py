@@ -303,3 +303,45 @@ async def test_fused_steps_return_what_separate_steps_return(
                 stack.extend(graph.nodes[node_id].dependencies)
         for run in fused.python_chains.values():
             assert set(run) <= needed or not set(run) & needed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "document", [_ROUND, _SKEWED], ids=["agent-round", "skewed-reads"]
+)
+async def test_no_task_is_sent_over_the_code_limit(
+    flowmesh_manager: FlowmeshRuntimeManager,
+    job_storage: Any,
+    lumid_envs: Any,
+    task_runtime_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    document: str,
+) -> None:
+    graph = _graph(document)
+
+    def sizes(tasks: list[dict[str, Any]]) -> list[int]:
+        return [
+            len(task["spec"]["code"].encode())
+            for task in tasks
+            if task["spec"]["taskType"] == PYTHON_TASK_TYPE
+        ]
+
+    plain_tasks, _ = await _dispatch(flowmesh_manager, graph, fuse=False)
+    uncapped, _ = await _dispatch(flowmesh_manager, graph, fuse=True)
+    limit = max(sizes(uncapped)) - 1
+    monkeypatch.setattr(python_step, "MAX_CHAIN_CODE_BYTES", limit)
+
+    tasks, request = await _dispatch(flowmesh_manager, graph, fuse=True)
+
+    assert max(sizes(tasks)) <= limit
+    results, given = _execute(tasks, task_runtime_path, tmp_path / "capped")
+    plain_results, plain_given = _execute(
+        plain_tasks, task_runtime_path, tmp_path / "plain"
+    )
+    assert given == plain_given
+    for node_id in graph.output_node_map:
+        if graph.nodes[node_id].task_type == PYTHON_TASK_TYPE:
+            assert _value_of(
+                node_id, results, request.python_member_reads
+            ) == _value_of(node_id, plain_results, {})

@@ -1,6 +1,7 @@
 """Python steps that share one task in the physical plan of one dispatch."""
 
 from collections.abc import Iterable, Mapping, Sequence, Set
+from typing import Any
 
 from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData
 from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
@@ -13,6 +14,24 @@ def _reads(graph: RuntimeGraph, node_id: str) -> set[str]:
     return {ref for ref in reads if ref in graph.nodes}
 
 
+def _consumers(
+    order: Sequence[str], reads: Mapping[str, set[str]]
+) -> dict[str, set[str]]:
+    consumers: dict[str, set[str]] = {node_id: set() for node_id in order}
+    for consumer in order:
+        for ref in reads[consumer]:
+            consumers[ref].add(consumer)
+    return consumers
+
+
+def _exits(
+    members: Iterable[str], consumers: Mapping[str, set[str]], outputs: Set[str]
+) -> set[str]:
+    """The members read outside the group, or named as job outputs."""
+    inside = set(members)
+    return {m for m in inside if m in outputs or consumers[m] - inside}
+
+
 def _worker(node_id: str, candidates: Mapping[str, Sequence[str]]) -> str | None:
     workers = candidates.get(node_id, ())
     return workers[0] if len(workers) == 1 else None
@@ -21,7 +40,7 @@ def _worker(node_id: str, candidates: Mapping[str, Sequence[str]]) -> str | None
 def _need(
     order: Sequence[str], reads: Mapping[str, set[str]], fusable: Set[str]
 ) -> dict[str, set[str]]:
-    """For each node, the steps outside any group that have it among their ancestors."""
+    """For each node, its descendants among the steps that can never join a group."""
     need: dict[str, set[str]] = {node_id: set() for node_id in order}
     for consumer in reversed(order):
         passed = need[consumer] if consumer in fusable else need[consumer] | {consumer}
@@ -78,17 +97,14 @@ def group_python_steps(
         ):
             specs[node_id] = spec
     reads = {node_id: _reads(graph, node_id) for node_id in order}
-    consumers: dict[str, set[str]] = {node_id: set() for node_id in order}
-    for consumer in order:
-        for ref in reads[consumer]:
-            consumers[ref].add(consumer)
+    consumers = _consumers(order, reads)
     outputs = set(graph.output_node_map)
     condition_sources = {
         op.condition["node"] for op in graph.nodes.values() if op.condition is not None
     }
     need = _need(order, reads, specs.keys())
 
-    def placement(node_id: str) -> tuple[object, ...]:
+    def placement(node_id: str) -> tuple[Any, ...]:
         spec = specs[node_id]
         worker = _worker(node_id, candidates)
         if worker in cpu_ids and spec.gpu is None:
@@ -102,12 +118,7 @@ def group_python_steps(
         if not sources:
             return True
         last = max(members, key=position.__getitem__)
-        read_outside = {
-            member
-            for member in members
-            if member in outputs or consumers[member] - members
-        }
-        return sources == {last} and read_outside <= {last}
+        return sources == {last} and _exits(members, consumers, outputs) <= {last}
 
     group_of: dict[str, frozenset[str]] = {}
     for node_id in specs:
@@ -140,17 +151,13 @@ def member_reads(
     is read outside it. In that case it returns every such member's result under a
     key, and this maps the member to ``(task node, key)``.
     """
-    consumers: dict[str, set[str]] = {node_id: set() for node_id in graph.node_order}
-    for consumer in graph.node_order:
-        for ref in _reads(graph, consumer):
-            consumers[ref].add(consumer)
+    reads = {node_id: _reads(graph, node_id) for node_id in graph.node_order}
+    consumers = _consumers(graph.node_order, reads)
+    outputs = set(graph.output_node_map)
     found: dict[str, tuple[str, str]] = {}
     for members in groups:
-        read_outside = [
-            member
-            for member in members
-            if member in graph.output_node_map or consumers[member] - set(members)
-        ]
+        exits = _exits(members, consumers, outputs)
+        read_outside = [member for member in members if member in exits]
         if read_outside and read_outside != [members[-1]]:
             for index, member in enumerate(read_outside):
                 found[member] = (members[-1], f"m{index}")

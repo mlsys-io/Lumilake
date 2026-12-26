@@ -53,6 +53,7 @@ from lumilake_hook import WorkerProfile
 from lumilake_server import paths
 from lumilake_server.data_specs import (
     PYTHON_TASK_TYPE,
+    ColumnPlanEntry,
     DataFrame,
     ListData,
     NodeRead,
@@ -441,21 +442,21 @@ def _read_members(
 ) -> PythonData:
     """A step's spec with its reads of another task's members keyed into that
     task's results. ``run`` is the step's own task."""
-    plan = [
-        (
-            entry.model_copy(
-                update=dict(
-                    zip(("task", "member"), member_reads[entry.node], strict=True)
-                )
-            )
-            if entry.node is not None
-            and entry.node in member_reads
-            and entry.node not in run
-            else entry
-        )
-        for entry in data_spec.plan
-    ]
+    plan: list[ColumnPlanEntry] = []
+    for entry in data_spec.plan:
+        node = entry.node
+        if node is not None and node in member_reads and node not in run:
+            task, member = member_reads[node]
+            entry = entry.model_copy(update={"task": task, "member": member})
+        plan.append(entry)
     return data_spec.model_copy(update={"plan": plan})
+
+
+def _returned(
+    run: Sequence[str], member_reads: Mapping[str, tuple[str, str]]
+) -> dict[str, str]:
+    """The result keys a task returns, and the step behind each."""
+    return {member_reads[step][1]: step for step in run if step in member_reads}
 
 
 def _member_result(
@@ -2270,13 +2271,15 @@ class FlowmeshRuntimeManager:
                 step = runtime_graph.nodes[member_id].data_spec
                 if isinstance(step, PythonData):
                     members.append((member_id, _read_members(step, member_reads, run)))
-            returned = {
-                member_reads[member_id][1]: member_id
-                for member_id in run
-                if member_id in member_reads
-            }
             python_nodes.append(
-                _PythonNode(node, view_spec, node_name, data_spec, members, returned)
+                _PythonNode(
+                    node,
+                    view_spec,
+                    node_name,
+                    data_spec,
+                    members,
+                    _returned(run, member_reads),
+                )
             )
             final_plans.append(data_spec.plan)
             final_plans.extend(step.plan for _, step in members)
@@ -2431,16 +2434,24 @@ class FlowmeshRuntimeManager:
         cpu_worker_ids: Set[str],
     ) -> tuple[dict[str, tuple[str, ...]], list[dict[str, Any]], dict[str, list[str]]]:
         """Fold eligible python chains into one physical node per chain tail."""
-        chains = {
-            run[-1]: run
-            for run in (
-                fitted
-                for run in python_chain.group_python_steps(
-                    runtime_graph, worker_candidates, cpu_worker_ids
-                )
-                for fitted in self._fit_chain(run, runtime_graph)
+        groups = [
+            fitted
+            for run in python_chain.group_python_steps(
+                runtime_graph, worker_candidates, cpu_worker_ids
             )
-        }
+            for fitted in self._fit_chain(run, runtime_graph)
+        ]
+        # A task's code also names the results it reads by key from other groups,
+        # so a group that no longer fits once every group is known stays unfused.
+        while True:
+            reads = python_chain.member_reads(runtime_graph, groups)
+            fitting = [
+                run for run in groups if self._chain_fits(run, runtime_graph, reads)
+            ]
+            if fitting == groups:
+                break
+            groups = fitting
+        chains = {run[-1]: run for run in groups}
         if not chains:
             return {}, nodes, worker_assignment
         interior = {member for run in chains.values() for member in run[:-1]}
@@ -2482,7 +2493,11 @@ class FlowmeshRuntimeManager:
         current: tuple[str, ...] = ()
         for member in run:
             candidate = (*current, member)
-            if current and not self._chain_fits(candidate, runtime_graph):
+            if current and not self._chain_fits(
+                candidate,
+                runtime_graph,
+                python_chain.member_reads(runtime_graph, [candidate]),
+            ):
                 fitted.append(current)
                 current = (member,)
             else:
@@ -2495,13 +2510,14 @@ class FlowmeshRuntimeManager:
         self,
         run: tuple[str, ...],
         runtime_graph: RuntimeGraph,
+        member_reads: Mapping[str, tuple[str, str]],
     ) -> bool:
-        """Whether one chain's rendered task stays inside FlowMesh's limits."""
+        """Whether one chain's task, as it is sent, stays inside FlowMesh's limits."""
         steps: list[PythonData] = []
         for member_id in run:
             data_spec = runtime_graph.nodes[member_id].data_spec
             if isinstance(data_spec, PythonData):
-                steps.append(data_spec)
+                steps.append(_read_members(data_spec, member_reads, run))
         if (
             sum(step.timeout_s for step in steps)
             > python_step.MAX_CHAIN_TIMEOUT_SECONDS
@@ -2511,7 +2527,11 @@ class FlowmeshRuntimeManager:
         for step in steps:
             published.update(python_step.literal_blobs(step.plan))
         spec = python_step.flowmesh_spec(
-            run[-1], steps[-1], published, list(zip(run[:-1], steps))
+            run[-1],
+            steps[-1],
+            published,
+            list(zip(run[:-1], steps)),
+            _returned(run, member_reads),
         )
         if len(spec["code"].encode("utf-8")) > python_step.MAX_CHAIN_CODE_BYTES:
             return False
