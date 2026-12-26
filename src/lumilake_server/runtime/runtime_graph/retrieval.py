@@ -422,7 +422,7 @@ class _RetrievalBuilder(_LLMBuilder):
             raise ValueError(f"DataRetrievalOp {op_id} missing template")
         resolver_visited: set[str] = set(visited) if visited is not None else set()
         resolver_visited.add(op_id)
-        if mode == "sql" and self._written_by_the_job(op, ctx):
+        if mode == "sql" and self._unprofilable_statement(op, ctx):
             self.unprofiled_retrievals.append(op_id)
             return None
         if mode == "sql":
@@ -488,9 +488,11 @@ class _RetrievalBuilder(_LLMBuilder):
             source_op=op,
         )
 
-    def _written_by_the_job(self, op: DataRetrievalOp, ctx: LoweringContext) -> bool:
+    def _unprofilable_statement(
+        self, op: DataRetrievalOp, ctx: LoweringContext
+    ) -> bool:
         """Whether a step of the job writes the whole statement and the preflight
-        lacks the ``table`` or the sample statement it needs to profile it."""
+        lacks the ``table`` or a sample statement to profile it with."""
         spec = op.spec
         match = _WHOLE_STATEMENT.fullmatch(spec.template or "")
         if match is None:
@@ -512,6 +514,9 @@ class _RetrievalBuilder(_LLMBuilder):
                 upstream.spec.sample_value is None
                 and not envs.LUMILAKE_DATA_PROFILE_ENABLE_LIVE_SAMPLING
             )
+        # ``structural_outputs`` is the sample of an LLM's statement.
+        if isinstance(upstream, LLMChatOp):
+            return not upstream.spec.structural_outputs
         return True
 
     def _extract_table_from_sql_template(self, template: str) -> str:

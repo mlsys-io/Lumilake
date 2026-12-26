@@ -1013,6 +1013,39 @@ class TestStatementWrittenByTheJob:
         assert list(specs) == ["SELECT * FROM prices WHERE s='{s}'"]
         assert log.info.call_count == 1
 
+    def test_an_llm_statement_with_structural_outputs_is_profiled(self) -> None:
+        stock = input_placeholder("Stock")
+        writer = llm_chat(
+            [OpMessage(role="user", content=stock)],
+            config=GenerationConfig(model="x"),
+            structural_outputs=[
+                {"name": "sql", "type": "string", "candidates": ["SELECT 1 FROM t"]}
+            ],
+        )
+        written = retrieval_op(
+            data_spec={
+                "type": "lumid",
+                "mode": "sql",
+                "template": "{sql}",
+                "table": "t",
+                "rows": "table",
+                "params": [
+                    {"label": "sql", "node": writer.id, "path": "items.output.sql"}
+                ],
+            },
+            inputs=[writer],
+        )
+        compiled = Graph.from_ops([as_output("w", written)]).compile(Stock=["NVDA"])
+        spec = self._specs(self._tasks({"g": compiled}))["{sql}"]
+        queries = _build_sample_data_profile_queries(
+            template=spec.template,
+            params=spec.params,
+            constraints=spec.constraints,
+            num_samples=1,
+            node_id="w",
+        )
+        assert queries == ["SELECT 1 FROM t"]
+
     def test_the_job_is_planned_without_that_profile(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
