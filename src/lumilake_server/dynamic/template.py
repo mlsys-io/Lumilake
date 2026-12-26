@@ -191,19 +191,21 @@ def _require_row_list_export(op: OpEntry, export_id: str) -> None:
         )
 
 
-def template_referenced(
+def round_referenced(
     template: DriverTemplate,
+    round_number: int,
     library: dict[str, LibraryEntry] | None,
-    max_rounds: int,
 ) -> set[str]:
-    """The ids any rendered round of a template reads or exports.
+    """The ids the round and the round after it read or export.
 
     A template is known whole, so a branch no rendered round names is not
     emitted, and a branch a later round reads is kept in the round that
-    holds it.
+    holds it. Only ``{{round}}`` and ``{{prev}}`` name a round's branches:
+    the round itself and the round after it, whose renderings also hold
+    every literal id of the body.
     """
     referenced: set[str] = set()
-    for number in range(1, max(max_rounds, 3) + 1):
+    for number in (round_number, round_number + 1):
         plan = plan_for_round(template, number)
         layout = resolve_subgraph(plan.ops, library)
         referenced |= referenced_ids(layout, plan.export)
@@ -215,18 +217,21 @@ def validate_template(
     library: dict[str, LibraryEntry] | None,
     *,
     max_nodes_per_round: int,
-    max_rounds: int,
 ) -> None:
     """Validate a template at submit: rounds 1-3 and their stop exports."""
     plans = {number: plan_for_round(template, number) for number in (1, 2, 3)}
     _require_export(plans[1], stop_export(template, 2), 1)
     _require_export(plans[2], stop_export(template, 3), 2)
-    referenced = template_referenced(template, library, max_rounds)
     registry: dict[str, OpEntry] = {}
     for number in (1, 2, 3):
         plan = plans[number]
         resolved_ops = resolve_subgraph(plan.ops, library)
-        expanded = entries_of(expand_routers(resolved_ops, referenced=referenced))
+        expanded = entries_of(
+            expand_routers(
+                resolved_ops,
+                referenced=round_referenced(template, number, library),
+            )
+        )
         validate_emitted_subgraph(
             expanded,
             registry,

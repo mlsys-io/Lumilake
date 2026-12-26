@@ -93,8 +93,8 @@ from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
     DriverTemplate,
     archive_result_items,
+    round_referenced,
     run_round,
-    template_referenced,
     validate_template,
 )
 from lumilake_server.graphs import CompiledGraph
@@ -345,7 +345,6 @@ def _render_dynamic_round0(
                 spec.driver.template,
                 library,
                 max_nodes_per_round=spec.driver.max_nodes_per_round,
-                max_rounds=spec.driver.max_rounds,
             )
         if spec.driver.api is not None or spec.driver.template is not None:
             return None, declared_output_location
@@ -2410,7 +2409,6 @@ async def _run_template_job(
             )
         await asyncio.to_thread(_job_storage.save, record)
 
-        referenced = template_referenced(template, library, max_rounds)
         round_index = 1
         while round_index <= max_rounds:
             topology = list(node_registry.keys())
@@ -2425,7 +2423,7 @@ async def _run_template_job(
                     max_nodes,
                     library,
                     all_results,
-                    referenced,
+                    round_referenced(template, round_index, library),
                 )
                 plans.append(template_round.record())
                 round_build = build_round(
