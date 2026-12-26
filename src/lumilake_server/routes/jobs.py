@@ -183,7 +183,6 @@ from lumilake_server.utils.spans import (
     no_job_spans,
     span,
     span_since,
-    timed_span,
 )
 from lumilake_server.utils.utils import unique_id
 
@@ -2737,41 +2736,37 @@ async def _run_job(
 
     server.runtime_manager.set_dispatch_token(job_id, runtime_token)
     try:
-        parse_graph_build = timed_span("parse_graph_build", logger=logger, job=job_id)
-        graphs = (
-            parsed_graphs
-            if parsed_graphs is not None
-            else server.parse_query(graph_specs)
-        )
-        parse_graph_build.end()
+        with span("parse_graph_build", logger=logger, job=job_id):
+            graphs = (
+                parsed_graphs
+                if parsed_graphs is not None
+                else server.parse_query(graph_specs)
+            )
         api_credential = _collect_api_credential(graph_specs)
         server.runtime_manager.set_api_credential(job_id, api_credential)
         record.progress.query_parsing.completed = True
-        inline_data_profile = timed_span(
-            "inline_data_profile", logger=logger, job=job_id
-        )
-        if envs.LUMILAKE_DISABLE_DATA_PROFILE:
-            logger.info(
-                "Skipping inline data profile build/run for job %s "
-                "(LUMILAKE_DISABLE_DATA_PROFILE)",
-                job_id,
-            )
-        else:
-            data_profile_tasks = build_request_data_profile_tasks(
-                request_id=job_id,
-                graphs=graphs,
-                workflow_slices=workflow_slices,
-            )
-            for task in data_profile_tasks:
-                result = await asyncio.to_thread(run_data_profile_task, task)
-                data_profile_registry[task.task_key] = result
-            if data_profile_tasks:
+        with span("inline_data_profile", logger=logger, job=job_id):
+            if envs.LUMILAKE_DISABLE_DATA_PROFILE:
                 logger.info(
-                    "Ran %d data profile task(s) inline for job %s",
-                    len(data_profile_tasks),
+                    "Skipping inline data profile build/run for job %s "
+                    "(LUMILAKE_DISABLE_DATA_PROFILE)",
                     job_id,
                 )
-        inline_data_profile.end()
+            else:
+                data_profile_tasks = build_request_data_profile_tasks(
+                    request_id=job_id,
+                    graphs=graphs,
+                    workflow_slices=workflow_slices,
+                )
+                for task in data_profile_tasks:
+                    result = await asyncio.to_thread(run_data_profile_task, task)
+                    data_profile_registry[task.task_key] = result
+                if data_profile_tasks:
+                    logger.info(
+                        "Ran %d data profile task(s) inline for job %s",
+                        len(data_profile_tasks),
+                        job_id,
+                    )
         with span("execute", logger=logger, job=job_id):
             response = await server.execute(
                 graphs,
@@ -2795,11 +2790,10 @@ async def _run_job(
             logger.exception("Failed to resolve trace ids for job %s", job_id)
         trace_ids = [trace_id.strip() for trace_id in trace_ids if trace_id.strip()]
         do_dump = False
-        archive = timed_span("archive", logger=logger, job=job_id)
-        stored_payload = await asyncio.to_thread(
-            _store_artifacts, job_id, response.model_dump()
-        )
-        archive.end()
+        with span("archive", logger=logger, job=job_id):
+            stored_payload = await asyncio.to_thread(
+                _store_artifacts, job_id, response.model_dump()
+            )
         artifact_uris = _collect_artifact_uris(stored_payload)
         validated_result = LumilakeResponse.model_validate(stored_payload)
         try:

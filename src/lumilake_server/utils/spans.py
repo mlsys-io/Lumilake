@@ -44,7 +44,7 @@ class _JobSpanExporter(SpanExporter):
 
 
 class TimedSpan:
-    """A span on the current jobs, ended by ``end()`` for blocks kept unindented."""
+    """A span on the current jobs, ended by ``end()``."""
 
     def __init__(
         self,
@@ -225,15 +225,10 @@ def _targets() -> list[tuple[JobSpans, Span | None]]:
     return [(job, job.execute_span) for job in jobs]
 
 
-def timed_span(name: str, logger: Logger, **labels: Any) -> TimedSpan:
-    """Start a span on the current jobs; call ``end()`` when the block is done."""
-    return TimedSpan(name, logger, labels, _targets())
-
-
 @contextmanager
 def span(name: str, logger: Logger, **labels: str | int) -> Iterator[None]:
     """Time a labelled block, log its duration, and record it on the current job."""
-    timed = timed_span(name, logger, **labels)
+    timed = TimedSpan(name, logger, labels, _targets())
     active_token: Token[tuple[Span | None, ...]] | None = None
     if timed._spans:
         active_token = _ACTIVE.set(tuple(timed._spans))
