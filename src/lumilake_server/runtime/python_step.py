@@ -248,6 +248,7 @@ def wrapper_source(
     on_empty: ExpandOnEmpty,
     mode: PythonMode = PythonMode.ROW,
     by: str | None = None,
+    partition: bool = False,
 ) -> str:
     """The python-task code for one standalone LambdaOp, seeded or not."""
     program_name = _WRAPPER_PROGRAMS[mode]
@@ -261,6 +262,8 @@ def wrapper_source(
     }
     if mode not in UNSEEDED_MODES:
         slots["__SEED_ROLE__"] = SEED_ROLE
+    if mode is PythonMode.LIST:
+        slots["__PARTITION__"] = partition
     if mode is PythonMode.REDUCE:
         slots["__BY__"] = by
         slots["__ON_FAIL__"] = on_fail.value
@@ -311,6 +314,7 @@ def step_code(
         data_spec.on_empty,
         mode,
         data_spec.by,
+        data_spec.partition,
     )
 
 

@@ -1,5 +1,25 @@
+from lumilake_server.data_specs import placeholder_references
 from lumilake_server.graphs import CompiledGraph
-from lumilake_server.ops import Op, OutputOp
+from lumilake_server.ops import (
+    ClassificationOp,
+    DataOp,
+    DataRetrievalOp,
+    FormatOp,
+    HttpFetchOp,
+    InputOp,
+    JoinOp,
+    LambdaOp,
+    LLMOp,
+    MessageOp,
+    Op,
+    OutputOp,
+    ParseOp,
+)
+from lumilake_server.ops.util_ops import RouterPartition
+from lumilake_server.runtime.runtime_graph.branches import (
+    BranchRead,
+    project_runtime_node,
+)
 from lumilake_server.runtime.runtime_graph.graph import (
     RuntimeGraph,
     make_node_prefix,
@@ -44,6 +64,9 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
         output_node_map: dict[str, str] = {}
         output_paths: dict[str, str] = {}
         dsl_to_runtime: dict[str, list[str]] = {}
+        self._branch_projections = self._plan_branch_projections(
+            graph_dict, inputs_dict, output_source_to_outputop
+        )
 
         ctx = LoweringContext(
             graph_dict=graph_dict,
@@ -56,6 +79,8 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
             visited=visited,
         )
         node_order = self._lower_ops(ctx, output_node_map, output_paths)
+        if self._branch_projections:
+            self._project_branches(ctx)
 
         if task_type_override != "data_profile":
             unvisited_node_ids = set(graph_dict) - visited
@@ -79,6 +104,62 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
                 make_node_prefix(node_prefix)
             )
         return runtime_graph
+
+    def _plan_branch_projections(
+        self,
+        graph_dict: dict[str, Op],
+        inputs_dict: dict[str, list[str]],
+        outputs_by_source: dict[str, list[tuple[str, str | None]]],
+    ) -> dict[str, BranchRead]:
+        """Each router branch read as a projection of one partition node.
+
+        A router with an exported branch keeps its own per-branch nodes, so the
+        archive keeps each branch's public name and item shape. A router whose
+        branch id a raw ``${node.path}`` placeholder names keeps them too, so
+        the placeholder still resolves after the graph is prefixed.
+        """
+        raw_placeholders: set[str] = set()
+        for op in graph_dict.values():
+            if isinstance(
+                op,
+                (
+                    ClassificationOp,
+                    DataOp,
+                    DataRetrievalOp,
+                    FormatOp,
+                    HttpFetchOp,
+                    InputOp,
+                    JoinOp,
+                    LLMOp,
+                    LambdaOp,
+                    MessageOp,
+                    OutputOp,
+                    ParseOp,
+                ),
+            ):
+                raw_placeholders |= placeholder_references(op.spec)
+        for values in inputs_dict.values():
+            raw_placeholders |= placeholder_references(values)
+        groups: dict[str, list[tuple[LambdaOp, RouterPartition]]] = {}
+        for op in graph_dict.values():
+            if isinstance(op, LambdaOp) and op.spec.partition is not None:
+                partition = op.spec.partition
+                groups.setdefault(partition.router, []).append((op, partition))
+        projections: dict[str, BranchRead] = {}
+        for router_id, branches in groups.items():
+            if any(outputs_by_source.get(op.id) for op, _ in branches):
+                continue
+            if {op.id for op, _ in branches} & raw_placeholders:
+                continue
+            for op, partition in branches:
+                projections[op.id] = BranchRead(router_id, partition.branch)
+        return projections
+
+    def _project_branches(self, ctx: LoweringContext) -> None:
+        """Rewrite every runtime node to read a projected branch from its
+        router's partition result."""
+        for node_id, node in ctx.nodes.items():
+            ctx.nodes[node_id] = project_runtime_node(node, self._branch_projections)
 
     def _collect_outputs(
         self,
@@ -141,11 +222,12 @@ class RuntimeGraphBuilder(_JoinBuilder, _MessagesBuilder):
                     ctx.nodes[node.node_id] = node
                     node_order.append(node.node_id)
                 ctx.dsl_to_runtime.update(result.built)
-                ctx.dsl_to_runtime[op.id] = [
-                    node.node_id
-                    for node in result.nodes
-                    if node.node_id not in result.built
-                ]
+                if op.id not in result.built:
+                    ctx.dsl_to_runtime[op.id] = [
+                        node.node_id
+                        for node in result.nodes
+                        if node.node_id not in result.built
+                    ]
                 ctx.visited.add(op.id)
                 self._record_output(op, ctx, output_node_map, output_paths)
             after = phase_hook(phase)

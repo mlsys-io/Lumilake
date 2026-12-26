@@ -59,11 +59,12 @@ def _run(
         namespace: dict[str, Any] = {}
         mount = str(tmp_path / _RUNTIME_NAME)
         exec(task["code"].replace(python_step.TASK_RUNTIME_MOUNT, mount), namespace)
-        items = namespace["main"](stages)["items"]
+        result = namespace["main"](stages)
         stage = tmp_path / node_id
         stage.mkdir()
-        (stage / "results.json").write_text(json.dumps({"value": {"items": items}}))
+        (stage / "results.json").write_text(json.dumps({"value": result}))
         stages[node_id] = str(stage)
+        items = result.get("items")
     return items
 
 

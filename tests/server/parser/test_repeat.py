@@ -127,7 +127,11 @@ def test_a_repeat_reads_a_router_branch_outside_it_beside_its_own_branch() -> No
     gate = _router("Start", "  ", "Gate")
     graph = _graph(gate + _repeat("3", "Gate.fail", "G", body), _OUTPUT)
     typed = Graph.from_entries(graph)
-    routed = [op for op in typed.iter_ops(LambdaOp) if op.spec.fn_name == "route_fail"]
+    routed = [
+        op
+        for op in typed.iter_ops(LambdaOp)
+        if op.spec.partition is not None and op.spec.partition.branch == "fail"
+    ]
     fails, chats, joins = (
         routed[1:],
         list(typed.iter_ops(LLMChatOp)),

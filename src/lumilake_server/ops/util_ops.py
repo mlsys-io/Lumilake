@@ -164,6 +164,16 @@ class LambdaEntry(BaseModel):
         return self
 
 
+class RouterPartition(BaseModel):
+    """The router partition a generated branch Lambda is lowered as part of."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    router: StrictStr
+    branch: StrictStr
+    code: StrictStr
+
+
 class LambdaSpec(LambdaEntry):
     """A serialized `LambdaOp`, with the parser-owned marker flag and the op's own
     serialized keys, which a user entry cannot carry."""
@@ -177,6 +187,11 @@ class LambdaSpec(LambdaEntry):
         exclude_if=lambda flag: not flag,
     )
     seed: SeedForm | None = None
+    partition: RouterPartition | None = Field(
+        default=None,
+        exclude_if=lambda partition: partition is None,
+    )
+    """The router partition whose branch this Lambda projects."""
     undecoded_columns: list[StrictStr] | None = Field(
         default=None,
         validation_alias=UNDECODED_COLUMN_KEY,

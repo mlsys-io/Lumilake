@@ -395,6 +395,10 @@ def _column(
     result = envelope.get("result", envelope)
     if "member" in entry and (stored is None or entry["node"] not in stored):
         result = {"value": result["value"]["members"][entry["member"]]}
+    branch = entry.get("branch")
+    if branch is not None:
+        rows = result["value"]["branches"][branch]
+        return [read(row) if failure_of(row) is None else row for row in rows]
     items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):
         items = result["value"].get("items")

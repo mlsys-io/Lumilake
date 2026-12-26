@@ -23,7 +23,8 @@ from lumilake_server.data_specs import (
     PythonMode,
     ReduceOnFail,
 )
-from lumilake_server.runtime import join_step, python_step
+from lumilake_server.ops.router_ops import RouterSpec
+from lumilake_server.runtime import join_step, python_step, router_step
 
 _PLAN = [
     ColumnPlanEntry(kind=PlanKind.STAGE, node="a", path="items.output.x"),
@@ -31,6 +32,19 @@ _PLAN = [
 ]
 _CODE = "def fn(row):\n    return row\n"
 _MOUNT = "/mnt/blobs/lumilake-runtime.py"
+_ROUTER = RouterSpec.model_validate(
+    {
+        "id": "route",
+        "inputs": ["rows"],
+        "path": "text",
+        "default_branch": "other",
+        "rules": [
+            {"branch": "empty", "match": "empty"},
+            {"branch": "has", "match": "contains", "value": "x"},
+        ],
+        "error_branch": True,
+    }
+)
 
 SOURCES = {
     "join": lambda: join_step.join_source(
@@ -112,6 +126,9 @@ SOURCES = {
         PythonMode.REDUCE,
         by="k",
     ),
+    "route_branch": lambda: router_step.branch_source(_ROUTER, _ROUTER.default_branch),
+    "route_branch_error": lambda: router_step.branch_source(_ROUTER, "error"),
+    "route_partition": lambda: router_step.partition_source(_ROUTER),
 }
 
 

@@ -29,7 +29,7 @@ from lumilake_server.ops.entries import (
 )
 from lumilake_server.ops.spec_validation import describe_errors
 from lumilake_server.parser.constructs import LambdaDoc
-from lumilake_server.parser.routers import expand_routers
+from lumilake_server.parser.routers import expand_routers, referenced_ids
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 
 _ROUND = "{{round}}"
@@ -191,6 +191,27 @@ def _require_row_list_export(op: OpEntry, export_id: str) -> None:
         )
 
 
+def round_referenced(
+    template: DriverTemplate,
+    round_number: int,
+    library: dict[str, LibraryEntry] | None,
+) -> set[str]:
+    """The ids the round and the round after it read or export.
+
+    A template is known whole, so a branch no rendered round names is not
+    emitted, and a branch a later round reads is kept in the round that
+    holds it. Only ``{{round}}`` and ``{{prev}}`` name a round's branches:
+    the round itself and the round after it, whose renderings also hold
+    every literal id of the body.
+    """
+    referenced: set[str] = set()
+    for number in (round_number, round_number + 1):
+        plan = plan_for_round(template, number)
+        layout = resolve_subgraph(plan.ops, library)
+        referenced |= referenced_ids(layout, plan.export)
+    return referenced
+
+
 def validate_template(
     template: DriverTemplate,
     library: dict[str, LibraryEntry] | None,
@@ -204,7 +225,13 @@ def validate_template(
     registry: dict[str, OpEntry] = {}
     for number in (1, 2, 3):
         plan = plans[number]
-        expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
+        resolved_ops = resolve_subgraph(plan.ops, library)
+        expanded = entries_of(
+            expand_routers(
+                resolved_ops,
+                referenced=round_referenced(template, number, library),
+            )
+        )
         validate_emitted_subgraph(
             expanded,
             registry,

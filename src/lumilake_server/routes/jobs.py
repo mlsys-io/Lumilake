@@ -93,6 +93,7 @@ from lumilake_server.dynamic.spec import DynamicSpec
 from lumilake_server.dynamic.template import (
     DriverTemplate,
     archive_result_items,
+    round_referenced,
     run_round,
     validate_template,
 )
@@ -1961,9 +1962,15 @@ def _admit_subgraph(
     max_nodes: int,
     library: dict[str, LibraryEntry] | None,
     results: dict[str, list[dict[str, Any]]],
+    referenced: set[str] | None = None,
 ) -> list[OpEntry]:
-    """Validate an emitted subgraph, resolve it, and register its nodes."""
-    expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
+    """Validate an emitted subgraph, resolve it, and register its nodes.
+
+    ``referenced`` prunes router branches no round of a template reads; a
+    planner-driven round keeps every branch because a later round may read it.
+    """
+    resolved_ops = resolve_subgraph(plan.ops, library)
+    expanded = entries_of(expand_routers(resolved_ops, referenced=referenced))
     validate_emitted_subgraph(
         expanded,
         node_registry,
@@ -2422,6 +2429,7 @@ async def _run_template_job(
                     max_nodes,
                     library,
                     all_results,
+                    round_referenced(template, round_index, library),
                 )
                 plans.append(template_round.record())
                 round_build = build_round(
@@ -4339,7 +4347,9 @@ def _is_skipped_task(result: AnyExecutorResult) -> bool:
 
 def _inference_usage(result: InferenceResult) -> WorkflowUsage | None:
     """Map an inference result; a merged parent's usage is the batch total, so
-    subtract the children's shares, which are fetched on their own."""
+    subtract the children's token and call shares, which are fetched on their
+    own. The batch dispatch runs over one shared interval, so its latency is
+    charged to the parent alone and embedded members add none."""
     usage = result.usage
     if usage is None:
         return None
@@ -4356,7 +4366,6 @@ def _inference_usage(result: InferenceResult) -> WorkflowUsage | None:
         prompt -= child_usage.prompt_tokens
         completion -= child_usage.completion_tokens
         calls -= child_usage.num_requests
-        wall_sec -= child_usage.latency_sec
     return WorkflowUsage(
         prompt_tokens=prompt,
         completion_tokens=completion,
@@ -4388,9 +4397,17 @@ async def _fetch_workflow_usage(
             task_id for task_id in workflow.completed_tasks if task_id in owned_task_ids
         ]
     results = await _fetch_task_results(fm, completed, logger)
+    embedded = {
+        child_id
+        for _, result in results
+        if isinstance(result, InferenceResult)
+        for child_id in result.children
+    }
     contributions: list[WorkflowUsage] = []
     for task_id, result in results:
         contribution = _task_usage_from_result(result)
+        if task_id in embedded and contribution is not None:
+            contribution = contribution.model_copy(update={"wall_sec": 0.0})
         if contribution is None:
             logger.warning(
                 "Task %s usage unavailable at job total time; storing null",
