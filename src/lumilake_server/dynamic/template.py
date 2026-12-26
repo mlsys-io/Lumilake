@@ -29,7 +29,7 @@ from lumilake_server.ops.entries import (
 )
 from lumilake_server.ops.spec_validation import describe_errors
 from lumilake_server.parser.constructs import LambdaDoc
-from lumilake_server.parser.routers import expand_routers
+from lumilake_server.parser.routers import expand_routers, referenced_ids
 from lumilake_server.runtime.python_step import WHOLE_RESULT_MODES
 
 _ROUND = "{{round}}"
@@ -204,7 +204,13 @@ def validate_template(
     registry: dict[str, OpEntry] = {}
     for number in (1, 2, 3):
         plan = plans[number]
-        expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
+        resolved_ops = resolve_subgraph(plan.ops, library)
+        expanded = entries_of(
+            expand_routers(
+                resolved_ops,
+                referenced=referenced_ids(resolved_ops, plan.export),
+            )
+        )
         validate_emitted_subgraph(
             expanded,
             registry,

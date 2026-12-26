@@ -5,6 +5,8 @@ The task sources are ``scripts/route_branch_task.py`` and
 cover the programs the worker runs.
 """
 
+from collections.abc import Sequence
+
 from lumilake_server.ops.router_ops import (
     ERROR_BRANCH,
     RouterMatch,
@@ -43,18 +45,19 @@ def branch_source(router: RouterSpec, branch: str) -> str:
     )
 
 
-def partition_source(router: RouterSpec) -> str:
-    """The list-mode LambdaOp source that partitions rows into every branch.
+def partition_source(router: RouterSpec, branches: Sequence[str] | None = None) -> str:
+    """The list-mode LambdaOp source that partitions rows into ``branches``.
 
     It returns ``{"branches": {branch: [rows...]}}``; each consumer of a
-    branch projects that branch list through the partition's result.
+    branch projects that branch list through the partition's result. A row
+    whose matched branch is not emitted is dropped from the result.
     """
     return render(
         program("route_partition_task"),
         {
             "__LABEL__": router.id,
             "__PATH__": router.path,
-            "__NAMES__": list(router.branches),
+            "__NAMES__": list(router.branches if branches is None else branches),
             "__RULES__": [(rule.branch, _match_rule(rule)) for rule in router.rules],
             "__DEFAULT__": router.default_branch,
             "__ERROR__": router.error_branch,

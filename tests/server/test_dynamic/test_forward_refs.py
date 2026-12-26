@@ -361,7 +361,7 @@ def test_a_plan_router_marks_its_branches_for_the_round():
         for branch in subgraph
         if branch.id.startswith("route.")
     }
-    assert flags == {"route.ok": True, "route.no": True}
+    assert flags == {"route.ok": True}
     round_build = build_round(
         subgraph,
         node_registry={},
@@ -379,9 +379,9 @@ def test_a_plan_router_marks_its_branches_for_the_round():
         user_id: round_build.graph.ops[
             make_id("round_1", "lambda", user_id)
         ].clears_markers
-        for user_id in ("route.no", "route.ok", "tail")
+        for user_id in ("route.ok", "tail")
     }
-    assert round_flags == {"route.no": True, "route.ok": True, "tail": False}
+    assert round_flags == {"route.ok": True, "tail": False}
 
 
 def test_a_model_op_behind_a_planned_router_builds():

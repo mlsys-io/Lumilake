@@ -119,7 +119,7 @@ from lumilake_server.parser.entry import (
     parse_workflow,
 )
 from lumilake_server.parser.native import native_payload
-from lumilake_server.parser.routers import expand_routers
+from lumilake_server.parser.routers import expand_routers, referenced_ids
 from lumilake_server.records import (
     IO_LOCATION_ADAPTER,
     TERMINAL_JOB_STATUSES,
@@ -1958,7 +1958,13 @@ def _admit_subgraph(
     results: dict[str, list[dict[str, Any]]],
 ) -> list[OpEntry]:
     """Validate an emitted subgraph, resolve it, and register its nodes."""
-    expanded = entries_of(expand_routers(resolve_subgraph(plan.ops, library)))
+    resolved_ops = resolve_subgraph(plan.ops, library)
+    expanded = entries_of(
+        expand_routers(
+            resolved_ops,
+            referenced=referenced_ids(resolved_ops, plan.export),
+        )
+    )
     validate_emitted_subgraph(
         expanded,
         node_registry,

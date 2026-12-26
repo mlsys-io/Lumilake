@@ -24,14 +24,16 @@ def route_partition(items: list[Any]) -> dict[str, Any]:
     out: dict[str, list[Any]] = {name: [] for name in _NAMES}
     for row in rows:
         if router_is_marked(row):
-            if _ERROR:
+            if _ERROR and _ERROR_NAME in out:
                 out[_ERROR_NAME].append(row)
             continue
         value, text = router_value(row, _PATH, _LABEL)
         for name, rule in _RULES:
             if router_matches(rule, value, text):
-                out[name].append(row)
+                if name in out:
+                    out[name].append(row)
                 break
         else:
-            out[_DEFAULT].append(row)
+            if _DEFAULT in out:
+                out[_DEFAULT].append(row)
     return {"branches": out}

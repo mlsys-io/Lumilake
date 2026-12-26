@@ -232,8 +232,13 @@ def test_router_expands_before_the_graph_is_built() -> None:
     }
     graph = parse_yaml_payload(workflow)["r"].ops
     kinds = [node.op for node in graph.values()]
-    assert "RouterOp" not in kinds and kinds.count("LambdaOp") == 5
+    assert "RouterOp" not in kinds and kinds.count("LambdaOp") == 3
     (test_branch,) = [op_id for op_id in graph if "route_test" in op_id]
+    assert not [
+        op_id
+        for op_id in graph
+        if "route_patient" in op_id or "route_diagnose" in op_id
+    ]
     turn = next(node for node in graph.values() if "turn" in node.id)
     assert turn.inputs == [test_branch]
 
@@ -641,7 +646,7 @@ def test_a_raw_branch_placeholder_keeps_per_branch_nodes_and_is_prefixed() -> No
     assert prefixed in graph.nodes
     assert (
         f"{make_node_prefix('req')}__{make_id('w', 'lambda', 'Route.test')}"
-        in graph.nodes
+        not in graph.nodes
     )
     raw = _node_of(graph, "Raw")
     assert raw.dependencies == (prefixed,)
@@ -657,3 +662,205 @@ def test_a_raw_branch_placeholder_keeps_per_branch_nodes_and_is_prefixed() -> No
     assert isinstance(plain.data_spec, DataFrame)
     assert plain.data_spec.columns[0].node == partition_id
     assert plain.data_spec.columns[0].path == "value.branches.keep.text"
+
+
+def _routed_workflow(output_ref: str) -> str:
+    return f"""\
+name: w
+inputs:
+  Rows: ['{{"text": "hello"}}', '{{"text": "REQUEST TEST"}}']
+ops:
+  - id: Norm
+    op: LambdaOp
+    mode: list
+    inputs: [Rows]
+    fn_name: norm
+    code: "def norm(c):\\n    return [json.loads(v) for v in c[0]]"
+  - id: Route
+    op: RouterOp
+    inputs: [Norm]
+    path: text
+    default_branch: patient
+    rules:
+      - {{branch: diagnose, match: equals, value: "DIAGNOSIS READY"}}
+      - {{branch: test, match: contains, value: "REQUEST TEST"}}
+  - id: Turn
+    op: LambdaOp
+    mode: list
+    inputs: [Route.test]
+    fn_name: turn
+    code: "def turn(c):\\n    return c[0]"
+outputs: [{{name: out, ref: {output_ref}}}]
+"""
+
+
+def test_a_branch_no_op_reads_and_no_output_names_is_not_emitted() -> None:
+    workflow = {
+        "name": "w",
+        "inputs": {"Rows": ['{"text": "hello"}']},
+        "ops": [
+            {
+                "id": "Norm",
+                "op": "LambdaOp",
+                "mode": "list",
+                "inputs": ["Rows"],
+                "fn_name": "norm",
+                "code": "def norm(c):\n    return c[0]\n",
+            },
+            _router(inputs=["Norm"]),
+            {
+                "id": "Turn",
+                "op": "LambdaOp",
+                "mode": "list",
+                "inputs": ["route.test"],
+                "fn_name": "turn",
+                "code": "def turn(c):\n    return c[0]\n",
+            },
+        ],
+        "outputs": [{"name": "out", "ref": "Turn"}],
+    }
+    graph = parse_yaml_payload(workflow)["w"].ops
+    branch_ids = sorted(node.id for node in graph.values() if "_route_" in node.id)
+    assert len(branch_ids) == 1 and "route_test" in branch_ids[0]
+    runtime = RuntimeGraphBuilder().build(compile_yaml(workflow))
+    route_nodes = [node_id for node_id in runtime.nodes if "_route_" in node_id]
+    assert route_nodes == [make_id("w", "lambda", "route")]
+
+
+def test_a_branch_an_output_names_is_kept() -> None:
+    runtime = RuntimeGraphBuilder().build(
+        compile_yaml(_routed_workflow("Route.patient"))
+    )
+    kept = sorted(node_id for node_id in runtime.nodes if "_Route_" in node_id)
+    assert kept == [
+        make_id("w", "lambda", "Route.patient"),
+        make_id("w", "lambda", "Route.test"),
+    ]
+
+
+def test_a_router_whose_branches_no_one_reads_emits_no_branch_task() -> None:
+    workflow = {
+        "name": "w",
+        "inputs": {"Rows": ['{"text": "hello"}']},
+        "ops": [
+            {
+                "id": "Norm",
+                "op": "LambdaOp",
+                "mode": "list",
+                "inputs": ["Rows"],
+                "fn_name": "norm",
+                "code": "def norm(c):\n    return c[0]\n",
+            },
+            _router(inputs=["Norm"]),
+            {
+                "id": "Unused",
+                "op": "LambdaOp",
+                "mode": "list",
+                "inputs": ["Norm"],
+                "fn_name": "unused",
+                "code": "def unused(c):\n    return c[0]\n",
+            },
+        ],
+        "outputs": [{"name": "out", "ref": "Unused"}],
+    }
+    graph = parse_yaml_payload(workflow)["w"].ops
+    assert not [node for node in graph.values() if "_route_" in node.id]
+    runtime = RuntimeGraphBuilder().build(compile_yaml(workflow))
+    assert not [node_id for node_id in runtime.nodes if "_Route_" in node_id]
+
+
+def test_a_branch_read_by_a_rowwise_chat_column_is_kept() -> None:
+    workflow = """\
+name: w
+inputs:
+  Rows: ['{"case_id": "a", "text": "hello"}']
+ops:
+  - id: Route
+    op: RouterOp
+    inputs: [Rows]
+    path: text
+    default_branch: patient
+    rules:
+      - {branch: test, match: contains, value: "REQUEST TEST"}
+  - id: Chat
+    op: LLMChatOp
+    inputs: [Route.patient]
+    messages: [{role: user, content: "hi"}]
+    config: {model: test/model}
+    rowwise_template: "{{text}}"
+    rowwise_columns:
+      - {label: text, node: Route.patient, path: items.output}
+outputs: [{name: out, ref: Chat}]
+"""
+    runtime = RuntimeGraphBuilder().build(compile_yaml(workflow))
+    kept = [node_id for node_id in runtime.nodes if "_Route_" in node_id]
+    assert kept == [make_id("w", "lambda", "Route")]
+
+
+def test_a_dynamic_round_keeps_only_the_branches_its_ops_read_or_export() -> None:
+    plan = {
+        "next": "subgraph",
+        "ops": [
+            {"id": "src", "op": "DataOp", "data": ["x"]},
+            {
+                "id": "route",
+                "op": "RouterOp",
+                "inputs": ["src"],
+                "path": "kind",
+                "default_branch": "ok",
+                "rules": [
+                    {"branch": "no", "match": "equals", "value": "no"},
+                    {"branch": "skip", "match": "equals", "value": "skip"},
+                ],
+            },
+            {
+                "id": "tail",
+                "op": "LambdaOp",
+                "inputs": ["route.ok"],
+                "fn_name": "tail",
+                "code": "def tail(c):\n    return c[0]\n",
+            },
+        ],
+        "export": ["route.no"],
+    }
+    from lumilake_server.routes.jobs import _admit_subgraph
+
+    admitted = driver.validate_plan_text(json.dumps(plan))
+    assert admitted is not None
+    subgraph = _admit_subgraph(admitted, {}, 8, None, {})
+    assert sorted(op.id for op in subgraph if op.id.startswith("route.")) == [
+        "route.no",
+        "route.ok",
+    ]
+    round_build = driver.build_round(
+        subgraph,
+        node_registry={},
+        round_index=1,
+        goal="g",
+        observations=[],
+        topology=[],
+        preview_width=100,
+        model="m",
+        max_tokens=10,
+        temperature=0.1,
+        include_proposer=False,
+        export=["route.no"],
+    )
+    assert "route.skip" not in round_build.leaf_user_ids
+    assert "route.skip" not in round_build.export_user_ids
+    assert all("route_skip" not in op_id for op_id in round_build.graph.ops)
+
+
+def test_a_router_with_one_read_branch_drops_the_others_from_its_partition() -> None:
+    router = _document(_router())
+    branch = next(
+        item
+        for item in expand_routers([router], referenced={"route.test"})
+        if isinstance(item, LambdaDoc)
+    )
+    assert branch.id == "route.test" and branch.partition is not None
+    namespace: dict[str, Any] = {}
+    exec(branch.partition.code, namespace)
+    result = namespace["route_partition"]([list(_ROWS)])["branches"]
+    assert sorted(result) == ["test"]
+    assert [row["case_id"] for row in result["test"]] == ["c", "d"]

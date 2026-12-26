@@ -53,10 +53,11 @@ from lumilake_server.parser.constructs import (
     HttpFetchDoc,
     ImageGenDoc,
     LambdaDoc,
+    RouterOp,
     VisionDoc,
 )
-from lumilake_server.parser.repeat import CopyIdentity, Scoped, unroll_repeats
-from lumilake_server.parser.routers import expand_routers
+from lumilake_server.parser.repeat import CopyIdentity, Scoped, Unrolled, unroll_repeats
+from lumilake_server.parser.routers import expand_routers, referenced_ids
 from lumilake_server.parser.yaml_workflow import YamlOutput
 from lumilake_server.utils.retrieval_spec import RetrievalSpec
 
@@ -113,7 +114,8 @@ def lower_workflow(
     one. A lowering reads them to render a key-form seed's row function.
     """
     unrolled = unroll_repeats(ops, set(inputs))
-    expanded = expand_routers(unrolled.ops, unrolled.copied_routers)
+    referenced = _referenced_branches(unrolled, inputs, outputs, scope)
+    expanded = expand_routers(unrolled.ops, unrolled.copied_routers, referenced)
 
     graph_ops: dict[str, OpEntry] = {}
     user_id_to_internal: dict[str, str] = {}
@@ -167,6 +169,46 @@ def lower_workflow(
         )
 
     return ParsedGraph(ops=graph_ops, inputs=inputs, seed=job_seed)
+
+
+def _referenced_branches(
+    unrolled: Unrolled,
+    inputs: dict[str, list[str]],
+    outputs: Sequence[YamlOutput],
+    scope: str,
+) -> set[str]:
+    """The document's ids that some op or output reads, in the unrolled names.
+
+    A raw ``${node.path}`` placeholder naming a branch's internal id counts
+    as a reader of that branch.
+    """
+    names: set[str] = set(inputs)
+    for entry in unrolled.ops:
+        names.add(entry.id)
+        if isinstance(entry, RouterOp):
+            names.update(f"{entry.id}.{branch}" for branch in entry.branches)
+    identity = {name: name for name in names}
+
+    def rename(referrer: str | None, ref: str) -> str | None:
+        if referrer is None:
+            where = "output"
+            referrer = where
+        else:
+            where = f"op '{referrer}'"
+        try:
+            return unrolled.bind(identity, where, referrer).target(ref)
+        except ValueError:
+            return None
+
+    referenced = referenced_ids(unrolled.ops, outputs, rename)
+    for entry in unrolled.ops:
+        if not isinstance(entry, RouterOp):
+            continue
+        for branch in entry.branches:
+            branch_id = f"{entry.id}.{branch}"
+            if make_id(scope, "lambda", branch_id) in referenced:
+                referenced.add(branch_id)
+    return referenced
 
 
 def _lower(entry: DocumentOp, refs: Scoped, lowering: _Lowering) -> OpEntry:
