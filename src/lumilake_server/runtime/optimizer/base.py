@@ -297,6 +297,13 @@ class BaseOptimizer(ABC):
         """
         raise NotImplementedError
 
+    @property
+    def runs_in_warm_process(self) -> bool:
+        """Whether schedule calls run in the shared warm optimizer process."""
+        return (
+            type(self).generate_schedule_async is BaseOptimizer.generate_schedule_async
+        )
+
     async def generate_schedule_async(
         self,
         graph: RuntimeGraph,

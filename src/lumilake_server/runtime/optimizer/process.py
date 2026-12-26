@@ -207,6 +207,31 @@ class OptimizerProcess:
         self._kill(process, conn)
         self._logger.info("Warm optimizer process stopped (pid=%s)", pid)
 
+    @property
+    def started(self) -> bool:
+        """Whether the warm process is alive."""
+        return self._process is not None and self._process.is_alive()
+
+    @property
+    def pid(self) -> int | None:
+        return None if self._process is None else self._process.pid
+
+    async def warm_start(self) -> None:
+        """Start the warm process ahead of the first call, under the call lock."""
+        async with self._exclusive_call():
+            try:
+                async with asyncio.timeout(optimizer_call_timeout_s()):
+                    await asyncio.to_thread(self._ensure_started)
+            except TimeoutError as exc:
+                self.stop()
+                raise OptimizerProcessUnavailable(
+                    "optimizer process start timed out after "
+                    f"{optimizer_call_timeout_s():.1f}s"
+                ) from exc
+            except BaseException:
+                self.stop()
+                raise
+
     async def generate_schedule(
         self,
         optimizer_type: str,
@@ -316,3 +341,4 @@ def stop_optimizer_process() -> None:
     global _optimizer_process
     if _optimizer_process is not None:
         _optimizer_process.stop()
+        _optimizer_process = None

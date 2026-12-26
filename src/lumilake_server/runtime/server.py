@@ -54,7 +54,10 @@ from lumilake_server.runtime.job_manager import (
 )
 from lumilake_server.runtime.optimizer import create_optimizer
 from lumilake_server.runtime.optimizer.base import BaseOptimizer, Schedule
-from lumilake_server.runtime.optimizer.process import stop_optimizer_process
+from lumilake_server.runtime.optimizer.process import (
+    get_optimizer_process,
+    stop_optimizer_process,
+)
 from lumilake_server.runtime.protocol import (
     HardwareRequirements,
     LumilakeRequest,
@@ -320,6 +323,7 @@ class LumilakeServer:
 
         self._event_loop: AsyncEventLoop[RequestHandler, None, None] | None = None
         self._scheduler_task: asyncio.Task[Any] | None = None
+        self._warm_start_task: asyncio.Task[None] | None = None
         self._inflight_tasks: set[asyncio.Task[Any]] = set()
         self._worker_lock = asyncio.Lock()
         self._worker_reservations: defaultdict[str, int] = defaultdict(int)
@@ -349,6 +353,12 @@ class LumilakeServer:
             await event_loop.start()
             if self._scheduler_task is None or self._scheduler_task.done():
                 self._scheduler_task = asyncio.create_task(self._scheduler_loop())
+            if (
+                self._warm_start_task is None or self._warm_start_task.done()
+            ) and self.optimizer.runs_in_warm_process:
+                self._warm_start_task = asyncio.create_task(
+                    self._warm_optimizer_process()
+                )
             self.logger.info("Server started.")
 
         if self._event_loop is not None and self._event_loop.is_started():
@@ -404,6 +414,9 @@ class LumilakeServer:
             pending: list[asyncio.Task] = list(self._inflight_tasks)
             if self._scheduler_task is not None:
                 pending.append(self._scheduler_task)
+            if self._warm_start_task is not None:
+                self._warm_start_task.cancel()
+                pending.append(self._warm_start_task)
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
 
@@ -761,6 +774,16 @@ class LumilakeServer:
 
         self._progress[request.request_id].queuing.completed = True
         state.ready = True
+
+    async def _warm_optimizer_process(self) -> None:
+        try:
+            await get_optimizer_process().warm_start()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.logger.warning(
+                "Warm optimizer process failed to start in the background: %s", exc
+            )
 
     async def _scheduler_loop(self) -> None:
         while True:
