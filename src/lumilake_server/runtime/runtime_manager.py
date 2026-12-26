@@ -1615,6 +1615,69 @@ class FlowmeshRuntimeManager:
             " the rows: one declaration and order the query instead."
         )
 
+    async def _archive_submission(
+        self,
+        request_info: RequestInfo,
+        redacted_yaml: str,
+        raw_node_count: int,
+        flowmesh_node_count: int,
+    ) -> None:
+        """Archive one batch's runtime graph and FlowMesh job spec, the copy without
+        credentials."""
+        graph_uri = await self._save_yaml_artifact(
+            request_info,
+            "lumilake-runtime-graph.yaml",
+            {
+                "node_order": request_info.runtime_graph.node_order,
+                "output_nodes": sorted(
+                    request_info.runtime_graph.output_node_map.keys()
+                ),
+                "raw_nodes": raw_node_count,
+                "flowmesh_nodes": flowmesh_node_count,
+            },
+        )
+        job_uri = await self._save_yaml_artifact(
+            request_info,
+            "flowmesh_job.yaml",
+            redacted_yaml,
+        )
+        self.logger.info(
+            "Archived runtime graph to %s and FlowMesh job spec to %s",
+            graph_uri,
+            job_uri,
+        )
+
+    async def _settle_archive(
+        self, archive: asyncio.Task[None], request_info: RequestInfo, failing: bool
+    ) -> None:
+        """Wait until the submission archive has finished, even if cancelled meanwhile.
+
+        A failed upload is raised only when nothing else has ended the batch: not
+        ``failing``, and no cancel. Otherwise it is logged.
+        """
+        cancelled: asyncio.CancelledError | None = None
+        while not archive.done():
+            try:
+                await asyncio.wait([archive])
+            except asyncio.CancelledError as e:
+                cancelled = e
+        error = archive.exception()
+        if error is not None and (
+            cancelled is not None
+            or failing
+            or await self.is_request_cancelled(request_info.request_id)
+        ):
+            self.logger.error(
+                "Failed to archive the submission of %s",
+                request_info.request_id,
+                exc_info=error,
+            )
+            error = None
+        if cancelled is not None:
+            raise cancelled
+        if error is not None:
+            raise error
+
     async def process_request(
         self,
         request_info: RequestInfo,
@@ -1688,53 +1751,45 @@ class FlowmeshRuntimeManager:
         task_yaml, archive_task_yaml = await asyncio.to_thread(
             _dump_task_spec_yaml, task_spec
         )
-        graph_uri = await self._save_yaml_artifact(
-            request_info,
-            "lumilake-runtime-graph.yaml",
-            {
-                "node_order": request_info.runtime_graph.node_order,
-                "output_nodes": sorted(
-                    request_info.runtime_graph.output_node_map.keys()
-                ),
-                "raw_nodes": raw_node_count,
-                "flowmesh_nodes": flowmesh_node_count,
-            },
-        )
-        job_uri = await self._save_yaml_artifact(
-            request_info,
-            "flowmesh_job.yaml",
-            archive_task_yaml,
-        )
-        self.logger.info(
-            "Archived runtime graph to %s and FlowMesh job spec to %s",
-            graph_uri,
-            job_uri,
-        )
-
-        # Submit task
-        if await self.is_request_cancelled(request_info.request_id):
-            self.logger.info(
-                "Skipping runtime submission for %s (cancelled)",
-                request_info.request_id,
+        # Archive while FlowMesh takes the workflow. A failed upload fails the
+        # batch, which aborts the accepted workflow; a cancel or a submit error
+        # keeps its own outcome.
+        archive = asyncio.create_task(
+            self._archive_submission(
+                request_info, archive_task_yaml, raw_node_count, flowmesh_node_count
             )
-            raise RequestCancelledError(request_info.request_id)
+        )
         try:
-            workflow_id, task_ids = await self._submit_workflow(task_yaml, submit_id)
-        except APIError as e:
-            sanitized = _sanitize_flowmesh_api_error(e)
-            self.logger.error(
-                "Flowmesh request failed: %s. Body: %s",
-                sanitized,
-                sanitized.body,
-            )
-            raise sanitized from None
-        submitted.append(workflow_id)
+            # Submit task
+            if await self.is_request_cancelled(request_info.request_id):
+                self.logger.info(
+                    "Skipping runtime submission for %s (cancelled)",
+                    request_info.request_id,
+                )
+                raise RequestCancelledError(request_info.request_id)
+            try:
+                workflow_id, task_ids = await self._submit_workflow(
+                    task_yaml, submit_id
+                )
+            except APIError as e:
+                sanitized = _sanitize_flowmesh_api_error(e)
+                self.logger.error(
+                    "Flowmesh request failed: %s. Body: %s",
+                    sanitized,
+                    sanitized.body,
+                )
+                raise sanitized from None
+            submitted.append(workflow_id)
 
-        # Store FM workflow id for cancel + trace forwarding.
-        async with self._task_status_lock:
-            self._batch_workflow_id[
-                (request_info.request_id, request_info.batch_id)
-            ] = workflow_id
+            # Store FM workflow id for cancel + trace forwarding.
+            async with self._task_status_lock:
+                self._batch_workflow_id[
+                    (request_info.request_id, request_info.batch_id)
+                ] = workflow_id
+        except BaseException:
+            await self._settle_archive(archive, request_info, failing=True)
+            raise
+        await self._settle_archive(archive, request_info, failing=False)
         if await self.is_request_cancelled(request_info.request_id):
             raise RequestCancelledError(request_info.request_id)
 
