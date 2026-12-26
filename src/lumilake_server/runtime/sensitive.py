@@ -20,6 +20,8 @@ _AUTH_HEADER_RE = re.compile(
     r"(Authorization\s*:\s*[A-Za-z][A-Za-z0-9_-]*\s+)[^\n]*", re.IGNORECASE
 )
 _AUTH_HEADER_JSON_RE = re.compile(r'("Authorization"\s*:\s*)"[^"]*"', re.IGNORECASE)
+_DATA_TOKEN_TEXT_RE = re.compile(r"(?i)\blumid_data_token\s*=\s*[^\s,;]+")
+_DATA_TOKEN_JSON_RE = re.compile(r'(?i)("lumid_data_token"\s*:\s*)"[^"]*"')
 
 _REQUEST_HEADER_PARENT_KEYS: frozenset[str] = frozenset({"api", "api_spec", "config"})
 
@@ -51,7 +53,36 @@ def _redact_text(text: str) -> str:
     scrubbed = _BEARER_TOKEN_RE.sub(f"Bearer {REDACTED_TOKEN_PLACEHOLDER}", text)
     scrubbed = _AUTH_HEADER_RE.sub(rf"\1{REDACTED_TOKEN_PLACEHOLDER}", scrubbed)
     scrubbed = _AUTH_HEADER_JSON_RE.sub(rf'\1"{REDACTED_TOKEN_PLACEHOLDER}"', scrubbed)
+    scrubbed = _DATA_TOKEN_JSON_RE.sub(rf'\1"{REDACTED_TOKEN_PLACEHOLDER}"', scrubbed)
+    scrubbed = _DATA_TOKEN_TEXT_RE.sub(
+        f"lumid_data_token={REDACTED_TOKEN_PLACEHOLDER}", scrubbed
+    )
     return scrubbed
+
+
+def has_structural_secret(value: Any, *, parent_key: Any = None) -> bool:
+    """Whether ``value`` carries a credential in its structure: a sensitive
+    key (``Authorization``, ``lumid_data_token``) with a non-empty string
+    value, or a header mapping with a non-empty string value under an
+    ``api``, ``api_spec`` or ``config`` key.  Free text is not judged here;
+    ``is_credential`` judges credential shapes in text."""
+    if isinstance(value, Mapping):
+        for key, sub in value.items():
+            if isinstance(sub, str) and sub and _is_sensitive_key(key):
+                return True
+            if (
+                key == "headers"
+                and isinstance(sub, Mapping)
+                and parent_key in _REQUEST_HEADER_PARENT_KEYS
+            ):
+                if any(isinstance(v, str) and v for v in sub.values()):
+                    return True
+            if has_structural_secret(sub, parent_key=key):
+                return True
+        return False
+    if isinstance(value, list):
+        return any(has_structural_secret(item, parent_key=parent_key) for item in value)
+    return False
 
 
 def redact_sensitive(value: Any) -> Any:

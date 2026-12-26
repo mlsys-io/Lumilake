@@ -31,3 +31,10 @@ def test_server_config_requires_one_non_zero_group_size() -> None:
             cpu_worker_group_size=0,
             gpu_worker_group_size=0,
         )
+
+
+def test_server_config_carries_the_worker_image_digest(monkeypatch) -> None:
+    for env in ("sha256:" + "0" * 64, ""):
+        monkeypatch.setattr("lumilake.envs.LUMILAKE_FLOWMESH_WORKER_IMAGE_DIGEST", env)
+        config = LumilakeServerConfig(is_local=True, cpu_worker_group_size=1)
+        assert config.flowmesh_worker_image_digest == (env or None)

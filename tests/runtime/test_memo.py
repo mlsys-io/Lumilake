@@ -1,0 +1,235 @@
+"""Fingerprints, keys, encoding and admission."""
+
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from lumilake_server.parser.native import read_native_payload
+from lumilake_server.runtime import memo, memo_types
+from lumilake_server.runtime.memo_types import (
+    MemoFingerprint,
+    NodePathRead,
+    ReuseIneligible,
+)
+from lumilake_server.runtime.runtime_graph import RuntimeGraphBuilder
+from lumilake_server.runtime.runtime_ops import RuntimeOp
+from tests.support.data_specs import runtime_op
+from tests.support.workflows import compile_yaml
+
+RUNTIME_VERSION = "1.0"
+IMAGE_DIGEST = "sha256:" + "a" * 64
+COMMIT = "b" * 40
+PROVEN = (NodePathRead("up", "value.items.value"),)
+COLUMN = {"label": "t", "node": "up", "path": "value.items.value"}
+CHAT = {"type": "dataframe", "columns": [COLUMN], "messages": []}
+COMPLETION = {"type": "list", "node": "up", "path": "value.items.value"}
+GRAPH_TEMPLATE = {
+    "type": "graph_template",
+    "template": {"name": "t", "options": {"format": {}}},
+}
+NESTED = dict(
+    CHAT, columns=[{"label": "x", "data": {"type": "list", "items": [["x"]]}}]
+)
+
+
+def model_node(
+    spec: Any,
+    revision=COMMIT,
+    identifier="m",
+    inference=None,
+    max_model_len=2048,
+    dependencies=("up",),
+):
+    model_spec = {"source": {"identifier": identifier, "revision": revision}}
+    model_spec["vllm"] = {"max_model_len": max_model_len}
+    inference_spec = inference or {"temperature": 0.5}
+    return runtime_op(
+        "m",
+        "inference",
+        "vllm",
+        "m",
+        spec,
+        model_spec,
+        inference_spec,
+        dependencies=dependencies,
+    )
+
+
+def python_node(data: Any = None):
+    return runtime_op("p", "python", "python", "", data or {"fn_name": "f"}, {}, {})
+
+
+UNAVAILABLE = ReuseIneligible.UNAVAILABLE_VERSION
+UNSUPPORTED = ReuseIneligible.UNSUPPORTED_INPUT
+AGGREGATE = ReuseIneligible.AGGREGATE
+PYTHON = python_node()
+MODEL = model_node(CHAT)
+SEEDED = model_node(CHAT, inference={"seed": 1})
+DONE = model_node(COMPLETION, inference={"seed": 1})
+KEYED = python_node({"fn_name": "seed_for_row"})
+Eligibility = ReuseIneligible | None
+RETRIEVAL = runtime_op("r", "data_retrieval", "lumid", "m", {}, {}, {})
+API = runtime_op("r", "api", "api", "m", {}, {}, {})
+GREEDY = model_node(CHAT, inference={"temperature": 0})
+BEAMS = model_node(CHAT, inference={"num_beams": 2})
+PARTIAL = model_node(CHAT | {"seeds": [1, None]}, inference={"seed": 1})
+ROWS = model_node(CHAT | {"seeds": [1, 0]}, inference={"seed": 1})
+NESTED_MODEL = model_node(NESTED, inference={"seed": 1})
+
+
+def admit(
+    node: RuntimeOp,
+    version: str | None = RUNTIME_VERSION,
+    image: str | None = IMAGE_DIGEST,
+    reads: tuple[NodePathRead, ...] = PROVEN,
+) -> ReuseIneligible | None:
+    return memo.eligibility(node, version, image, reads)
+
+
+def fp(
+    node: RuntimeOp,
+    version: str | None = RUNTIME_VERSION,
+    image: str | None = IMAGE_DIGEST,
+    reads: tuple[NodePathRead, ...] = PROVEN,
+) -> MemoFingerprint | ReuseIneligible:
+    return memo.fingerprint(node, version, image, reads)
+
+
+@pytest.mark.parametrize(
+    "node,overrides,expected",
+    [
+        pytest.param(PYTHON, {"version": None}, UNAVAILABLE, id="no-version"),
+        pytest.param(PYTHON, {"version": "dev"}, UNAVAILABLE, id="dev-version"),
+        pytest.param(KEYED, {}, ReuseIneligible.KEYED_SEED, id="keyed-seed"),
+        pytest.param(RETRIEVAL, {}, ReuseIneligible.RETRIEVAL, id="retrieval"),
+        pytest.param(API, {}, ReuseIneligible.API, id="api"),
+        pytest.param(SEEDED, {}, None, id="seeded"),
+        pytest.param(MODEL, {"image": "sha256:bad"}, UNAVAILABLE, id="bad-image"),
+        pytest.param(GREEDY, {}, None, id="greedy-temperature"),
+        pytest.param(BEAMS, {}, None, id="beams"),
+        pytest.param(PARTIAL, {}, None, id="partial-row-seeds"),
+        pytest.param(ROWS, {}, None, id="row-seeds"),
+        pytest.param(NESTED_MODEL, {}, UNSUPPORTED, id="nested-input"),
+        pytest.param(SEEDED, {"reads": ()}, UNSUPPORTED, id="unproven-read"),
+        pytest.param(DONE, {}, None, id="completion"),
+        pytest.param(DONE, {"reads": ()}, UNSUPPORTED, id="unproven-read-completion"),
+    ],
+)
+def test_eligibility(
+    node: RuntimeOp, overrides: dict[str, Any], expected: Eligibility
+) -> None:
+    assert admit(node, **overrides) is expected
+
+
+def test_admission_and_fingerprints() -> None:
+    python_identity = memo_types.MemoFingerprint(
+        kind=memo_types.MemoKind.PYTHON,
+        runtime_version=RUNTIME_VERSION,
+        image_digest=IMAGE_DIGEST,
+        semantic="s",
+    )
+    with pytest.raises(ValueError):
+        memo.encode({"x": float("nan")})
+    with pytest.raises(ValidationError):
+        memo_types.MemoFingerprint.model_validate(
+            python_identity.model_dump() | {"image_digest": "x"}
+        )
+    seeded = {"temperature": 0.5, "seed": 1}
+    first = fp(model_node(CHAT, inference=seeded))
+    renamed_upstream = model_node(
+        CHAT | {"columns": [COLUMN | {"node": "up2"}]},
+        inference=seeded,
+        dependencies=("up2",),
+    )
+    renamed_proven = (NodePathRead("up2", "value.items.value"),)
+    assert first == fp(renamed_upstream, reads=renamed_proven)
+    messages = [{"role": "user", "content": "y"}]
+    variants = [
+        model_node(CHAT, revision="c" * 40, inference=seeded),
+        model_node(CHAT, identifier="o", inference=seeded),
+        model_node(CHAT, max_model_len=8192, inference=seeded),
+        model_node(CHAT, inference={"temperature": 0.7, "seed": 1}),
+        model_node(CHAT, inference={"temperature": 0.5, "seed": 1, "n": 2}),
+        model_node(CHAT | {"messages": messages}, inference=seeded),
+        model_node(COMPLETION, inference={"temperature": 0.5, "seed": 1}),
+    ]
+    found = [fp(variant) for variant in variants]
+    assert all(isinstance(item, MemoFingerprint) for item in found)
+    assert all(item != first for item in found)
+    moved = model_node(CHAT | {"columns": [COLUMN | {"path": "x"}]}, inference=seeded)
+    moved_fingerprint = fp(moved, reads=(NodePathRead("up", "x"),))
+    assert isinstance(moved_fingerprint, MemoFingerprint)
+    assert moved_fingerprint != first
+    assert fp(model_node(GRAPH_TEMPLATE, inference=seeded)) is AGGREGATE
+    python_data: dict[str, Any] = {"fn_name": "f", "code": "x", "mode": "row"}
+    python_data |= {
+        "parse": {"format": "json"},
+        "plan": [{"kind": "stage", "node": "a", "path": "p"}],
+    }
+    python_fingerprint = fp(python_node(python_data))
+    changes: list[dict[str, Any]] = [
+        {"mode": "list"},
+        {"code": "y"},
+        {"fn_name": "g"},
+        {"parse": {"format": "regex", "pattern": "(?P<x>x)"}},
+        {"plan": []},
+    ]
+    for change in changes:
+        assert fp(python_node(python_data | change)) != python_fingerprint
+
+
+def test_parsed_to_dispatched_matrix() -> None:
+    def build_nodes(
+        workflow: str, image: str | None = IMAGE_DIGEST
+    ) -> dict[str, RuntimeOp]:
+        builder = RuntimeGraphBuilder(flowmesh_worker_image_digest=image)
+        return builder.build(compile_yaml(workflow)).nodes
+
+    workflow = f"""\
+reuse: true
+ops:
+- {{id: D, op: DataOp, data: [a]}}
+- {{id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a,s):pass',
+   seed: {{key: {{node: D, path: items.output}}}}}}
+- {{id: G, op: LLMCompletionOp, prompt: D, config: &c {{model: m, temperature: 0}},
+   model_revision: &r {COMMIT}}}
+- {{id: U, op: LLMCompletionOp, prompt: L, config: *c, model_revision: *r}}
+- {{id: O, op: LambdaOp, inputs: [D], fn_name: g, code: 'def g(a): a',
+   reuse: false}}
+"""
+    nodes = build_nodes(workflow)
+    decisions = {node.memo for node in nodes.values()}
+    assert sum(isinstance(decision, MemoFingerprint) for decision in decisions) == 2
+    custom_image = """\
+reuse: true
+ops:
+- {id: D, op: DataOp, data: [a]}
+- {id: L, op: LambdaOp, inputs: [D], fn_name: f, code: 'def f(a): a',
+   image: custom:first}
+"""
+    lambda_decisions = [
+        node.memo
+        for node in build_nodes(custom_image).values()
+        if "lambda" in node.node_id
+    ]
+    assert lambda_decisions == [ReuseIneligible.UNAVAILABLE_VERSION]
+    assert decisions >= {
+        ReuseIneligible.DISABLED,
+        ReuseIneligible.KEYED_SEED,
+    }
+    lookup = next(
+        node for node in nodes.values() if isinstance(node.memo, MemoFingerprint)
+    )
+    op_id = lookup.node_id.removesuffix("__memo")
+    infer = nodes[op_id + "__infer"]
+    assert infer.model_spec["source"]["revision"] == COMMIT
+    assert "revision" not in infer.inference_spec
+    other_model = build_nodes(workflow.replace("model: m", "model: q"))[op_id]
+    assert other_model.memo != lookup.memo
+    serialized = compile_yaml(workflow).graph.serialize()
+    assert sum(entry.get("reuse") is False for entry in serialized.values()) == 1
+    assert read_native_payload({"graph": serialized, "reuse": True}, "w").reuse
+    assert not read_native_payload({"graph": serialized}, "w").reuse
+    payload = {"reuse": {"_id": "reuse", "_op": "DataOp"}}
+    assert list(read_native_payload(payload, "w").graph) == ["reuse"]

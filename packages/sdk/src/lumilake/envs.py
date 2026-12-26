@@ -327,6 +327,10 @@ LUMILAKE_JOB_INDEX_BACKEND: str = (
     os.environ.get("LUMILAKE_JOB_INDEX_BACKEND", "blob").strip().lower()
 )
 
+LUMILAKE_FLOWMESH_WORKER_IMAGE_DIGEST: str = os.environ.get(
+    "LUMILAKE_FLOWMESH_WORKER_IMAGE_DIGEST", ""
+).strip()
+
 # Where the SQLite index lives. Must be a real block device -- SQLite locking
 # is not safe on NFS. Defaults alongside the plugin's existing lumid_acl.sqlite.
 LUMILAKE_JOB_INDEX_DB_PATH: str = os.environ.get(

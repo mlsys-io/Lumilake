@@ -18,6 +18,8 @@ from lumilake_server.data_specs import (
     SEED_ROLE,
     ColumnPlanEntry,
     ExpandOnEmpty,
+    MemoHelper,
+    MemoModel,
     ParseSpec,
     PlanKind,
     PythonData,
@@ -26,6 +28,7 @@ from lumilake_server.data_specs import (
 )
 from lumilake_server.ops.util_ops import UNSEEDED_MODES
 from lumilake_server.runtime import join_step, lambda_task_helpers
+from lumilake_server.runtime.memo_types import MEMO_MOUNT_ENV
 from lumilake_server.runtime.scripts.render import program, render
 from lumilake_server.utils import lambda_runtime
 from lumilake_server.utils.lumid_data_client import encode_blob_key
@@ -34,6 +37,7 @@ TASK_RUNTIME_MOUNT = "/mnt/blobs/lumilake-runtime.py"
 TASK_RUNTIME_MODULE = "lumilake_runtime"
 LITERAL_INLINE_MAX_BYTES = 1024
 LITERAL_MOUNT_ROOT = "/mnt/blobs/literals"
+MEMO_VIEW_MOUNT_ROOT = "/mnt/blobs/memo-views"
 
 WHOLE_RESULT_MODES = frozenset({PythonMode.LIST, PythonMode.EXPAND, PythonMode.REDUCE})
 WHOLE_RESULT_LAMBDA_WORDS = "a list, expand or reduce Lambda"
@@ -143,21 +147,29 @@ def runtime_blob() -> PublishedBlob:
     )
 
 
+def _json_blob(prefix: str, body: bytes, mount_root: str) -> PublishedBlob:
+    digest = hashlib.sha256(body).hexdigest()
+    key = f"{prefix}/{digest}.json"
+    return PublishedBlob(
+        key=key,
+        object_name=key,
+        body=body,
+        content_type="application/json",
+        sha256=digest,
+        mount_path=f"{mount_root}/{digest}.json",
+    )
+
+
+def view_blob(body: bytes) -> PublishedBlob:
+    return _json_blob("memo-views", body, MEMO_VIEW_MOUNT_ROOT)
+
+
 def literal_blob(entry: ColumnPlanEntry) -> PublishedBlob | None:
     """The mounted blob for one literal entry, or None when it stays inline."""
     encoded = json.dumps(entry.values, ensure_ascii=False).encode("utf-8")
     if len(encoded) <= LITERAL_INLINE_MAX_BYTES:
         return None
-    digest = hashlib.sha256(encoded).hexdigest()
-    key = f"literals/{digest}.json"
-    return PublishedBlob(
-        key=key,
-        object_name=key,
-        body=encoded,
-        content_type="application/json",
-        sha256=digest,
-        mount_path=f"{LITERAL_MOUNT_ROOT}/{digest}.json",
-    )
+    return _json_blob("literals", encoded, LITERAL_MOUNT_ROOT)
 
 
 def literal_blobs(plan: ColumnPlan) -> dict[str, PublishedBlob]:
@@ -267,6 +279,23 @@ def wrapper_source(
     return render(program(program_name), slots)
 
 
+def memo_source(node_id: str, plan: ColumnPlan, memo: MemoModel) -> str:
+    """The python-task code for a model op's reuse lookup or merge."""
+    slots: dict[str, Any] = {
+        "__OP_ID__": node_id,
+        "__MODULE__": TASK_RUNTIME_MODULE,
+        "__MOUNT__": TASK_RUNTIME_MOUNT,
+        "__PLAN__": plan_json(plan),
+        "__WHOLE__": json.dumps(memo.whole),
+    }
+    if memo.helper is MemoHelper.MERGE:
+        return render(program("memo_merge"), slots)
+    slots["__SEED_ROLE__"] = SEED_ROLE
+    slots["__CONFIG_SEED__"] = json.dumps(memo.seed)
+    slots["__SAMPLED__"] = json.dumps(memo.sampled)
+    return render(program("memo_step"), slots)
+
+
 def _required[T](value: T | None, field: str, mode: PythonMode) -> T:
     """A field a python step of ``mode`` must carry."""
     if value is None:
@@ -278,11 +307,14 @@ def flowmesh_spec(
     node_id: str,
     data_spec: PythonData,
     published_blobs: Mapping[str, PublishedBlob],
+    view: PublishedBlob | None = None,
 ) -> dict[str, Any]:
     """The FlowMesh ``python`` task spec for a runtime python step."""
     plan, literal_mounts = resolve_plan(data_spec.plan, published_blobs)
     mode = data_spec.mode or PythonMode.ROW
-    if mode is PythonMode.JOIN:
+    if data_spec.memo is not None:
+        code = memo_source(node_id, plan, data_spec.memo)
+    elif mode is PythonMode.JOIN:
         code = join_step.join_source(
             node_id,
             _required(data_spec.join, "join", mode),
@@ -326,6 +358,9 @@ def flowmesh_spec(
     spec["blobs"] = [_blob_entry(runtime)] + [
         _blob_entry(blob) for blob in literal_mounts
     ]
+    if view is not None:
+        spec["blobs"].append(_blob_entry(published_blobs[view.key]))
+        spec["env"] = {MEMO_MOUNT_ENV: view.mount_path}
     stages = list(
         dict.fromkeys(entry.node for entry in plan if entry.kind is PlanKind.STAGE)
     )

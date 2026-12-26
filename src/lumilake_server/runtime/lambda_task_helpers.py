@@ -16,6 +16,30 @@ def fail_marker(op: str, reason: str) -> dict[str, Any]:
     return {FAIL_KEY: {"op": op, "reason": reason}}
 
 
+_TOKEN = r"[^\s\"',]{8,}"
+_CREDENTIAL_PATTERNS = (
+    re.compile(r'(?i)\\*"authorization\\*"\s*:\s*\\*"[^"\\]+'),
+    re.compile(r'(?i)\\*"lumid_data_token\\*"\s*:\s*\\*"[^"\\]+'),
+    re.compile(rf"(?i)\bbearer\s+{_TOKEN}"),
+    re.compile(rf"(?i)\bauthorization\s*:\s*[a-z][a-z0-9_-]*\s+{_TOKEN}"),
+    re.compile(rf"(?i)\blumid_data_token\s*[:=]\s*{_TOKEN}"),
+)
+_RESERVED_KEY = re.compile(r'(?i)\\*"_fail\\*"\s*:')
+
+
+def is_credential(value: Any, *, reserved: bool = True) -> bool:
+    """Whether a value in stored form (lower-cased JSON) holds a credential
+    shape: an ``Authorization`` header with a value, a Bearer token, the
+    lumid data token, or (when ``reserved``) the ``_fail`` record key.
+    A token is any run of eight or more characters that are not whitespace,
+    quotes or commas.  Quoted keys may be escaped or doubly escaped in JSON
+    text.  Ordinary prose that merely contains the words does not match."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    if any(pattern.search(text) for pattern in _CREDENTIAL_PATTERNS):
+        return True
+    return reserved and bool(_RESERVED_KEY.search(text))
+
+
 def _is_marker(value: Any) -> bool:
     """Whether a decoded value is a marker, an object whose only key is ``_fail``."""
     return isinstance(value, dict) and list(value) == [FAIL_KEY]
@@ -318,6 +342,18 @@ def decode(value: Any) -> Any:
     return value
 
 
+def _stage_result(inputs: dict[str, str], node: str) -> dict[str, Any]:
+    """The result object inside a stage task's ``results.json`` envelope."""
+    with open(os.path.join(inputs[node], "results.json"), encoding="utf-8") as fh:
+        envelope = json.load(fh)
+    return envelope.get("result", envelope)
+
+
+def _result_body(result: dict[str, Any]) -> dict[str, Any]:
+    """The result payload, unwrapping a ``value`` dictionary when present."""
+    return result["value"] if isinstance(result.get("value"), dict) else result
+
+
 def _rows(
     columns: list[list[Any]], plan: list[dict[str, Any]], op_id: str
 ) -> list[tuple[Any, ...]]:
@@ -336,6 +372,23 @@ def _keep(value: Any) -> Any:
     return value
 
 
+# FlowMesh's ``DataRetrievalItem``: the fields that mark one, and those that name
+# the run that fetched it.
+_RETRIEVAL_ITEM = frozenset({"index", "run_id", "access_chain"})
+_RUN_RECORD = frozenset({"run_id", "access_chain", "materialized_uri"})
+
+
+def key_value(unit: Any) -> Any:
+    """``unit`` as a reuse key reads it: a retrieval item without its run record."""
+    # A unit is cells in lists, so an item sits in a list; a dict holding items is
+    # a value some program built, and is keyed as that program wrote it.
+    if isinstance(unit, list | tuple):
+        return [key_value(value) for value in unit]
+    if isinstance(unit, dict) and _RETRIEVAL_ITEM <= unit.keys():
+        return {name: cell for name, cell in unit.items() if name not in _RUN_RECORD}
+    return unit
+
+
 def _column(
     entry: dict[str, Any], inputs: dict[str, str], read: Callable[[Any], Any]
 ) -> list[Any]:
@@ -350,12 +403,8 @@ def _column(
         else:
             values = entry["values"]
         return [read(v) for v in values]
-    with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
-        envelope = json.load(fh)
-    result = envelope.get("result", envelope)
+    result = _result_body(_stage_result(inputs, entry["node"]))
     items = result.get("items")
-    if items is None and isinstance(result.get("value"), dict):
-        items = result["value"].get("items")
     if items is None and isinstance(result.get("text"), str):
         items = [{"output": result["text"]}]
     if not isinstance(items, list):

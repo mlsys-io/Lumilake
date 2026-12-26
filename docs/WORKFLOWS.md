@@ -106,6 +106,10 @@ A block is appended after the op's `code`, or becomes its whole code when `code`
 
 A `LambdaOp` that an `LLMChatOp` reads is evaluated inline, where the code may import nothing, so a shared block that imports is refused there. Submission is refused, naming the op and the function, when `uses` names an undefined function, names one twice, sits on a non-`LambdaOp`, a `functions:` entry does not parse, or two blocks or a block and the op's own code define one name. `functions:` and `uses:` are YAML-only and apply to static workflows.
 
+## Record reuse
+
+A workflow with top-level `reuse: true` serves a repeated local model call or python step from the results of earlier jobs and computes only what is new, and a wrapped native payload takes the same `reuse` field. Set `reuse: false` on an op to keep it out. A local `LLMChatOp` or `LLMCompletionOp` needs `model_revision:`, the 40-character commit of the model repository, and a sampled op needs a `seed`. A python step that reads a retrieval is matched on what was retrieved; the retrieving run's `run_id`, `access_chain` and `materialized_uri` take no part, so a served step may return the ones an earlier run wrote. An agent retrieval's token counts and transcript address do take part, so a step over it is computed again. Reuse needs the sqlite job index (see [ENV.md](ENV.md)), and `GET /api/v1/jobs/{job_id}` reports what each op reused. A dispatch view is capped at 32 MiB per op: rows beyond the cap are left out oldest first, the rows that fit are still served most recent first, and the op's reuse report carries `reuse_partial` with the count omitted (or `reuse_unavailable` when no row fits).
+
 ## n8n code-node notes
 
 An n8n **Code** node (`n8n-nodes-base.code`) becomes a `LambdaOp`. Its `parameters.pythonCode` is the function source, and its `notes` field carries Lumilake annotations as a JSON object with kebab-case keys:

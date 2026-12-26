@@ -327,6 +327,8 @@ class RuntimeGraph(BaseModel):
                 ),
                 skip_when_all_inputs_empty=op.skip_when_all_inputs_empty,
                 samples=op.samples,
+                reuse=op.reuse,
+                memo=op.memo,
             )
 
         node_order = [mapping[node_id] for node_id in self.node_order]

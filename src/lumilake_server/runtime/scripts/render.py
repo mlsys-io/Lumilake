@@ -16,7 +16,7 @@ from typing import Any
 
 _SLOT = re.compile(r"(['\"])(__[A-Z_]+__)\1")
 _PREAMBLE_IMPORT = re.compile(
-    r"^from \.preamble import (?:\([^)]*\)|\w+)\n", re.MULTILINE
+    r"^from \.preamble import (?:\([^)]*\)|\w+(?:, \w+)*)\n", re.MULTILINE
 )
 _LOCAL_IMPORT = re.compile(
     r"^from \.(\w+) import (?:\([^)]*\)|\w+(?:, \w+)*)\n", re.MULTILINE
@@ -59,10 +59,22 @@ def _body(name: str, program_text: str) -> str:
     return "".join(line for line in lines if line not in repeated)
 
 
+_WHOLE_CALL = frozenset(
+    "wrapper_list wrapper_aligned wrapper_expand wrapper_reduce join_task"
+    " parse_task pairs_task flatten_task flatten_step_task regroup_task".split()
+)
+
+
 def program(name: str) -> str:
     """One program's source, with its local imports spliced in as their text."""
     text = _PREAMBLE_IMPORT.sub(lambda _: _read("preamble") + "\n", _read(name), 1)
-    return _LOCAL_IMPORT.sub(lambda match: _body(match.group(1), text), text, count=1)
+    spliced = _LOCAL_IMPORT.sub(
+        lambda match: _body(match.group(1), text), text, count=1
+    )
+    if name in _WHOLE_CALL:
+        wrapper = _body("whole_call", spliced)
+        spliced += "\n" + wrapper + "\nmain = wrap(Memo, _PLAN, main)\n"
+    return spliced
 
 
 def render(template: str, slots: Mapping[str, Any]) -> str:

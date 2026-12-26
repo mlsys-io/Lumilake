@@ -60,6 +60,11 @@ and GPU items share a partition.
 """
 
 
+def _owner(item: WorkflowItem) -> str:
+    who = item.config.principal_id
+    return f"{who}\x1f{item.request_id}" if item.config.reuse else who
+
+
 def _partition_hardware(partition: PartitionKey) -> HardwareSignature:
     """The hardware signature of a partition, by name rather than position."""
     _principal, _token, _api_digest, _data_digest, _optimizer, hardware, *_rest = (
@@ -289,7 +294,7 @@ class PriorityJobManager(BaseJobManager):
 
     def _partition_of(self, item: WorkflowItem) -> PartitionKey:
         base = (
-            item.config.principal_id,
+            _owner(item),
             item.dispatch_token,
             item.api_credential_digest,
             item.data_credential_digest,
@@ -1038,7 +1043,7 @@ class PriorityJobManager(BaseJobManager):
             user_items = [
                 item
                 for item in queue
-                if item.config.principal_id == principal_id
+                if _owner(item) == principal_id
                 and item.dispatch_token == dispatch_token
                 and item.api_credential_digest == api_credential_digest
                 and item.data_credential_digest == data_credential_digest

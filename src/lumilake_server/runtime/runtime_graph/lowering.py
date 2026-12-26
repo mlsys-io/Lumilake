@@ -31,6 +31,7 @@ class LoweringContext:
     nodes: dict[str, RuntimeOp]
     dsl_to_runtime: dict[str, list[str]]
     visited: set[str]
+    workflow_reuse: bool = False
 
 
 @dataclass

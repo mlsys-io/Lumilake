@@ -160,11 +160,23 @@ def is_api_task(op: Op) -> bool:
     )
 
 
+_PER_ROW_LAMBDA_MODES = frozenset(
+    {PythonMode.ROW, PythonMode.ALIGNED, PythonMode.LIST, PythonMode.EXPAND}
+)
+"""Lambda modes whose output holds one value item per emitted row; a reduce
+Lambda emits one value per group instead."""
+
+
 def emits_one_item_per_row(op: Op) -> bool:
-    """Whether a multi-row op's result holds one scalar-per-row item per input
-    row, so a ``node``/``path`` reference resolves to one value per row."""
-    if isinstance(op, LLMCompletionOp):
+    """Whether an op's result holds one value item per output row, so a
+    ``node``/``path`` reference resolves to one value per row. A reduce Lambda
+    emits one value per group, a row-templated chat groups its rows into one
+    item per table, and a retrieval or join carries several values per item,
+    so none of those is counted."""
+    if isinstance(op, (LLMCompletionOp, ParseOp)):
         return True
+    if isinstance(op, LambdaOp):
+        return op.spec.mode in _PER_ROW_LAMBDA_MODES
     return (
         isinstance(op, RowwiseChatOp)
         and op.spec.rowwise_template is None
@@ -185,6 +197,7 @@ def needs_flatten(op: Op) -> bool:
 def op_output(
     op: Op,
     flattened_vlm_ids: set[str],
+    memoized: set[str],
     inputs_dict: dict[str, list[str]],
     graph_dict: dict[str, Op],
 ) -> OpOutput:
@@ -192,6 +205,8 @@ def op_output(
     envelope path, the row count, and what an OutputOp archives."""
     if op.id in flattened_vlm_ids:
         kind = OutputKind.FLATTENED
+    elif op.id in memoized:
+        kind = OutputKind.LIST_LAMBDA
     elif is_api_task(op):
         rowwise = isinstance(op, RowwiseChatOp) and op.spec.rowwise_template is not None
         kind = OutputKind.API_ROW if rowwise else OutputKind.API_ITEM

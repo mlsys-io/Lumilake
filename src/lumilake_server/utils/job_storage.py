@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from lumilake import envs
 from lumilake_server.records import JobRecord, JobSummary
+from lumilake_server.runtime.memo_types import Rows, Scope, StoredRow, StoredValue
 from lumilake_server.utils import lumid_data_client
 
 
@@ -51,6 +52,17 @@ class JobStorage:
         """
         with self._save_lock(record.job_id):
             self._save_locked(record)
+
+    def reuse_read_each(
+        self, scope: Scope, fingerprints: list[str], limit: int
+    ) -> tuple[Rows, dict[str, str]]:
+        """``scope``'s rows for each fingerprint up to ``limit`` bytes, newest
+        first, plus why rows were omitted for a fingerprint (only when some
+        were left out)."""
+        raise RuntimeError("record reuse needs the sqlite job storage backend")
+
+    def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:
+        raise RuntimeError("record reuse needs the sqlite job storage backend")
 
     @abstractmethod
     def _save_locked(self, record: JobRecord) -> None:
@@ -533,6 +545,14 @@ class SqliteJobStorage(PersistentJobStorage):
             job_id       TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS reuse_cache (
+            org_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, unit TEXT NOT NULL,
+            value BLOB, origin TEXT, seq INTEGER NOT NULL,
+            PRIMARY KEY (org_id, principal_id, fingerprint, unit)
+        ) WITHOUT ROWID
+        """,
     )
 
     def __init__(self, db_path: str | None = None) -> None:
@@ -731,6 +751,59 @@ class SqliteJobStorage(PersistentJobStorage):
                 (location_key, job_id),
             )
             self._conn.commit()
+
+    def reuse_read_each(
+        self, scope: Scope, fingerprints: list[str], limit: int
+    ) -> tuple[Rows, dict[str, str]]:
+        rows: Rows = {fingerprint: {} for fingerprint in fingerprints}
+        omitted: dict[str, str] = {}
+        with self._index_lock:
+            for fingerprint in fingerprints:
+                cursor = self._conn.execute(
+                    "SELECT unit, value, origin FROM reuse_cache WHERE org_id = ?"
+                    " AND principal_id = ? AND fingerprint = ?"
+                    " ORDER BY seq DESC, unit DESC",
+                    (*scope, fingerprint),
+                )
+                total = 0
+                size = 0
+                held: dict[str, StoredValue] = {}
+                for unit, value, origin in cursor:
+                    total += 1
+                    cost = len(value or b"")
+                    if size + cost > limit:
+                        continue
+                    size += cost
+                    held[unit] = StoredValue(value, origin)
+                rows[fingerprint] = held
+                if len(held) < total:
+                    omitted[fingerprint] = (
+                        f"reuse view exceeds {limit} bytes:"
+                        f" {total - len(held)} of {total} rows omitted"
+                    )
+        return rows, omitted
+
+    def reuse_publish(self, scope: Scope, rows: list[StoredRow]) -> None:
+        """Upsert atomically; a differing value NULLs the key for good."""
+        upsert = """
+            INSERT INTO reuse_cache (org_id, principal_id, fingerprint, unit,
+                                     value, origin, seq)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (org_id, principal_id, fingerprint, unit) DO UPDATE SET
+                origin = CASE WHEN value IS excluded.value THEN origin END,
+                value = CASE WHEN value IS excluded.value THEN value END,
+                seq = excluded.seq
+        """
+        with self._index_lock, self._conn:
+            start = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM reuse_cache")
+            last = start.fetchone()[0]
+            self._conn.executemany(
+                upsert,
+                [
+                    (*scope, *row, last + position)
+                    for position, row in enumerate(rows, 1)
+                ],
+            )
 
     # ---- retention -----------------------------------------------------
 
