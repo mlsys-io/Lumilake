@@ -341,6 +341,16 @@ class _FakeUsageFlowMeshWithTasks:
         self.results = _FakeUsageResults(task_results)
 
 
+_EMITTED_USAGE_ROWS: list[Any] = []
+
+
+class _RecordingUsageSink:
+    name = "test.usage"
+
+    async def emit(self, rows: Any, logger: logging.Logger) -> None:
+        _EMITTED_USAGE_ROWS.extend(rows)
+
+
 @pytest.fixture(autouse=True)
 def _reset_hook_state() -> Iterator[None]:
     hooks.IDENTITY_PROVIDERS.clear()
@@ -352,6 +362,8 @@ def _reset_hook_state() -> Iterator[None]:
     hooks.PERMISSION_CHECKERS.append(AllowAllPermissions())
     hooks.SUBMISSION_GUARDS.append(_AllowAllGuards())
     hooks.RESOURCE_REGISTRARS.append(_AllowAllRegistrar())
+    hooks.USAGE_SINKS.append(_RecordingUsageSink())
+    _EMITTED_USAGE_ROWS.clear()
     yield
     hooks.IDENTITY_PROVIDERS.clear()
     hooks.PERMISSION_CHECKERS.clear()
@@ -1032,6 +1044,9 @@ async def test_dynamic_parent_persists_terminal_usage(
         "truncated_calls": 0,
         "wall_sec": 2.1,
     }
+    # The parent's usage row is emitted once; round children are suppressed.
+    assert [row["job_id"] for row in _EMITTED_USAGE_ROWS] == [job_id]
+    assert _EMITTED_USAGE_ROWS[0]["status"] == "completed"
 
 
 @pytest.mark.anyio

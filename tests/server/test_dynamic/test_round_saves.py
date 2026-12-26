@@ -261,3 +261,30 @@ async def test_restart_with_a_pending_snapshot_recovers_the_last_saved_state(
     assert loaded is not None
     assert loaded["status"] == JobStatus.FAILED
     assert loaded["error"] == "restart"
+
+
+@pytest.mark.anyio
+async def test_parent_naming_a_child_is_written_after_the_child(
+    storage: _RecordingStorage,
+) -> None:
+    # The reviewer's coalescing-order probe: round N's child save is in flight,
+    # round N ends with the parent progress queued, then round N+1 queues the
+    # new child and the parent naming it. The replaced parent snapshot moves to
+    # the end of the pending order, so the parent never lands before a child it
+    # names.
+    parent = _record("p1")
+    storage.blocked = True
+    await job_routes._save_job_record(_record("c1"), writer_key="p1", wait=False)
+    assert await _wait_entered(storage)
+    await job_routes._save_job_record(parent, wait=False)
+    await job_routes._save_job_record(_record("c2"), writer_key="p1", wait=False)
+    parent.child_job_ids.append("c2")
+    await job_routes._save_job_record(parent, wait=False)
+    storage.blocked = False
+    storage.release.set()
+    await job_routes._settle_job_saves("p1")
+    order = [job_id for job_id, _ in storage.written]
+    assert order == ["c1", "c2", "p1"]
+    loaded = storage.load("p1")
+    assert loaded is not None
+    assert loaded["child_job_ids"] == ["c2"]

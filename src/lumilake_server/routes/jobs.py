@@ -913,6 +913,10 @@ class _JobSaveWriter:
         if self._closed:
             raise RuntimeError("the job's save writer is closed")
         self._version += 1
+        # A replaced job id moves to the end so the newest snapshot is written
+        # after every entry that was pending before it: a parent naming a new
+        # child never lands ahead of that child's record.
+        self._pending.pop(record.job_id, None)
         self._pending[record.job_id] = (self._version, record.model_copy(deep=True))
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._drive())
@@ -2085,6 +2089,7 @@ async def _fire_parent_terminal_hooks(
         record.trace_ids = trace_ids
     await _persist_terminal_usage(record, flowmesh_for_token(runtime_token), logger)
     await _save_job_record(record, writer_key=parent_job_id)
+    await emit_usage([_usage_row(record, principal)], logger)
     for trace_id in trace_ids:
         try:
             await register_resource(
