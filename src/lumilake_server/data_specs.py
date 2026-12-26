@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 from lumilake_server.common import InputRef
-from lumilake_server.paths import DotPath
+from lumilake_server.paths import VALUE_FIELD, DotPath
 from lumilake_server.runtime.lambda_task_helpers import (
     ExpandOnEmpty,
     JoinCardinality,
@@ -448,6 +448,11 @@ class ColumnPlanEntry(DataSpecModel):
     file: str | None = None
     whole: bool | None = None
     """Set only on a fan-out's cell entry, which hands the value on undecoded."""
+    task: str | None = None
+    """Set, with ``member``, when ``node`` runs in a task that returns several
+    results: the step that names that task."""
+    member: str | None = None
+    """The key of ``node``'s result among its task's results."""
 
     @field_validator("flatten")
     @classmethod
@@ -727,6 +732,40 @@ def remap_node_dict(spec: dict[str, Any], mapping: Mapping[str, str]) -> dict[st
     """Copy a free-form spec with the ``node`` keys and ``${node.path}``
     placeholders of mapped nodes renamed."""
     return {key: _remap_entry(key, item, mapping) for key, item in spec.items()}
+
+
+def redirect_node_reads(value: Any, reads: Mapping[str, tuple[str, str]]) -> Any:
+    """Copy a task spec, pointing reads of the steps in ``reads`` at the task
+    that holds their result. ``reads`` maps a step to ``(task node, key)``."""
+
+    def member_path(node: str, path: str) -> str:
+        dotted = DotPath(path)
+        if not dotted.is_relative_to(VALUE_FIELD):
+            raise ValueError(f"cannot read '{path}' of fused step '{node}'")
+        key = DotPath(f"members.{reads[node][1]}")
+        return (VALUE_FIELD + key + dotted.relative_to(VALUE_FIELD)).as_dotted()
+
+    def placeholder(match: re.Match[str]) -> str:
+        node, path = match.group(1), match.group(2)
+        if node not in reads:
+            return match.group(0)
+        return f"${{{reads[node][0]}.{member_path(node, path)}}}"
+
+    if isinstance(value, dict):
+        copied = {key: redirect_node_reads(item, reads) for key, item in value.items()}
+        node = value.get("node")
+        if isinstance(node, str) and node in reads:
+            path = value.get("path")
+            if not isinstance(path, str):
+                raise ValueError(f"cannot read fused step '{node}' without a path")
+            copied["node"] = reads[node][0]
+            copied["path"] = member_path(node, path)
+        return copied
+    if isinstance(value, list):
+        return [redirect_node_reads(item, reads) for item in value]
+    if isinstance(value, str):
+        return _PLACEHOLDER_RE.sub(placeholder, value)
+    return value
 
 
 Column.model_rebuild()

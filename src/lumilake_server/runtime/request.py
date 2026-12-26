@@ -51,6 +51,10 @@ class RequestInfo:
     python_chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """Tail python node id -> its chain's node ids, head first, for this dispatch."""
 
+    python_member_reads: dict[str, tuple[str, str]] = field(default_factory=dict)
+    """Chain member read outside its task -> (tail node id, result key), for the
+    chains that return several results."""
+
     # These are to be set and modified by the optimizer and processor
     runtime_graph: RuntimeGraph = field(init=False)
     data_profile_graph: RuntimeGraph = field(init=False)

@@ -1792,7 +1792,8 @@ def _chain_code(members: list[_ChainMember]) -> str:
                 python_step.step_code(member.node_id, member.spec, member.spec.plan),
             )
             for member in members
-        ]
+        ],
+        {},
     )
 
 

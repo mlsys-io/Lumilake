@@ -414,9 +414,13 @@ A standalone task fetches its runtime and every literal above 1 KiB through `LUM
 
 #### Fused python chains
 
-Set `fuse_python_steps: true` in the workflow options to run chains of standalone python steps as one FlowMesh `python` task. The steps run in order under one shared deadline, the sum of their default timeouts, and the chain fails at its first failing step. Workflows submitted together fuse only when all of them set the option.
+Set `fuse_python_steps: true` in the workflow options to run groups of standalone python steps as one FlowMesh `python` task. The steps run one after another, in dependency order, under one shared deadline, the sum of their default timeouts, and the task fails at its first failing step, naming it. Each step still has its own result for whoever reads it. Workflows submitted together fuse only when all of them set the option.
 
-Two steps can fuse only when the later one is the only reader of the earlier one's output and both use the same image, memory, GPU and `cache` setting. A step stays separate when its output is a workflow output or when it sets `condition`, `skip_when_all_inputs_empty` or `timeout_s`, or turns on `cache`. A chain that would exceed FlowMesh's one-hour or size limits is split.
+Steps fuse along reads: a step joins the task of a step it reads when both use the same image, memory, GPU and `cache` setting and both feed the same model, retrieval and other separate tasks, so no such task waits for a step it does not read. A step runs as its own task when it sets `condition`, `skip_when_all_inputs_empty` or `timeout_s`, or turns on `cache`. A step that a `condition` reads can only be the last step of its task. A group that would exceed FlowMesh's one-hour or size limits is split.
+
+A fork inside a group runs one branch after another. With k branches and free workers, this loses the summed run time of every branch but the longest, and saves the start-up of one task per step, so keep a long step separate by giving it a `timeout_s`.
+
+A task that returns more than one step's result returns them all to each of its readers, so a reader downloads the other results too.
 
 #### Namespace
 

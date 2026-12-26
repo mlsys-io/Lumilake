@@ -2,6 +2,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -137,6 +138,24 @@ async def test_fused_dispatch_runs_one_chain_task_and_maps_it_back(
     assert task_ids[("req-1", "wf-1")] == ["t-chain"]
     assert sorted(task_ids[("req-2", "wf-1")]) == ["t-c", "t-chain"]
     assert chain_progress(status) == [(["A", "B"], DONE, "B")]
+
+
+@pytest.mark.asyncio
+async def test_outputs_of_a_task_returning_several_results_are_read_by_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = FlowmeshRuntimeManager()
+    install_flowmesh(monkeypatch, {"t-chain": DONE, "t-c": DONE})
+    rows = {name: {"items": [{"output": name}]} for name in "abc"}
+    values: dict[str, Any] = {
+        "t-chain": {"members": {"m0": rows["a"], "m1": rows["b"]}},
+        "t-c": rows["c"],
+    }
+    manager.fm.results.retrieve.side_effect = lambda task: python_result(values[task])
+    result = await manager.process_request(
+        build_request(outputs={"A": "a", "B": "b", "C": "c"}), SCHEDULE, WORKERS
+    )
+    assert result["flat_outputs"] == {"A": ["a"], "B": ["b"], "C": ["c"]}
 
 
 @pytest.mark.asyncio

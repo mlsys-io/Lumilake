@@ -314,12 +314,16 @@ def step_code(
     )
 
 
-def chain_source(members: Sequence[tuple[str, str]]) -> str:
-    """The program text of a fused chain from ``(node_id, member_code)`` pairs."""
+def chain_source(
+    members: Sequence[tuple[str, str]], returned: Mapping[str, str]
+) -> str:
+    """The program text of a fused chain from ``(node_id, member_code)`` pairs,
+    returning the members ``returned`` names by key."""
     return render(
         program("chain_task"),
         {
             "__MEMBERS__": [{"node": node, "code": code} for node, code in members],
+            "__RETURNED__": dict(returned),
             "__MODULE__": TASK_RUNTIME_MODULE,
             "__MOUNT__": TASK_RUNTIME_MOUNT,
         },
@@ -331,8 +335,12 @@ def flowmesh_spec(
     data_spec: PythonData,
     published_blobs: Mapping[str, PublishedBlob],
     members: Sequence[tuple[str, PythonData]] = (),
+    returned: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """The FlowMesh task spec for a step and the chain ``members`` before it."""
+    """The FlowMesh task spec for a step and the chain ``members`` before it.
+
+    ``returned`` maps a result key to a member, for a task that returns several.
+    """
     nodes = [*members, (node_id, data_spec)]
     member_ids = {member_id for member_id, _ in members}
     plans: list[ColumnPlan] = []
@@ -344,7 +352,7 @@ def flowmesh_spec(
         for blob in resolved:
             mounts.setdefault(blob.key, blob)
         stages.extend(
-            entry.node
+            entry.task or entry.node
             for entry in plan
             if entry.kind is PlanKind.STAGE
             and entry.node is not None
@@ -355,7 +363,8 @@ def flowmesh_spec(
             [
                 (member_id, step_code(member_id, step, plan))
                 for (member_id, step), plan in zip(nodes, plans)
-            ]
+            ],
+            returned or {},
         )
     else:
         code = step_code(node_id, data_spec, plans[0])

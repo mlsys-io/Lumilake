@@ -1,6 +1,6 @@
-"""Chain detection for python steps in the physical plan of one dispatch."""
+"""Python steps that share one task in the physical plan of one dispatch."""
 
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Iterable, Mapping, Sequence, Set
 
 from lumilake_server.data_specs import PYTHON_TASK_TYPE, PythonData
 from lumilake_server.runtime.runtime_graph.base import iter_runtime_refs
@@ -18,38 +18,52 @@ def _worker(node_id: str, candidates: Mapping[str, Sequence[str]]) -> str | None
     return workers[0] if len(workers) == 1 else None
 
 
-def _ancestors(node_id: str, reads: Mapping[str, set[str]]) -> set[str]:
+def _need(
+    order: Sequence[str], reads: Mapping[str, set[str]], fusable: Set[str]
+) -> dict[str, set[str]]:
+    """For each node, the steps outside any group that have it among their ancestors."""
+    need: dict[str, set[str]] = {node_id: set() for node_id in order}
+    for consumer in reversed(order):
+        passed = need[consumer] if consumer in fusable else need[consumer] | {consumer}
+        for ref in reads[consumer]:
+            need[ref] |= passed
+    return need
+
+
+def _returns(
+    members: Set[str],
+    consumers: Mapping[str, set[str]],
+    group_of: Mapping[str, frozenset[str]],
+) -> bool:
+    """Whether a path leaves ``members`` and comes back, each group being one node."""
+    stack = [c for member in members for c in consumers[member] if c not in members]
     seen: set[str] = set()
-    stack = list(reads.get(node_id, ()))
     while stack:
-        current = stack.pop()
-        if current not in seen:
-            seen.add(current)
-            stack.extend(reads.get(current, ()))
-    return seen
+        node_id = stack.pop()
+        if node_id in members:
+            return True
+        if node_id in seen:
+            continue
+        for member in group_of.get(node_id, frozenset({node_id})):
+            seen.add(member)
+            stack.extend(consumers[member])
+    return False
 
 
-def _same_profile(first: PythonData, second: PythonData) -> bool:
-    return (first.image, first.memory_mb, first.gpu, first.cache) == (
-        second.image,
-        second.memory_mb,
-        second.gpu,
-        second.cache,
-    )
-
-
-def detect_python_chains(
+def group_python_steps(
     graph: RuntimeGraph,
     candidates: Mapping[str, Sequence[str]] | None,
     cpu_ids: Set[str] = frozenset(),
 ) -> list[tuple[str, ...]]:
-    """The maximal eligible python chains of ``graph``, in node order, head first."""
+    """The groups of python steps that run as one task, members in node order."""
     # A node assigned to several workers is an explicit shard.
     if candidates is None or any(len(workers) > 1 for workers in candidates.values()):
         return []
 
+    order = graph.node_order
+    position = {node_id: index for index, node_id in enumerate(order)}
     specs: dict[str, PythonData] = {}
-    for node_id in graph.node_order:
+    for node_id in order:
         op = graph.nodes[node_id]
         spec = op.data_spec
         if (
@@ -63,48 +77,81 @@ def detect_python_chains(
             and _worker(node_id, candidates) is not None
         ):
             specs[node_id] = spec
-    reads = {node_id: _reads(graph, node_id) for node_id in graph.node_order}
-    consumers: dict[str, set[str]] = {node_id: set() for node_id in graph.node_order}
-    for consumer in graph.node_order:
+    reads = {node_id: _reads(graph, node_id) for node_id in order}
+    consumers: dict[str, set[str]] = {node_id: set() for node_id in order}
+    for consumer in order:
         for ref in reads[consumer]:
             consumers[ref].add(consumer)
-    protected = set(graph.output_node_map) | {
+    outputs = set(graph.output_node_map)
+    condition_sources = {
         op.condition["node"] for op in graph.nodes.values() if op.condition is not None
     }
+    need = _need(order, reads, specs.keys())
 
-    def eligible(parent: str, child: str) -> bool:
-        if parent not in specs or child not in specs:
-            return False
-        if parent in protected or consumers[parent] != {child}:
-            return False
-        parent_spec = specs[parent]
-        child_spec = specs[child]
-        parent_worker = _worker(parent, candidates)
-        child_worker = _worker(child, candidates)
-        if parent_worker != child_worker and not (
-            parent_worker in cpu_ids
-            and child_worker in cpu_ids
-            and parent_spec.gpu is None
-            and child_spec.gpu is None
-        ):
-            return False
-        if not _same_profile(parent_spec, child_spec):
-            return False
-        ancestors = _ancestors(parent, reads)
-        return all(dep == parent or dep in ancestors for dep in reads[child])
+    def placement(node_id: str) -> tuple[object, ...]:
+        spec = specs[node_id]
+        worker = _worker(node_id, candidates)
+        if worker in cpu_ids and spec.gpu is None:
+            worker = None
+        gpu = None if spec.gpu is None else spec.gpu.model_dump_json()
+        return (frozenset(need[node_id]), worker, spec.image, spec.memory_mb, gpu)
 
-    parent_of: dict[str, str] = {}
-    for child in specs:
-        parents = [parent for parent in reads[child] if eligible(parent, child)]
-        if len(parents) == 1:
-            parent_of[child] = parents[0]
-    child_of = {parent: child for child, parent in parent_of.items()}
-    chains: list[tuple[str, ...]] = []
-    for node_id in graph.node_order:
-        if node_id in parent_of or node_id not in child_of:
-            continue
-        path = [node_id]
-        while path[-1] in child_of:
-            path.append(child_of[path[-1]])
-        chains.append(tuple(path))
-    return chains
+    def keeps_condition_source(members: Set[str]) -> bool:
+        """A condition reads a task's own result, so its source leaves a group alone."""
+        sources = members & condition_sources
+        if not sources:
+            return True
+        last = max(members, key=position.__getitem__)
+        read_outside = {
+            member
+            for member in members
+            if member in outputs or consumers[member] - members
+        }
+        return sources == {last} and read_outside <= {last}
+
+    group_of: dict[str, frozenset[str]] = {}
+    for node_id in specs:
+        group_of[node_id] = frozenset({node_id})
+        key = placement(node_id)
+        for parent in sorted(reads[node_id], key=position.__getitem__):
+            if parent not in specs or placement(parent) != key:
+                continue
+            merged = group_of[parent] | group_of[node_id]
+            if _returns(merged, consumers, group_of):
+                continue
+            if not keeps_condition_source(merged):
+                continue
+            for member in merged:
+                group_of[member] = merged
+    groups = {
+        tuple(sorted(members, key=position.__getitem__))
+        for members in group_of.values()
+        if len(members) > 1
+    }
+    return sorted(groups, key=lambda members: position[members[0]])
+
+
+def member_reads(
+    graph: RuntimeGraph, groups: Iterable[tuple[str, ...]]
+) -> dict[str, tuple[str, str]]:
+    """Where to read each step whose task returns several results.
+
+    A task returns its last member's result as it stands unless some other member
+    is read outside it. In that case it returns every such member's result under a
+    key, and this maps the member to ``(task node, key)``.
+    """
+    consumers: dict[str, set[str]] = {node_id: set() for node_id in graph.node_order}
+    for consumer in graph.node_order:
+        for ref in _reads(graph, consumer):
+            consumers[ref].add(consumer)
+    found: dict[str, tuple[str, str]] = {}
+    for members in groups:
+        read_outside = [
+            member
+            for member in members
+            if member in graph.output_node_map or consumers[member] - set(members)
+        ]
+        if read_outside and read_outside != [members[-1]]:
+            for index, member in enumerate(read_outside):
+                found[member] = (members[-1], f"m{index}")
+    return found

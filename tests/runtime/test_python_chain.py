@@ -5,11 +5,11 @@ import pytest
 
 from lumilake_server.data_specs import PythonData
 from lumilake_server.runtime.optimizer.halo import HaloOptimizer
-from lumilake_server.runtime.python_chain import detect_python_chains
+from lumilake_server.runtime.python_chain import group_python_steps
 from lumilake_server.runtime.runtime_graph import RuntimeGraph
 from lumilake_server.runtime.runtime_manager import FlowmeshRuntimeManager
 from lumilake_server.runtime.runtime_ops import RuntimeOp
-from tests.support.data_specs import python_op
+from tests.support.data_specs import python_op, runtime_op
 
 ALL_ON_WORKER_ZERO = dict.fromkeys("ABCDEFG", ["w0"])
 GPU_REQUEST = {"gpu": {"count": 1}}
@@ -25,7 +25,7 @@ def detect(
     graph = RuntimeGraph(
         nodes=nodes, node_order=list(nodes), output_node_map=outputs or {}
     )
-    return list(detect_python_chains(graph, candidates, set(cpu_workers)))
+    return list(group_python_steps(graph, candidates, set(cpu_workers)))
 
 
 def two_step_chain(**child_fields: Any) -> dict[str, RuntimeOp]:
@@ -63,16 +63,56 @@ _CPU = {**_W1, "cpu_workers": {"w0", "w1"}}
             id="later-conditional",
         ),
         pytest.param(
-            {"A": python_op("A"), "X": python_op("X"), "B": python_op("B", "A", "X")},
-            [],
+            {"A": python_op("A"), "C": python_op("C"), "B": python_op("B", "A", "C")},
+            [("A", "C", "B")],
             {},
-            id="unrelated-read",
+            id="two-roots",
         ),
         pytest.param(_CHAIN, [("A", "B")], {}, id="fused"),
-        pytest.param(_CHAIN, [], {"outputs": {"A": "out"}}, id="output-node"),
-        pytest.param({**_CHAIN, "C": python_op("C", "A")}, [], {}, id="two-consumers"),
+        pytest.param(_CHAIN, [("A", "B")], {"outputs": {"A": "out"}}, id="output-node"),
         pytest.param(
-            {**_CHAIN, "C": python_op("C", "A", "B")}, [("B", "C")], {}, id="fork"
+            {**_CHAIN, "C": python_op("C", "A")},
+            [("A", "B", "C")],
+            {},
+            id="two-consumers",
+        ),
+        pytest.param(
+            {**_CHAIN, "C": python_op("C", "A", "B")},
+            [("A", "B", "C")],
+            {},
+            id="fork",
+        ),
+        pytest.param(
+            {
+                "A": python_op("A"),
+                "B": python_op("B", "A"),
+                "M": runtime_op("M", "api", "api", "", {}, {}, {}, dependencies=("A",)),
+            },
+            [],
+            {},
+            id="only-one-is-read-by-a-model",
+        ),
+        pytest.param(
+            {
+                "A": python_op("A"),
+                "C": python_op("C", "A", spec={"image": "custom"}),
+                "B": python_op("B", "A", "C"),
+            },
+            [],
+            {},
+            id="path-through-another-image",
+        ),
+        pytest.param(
+            {**_CHAIN, "C": python_op("C", "B", condition={"node": "B"})},
+            [("A", "B")],
+            {},
+            id="condition-source-last",
+        ),
+        pytest.param(
+            {**_CHAIN, "C": python_op("C", "A", condition={"node": "A"})},
+            [],
+            {},
+            id="condition-source-read-first",
         ),
         pytest.param(
             {
@@ -118,7 +158,7 @@ def test_a_chain_is_cut_at_six_steps(lumid_envs: Any) -> None:
     for previous, step in zip("ABCDEF", "BCDEFG"):
         nodes[step] = python_op(step, previous)
     graph = RuntimeGraph(nodes=nodes, node_order=list(nodes))
-    (plan,) = detect_python_chains(graph, ALL_ON_WORKER_ZERO)
+    (plan,) = group_python_steps(graph, ALL_ON_WORKER_ZERO)
     fitted = list(FlowmeshRuntimeManager()._fit_chain(plan, graph))
     assert fitted == [tuple("ABCDEF")]
 

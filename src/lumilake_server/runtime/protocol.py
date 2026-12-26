@@ -87,7 +87,7 @@ class LumilakeRequestConfig(BaseModel):
     """Zero-based round index within the chain; ``0`` for a standalone job. The
     ``cohort_pack`` scheduling policy groups items by it."""
     fuse_python_steps: bool = False
-    """Whether the workflow opted in to fusing chains of python steps into one task."""
+    """Whether the workflow opted in to fusing groups of python steps into one task."""
 
 
 class LumilakeRequest(BaseModel):

@@ -58,6 +58,7 @@ from lumilake_server.data_specs import (
     NodeRead,
     PythonData,
     RetrievalData,
+    redirect_node_reads,
 )
 from lumilake_server.runtime import python_chain, python_step
 from lumilake_server.runtime.flowmesh_client import (
@@ -430,6 +431,40 @@ class _PythonNode:
     node_name: str
     data_spec: PythonData
     members: list[tuple[str, PythonData]]
+    returned: dict[str, str]
+
+
+def _read_members(
+    data_spec: PythonData,
+    member_reads: Mapping[str, tuple[str, str]],
+    run: Sequence[str],
+) -> PythonData:
+    """A step's spec with its reads of another task's members keyed into that
+    task's results. ``run`` is the step's own task."""
+    plan = [
+        (
+            entry.model_copy(
+                update=dict(
+                    zip(("task", "member"), member_reads[entry.node], strict=True)
+                )
+            )
+            if entry.node is not None
+            and entry.node in member_reads
+            and entry.node not in run
+            else entry
+        )
+        for entry in data_spec.plan
+    ]
+    return data_spec.model_copy(update={"plan": plan})
+
+
+def _member_result(
+    result: AnyExecutorResult, member: str, node_id: str
+) -> PythonResult:
+    """One step's result out of a task that returns several."""
+    if isinstance(result, PythonResult) and isinstance(result.value, dict):
+        return result.model_copy(update={"value": result.value["members"][member]})
+    raise RuntimeError(f"python step {node_id} returned no result of its own")
 
 
 def retrieval_key_problem(items: list[DataRetrievalItem], column: str) -> str | None:
@@ -2056,8 +2091,10 @@ class FlowmeshRuntimeManager:
             request_info.runtime_graph.list_lambda_direct_read_nodes()
         )
 
+        member_reads = request_info.python_member_reads
         for _, output_op_id in output_node_indices:
-            output_task_id = node_task_map.get(output_op_id)
+            task_node, member = member_reads.get(output_op_id, (output_op_id, None))
+            output_task_id = node_task_map.get(task_node)
             if not output_task_id:
                 raise RuntimeError(
                     "Failed to resolve output node task mapping for "
@@ -2071,6 +2108,8 @@ class FlowmeshRuntimeManager:
                 )
             except APIError as e:
                 raise _sanitize_flowmesh_api_error(e) from None
+            if member is not None:
+                output_result = _member_result(output_result, member, output_op_id)
             output_node = request_info.runtime_graph.nodes.get(output_op_id)
             items = self._resolve_output_items(output_result, output_op_id)
 
@@ -2196,6 +2235,12 @@ class FlowmeshRuntimeManager:
                 - request_info.gpu_worker_ids,
             )
         request_info.python_chains = chains
+        member_reads = python_chain.member_reads(runtime_graph, chains.values())
+        request_info.python_member_reads = member_reads
+        if member_reads:
+            for node in nodes:
+                if node["spec"]["taskType"] != PYTHON_TASK_TYPE:
+                    node["spec"] = redirect_node_reads(node["spec"], member_reads)
         chain_map = {
             interior: tail for tail, run in chains.items() for interior in run[:-1]
         }
@@ -2216,14 +2261,22 @@ class FlowmeshRuntimeManager:
             view_spec = node["spec"]
             if view_spec["taskType"] != PYTHON_TASK_TYPE:
                 continue
-            data_spec = PythonData.model_validate(view_spec["data"])
+            run = chains.get(node_name, (node_name,))
+            data_spec = _read_members(
+                PythonData.model_validate(view_spec["data"]), member_reads, run
+            )
             members: list[tuple[str, PythonData]] = []
-            for member_id in chains.get(node_name, ())[:-1]:
+            for member_id in run[:-1]:
                 step = runtime_graph.nodes[member_id].data_spec
                 if isinstance(step, PythonData):
-                    members.append((member_id, step))
+                    members.append((member_id, _read_members(step, member_reads, run)))
+            returned = {
+                member_reads[member_id][1]: member_id
+                for member_id in run
+                if member_id in member_reads
+            }
             python_nodes.append(
-                _PythonNode(node, view_spec, node_name, data_spec, members)
+                _PythonNode(node, view_spec, node_name, data_spec, members, returned)
             )
             final_plans.append(data_spec.plan)
             final_plans.extend(step.plan for _, step in members)
@@ -2236,6 +2289,7 @@ class FlowmeshRuntimeManager:
                 python_node.data_spec,
                 published_blobs,
                 python_node.members,
+                python_node.returned,
             )
             python_node.node["spec"] = {
                 key: value
@@ -2381,7 +2435,7 @@ class FlowmeshRuntimeManager:
             run[-1]: run
             for run in (
                 fitted
-                for run in python_chain.detect_python_chains(
+                for run in python_chain.group_python_steps(
                     runtime_graph, worker_candidates, cpu_worker_ids
                 )
                 for fitted in self._fit_chain(run, runtime_graph)
@@ -2391,20 +2445,23 @@ class FlowmeshRuntimeManager:
             return {}, nodes, worker_assignment
         interior = {member for run in chains.values() for member in run[:-1]}
         node_by_name = {node["name"]: node for node in nodes}
-        for tail_id, run in chains.items():
-            tail = node_by_name[tail_id]
+        task_of = {member: tail for tail, run in chains.items() for member in run}
+        for node_id, node in node_by_name.items():
+            if node_id in interior:
+                continue
+            run = chains.get(node_id, (node_id,))
             deps = list(
                 dict.fromkeys(
-                    dep
+                    task_of.get(dep, dep)
                     for member_id in run
-                    for dep in runtime_graph.nodes[member_id].dependencies
-                    if dep not in run and dep in runtime_graph.nodes
+                    for dep in node_by_name[member_id].get("dependsOn", ())
+                    if dep not in run
                 )
             )
             if deps:
-                tail["dependsOn"] = deps
+                node["dependsOn"] = deps
             else:
-                tail.pop("dependsOn", None)
+                node.pop("dependsOn", None)
         new_nodes = [node for node in nodes if node["name"] not in interior]
         return (
             chains,

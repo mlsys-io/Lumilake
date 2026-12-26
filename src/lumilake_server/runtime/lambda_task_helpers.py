@@ -389,9 +389,12 @@ def _column(
     if stored is not None and entry["node"] in stored:
         envelope = json.loads(stored[entry["node"]])
     else:
-        with open(os.path.join(inputs[entry["node"]], "results.json")) as fh:
+        stage = entry.get("task", entry["node"])
+        with open(os.path.join(inputs[stage], "results.json")) as fh:
             envelope = json.load(fh)
     result = envelope.get("result", envelope)
+    if "member" in entry and (stored is None or entry["node"] not in stored):
+        result = {"value": result["value"]["members"][entry["member"]]}
     items = result.get("items")
     if items is None and isinstance(result.get("value"), dict):
         items = result["value"].get("items")
