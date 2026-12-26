@@ -301,9 +301,9 @@ class PersistentJobStorage(JobStorage):
         result = record_data.pop("result")
         record_body = json.dumps(record_data, ensure_ascii=False).encode("utf-8")
         obj_name = self._object_name(record.job_id)
-        # Write the blobs the record names first, record.json last: a crash
-        # between the writes leaves the previous record, which names only
-        # blobs that are already there.
+        # Write the sidecars before record.json: a crash between the writes
+        # leaves the previous record.json beside newer sidecars, so the record
+        # never claims a state its sidecars lack.
         inputs_body = json.dumps(inputs, ensure_ascii=False).encode("utf-8")
         progress_body = json.dumps(progress, ensure_ascii=False).encode("utf-8")
         self._put_json(self._job_object_name(record.job_id, "inputs.json"), inputs_body)

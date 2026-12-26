@@ -1,7 +1,8 @@
-"""A dynamic round's saves finish in the background; the next round starts at once."""
+"""A dynamic job's saves all go through one per-job writer, in order."""
 
 import asyncio
 import threading
+from collections.abc import Iterator
 
 import pytest
 
@@ -29,8 +30,10 @@ class _RecordingStorage(InMemoryJobStorage):
         self.blocked = False
         self.release = threading.Event()
         self.entered = threading.Event()
+        self.calls = 0
 
     def _save_locked(self, record: JobRecord) -> None:
+        self.calls += 1
         if self.blocked:
             self.entered.set()
             self.release.wait(timeout=5)
@@ -47,43 +50,56 @@ async def _wait_entered(storage: _RecordingStorage) -> bool:
 
 
 @pytest.fixture
-def storage(monkeypatch: pytest.MonkeyPatch) -> _RecordingStorage:
+def storage() -> Iterator[_RecordingStorage]:
     storage = _RecordingStorage()
     job_storage_module._job_storage = storage
     job_routes._job_storage = storage
     job_routes._save_writers.clear()
-    return storage
+    yield storage
+    job_routes._save_writers.clear()
 
 
 @pytest.mark.anyio
-async def test_submit_returns_before_the_save_and_saves_land_in_order(
+async def test_a_save_runs_in_the_background_and_the_next_waits_for_it(
     storage: _RecordingStorage,
 ) -> None:
     storage.blocked = True
     first = _record("j")
-    await job_routes._submit_save(first)
+    await job_routes._save_job_record(first, wait=False)
     assert await _wait_entered(storage)
-    second = _record("j", JobStatus.COMPLETED)
-    second.result = None
-    await job_routes._submit_save(second)
-    # submit did not wait for the blocked first save
+    # The background save has not finished, and the call returned.
     assert storage.written == []
-    storage.release.set()
+    # A second save waits for the one in flight before it starts, so the two
+    # can never land out of order.
+    storage.blocked = False
+    second = _record("j", JobStatus.COMPLETED)
+    await job_routes._save_job_record(second, wait=False)
     await job_routes._settle_job_saves("j")
     assert storage.written == [("j", JobStatus.RUNNING), ("j", JobStatus.COMPLETED)]
-    loaded = storage.load("j")
-    assert loaded is not None and loaded["status"] == JobStatus.COMPLETED
+    # The job's writer is dropped when the job ends.
+    await job_routes._close_job_saves("j")
+    assert "j" not in job_routes._save_writers
 
 
 @pytest.mark.anyio
-async def test_failed_save_raises_on_settle(storage: _RecordingStorage) -> None:
+async def test_failed_save_raises_at_the_next_save_and_later_saves_stop(
+    storage: _RecordingStorage,
+) -> None:
+    real_save = storage.save
+
     def fail(record: JobRecord) -> None:
         raise RuntimeError("archive unavailable")
 
     storage.save = fail  # type: ignore[method-assign]
-    await job_routes._submit_save(_record("j"))
+    await job_routes._save_job_record(_record("j"), wait=False)
     with pytest.raises(RuntimeError, match="archive unavailable"):
-        await job_routes._settle_job_saves("j")
+        await job_routes._save_job_record(_record("j", JobStatus.FAILED))
+    # No queued snapshot was saved after the failure.
+    assert storage.written == []
+    storage.save = real_save  # type: ignore[method-assign]
+    # The job's failure handler can still write its FAILED record.
+    await job_routes._save_job_record(_record("j", JobStatus.FAILED))
+    assert storage.written == [("j", JobStatus.FAILED)]
 
 
 @pytest.mark.anyio
@@ -91,7 +107,7 @@ async def test_settle_waits_for_the_save_in_flight_when_cancelled(
     storage: _RecordingStorage,
 ) -> None:
     storage.blocked = True
-    await job_routes._submit_save(_record("j"))
+    await job_routes._save_job_record(_record("j"), wait=False)
     assert await _wait_entered(storage)
     settle = asyncio.create_task(job_routes._settle_job_saves("j"))
     await asyncio.sleep(0)
@@ -104,92 +120,84 @@ async def test_settle_waits_for_the_save_in_flight_when_cancelled(
 
 
 @pytest.mark.anyio
-async def test_next_round_starts_while_the_previous_save_is_blocked(
+async def test_closed_writer_cannot_spin_a_later_settle(
     storage: _RecordingStorage,
 ) -> None:
-    # Round 1's child record save blocks; round 2 must still start executing.
+    await job_routes._save_job_record(_record("j"), wait=False)
+    await job_routes._close_job_saves("j")
+    # No writer left: a second close and a settle return at once.
+    await job_routes._close_job_saves("j")
+    await asyncio.wait_for(job_routes._settle_job_saves("j"), timeout=1)
+
+
+@pytest.mark.anyio
+async def test_a_failed_parent_save_stays_failed_after_an_earlier_child_save(
+    storage: _RecordingStorage,
+) -> None:
+    # The probe: a child save in flight, a parent RUNNING snapshot behind it,
+    # then a direct parent FAILED save. Every save goes through one writer, so
+    # the FAILED record lands last and stays.
     storage.blocked = True
-    first = _record("p")
-    await job_routes._submit_save(first, writer_key="p")
+    child = _record("c1")
+    parent = _record("p1")
+    await job_routes._save_job_record(child, writer_key="p1", wait=False)
     assert await _wait_entered(storage)
-    # A second submit under the same writer returns without waiting for it.
-    await job_routes._submit_save(_record("c", JobStatus.RUNNING), writer_key="p")
-    storage.release.set()
-    await job_routes._settle_job_saves("p")
-    assert [status for _, status in storage.written] == [
-        JobStatus.RUNNING,
-        JobStatus.RUNNING,
+    queued_parent = asyncio.create_task(
+        job_routes._save_job_record(parent, writer_key="p1", wait=False)
+    )
+    await asyncio.sleep(0.02)
+    assert not queued_parent.done()
+    storage.blocked = False
+    await queued_parent
+    failed = parent.model_copy(update={"status": JobStatus.FAILED})
+    await job_routes._save_job_record(failed, writer_key="p1")
+    await job_routes._close_job_saves("p1")
+    assert storage.written == [
+        ("c1", JobStatus.RUNNING),
+        ("p1", JobStatus.RUNNING),
+        ("p1", JobStatus.FAILED),
     ]
+    loaded = storage.load("p1")
+    assert loaded is not None and loaded["status"] == JobStatus.FAILED
 
 
 @pytest.mark.anyio
-async def test_direct_save_lands_after_queued_saves(
+async def test_close_on_shutdown_finishes_the_save_in_flight(
     storage: _RecordingStorage,
 ) -> None:
     storage.blocked = True
-    await job_routes._submit_save(_record("j"))
+    await job_routes._save_job_record(_record("j"), wait=False)
     assert await _wait_entered(storage)
-    cancelled = _record("j", JobStatus.CANCELLED)
-    direct = asyncio.create_task(job_routes._save_job_record(cancelled))
-    await asyncio.sleep(0)
+    closer = asyncio.create_task(job_routes._close_job_saves("j"))
+    await asyncio.sleep(0.02)
+    assert not closer.done()
     storage.release.set()
-    await direct
-    assert storage.written == [("j", JobStatus.RUNNING), ("j", JobStatus.CANCELLED)]
-
-
-@pytest.mark.anyio
-async def test_writer_cancelled_at_shutdown_settles_queued_saves(
-    storage: _RecordingStorage,
-) -> None:
-    storage.blocked = True
-    await job_routes._submit_save(_record("j"))
-    assert await _wait_entered(storage)
-    await job_routes._submit_save(_record("j", JobStatus.COMPLETED))
-    writer = job_routes._writer_for("j")
-    assert writer._task is not None
-    writer._task.cancel()
-    storage.release.set()
-    # The writer lets the save in flight finish and frees the queued ones, so
-    # settle returns instead of waiting forever.
-    await writer.settle()
+    await asyncio.wait_for(closer, timeout=5)
+    assert "j" not in job_routes._save_writers
     assert storage.written == [("j", JobStatus.RUNNING)]
 
 
 @pytest.mark.anyio
-async def test_submit_waits_when_the_queue_is_full(
+async def test_shutdown_marks_running_jobs_failed_after_their_save_in_flight(
     storage: _RecordingStorage,
 ) -> None:
+    # A parent's save is in flight when shutdown marks it failed: the FAILED
+    # record waits for it and lands last, and no writer is left behind.
+    parent = _record("p")
+    job_routes.jobs.clear()
+    job_routes.jobs["p"] = parent
     storage.blocked = True
-    await job_routes._submit_save(_record("j"))
+    await job_routes._save_job_record(parent, wait=False)
     assert await _wait_entered(storage)
-    for _ in range(job_routes._MAX_PENDING_JOB_SAVES):
-        await job_routes._submit_save(_record("j"))
-    extra = asyncio.create_task(job_routes._submit_save(_record("j")))
-    await asyncio.sleep(0.05)
-    assert not extra.done()
+    remainder = asyncio.create_task(
+        job_routes.mark_running_jobs_failed("server shutdown")
+    )
+    await asyncio.sleep(0.02)
+    assert not remainder.done()
     storage.release.set()
-    await asyncio.wait_for(extra, timeout=5)
-    await job_routes._settle_job_saves("j")
-    # The blocked save plus the queue limit plus the one that waited for room.
-    assert len(storage.written) == job_routes._MAX_PENDING_JOB_SAVES + 2
-
-
-@pytest.mark.anyio
-async def test_failed_background_save_fails_the_loop(
-    storage: _RecordingStorage,
-) -> None:
-    calls = {"n": 0}
-    real_save = storage.save
-
-    def fail_second(record: JobRecord) -> None:
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise RuntimeError("archive unavailable")
-        real_save(record)
-
-    storage.save = fail_second  # type: ignore[method-assign]
-    await job_routes._submit_save(_record("j"))
-    await job_routes._submit_save(_record("j", JobStatus.COMPLETED))
-    with pytest.raises(RuntimeError, match="archive unavailable"):
-        await job_routes._settle_job_saves("j")
-    assert storage.load("j") is not None
+    await asyncio.wait_for(remainder, timeout=5)
+    assert job_routes._save_writers == {}
+    loaded = storage.load("p")
+    assert loaded is not None and loaded["status"] == JobStatus.FAILED
+    assert storage.written[-1] == ("p", JobStatus.FAILED)
+    job_routes.jobs.clear()

@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import logging
+import time
 import types
 from collections.abc import Callable, Collection, Iterator
 from typing import Any
@@ -1828,3 +1829,69 @@ def test_a_library_retrieval_keeps_its_param_bindings_into_the_round() -> None:
     assert isinstance(retrieval_round, RetrievalOpEntry)
     assert retrieval_round.data_spec.params[0].node is not None
     assert retrieval_round.data_spec.params[0].node.startswith("data_round_1_syms_")
+
+
+class _SlowStorage(InMemoryJobStorage):
+    """In-memory storage whose saves take a moment, so queued snapshots exist."""
+
+    def _save_locked(self, record: Any) -> None:
+        time.sleep(0.05)
+        super()._save_locked(record)
+
+
+@pytest.mark.anyio
+async def test_template_failure_with_queued_saves_leaves_a_failed_record(
+    app: FastAPI, job_routes: Any
+) -> None:
+    slow = _SlowStorage()
+    job_storage_module._job_storage = slow
+    job_routes._job_storage = slow
+    job_routes._save_writers.clear()
+    body = _submit_body(_TEMPLATE_DYNAMIC_YAML)
+    body["data"][0]["inputs"] = _MULTI_SYMBOL_BODY_INPUTS.copy()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    job_id = resp.json()["data"]["job_id"]
+    fake_server = job_routes._fake_runtime_server
+    replies = [[{"case_id": 1}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+    fake_server.fail_rounds = {0}
+    await _run_background(app)
+    record = job_routes.jobs[job_id]
+    assert record.status == JobStatus.FAILED
+    loaded = slow.load(job_id)
+    assert loaded is not None and loaded["status"] == JobStatus.FAILED
+    assert job_id not in job_routes._save_writers
+
+
+@pytest.mark.anyio
+async def test_planner_path_completes_only_after_its_saves_land(
+    app: FastAPI, job_routes: Any
+) -> None:
+    slow = _SlowStorage()
+    job_storage_module._job_storage = slow
+    job_routes._job_storage = slow
+    job_routes._save_writers.clear()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=_submit_body(_VALID_DYNAMIC_YAML),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    job_id = resp.json()["data"]["job_id"]
+    fake_server = job_routes._fake_runtime_server
+    fake_server.plans = [_SUBGRAPH_PLAN, {"next": "STOP"}]
+    await _run_background(app)
+    record = job_routes.jobs[job_id]
+    assert record.status == JobStatus.COMPLETED
+    loaded = slow.load(job_id)
+    assert loaded is not None and loaded["status"] == JobStatus.COMPLETED
+    assert job_id not in job_routes._save_writers
