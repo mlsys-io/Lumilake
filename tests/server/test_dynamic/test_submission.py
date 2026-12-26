@@ -454,6 +454,13 @@ async def _run_background(app: FastAPI) -> None:
 
 @pytest.mark.anyio
 async def test_dynamic_submit_runs_loop_to_stop(app: FastAPI, job_routes: Any) -> None:
+
+    fake_server = job_routes._fake_runtime_server
+    fake_server.plans = [
+        _SUBGRAPH_PLAN,
+        {"next": "STOP"},
+    ]
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -463,11 +470,6 @@ async def test_dynamic_submit_runs_loop_to_stop(app: FastAPI, job_routes: Any) -
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    fake_server.plans = [
-        _SUBGRAPH_PLAN,
-        {"next": "STOP"},
-    ]
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed"
@@ -568,6 +570,13 @@ async def test_dynamic_child_carries_chain_lineage(
 ) -> None:
     """Each dynamic round's child job carries the parent's id as ``chain_id``
     and a strictly increasing zero-based ``chain_round``."""
+
+    fake_server = job_routes._fake_runtime_server
+    # Each round must emit a distinct node id (nodes are immutable).
+    second_plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
+    second_plan["ops"][0]["id"] = "q2"
+    fake_server.plans = [_SUBGRAPH_PLAN, second_plan, {"next": "STOP"}]
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -577,11 +586,6 @@ async def test_dynamic_child_carries_chain_lineage(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    # Each round must emit a distinct node id (nodes are immutable).
-    second_plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
-    second_plan["ops"][0]["id"] = "q2"
-    fake_server.plans = [_SUBGRAPH_PLAN, second_plan, {"next": "STOP"}]
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed"
@@ -601,6 +605,12 @@ async def test_dynamic_lineage_exposed_on_job_status(
     """The job status API exposes dynamic lineage: the parent lists its rounds
     in order, each child names the parent, and each child is fetchable by id
     with its own timestamps."""
+
+    fake_server = job_routes._fake_runtime_server
+    second_plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
+    second_plan["ops"][0]["id"] = "q2"
+    fake_server.plans = [_SUBGRAPH_PLAN, second_plan, {"next": "STOP"}]
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -610,10 +620,6 @@ async def test_dynamic_lineage_exposed_on_job_status(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    second_plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
-    second_plan["ops"][0]["id"] = "q2"
-    fake_server.plans = [_SUBGRAPH_PLAN, second_plan, {"next": "STOP"}]
     await _run_background(app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -652,6 +658,11 @@ async def test_dynamic_cancel_propagates_to_inflight_child(
 ) -> None:
     """Cancelling a dynamic parent through the real endpoint must cancel its
     in-flight child."""
+
+    fake_server = job_routes._fake_runtime_server
+    fake_server.plans = [_SUBGRAPH_PLAN, {"next": "STOP"}]
+    fake_server.hang_rounds = {1}
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -661,9 +672,6 @@ async def test_dynamic_cancel_propagates_to_inflight_child(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    fake_server.plans = [_SUBGRAPH_PLAN, {"next": "STOP"}]
-    fake_server.hang_rounds = {1}
     loop_task = asyncio.create_task(_run_background(app))
     # Wait for the round-1 child (the one that hangs) to be genuinely in flight.
     child_id = await wait_for_inflight_child(job_routes, job_id)
@@ -716,15 +724,7 @@ async def test_dynamic_multi_round_registry_handoff(
     """Round 0's emitted library ref is resolved and stored in the registry,
     then round 1 references that node by id and the round-1 graph builds against
     the resolved op."""
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/jobs",
-            json=_submit_body(_LIBRARY_DYNAMIC_YAML),
-            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
-        )
-    assert resp.status_code == 200, resp.text
-    job_id = resp.json()["data"]["job_id"]
+
     fake_server = job_routes._fake_runtime_server
     # Round 0 emits a library ref; round 1 emits an op referencing that node.
     fake_server.plans = [
@@ -752,6 +752,16 @@ async def test_dynamic_multi_round_registry_handoff(
         },
         {"next": "STOP"},
     ]
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=_submit_body(_LIBRARY_DYNAMIC_YAML),
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    job_id = resp.json()["data"]["job_id"]
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed"
@@ -767,6 +777,13 @@ async def test_dynamic_multi_round_registry_handoff(
 @pytest.mark.anyio
 async def test_dynamic_max_rounds_cutoff(app: FastAPI, job_routes: Any) -> None:
     spec_yaml = _VALID_DYNAMIC_YAML.replace("  max_rounds: 4\n", "  max_rounds: 2\n")
+
+    fake_server = job_routes._fake_runtime_server
+    # Each round must emit a distinct node id (nodes are immutable).
+    second_plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
+    second_plan["ops"][0]["id"] = "q2"
+    fake_server.plans = [_SUBGRAPH_PLAN, second_plan]
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -776,11 +793,6 @@ async def test_dynamic_max_rounds_cutoff(app: FastAPI, job_routes: Any) -> None:
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    # Each round must emit a distinct node id (nodes are immutable).
-    second_plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
-    second_plan["ops"][0]["id"] = "q2"
-    fake_server.plans = [_SUBGRAPH_PLAN, second_plan]
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed"
@@ -791,6 +803,11 @@ async def test_dynamic_max_rounds_cutoff(app: FastAPI, job_routes: Any) -> None:
 async def test_dynamic_round_failure_fails_parent(
     app: FastAPI, job_routes: Any
 ) -> None:
+
+    fake_server = job_routes._fake_runtime_server
+    fake_server.plans = [_SUBGRAPH_PLAN, {"next": "STOP"}]
+    fake_server.fail_rounds = {1}
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -800,9 +817,6 @@ async def test_dynamic_round_failure_fails_parent(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    fake_server.plans = [_SUBGRAPH_PLAN, {"next": "STOP"}]
-    fake_server.fail_rounds = {1}
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "failed"
@@ -815,6 +829,15 @@ async def test_dynamic_stop_round_missing_leaf_fails_parent(
 ) -> None:
     # The terminal STOP round must still satisfy the leaf-output contract: a
     # STOP that omits an expected archived leaf fails the parent.
+
+    fake_server = job_routes._fake_runtime_server
+    # Round 0 emits a subgraph (q2); round 1 runs it and returns STOP, but
+    # omits q2's leaf output.
+    plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
+    plan["ops"][0]["id"] = "q2"
+    fake_server.plans = [plan, {"next": "STOP"}]
+    fake_server.omit_leaf_outputs = True
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -824,13 +847,6 @@ async def test_dynamic_stop_round_missing_leaf_fails_parent(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    # Round 0 emits a subgraph (q2); round 1 runs it and returns STOP, but
-    # omits q2's leaf output.
-    plan = json.loads(json.dumps(_SUBGRAPH_PLAN))
-    plan["ops"][0]["id"] = "q2"
-    fake_server.plans = [plan, {"next": "STOP"}]
-    fake_server.omit_leaf_outputs = True
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "failed"
@@ -985,6 +1001,12 @@ async def test_dynamic_parent_persists_terminal_usage(
         lambda _token: _FakeUsageFlowMeshWithTasks(task_results),
     )
 
+    fake_server = job_routes._fake_runtime_server
+    fake_server.plans = [
+        _SUBGRAPH_PLAN,
+        {"next": "STOP"},
+    ]
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -994,11 +1016,6 @@ async def test_dynamic_parent_persists_terminal_usage(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    fake_server.plans = [
-        _SUBGRAPH_PLAN,
-        {"next": "STOP"},
-    ]
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed"
@@ -1496,9 +1513,9 @@ async def _submit_multi_symbol(app: FastAPI, job_routes: Any) -> Any:
 async def test_dynamic_multi_symbol_rounds_slice_per_row_and_forward_row_aligned(
     app: FastAPI, job_routes: Any
 ) -> None:
-    job_id = await _submit_multi_symbol(app, job_routes)
     fake_server = job_routes._fake_runtime_server
     fake_server.plans = [_SUBGRAPH_PLAN, _LLM_PLAN, {"next": "STOP"}]
+    job_id = await _submit_multi_symbol(app, job_routes)
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed", record.error
@@ -1563,13 +1580,13 @@ async def test_dynamic_multi_symbol_rounds_slice_per_row_and_forward_row_aligned
 async def test_dynamic_multi_symbol_grouped_forward_materializes_per_row(
     app: FastAPI, job_routes: Any
 ) -> None:
-    job_id = await _submit_multi_symbol(app, job_routes)
     fake_server = job_routes._fake_runtime_server
     fake_server.plans = [_SUBGRAPH_PLAN, _LLM_PLAN, {"next": "STOP"}]
     # Each row's stored value is a two-element list, which a one-row slice
     # cannot carry as a scalar; it is forwarded through a row-aligned
     # materializer instead.
     fake_server.leaf_item = lambda row: {"table": ["a", "b"], "output": ["a", "b"]}
+    job_id = await _submit_multi_symbol(app, job_routes)
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed", record.error
@@ -1648,6 +1665,12 @@ async def test_template_rounds_forward_the_export_then_stop_on_an_empty_one(
 ) -> None:
     body = _submit_body(_TEMPLATE_DYNAMIC_YAML)
     body["data"][0]["inputs"] = _MULTI_SYMBOL_BODY_INPUTS.copy()
+    fake_server = job_routes._fake_runtime_server
+    # Round 1 advances two cases; round 2's next body archives none, which stops
+    # the loop before round 3 runs.
+    replies = [[{"case_id": 1}, {"case_id": 2}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -1657,11 +1680,6 @@ async def test_template_rounds_forward_the_export_then_stop_on_an_empty_one(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    # Round 1 advances two cases; round 2's next body archives none, which stops
-    # the loop before round 3 runs.
-    replies = [[{"case_id": 1}, {"case_id": 2}], []]
-    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == "completed", record.error
@@ -1849,6 +1867,11 @@ async def test_template_failure_with_queued_saves_leaves_a_failed_record(
     job_routes._save_writers.clear()
     body = _submit_body(_TEMPLATE_DYNAMIC_YAML)
     body["data"][0]["inputs"] = _MULTI_SYMBOL_BODY_INPUTS.copy()
+    fake_server = job_routes._fake_runtime_server
+    replies = [[{"case_id": 1}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+    fake_server.fail_rounds = {0}
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -1858,10 +1881,6 @@ async def test_template_failure_with_queued_saves_leaves_a_failed_record(
         )
     assert resp.status_code == 200, resp.text
     job_id = resp.json()["data"]["job_id"]
-    fake_server = job_routes._fake_runtime_server
-    replies = [[{"case_id": 1}], []]
-    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
-    fake_server.fail_rounds = {0}
     await _run_background(app)
     record = job_routes.jobs[job_id]
     assert record.status == JobStatus.FAILED
@@ -1894,4 +1913,95 @@ async def test_planner_path_completes_only_after_its_saves_land(
     assert record.status == JobStatus.COMPLETED
     loaded = slow.load(job_id)
     assert loaded is not None and loaded["status"] == JobStatus.COMPLETED
+    assert job_id not in job_routes._save_writers
+
+
+@pytest.mark.anyio
+async def test_replaced_snapshots_lose_no_rounds_of_a_template_job(
+    app: FastAPI, job_routes: Any
+) -> None:
+    # Three rounds run faster than the storage saves, so a parent progress
+    # snapshot is replaced while a round's record save is pending or in flight.
+    # Each round's child id has its own pending slot, so every round's record
+    # and result are in the store when the job completes.
+    slow = _SlowStorage()
+    job_storage_module._job_storage = slow
+    job_routes._job_storage = slow
+    job_routes._save_writers.clear()
+    fake_server = job_routes._fake_runtime_server
+    # Three rounds run, each exporting one case; the fourth round sees the
+    # empty third export and stops.
+    replies = [[{"case_id": 1}], [{"case_id": 2}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+    body = _submit_body(_TEMPLATE_DYNAMIC_YAML)
+    body["data"][0]["inputs"] = _MULTI_SYMBOL_BODY_INPUTS.copy()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    job_id = resp.json()["data"]["job_id"]
+    await _run_background(app)
+    record = job_routes.jobs[job_id]
+    assert record.status == JobStatus.COMPLETED, record.error
+    assert len(record.child_job_ids) == 3
+    for child_id in record.child_job_ids:
+        loaded_child = slow.load(child_id)
+        assert loaded_child is not None
+        assert loaded_child["status"] == JobStatus.COMPLETED
+        assert loaded_child["result"] is not None
+    loaded_parent = slow.load(job_id)
+    assert loaded_parent is not None
+    assert loaded_parent["status"] == JobStatus.COMPLETED
+    assert len(loaded_parent["result"]["outputs"]["round"]["results"]) == 3
+    assert job_id not in job_routes._save_writers
+
+
+class _FailOnceStorage(_SlowStorage):
+    """Slow storage whose save at one call fails, then succeeds again."""
+
+    def __init__(self, fail_at: int) -> None:
+        super().__init__()
+        self.fail_at = fail_at
+        self.calls = 0
+
+    def _save_locked(self, record: Any) -> None:
+        self.calls += 1
+        if self.calls == self.fail_at:
+            raise RuntimeError("archive unavailable")
+        super()._save_locked(record)
+
+
+@pytest.mark.anyio
+async def test_save_failure_while_a_snapshot_is_pending_still_ends_failed(
+    app: FastAPI, job_routes: Any
+) -> None:
+    slow = _FailOnceStorage(fail_at=4)
+    job_storage_module._job_storage = slow
+    job_routes._job_storage = slow
+    job_routes._save_writers.clear()
+    body = _submit_body(_TEMPLATE_DYNAMIC_YAML)
+    body["data"][0]["inputs"] = _MULTI_SYMBOL_BODY_INPUTS.copy()
+    fake_server = job_routes._fake_runtime_server
+    replies = [[{"case_id": 1}], [{"case_id": 2}], []]
+    fake_server.leaf_item = lambda row: {"output": replies.pop(0)}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/jobs",
+            json=body,
+            headers={"Authorization": "Bearer token", "Workflow-Format": "yaml"},
+        )
+    assert resp.status_code == 200, resp.text
+    job_id = resp.json()["data"]["job_id"]
+    await _run_background(app)
+    record = job_routes.jobs[job_id]
+    assert record.status == JobStatus.FAILED
+    assert record.error and "archive unavailable" in record.error
+    loaded = slow.load(job_id)
+    assert loaded is not None and loaded["status"] == JobStatus.FAILED
     assert job_id not in job_routes._save_writers

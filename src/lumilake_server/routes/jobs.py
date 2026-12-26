@@ -9,7 +9,7 @@ import re
 import tarfile
 import tempfile
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
@@ -819,31 +819,47 @@ jobs_lock = asyncio.Lock()
 class _JobSaveWriter:
     """The one save path for a dynamic job and its round children.
 
-    A dynamic job and its round children share one writer: every save of
-    their records goes through ``save`` (asynchronous, returns once it starts
-    or after the save in flight) or ``save_and_wait`` (waits until this save
-    lands). At most one save is in flight; a save submitted while one is in
-    flight first waits for it, so saves of the job land in submit order, a
-    terminal or later snapshot never lands ahead of an earlier one, and the
-    memory held is one saved record copy at most. The first failed save is
-    kept and raised by the next save; saves after it are not attempted.
-    ``settle`` waits for the save in flight and raises the first failure.
+    A dynamic job and its round children share one writer. ``save`` returns
+    at once and keeps the record as the pending snapshot of its job id; a
+    newer save of the same job id replaces it, so a state superseded before
+    it is written never lands. A child record and its parent's record are
+    different job ids and each keeps its own pending snapshot, so a parent
+    snapshot never replaces a round's record or result. One driver task
+    writes pending snapshots in the order their job id first appeared, so at
+    most one save is in flight. ``save_and_wait`` keeps the record pending
+    and waits until this or a newer snapshot of the same job id has landed.
+    The first failed save is kept and raised by the next save, settle or
+    close; later saves are not attempted. ``settle`` waits until the writer
+    is idle and raises the first failure.
     """
 
     def __init__(self) -> None:
-        self._running: asyncio.Task[None] | None = None
+        self._pending: dict[str, tuple[int, JobRecord]] = {}
+        self._task: asyncio.Task[None] | None = None
+        self._writing = False
         self._error: BaseException | None = None
+        self._version = 0
+        self._saved_versions: dict[str, int] = {}
+        self._closed = False
+        self._changed = asyncio.Event()
 
-    async def _wait_running(self) -> asyncio.CancelledError | None:
+    def _wake(self) -> None:
+        self._changed.set()
+        self._changed = asyncio.Event()
+
+    def _idle(self) -> bool:
+        return not self._writing and not self._pending and self._task is None
+
+    async def _wait_until(
+        self, predicate: Callable[[], bool]
+    ) -> asyncio.CancelledError | None:
         cancelled: asyncio.CancelledError | None = None
-        while self._running is not None and not self._running.done():
+        while not predicate():
+            changed = self._changed
             try:
-                await asyncio.shield(self._running)
+                await changed.wait()
             except asyncio.CancelledError as exc:
                 cancelled = exc
-            except Exception:
-                pass
-        self._running = None
         return cancelled
 
     async def _write(self, record: JobRecord) -> None:
@@ -862,37 +878,87 @@ class _JobSaveWriter:
             self._error = exc
             logger.exception("Failed to save job %s", record.job_id)
         if cancelled is not None:
+            # Cancelled (shutdown or crash): the save in flight has finished,
+            # and the pending snapshots are dropped; the last saved state on
+            # disk is consistent.
+            self._pending.clear()
+            self._closed = True
             raise cancelled
 
-    def _take_error(self) -> None:
+    async def _drive(self) -> None:
+        try:
+            while self._pending and self._error is None:
+                job_id = next(iter(self._pending))
+                version, record = self._pending.pop(job_id)
+                self._writing = True
+                await self._write(record.model_copy(deep=True))
+                self._writing = False
+                if self._error is None:
+                    self._saved_versions[job_id] = version
+                self._wake()
+        finally:
+            self._writing = False
+            self._task = None
+            self._wake()
+
+    def _raise_error(self) -> None:
         if self._error is not None:
             error = self._error
             self._error = None
+            self._pending.clear()
             raise error
 
-    async def _start(self, record: JobRecord, *, wait: bool) -> None:
-        cancelled = await self._wait_running()
-        if cancelled is not None:
-            raise cancelled
-        self._take_error()
-        self._running = asyncio.create_task(self._write(record.model_copy(deep=True)))
-        if wait:
-            await self._wait_running()
-            self._take_error()
+    def _enqueue(self, record: JobRecord) -> int:
+        self._raise_error()
+        if self._closed:
+            raise RuntimeError("the job's save writer is closed")
+        self._version += 1
+        self._pending[record.job_id] = (self._version, record.model_copy(deep=True))
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._drive())
+        self._wake()
+        return self._version
 
     async def save(self, record: JobRecord) -> None:
-        """Save ``record`` after the save in flight, in the background."""
-        await self._start(record, wait=False)
+        """Keep ``record`` as its job id's pending snapshot; return at once."""
+        self._enqueue(record)
 
     async def save_and_wait(self, record: JobRecord) -> None:
-        """Save ``record`` after the save in flight and wait until it lands."""
-        await self._start(record, wait=True)
+        """Keep ``record`` as its job id's pending snapshot and wait until it lands."""
+        version = self._enqueue(record)
+        job_id = record.job_id
+        cancelled = await self._wait_until(
+            lambda: self._error is not None
+            or self._saved_versions.get(job_id, 0) >= version
+            or self._closed
+        )
+        if cancelled is not None:
+            raise cancelled
+        self._raise_error()
 
     async def settle(self) -> None:
-        """Wait for the save in flight; raise the first failure."""
-        cancelled = await self._wait_running()
+        """Wait until the writer is idle; raise the first failure."""
+        cancelled = await self._wait_until(
+            lambda: self._error is not None or self._idle() or self._closed
+        )
         error = self._error
         self._error = None
+        self._pending.clear()
+        if cancelled is not None:
+            raise cancelled
+        if error is not None:
+            raise error
+
+    async def close(self) -> None:
+        """End the writer: wait for pending saves (if any) and stop."""
+        cancelled = await self._wait_until(
+            lambda: self._error is not None or self._idle() or self._closed
+        )
+        error = self._error
+        self._error = None
+        self._pending.clear()
+        self._closed = True
+        self._wake()
         if cancelled is not None:
             raise cancelled
         if error is not None:
@@ -950,7 +1016,7 @@ async def _close_job_saves(job_id: str) -> None:
     if writer is None:
         return
     try:
-        await writer.settle()
+        await writer.close()
     except Exception:
         logger.error("A save of job %s failed", job_id, exc_info=True)
 
@@ -1244,7 +1310,12 @@ async def mark_running_jobs_failed(reason: str = "server shutdown") -> None:
                 record.error = reason
             record.finished_at = _now()
     for record in active:
-        await _save_record_ordered(record)
+        try:
+            await _save_record_ordered(record)
+        except Exception:
+            logger.error(
+                "Failed to mark job %s failed at shutdown", record.job_id, exc_info=True
+            )
         _release_output_locations(record)
     await _close_all_job_saves()
     logger.warning("Marked %d jobs failed due to shutdown", len(active))
