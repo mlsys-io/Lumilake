@@ -12,9 +12,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from lumilake import envs
+from lumilake.log import init_child_logger
 from lumilake_server.records import JobRecord, JobSummary
 from lumilake_server.utils import lumid_data_client
 from lumilake_server.utils.spans import no_job_spans, span
+
+_span_logger = init_child_logger("JobStorage")
 
 
 class ArchiveNotFound(Exception):
@@ -275,7 +278,7 @@ class PersistentJobStorage(JobStorage):
         self._index_lock = threading.Lock()
 
     def _put_blob(self, key: str, body: bytes, content_type: str) -> None:
-        with span("blob_write", logger=self.logger, key=key, bytes=len(body)):
+        with span("blob_write", logger=_span_logger, key=key, bytes=len(body)):
             lumid_data_client.put_blob(key, body, content_type)
 
     def _get_blob(self, key: str) -> tuple[bytes, str]:

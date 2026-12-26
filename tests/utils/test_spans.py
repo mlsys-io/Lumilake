@@ -5,6 +5,10 @@ import time
 
 import pytest
 
+from lumilake import envs
+from lumilake.log import get_default_logger
+from lumilake_server.utils import lumid_data_client
+from lumilake_server.utils.job_storage import PersistentJobStorage
 from lumilake_server.utils.spans import (
     JobSpans,
     job_span_context,
@@ -103,3 +107,20 @@ def test_nested_spans_parent_under_active_span() -> None:
     root_id = root.split('"span_id": "')[1].split('"')[0]
     assert f'"parent_id": "{root_id}"' in outer
     assert f'"parent_id": "{outer_id}"' in inner
+
+
+def test_blob_write_span_reaches_the_server_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(envs, "S3_ARCHIVE_PREFIX", "archive")
+    monkeypatch.setattr(lumid_data_client, "put_blob", lambda *a: None)
+    messages: list[str] = []
+    handler = logging.Handler()
+    monkeypatch.setattr(handler, "emit", lambda r: messages.append(r.getMessage()))
+    server_log = get_default_logger()
+    server_log.addHandler(handler)
+    try:
+        PersistentJobStorage().save_spans("req-blob", b"{}")
+    finally:
+        server_log.removeHandler(handler)
+    assert any(message.startswith("span=blob_write ") for message in messages)
