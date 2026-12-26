@@ -301,7 +301,9 @@ class PersistentJobStorage(JobStorage):
         result = record_data.pop("result")
         record_body = json.dumps(record_data, ensure_ascii=False).encode("utf-8")
         obj_name = self._object_name(record.job_id)
-        self._put_json(obj_name, record_body)
+        # Write the blobs the record names first, record.json last: a crash
+        # between the writes leaves the previous record, which names only
+        # blobs that are already there.
         inputs_body = json.dumps(inputs, ensure_ascii=False).encode("utf-8")
         progress_body = json.dumps(progress, ensure_ascii=False).encode("utf-8")
         self._put_json(self._job_object_name(record.job_id, "inputs.json"), inputs_body)
@@ -313,6 +315,7 @@ class PersistentJobStorage(JobStorage):
             self._put_json(
                 self._job_object_name(record.job_id, "result.json"), result_body
             )
+        self._put_json(obj_name, record_body)
         return summary_of(record), obj_name
 
     def _save_locked(self, record: JobRecord) -> None:

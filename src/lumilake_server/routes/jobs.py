@@ -10,8 +10,9 @@ import re
 import tarfile
 import tempfile
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
-from typing import Any, Self
+from typing import Any, Final, Self
 from urllib.parse import quote as urlquote
 from urllib.parse import urlparse
 
@@ -815,6 +816,127 @@ class JobWorkflowRequest[ItemT](BaseModel):
 
 jobs: dict[str, JobRecord] = {}
 jobs_lock = asyncio.Lock()
+
+
+class _JobSaveWriter:
+    """Ordered background writer for one job's record saves.
+
+    ``submit`` snapshots the record, appends it to the queue and returns at
+    once; one task runs the snapshots one after another, so saves of a job
+    land in the order they were submitted and a record that names a blob is
+    written after the blob. At most ``_MAX_PENDING_JOB_SAVES`` saves wait per
+    job; a further ``submit`` first waits for the save in flight to finish,
+    so the queue (and the memory it holds) stays bounded. ``settle`` waits
+    until every queued save and the one in flight have finished, then raises
+    the first failure.
+    """
+
+    def __init__(self) -> None:
+        self._items: deque[tuple[JobRecord, asyncio.Future[None]]] = deque()
+        self._task: asyncio.Task[None] | None = None
+        self._running: asyncio.Future[None] | None = None
+        self._first_error: BaseException | None = None
+        self._done: asyncio.Event | None = None
+
+    async def submit(self, record: JobRecord) -> None:
+        if self._running is not None and len(self._items) >= _MAX_PENDING_JOB_SAVES:
+            await asyncio.shield(self._running)
+        if self._task is None:
+            self._done = asyncio.Event()
+            self._task = asyncio.create_task(self._run())
+        outcome: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._items.append((record.model_copy(deep=True), outcome))
+        if self._done is not None:
+            self._done.set()
+
+    async def _run(self) -> None:
+        assert self._done is not None
+        while True:
+            await self._done.wait()
+            self._done.clear()
+            while self._items:
+                record, outcome = self._items.popleft()
+                self._running = outcome
+                if self._first_error is not None:
+                    outcome.set_result(None)
+                    continue
+                try:
+                    await asyncio.to_thread(_job_storage.save, record)
+                except Exception as exc:
+                    self._first_error = exc
+                    logger.exception("Failed to save job %s", record.job_id)
+                    outcome.set_result(None)
+                else:
+                    outcome.set_result(None)
+                finally:
+                    self._running = None
+
+    async def settle(self) -> None:
+        """Wait for the queued saves and the one in flight; raise the first failure."""
+        cancelled: asyncio.CancelledError | None = None
+        while self._running is not None or self._items:
+            target = self._running
+            if target is None:
+                target = self._items[0][1]
+            try:
+                await asyncio.shield(target)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+            except Exception:
+                pass
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+        error = self._first_error
+        self._first_error = None
+        if cancelled is not None:
+            raise cancelled
+        if error is not None:
+            raise error
+
+
+_MAX_PENDING_JOB_SAVES: Final = 8
+_save_writers: dict[str, _JobSaveWriter] = {}
+
+
+def _writer_for(job_id: str) -> _JobSaveWriter:
+    writer = _save_writers.get(job_id)
+    if writer is None:
+        writer = _JobSaveWriter()
+        _save_writers[job_id] = writer
+    return writer
+
+
+async def _submit_save(record: JobRecord, *, writer_key: str | None = None) -> None:
+    """Queue ``record``'s save in the writer of ``writer_key`` (its job's
+    writer by default); a round does not wait for it."""
+    await _writer_for(writer_key or record.job_id).submit(record)
+
+
+async def _settle_job_saves(job_id: str) -> None:
+    """Wait until every background save of ``job_id`` has finished; raise the
+    first failure. ``jobs_lock`` is taken so a save being submitted at this
+    moment is queued before the writer is dropped."""
+    async with jobs_lock:
+        writer = _save_writers.pop(job_id, None)
+    if writer is not None:
+        await writer.settle()
+
+
+async def _save_job_record(record: JobRecord, *, writer_key: str | None = None) -> None:
+    """Save ``record`` itself after every earlier queued save of its writer:
+    a terminal, failed or cancelled record never lands ahead of an earlier
+    queued snapshot. An earlier queued save's failure is raised after this
+    save has run."""
+    earlier_error: BaseException | None = None
+    try:
+        await _settle_job_saves(writer_key or record.job_id)
+    except Exception as exc:
+        earlier_error = exc
+    await asyncio.to_thread(_job_storage.save, record)
+    if earlier_error is not None:
+        raise earlier_error
+
 
 router = APIRouter(tags=["Jobs"])
 _job_storage: JobStorage = get_job_storage()
@@ -1769,9 +1891,9 @@ async def _submit_dynamic_child(
         jobs[child_job_id] = child_record
         if child_job_id not in parent_record.child_job_ids:
             parent_record.child_job_ids.append(child_job_id)
-    await asyncio.to_thread(_job_storage.save, child_record)
+    await _submit_save(child_record, writer_key=parent_job_id)
     if parent_record is not None:
-        await asyncio.to_thread(_job_storage.save, parent_record)
+        await _submit_save(parent_record, writer_key=parent_job_id)
     await register_resource(
         principal,
         ResourceKind.JOB,
@@ -1815,7 +1937,7 @@ async def _submit_dynamic_child(
                 child_record.status = JobStatus.FAILED
                 child_record.error = f"cancellation failed after timeout: {exc}"
                 child_record.finished_at = _now()
-            await asyncio.to_thread(_job_storage.save, child_record)
+            await _save_job_record(child_record, writer_key=parent_job_id)
             raise TimeoutError(
                 f"dynamic round {round_index} ({child_job_id}) exceeded "
                 f"job_timeout {job_timeout}s and backend cancellation failed"
@@ -1823,7 +1945,7 @@ async def _submit_dynamic_child(
         async with jobs_lock:
             child_record.status = JobStatus.CANCELLED
             child_record.finished_at = _now()
-        await asyncio.to_thread(_job_storage.save, child_record)
+        await _save_job_record(child_record, writer_key=parent_job_id)
         raise TimeoutError(
             f"dynamic round {round_index} ({child_job_id}) exceeded "
             f"job_timeout {job_timeout}s"
@@ -2569,7 +2691,9 @@ async def _run_template_job(
                         dispatched=0,
                     ),
                 )
-            await asyncio.to_thread(_job_storage.save, record)
+            await _submit_save(record, writer_key=parent_job_id)
+        # Every round's saves finish before the parent reports success.
+        await _settle_job_saves(parent_job_id)
         async with jobs_lock:
             if record.status in TERMINAL_JOB_STATUSES:
                 return
@@ -2596,7 +2720,7 @@ async def _run_template_job(
             record.error = f"dynamic run failed: {exc}"
             record.finished_at = _now()
         try:
-            await asyncio.to_thread(_job_storage.save, record)
+            await _save_job_record(record)
         except Exception as save_exc:
             logger.error(
                 "failed to persist failed dynamic parent %s: %s",
@@ -2608,6 +2732,7 @@ async def _run_template_job(
         await _fire_parent_terminal_hooks(
             record, principal, parent_job_id, runtime_token
         )
+        await _settle_job_saves(parent_job_id)
 
 
 def _collect_api_credential(graph_specs: dict[str, ParsedGraph]) -> str | None:
@@ -2690,7 +2815,10 @@ async def _run_job(
             record.progress.queuing.completed = True
     if terminal_before_start:
         await _persist_terminal_usage(record, flowmesh_for_token(runtime_token), logger)
-    await asyncio.to_thread(_job_storage.save, record)
+    if chain_id is not None:
+        await _submit_save(record, writer_key=chain_id)
+    else:
+        await asyncio.to_thread(_job_storage.save, record)
     if terminal_before_start:
         if record.finished_at and not suppress_hooks:
             await emit_usage([_usage_row(record, principal)], logger)
@@ -2796,7 +2924,10 @@ async def _run_job(
                     record.status = JobStatus.COMPLETED
                     do_dump = True
         if not already_terminal:
-            await asyncio.to_thread(_job_storage.save, record)
+            if chain_id is not None:
+                await _submit_save(record, writer_key=chain_id)
+            else:
+                await asyncio.to_thread(_job_storage.save, record)
         if not suppress_hooks:
             for trace_id in trace_ids:
                 try:
@@ -2873,7 +3004,10 @@ async def _run_job(
             await _persist_terminal_usage(
                 record, flowmesh_for_token(runtime_token), logger
             )
-        await asyncio.to_thread(_job_storage.save, record)
+        if chain_id is not None:
+            await _submit_save(record, writer_key=chain_id)
+        else:
+            await asyncio.to_thread(_job_storage.save, record)
         prefix = f"request::{job_id}::"
         stale_keys = [key for key in data_profile_registry if key.startswith(prefix)]
         for key in stale_keys:
@@ -3937,7 +4071,7 @@ async def cancel_job(
         if not record.error:
             record.error = "cancelled by user"
         record.finished_at = _now()
-    await asyncio.to_thread(_job_storage.save, record)
+    await _save_job_record(record)
 
     _release_output_locations(record)
 
@@ -3959,7 +4093,7 @@ async def cancel_job(
             if not child.error:
                 child.error = "cancelled by parent"
             child.finished_at = _now()
-        await asyncio.to_thread(_job_storage.save, child)
+        await _save_job_record(child, writer_key=child.parent_job_id or child.job_id)
         if server.is_started:
             try:
                 await server.cancel_request(child_id)
@@ -3968,7 +4102,9 @@ async def cancel_job(
                     child.status = JobStatus.FAILED
                     child.error = f"cancellation failed: {exc}"
                     child.finished_at = _now()
-                await asyncio.to_thread(_job_storage.save, child)
+                await _save_job_record(
+                    child, writer_key=child.parent_job_id or child.job_id
+                )
                 logger.warning(
                     "Failed to cancel child %s in runtime backend",
                     child_id,
