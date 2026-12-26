@@ -246,3 +246,4 @@ def test_every_retrieval_item_field_is_placed_in_or_out_of_the_key() -> None:
     }
     run_record = lambda_task_helpers._RUN_RECORD
     assert set(DataRetrievalItem.model_fields) == keyed | run_record
+    assert keyed.isdisjoint(run_record)
