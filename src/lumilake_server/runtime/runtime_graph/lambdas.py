@@ -53,7 +53,8 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
         inputs_dict = ctx.inputs_dict
         undecoded = set(op.spec.undecoded_columns or ())
         for inp in op.inputs:
-            if isinstance(inp, LambdaOp):
+            # A projected router branch lowers to its partition's branch read.
+            if isinstance(inp, LambdaOp) and inp.id not in self._branch_projections:
                 nodes.extend(self._build_python_step(inp, ctx))
                 dep = inp.id
             elif isinstance(inp, JoinOp):
@@ -102,6 +103,7 @@ class _LambdaBuilder(_RuntimeGraphBuilderBase):
                 ColumnPlanEntry(
                     kind=PlanKind.STAGE,
                     node=dep,
+                    branch=output.branch,
                     # A rowwise LLM groups its per-row outputs back into one
                     # item; flatten it to one value per row for the python step.
                     flatten=True if output.needs_flatten else None,
