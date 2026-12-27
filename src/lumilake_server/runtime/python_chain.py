@@ -102,6 +102,21 @@ def group_python_steps(
     condition_sources = {
         op.condition["node"] for op in graph.nodes.values() if op.condition is not None
     }
+    # A router partition step is a list Lambda whose generated function runs as a
+    # member; its branch steps project the partition and stay with their readers.
+    for node_id in order:
+        op = graph.nodes[node_id]
+        spec = op.data_spec
+        if (
+            op.task_type == PYTHON_TASK_TYPE
+            and isinstance(spec, PythonData)
+            and spec.partition
+            and op.condition is None
+            and not op.skip_when_all_inputs_empty
+            and not spec.cache
+            and _worker(node_id, candidates) is not None
+        ):
+            specs[node_id] = spec
     need = _need(order, reads, specs.keys())
 
     def placement(node_id: str) -> tuple[Any, ...]:
@@ -123,6 +138,7 @@ def group_python_steps(
     group_of: dict[str, frozenset[str]] = {}
     for node_id in specs:
         group_of[node_id] = frozenset({node_id})
+    for node_id in specs:
         key = placement(node_id)
         for parent in sorted(reads[node_id], key=position.__getitem__):
             if parent not in specs or placement(parent) != key:

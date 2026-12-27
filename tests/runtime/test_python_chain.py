@@ -69,6 +69,12 @@ _CPU = {**_W1, "cpu_workers": {"w0", "w1"}}
             id="two-roots",
         ),
         pytest.param(_CHAIN, [("A", "B")], {}, id="fused"),
+        pytest.param(
+            {"A": python_op("A"), "P": python_op("P", "A", spec={"partition": True})},
+            [("A", "P")],
+            {"candidates": {"A": ["w0"], "P": ["w0"]}},
+            id="router-partition",
+        ),
         pytest.param(_CHAIN, [("A", "B")], {"outputs": {"A": "out"}}, id="output-node"),
         pytest.param(
             {**_CHAIN, "C": python_op("C", "A")},
