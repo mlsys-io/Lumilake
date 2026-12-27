@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Generator
 from multiprocessing.connection import Connection
@@ -44,17 +45,17 @@ async def test_server_start_warms_the_optimizer_process_before_any_call(
         server.start()
         warm = process_module.get_optimizer_process()
         for _ in range(500):
-            if warm.started:
+            if warm._process is not None and warm._process.is_alive():
                 break
             await asyncio.sleep(0.01)
-        assert warm.started
-        warm_pid = warm.pid
+        assert warm._process is not None and warm._process.is_alive()
+        warm_pid = warm._process.pid
         result = await schedule(server, "warm-pid", request_id="req-1")
     finally:
         server.close()
     assert warm_pid is not None
     assert result.worker_assignment["w1"][0] == f"pid-{warm_pid}"
-    assert not warm.started
+    assert warm._process is None
 
 
 @pytest.mark.asyncio
@@ -70,7 +71,7 @@ async def test_remote_default_optimizer_does_not_warm_the_process(
     try:
         server.start()
         await asyncio.sleep(0.3)
-        assert not process_module.get_optimizer_process().started
+        assert process_module.get_optimizer_process()._process is None
     finally:
         server.close()
 
@@ -85,11 +86,13 @@ async def test_failed_warm_start_is_logged_and_the_first_call_starts_it(
     attempts: list[int] = []
     original = process_module.OptimizerProcess._ensure_started
 
-    def flaky(self: process_module.OptimizerProcess) -> tuple[BaseProcess, Connection]:
+    def flaky(
+        self: process_module.OptimizerProcess, generation: int
+    ) -> tuple[BaseProcess, Connection]:
         attempts.append(1)
         if len(attempts) == 1:
             raise OptimizerProcessUnavailable("spawn failed")
-        return original(self)
+        return original(self, generation)
 
     monkeypatch.setattr(process_module.OptimizerProcess, "_ensure_started", flaky)
     server = server_factory()
@@ -129,13 +132,13 @@ async def test_hung_warm_start_times_out_and_the_first_call_starts_it(
     original = process_module.OptimizerProcess._ensure_started
 
     def hang_once(
-        self: process_module.OptimizerProcess,
+        self: process_module.OptimizerProcess, generation: int
     ) -> tuple[BaseProcess, Connection]:
         attempts.append(1)
         if len(attempts) == 1:
             time.sleep(1.0)
             raise OptimizerProcessUnavailable("spawn hung")
-        return original(self)
+        return original(self, generation)
 
     monkeypatch.setattr(process_module.OptimizerProcess, "_ensure_started", hang_once)
     monkeypatch.setattr(envs, "LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS", 0.2)
@@ -164,5 +167,72 @@ async def test_hung_warm_start_times_out_and_the_first_call_starts_it(
             result = await schedule(server, "warm-pid", request_id="req-1")
         assert result.worker_assignment["w1"][0].startswith("pid-")
         assert len(attempts) == 2
+    finally:
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_warm_start_that_starts_late_leaves_no_process(
+    warm_plugin: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = process_module.get_optimizer_process()
+    gate = threading.Event()
+    original = process_module.OptimizerProcess._ensure_started
+
+    def delayed(
+        self: process_module.OptimizerProcess, generation: int
+    ) -> tuple[BaseProcess, Connection]:
+        gate.wait()
+        return original(self, generation)
+
+    monkeypatch.setattr(process_module.OptimizerProcess, "_ensure_started", delayed)
+    task = asyncio.create_task(process.warm_start())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    process.stop()
+    gate.set()
+    await asyncio.sleep(0.5)
+    assert process._process is None
+    process.stop()
+
+
+@pytest.mark.asyncio
+async def test_hung_warm_start_counts_against_the_first_calls_timeout(
+    server_factory,
+    warm_plugin: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    original = process_module.OptimizerProcess._ensure_started
+    attempts: list[int] = []
+
+    def hang_once(
+        self: process_module.OptimizerProcess, generation: int
+    ) -> tuple[BaseProcess, Connection]:
+        attempts.append(1)
+        if len(attempts) == 1:
+            time.sleep(1.0)
+            raise OptimizerProcessUnavailable("spawn hung")
+        return original(self, generation)
+
+    monkeypatch.setattr(process_module.OptimizerProcess, "_ensure_started", hang_once)
+    monkeypatch.setattr(envs, "LUMILAKE_OPTIMIZER_SUBPROCESS_TIMEOUT_SECONDS", 0.3)
+    server = server_factory()
+    server.logger = logging.getLogger("test.warm_start_budget")
+    server.runtime_manager = RecordingRuntimeManager()
+    try:
+        with caplog.at_level(logging.WARNING, logger="test.warm_start_budget"):
+            server.start()
+            for _ in range(500):
+                if attempts:
+                    break
+                await asyncio.sleep(0.01)
+            started = time.perf_counter()
+            with pytest.raises(RuntimeError, match="timed out"):
+                await schedule(server, "warm-pid", request_id="req-1")
+            elapsed = time.perf_counter() - started
+        assert elapsed < 0.6, elapsed
     finally:
         server.close()

@@ -10,6 +10,7 @@ import asyncio
 import math
 import multiprocessing as mp
 import threading
+import time
 import traceback
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -123,6 +124,7 @@ class OptimizerProcess:
         self._conn: Connection | None = None
         self._next_tag = 0
         self._generation = 0
+        self._warm_failure_at: float | None = None
 
     @asynccontextmanager
     async def _exclusive_call(self) -> AsyncIterator[None]:
@@ -133,13 +135,15 @@ class OptimizerProcess:
         finally:
             self._call_lock.release()
 
-    def _ensure_started(self) -> tuple[BaseProcess, Connection]:
+    def _ensure_started(self, generation: int) -> tuple[BaseProcess, Connection]:
+        """Start the warm process unless a ``stop()`` since ``generation`` fences it."""
         if self._process is not None and self._conn is not None:
             if not self._process.is_alive():
                 self.stop()
+                with self._state_lock:
+                    generation = self._generation
             else:
                 return self._process, self._conn
-        generation = self._generation
         ctx = mp.get_context("spawn")
         parent_conn, child_conn = ctx.Pipe()
         process = ctx.Process(target=_child_main, args=(child_conn,), daemon=True)
@@ -207,27 +211,28 @@ class OptimizerProcess:
         self._kill(process, conn)
         self._logger.info("Warm optimizer process stopped (pid=%s)", pid)
 
-    @property
-    def started(self) -> bool:
-        """Whether the warm process is alive."""
-        return self._process is not None and self._process.is_alive()
-
-    @property
-    def pid(self) -> int | None:
-        return None if self._process is None else self._process.pid
-
     async def warm_start(self) -> None:
-        """Start the warm process ahead of the first call, under the call lock."""
+        """Start the warm process ahead of the first call, under the call lock.
+
+        A start that does not finish within the optimizer call timeout is
+        stopped and raises. A failure is recorded so a schedule call waiting
+        behind it counts the wait against its own timeout.
+        """
         async with self._exclusive_call():
             try:
                 async with asyncio.timeout(optimizer_call_timeout_s()):
-                    await asyncio.to_thread(self._ensure_started)
+                    await asyncio.to_thread(self._ensure_started, self._generation)
             except TimeoutError as exc:
+                self._warm_failure_at = time.monotonic()
                 self.stop()
                 raise OptimizerProcessUnavailable(
                     "optimizer process start timed out after "
                     f"{optimizer_call_timeout_s():.1f}s"
                 ) from exc
+            except Exception:
+                self._warm_failure_at = time.monotonic()
+                self.stop()
+                raise
             except BaseException:
                 self.stop()
                 raise
@@ -244,13 +249,19 @@ class OptimizerProcess:
         bearer_token: str | None = None,
         timeout_s: float | None = None,
     ) -> Schedule:
+        call_started = time.monotonic()
         async with self._exclusive_call():
             if timeout_s is None:
                 timeout_s = optimizer_call_timeout_s()
+            failed_warm = self._warm_failure_at
+            if failed_warm is not None and failed_warm > call_started:
+                timeout_s -= failed_warm - call_started
             reply_read = False
             try:
                 async with asyncio.timeout(timeout_s):
-                    process, conn = await asyncio.to_thread(self._ensure_started)
+                    process, conn = await asyncio.to_thread(
+                        self._ensure_started, self._generation
+                    )
                     self._next_tag += 1
                     tag = self._next_tag
                     try:
