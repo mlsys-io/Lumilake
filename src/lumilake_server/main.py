@@ -141,7 +141,7 @@ def build_app(config: LumilakeServerConfig | None = None) -> FastAPI:
             else:
                 logger.info(
                     "Skipping in-flight job recovery "
-                    "(LUMILAKE_RECOVER_IN_FLIGHT_JOBS unset/false)"
+                    "(LUMILAKE_RECOVER_IN_FLIGHT_JOBS is off)"
                 )
 
             try:

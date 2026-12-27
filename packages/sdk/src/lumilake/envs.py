@@ -77,9 +77,9 @@ serving endpoint. Its origin is always trusted, so the server attaches
 LUMILAKE_REQUIRE_IDENTITY_PROVIDER: bool = os.environ.get(
     "LUMILAKE_REQUIRE_IDENTITY_PROVIDER", ""
 ).strip().lower() in {"1", "true", "yes", "on"}
-LUMILAKE_RECOVER_IN_FLIGHT_JOBS: bool = os.environ.get(
-    "LUMILAKE_RECOVER_IN_FLIGHT_JOBS", "1"
-).strip().lower() in {"1", "true", "yes", "on"}
+LUMILAKE_RECOVER_IN_FLIGHT_JOBS: bool = (
+    os.environ.get("LUMILAKE_RECOVER_IN_FLIGHT_JOBS", "").strip() or "1"
+).lower() in {"1", "true", "yes", "on"}
 """Whether server startup marks pending/running jobs as failed.
 
 Default ``True`` for single-instance deployments (a crash leaves jobs
@@ -87,9 +87,7 @@ stuck in ``running``; failing them forward unblocks operators). Set to
 ``0`` in any HA / multi-instance deployment where a starting standby
 must not clobber jobs the active instance is still running.
 
-Default-on semantics: ``KEY=`` (explicit empty) and ``KEY=0`` both
-disable, unlike ``LUMILAKE_REQUIRE_IDENTITY_PROVIDER`` whose default is
-off and whose explicit-empty matches the unset case.
+An unset or empty value means the default.
 """
 
 # Server-tunable, defaulted.
@@ -133,9 +131,9 @@ LUMILAKE_DISPATCH_QUEUE_DEPTH: int = int(
 # batch is skipped in favour of runnable work. With ``0`` selection is
 # capacity-blind, so a batch that no worker can run stalls dispatch
 # (head-of-line blocking) until capacity frees.
-LUMILAKE_CAPACITY_AWARE_SELECTION: bool = os.environ.get(
-    "LUMILAKE_CAPACITY_AWARE_SELECTION", "1"
-).strip().lower() in {"1", "true", "yes", "on"}
+LUMILAKE_CAPACITY_AWARE_SELECTION: bool = (
+    os.environ.get("LUMILAKE_CAPACITY_AWARE_SELECTION", "").strip() or "1"
+).lower() in {"1", "true", "yes", "on"}
 
 # Scheduling policy: "default" (per-user round-robin with affinity clustering),
 # "fifo", "spt", "lpt", "plas", or "cohort_pack".
