@@ -124,7 +124,6 @@ def group_python_steps(
     group_of: dict[str, frozenset[str]] = {}
     for node_id in specs:
         group_of[node_id] = frozenset({node_id})
-    for node_id in specs:
         key = placement(node_id)
         for parent in sorted(reads[node_id], key=position.__getitem__):
             if parent not in specs or placement(parent) != key:
