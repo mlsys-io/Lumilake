@@ -123,6 +123,66 @@ ops:
 )
 
 
+# A router round: a list step feeds a router whose branches a list step, a row
+# step and a merge read; the partition and both branch readers share one task.
+_ROUTER_ROUND = """
+name: g
+inputs:
+  Rows: ['{"task_id":"a","route":"get_ok","sql":"S1"}',
+         '{"task_id":"b","route":"get_err"}',
+         '{"task_id":"c","route":"post","text":"POST x"}']
+ops:
+  - id: Parse
+    op: LambdaOp
+    mode: list
+    inputs: [Rows]
+    fn_name: parse
+    code: |
+      def parse(c):
+          return c[0]
+  - id: Route
+    op: RouterOp
+    inputs: [Parse]
+    path: route
+    default_branch: invalid
+    rules:
+      - {branch: get_ok, match: equals, value: get_ok}
+      - {branch: get_err, match: equals, value: get_err}
+      - {branch: post, match: equals, value: post}
+  - id: GetSql
+    op: LambdaOp
+    mode: list
+    fn_name: get_sql
+    inputs: [Route.get_ok]
+    code: |
+      def get_sql(items):
+          rows = items[0] if items else []
+          return [{"task_id": r["task_id"], "sql": r["sql"]} for r in rows]
+  - id: PostRow
+    op: LambdaOp
+    mode: row
+    fn_name: post_row
+    inputs: [Route.post]
+    code: |
+      def post_row(row):
+          t = row[0]
+          return {"task_id": t["task_id"], "post": t["text"]}
+  - id: Merge
+    op: LambdaOp
+    mode: list
+    fn_name: merge
+    inputs: [GetSql, PostRow, Route.get_err]
+    code: |
+      def merge(items):
+          out = []
+          for column in items:
+              out.extend(column)
+          return sorted(out, key=lambda r: r["task_id"])
+outputs:
+  - {name: out, ref: Merge}
+"""
+
+
 def _graph(document: str) -> RuntimeGraph:
     return build_runtime_graph(compile_spec(parse_yaml_payload(document)["g"]))
 
@@ -253,6 +313,12 @@ def _value_of(
             ["Second", "Third", "Left", "Right"],
             id="skewed-reads",
         ),
+        pytest.param(
+            _ROUTER_ROUND,
+            [["Parse", "Route", "GetSql", "PostRow", "Merge"]],
+            [],
+            id="router-round",
+        ),
     ],
 )
 async def test_fused_steps_return_what_separate_steps_return(
@@ -307,7 +373,9 @@ async def test_fused_steps_return_what_separate_steps_return(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "document", [_ROUND, _SKEWED], ids=["agent-round", "skewed-reads"]
+    "document",
+    [_ROUND, _SKEWED, _ROUTER_ROUND],
+    ids=["agent-round", "skewed-reads", "router-round"],
 )
 async def test_no_task_is_sent_over_the_code_limit(
     flowmesh_manager: FlowmeshRuntimeManager,
